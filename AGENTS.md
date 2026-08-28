@@ -73,6 +73,8 @@ Docs are the source of truth, so stale docs are bugs. Doc updates belong in the
   and rules in `docs/00-project/01-architecture.md`.
 - **Phase scope changed?** Update that phase's `00-phase.md` (features list, exit
   criteria) so it stays the truthful plan.
+- **Phase started, finished, or feature docs written?** Update the status table in
+  `docs/README.md`.
 - **Feature done?** Tick its task checklist in the feature file.
 - **RFC behavior landed?** Update the status column in
   `docs/00-project/03-rfc-index.md` (`planned` -> `partial`/`done`).
