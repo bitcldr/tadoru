@@ -5,101 +5,101 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 
 ## DNS
 
-| RFC | Title | Phase | Status |
-|---|---|---|---|
-| [1034](https://datatracker.ietf.org/doc/html/rfc1034) | Domain names - concepts and facilities | 01, 09 | planned |
-| [1035](https://datatracker.ietf.org/doc/html/rfc1035) | Domain names - implementation and specification | 01 | planned |
-| [1183](https://datatracker.ietf.org/doc/html/rfc1183) | New DNS RR Definitions | 09 | planned |
-| [1886](https://datatracker.ietf.org/doc/html/rfc1886) | DNS Extensions to support IPv6 (historic, see 3596) | 01 | planned |
-| [1982](https://datatracker.ietf.org/doc/html/rfc1982) | Serial Number Arithmetic | 10 | planned |
-| [1995](https://datatracker.ietf.org/doc/html/rfc1995) | Incremental Zone Transfer (IXFR) | 10 | planned |
-| [1996](https://datatracker.ietf.org/doc/html/rfc1996) | DNS NOTIFY | 10 | planned |
-| [2136](https://datatracker.ietf.org/doc/html/rfc2136) | Dynamic Updates (DNS UPDATE) | 09 | planned |
-| [2308](https://datatracker.ietf.org/doc/html/rfc2308) | Negative Caching (DNS NCACHE) | 02 | planned |
-| [2782](https://datatracker.ietf.org/doc/html/rfc2782) | DNS SRV record | 01 | planned |
-| [2845](https://datatracker.ietf.org/doc/html/rfc2845) | TSIG (obsoleted by 8945) | 10 | planned |
-| [2915](https://datatracker.ietf.org/doc/html/rfc2915) | NAPTR record | 09 | planned |
-| [3123](https://datatracker.ietf.org/doc/html/rfc3123) | APL record | 09 | planned |
-| [3225](https://datatracker.ietf.org/doc/html/rfc3225) | Indicating Resolver Support of DNSSEC (DO bit) | 05, 07 | planned |
-| [3596](https://datatracker.ietf.org/doc/html/rfc3596) | DNS Extensions to Support IPv6 (AAAA) | 01 | planned |
-| [3597](https://datatracker.ietf.org/doc/html/rfc3597) | Handling of Unknown RR Types | 01 | planned |
-| [4033](https://datatracker.ietf.org/doc/html/rfc4033) | DNSSEC Introduction and Requirements | 07 | planned |
-| [4034](https://datatracker.ietf.org/doc/html/rfc4034) | Resource Records for DNSSEC | 07 | planned |
-| [4035](https://datatracker.ietf.org/doc/html/rfc4035) | Protocol Modifications for DNSSEC | 07 | planned |
-| [4255](https://datatracker.ietf.org/doc/html/rfc4255) | SSHFP record | 09 | planned |
-| [4509](https://datatracker.ietf.org/doc/html/rfc4509) | SHA-256 in DS records | 07 | planned |
-| [4592](https://datatracker.ietf.org/doc/html/rfc4592) | Wildcards in the DNS | 09 | planned |
-| [4635](https://datatracker.ietf.org/doc/html/rfc4635) | HMAC SHA TSIG Algorithm Identifiers | 10 | planned |
-| [4697](https://datatracker.ietf.org/doc/html/rfc4697) | Observed DNS Resolution Misbehavior | 05 | planned |
-| [5155](https://datatracker.ietf.org/doc/html/rfc5155) | NSEC3 Hashed Authenticated Denial of Existence | 07, 11 | planned |
-| [5452](https://datatracker.ietf.org/doc/html/rfc5452) | Resilience against Forged Answers | 05 | planned |
-| [5702](https://datatracker.ietf.org/doc/html/rfc5702) | SHA-2 with RSA in DNSKEY and RRSIG | 07 | planned |
-| [5782](https://datatracker.ietf.org/doc/html/rfc5782) | DNS Blacklists and Whitelists (DNSBL) | 16 | planned |
-| [5891](https://datatracker.ietf.org/doc/html/rfc5891) | IDNA: Internationalized Domain Names Protocol | 16 | planned |
-| [5936](https://datatracker.ietf.org/doc/html/rfc5936) | AXFR Zone Transfer Protocol | 10 | planned |
-| [5966](https://datatracker.ietf.org/doc/html/rfc5966) | DNS Transport over TCP (obsoleted by 7766) | 01 | planned |
-| [6147](https://datatracker.ietf.org/doc/html/rfc6147) | DNS64 | 15 | planned |
-| [6303](https://datatracker.ietf.org/doc/html/rfc6303) | Locally Served DNS Zones | 05 | planned |
-| [6594](https://datatracker.ietf.org/doc/html/rfc6594) | SHA-256/ECDSA in SSHFP | 09 | planned |
-| [6605](https://datatracker.ietf.org/doc/html/rfc6605) | ECDSA for DNSSEC | 07, 11 | planned |
-| [6672](https://datatracker.ietf.org/doc/html/rfc6672) | DNAME Redirection | 09 | planned |
-| [6698](https://datatracker.ietf.org/doc/html/rfc6698) | DANE TLSA | 09 | planned |
-| [6761](https://datatracker.ietf.org/doc/html/rfc6761) | Special-Use Domain Names | 05 | planned |
-| [6781](https://datatracker.ietf.org/doc/html/rfc6781) | DNSSEC Operational Practices | 11 | planned |
-| [6840](https://datatracker.ietf.org/doc/html/rfc6840) | DNSSEC Clarifications and Implementation Notes | 07 | planned |
-| [6844](https://datatracker.ietf.org/doc/html/rfc6844) | CAA record | 09 | planned |
-| [6891](https://datatracker.ietf.org/doc/html/rfc6891) | EDNS(0) | 01 | planned |
-| [7129](https://datatracker.ietf.org/doc/html/rfc7129) | Authenticated Denial of Existence | 07 | planned |
-| [7218](https://datatracker.ietf.org/doc/html/rfc7218) | DANE Acronyms | 09 | planned |
-| [7314](https://datatracker.ietf.org/doc/html/rfc7314) | EDNS EXPIRE Option | 10 | planned |
-| [7479](https://datatracker.ietf.org/doc/html/rfc7479) | Ed25519 in SSHFP | 09 | planned |
-| [7553](https://datatracker.ietf.org/doc/html/rfc7553) | URI record | 09 | planned |
-| [7583](https://datatracker.ietf.org/doc/html/rfc7583) | DNSSEC Key Rollover Timing | 11 | planned |
-| [7671](https://datatracker.ietf.org/doc/html/rfc7671) | DANE Updates and Operational Guidance | 09 | planned |
-| [7766](https://datatracker.ietf.org/doc/html/rfc7766) | DNS Transport over TCP | 01 | planned |
-| [7793](https://datatracker.ietf.org/doc/html/rfc7793) | 100.64.0.0/10 in Locally-Served Zones | 05 | planned |
-| [7816](https://datatracker.ietf.org/doc/html/rfc7816) | QNAME Minimisation (obsoleted by 9156) | 05 | planned |
-| [7830](https://datatracker.ietf.org/doc/html/rfc7830) | EDNS(0) Padding | 08 | planned |
-| [7858](https://datatracker.ietf.org/doc/html/rfc7858) | DNS over TLS (DoT) | 08 | planned |
-| [7871](https://datatracker.ietf.org/doc/html/rfc7871) | EDNS Client Subnet (ECS) | 05 | planned |
-| [8080](https://datatracker.ietf.org/doc/html/rfc8080) | EdDSA for DNSSEC | 07, 11 | planned |
-| [8109](https://datatracker.ietf.org/doc/html/rfc8109) | Priming Queries (obsoleted by 9609) | 05 | planned |
-| [8375](https://datatracker.ietf.org/doc/html/rfc8375) | Special-Use Domain 'home.arpa.' | 05 | planned |
-| [8484](https://datatracker.ietf.org/doc/html/rfc8484) | DNS over HTTPS (DoH) | 08 | planned |
-| [8709](https://datatracker.ietf.org/doc/html/rfc8709) | Ed25519/Ed448 for SSH | 09 | planned |
-| [8767](https://datatracker.ietf.org/doc/html/rfc8767) | Serving Stale Data | 06 | planned |
-| [8806](https://datatracker.ietf.org/doc/html/rfc8806) | Running a Root Server Local to a Resolver | 16 | planned |
-| [8914](https://datatracker.ietf.org/doc/html/rfc8914) | Extended DNS Errors | 07 | planned |
-| [8945](https://datatracker.ietf.org/doc/html/rfc8945) | TSIG | 10 | planned |
-| [8976](https://datatracker.ietf.org/doc/html/rfc8976) | ZONEMD Message Digest for Zones | 10 | planned |
-| [9103](https://datatracker.ietf.org/doc/html/rfc9103) | Zone Transfer over TLS (XoT) | 10 | planned |
-| [9156](https://datatracker.ietf.org/doc/html/rfc9156) | QNAME Minimisation | 05 | planned |
-| [9250](https://datatracker.ietf.org/doc/html/rfc9250) | DNS over Dedicated QUIC (DoQ) | 08, 10 | planned |
-| [9276](https://datatracker.ietf.org/doc/html/rfc9276) | NSEC3 Parameter Guidance | 11 | planned |
-| [9432](https://datatracker.ietf.org/doc/html/rfc9432) | DNS Catalog Zones | 10 | planned |
-| [9460](https://datatracker.ietf.org/doc/html/rfc9460) | SVCB and HTTPS Records | 09 | planned |
-| [9462](https://datatracker.ietf.org/doc/html/rfc9462) | Discovery of Designated Resolvers (DDR) | 08 | planned |
-| [9520](https://datatracker.ietf.org/doc/html/rfc9520) | Negative Caching of DNS Resolution Failures | 02 | planned |
-| [9609](https://datatracker.ietf.org/doc/html/rfc9609) | Initializing a Resolver with Priming Queries | 05 | planned |
-| [5011](https://datatracker.ietf.org/doc/html/rfc5011) | Automated Trust Anchor Updates (added in gap analysis) | 07 | planned |
-| [draft-vixie-dnsext-dns0x20](https://datatracker.ietf.org/doc/html/draft-vixie-dnsext-dns0x20-00) | 0x20 Case Randomization | 05 | planned |
+| RFC                                                                                               | Title                                                  | Phase  | Status  |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ------ | ------- |
+| [1034](https://datatracker.ietf.org/doc/html/rfc1034)                                             | Domain names - concepts and facilities                 | 01, 09 | planned |
+| [1035](https://datatracker.ietf.org/doc/html/rfc1035)                                             | Domain names - implementation and specification        | 01     | planned |
+| [1183](https://datatracker.ietf.org/doc/html/rfc1183)                                             | New DNS RR Definitions                                 | 09     | planned |
+| [1886](https://datatracker.ietf.org/doc/html/rfc1886)                                             | DNS Extensions to support IPv6 (historic, see 3596)    | 01     | planned |
+| [1982](https://datatracker.ietf.org/doc/html/rfc1982)                                             | Serial Number Arithmetic                               | 10     | planned |
+| [1995](https://datatracker.ietf.org/doc/html/rfc1995)                                             | Incremental Zone Transfer (IXFR)                       | 10     | planned |
+| [1996](https://datatracker.ietf.org/doc/html/rfc1996)                                             | DNS NOTIFY                                             | 10     | planned |
+| [2136](https://datatracker.ietf.org/doc/html/rfc2136)                                             | Dynamic Updates (DNS UPDATE)                           | 09     | planned |
+| [2308](https://datatracker.ietf.org/doc/html/rfc2308)                                             | Negative Caching (DNS NCACHE)                          | 02     | planned |
+| [2782](https://datatracker.ietf.org/doc/html/rfc2782)                                             | DNS SRV record                                         | 01     | planned |
+| [2845](https://datatracker.ietf.org/doc/html/rfc2845)                                             | TSIG (obsoleted by 8945)                               | 10     | planned |
+| [2915](https://datatracker.ietf.org/doc/html/rfc2915)                                             | NAPTR record                                           | 09     | planned |
+| [3123](https://datatracker.ietf.org/doc/html/rfc3123)                                             | APL record                                             | 09     | planned |
+| [3225](https://datatracker.ietf.org/doc/html/rfc3225)                                             | Indicating Resolver Support of DNSSEC (DO bit)         | 05, 07 | planned |
+| [3596](https://datatracker.ietf.org/doc/html/rfc3596)                                             | DNS Extensions to Support IPv6 (AAAA)                  | 01     | planned |
+| [3597](https://datatracker.ietf.org/doc/html/rfc3597)                                             | Handling of Unknown RR Types                           | 01     | planned |
+| [4033](https://datatracker.ietf.org/doc/html/rfc4033)                                             | DNSSEC Introduction and Requirements                   | 07     | planned |
+| [4034](https://datatracker.ietf.org/doc/html/rfc4034)                                             | Resource Records for DNSSEC                            | 07     | planned |
+| [4035](https://datatracker.ietf.org/doc/html/rfc4035)                                             | Protocol Modifications for DNSSEC                      | 07     | planned |
+| [4255](https://datatracker.ietf.org/doc/html/rfc4255)                                             | SSHFP record                                           | 09     | planned |
+| [4509](https://datatracker.ietf.org/doc/html/rfc4509)                                             | SHA-256 in DS records                                  | 07     | planned |
+| [4592](https://datatracker.ietf.org/doc/html/rfc4592)                                             | Wildcards in the DNS                                   | 09     | planned |
+| [4635](https://datatracker.ietf.org/doc/html/rfc4635)                                             | HMAC SHA TSIG Algorithm Identifiers                    | 10     | planned |
+| [4697](https://datatracker.ietf.org/doc/html/rfc4697)                                             | Observed DNS Resolution Misbehavior                    | 05     | planned |
+| [5155](https://datatracker.ietf.org/doc/html/rfc5155)                                             | NSEC3 Hashed Authenticated Denial of Existence         | 07, 11 | planned |
+| [5452](https://datatracker.ietf.org/doc/html/rfc5452)                                             | Resilience against Forged Answers                      | 05     | planned |
+| [5702](https://datatracker.ietf.org/doc/html/rfc5702)                                             | SHA-2 with RSA in DNSKEY and RRSIG                     | 07     | planned |
+| [5782](https://datatracker.ietf.org/doc/html/rfc5782)                                             | DNS Blacklists and Whitelists (DNSBL)                  | 16     | planned |
+| [5891](https://datatracker.ietf.org/doc/html/rfc5891)                                             | IDNA: Internationalized Domain Names Protocol          | 16     | planned |
+| [5936](https://datatracker.ietf.org/doc/html/rfc5936)                                             | AXFR Zone Transfer Protocol                            | 10     | planned |
+| [5966](https://datatracker.ietf.org/doc/html/rfc5966)                                             | DNS Transport over TCP (obsoleted by 7766)             | 01     | planned |
+| [6147](https://datatracker.ietf.org/doc/html/rfc6147)                                             | DNS64                                                  | 15     | planned |
+| [6303](https://datatracker.ietf.org/doc/html/rfc6303)                                             | Locally Served DNS Zones                               | 05     | planned |
+| [6594](https://datatracker.ietf.org/doc/html/rfc6594)                                             | SHA-256/ECDSA in SSHFP                                 | 09     | planned |
+| [6605](https://datatracker.ietf.org/doc/html/rfc6605)                                             | ECDSA for DNSSEC                                       | 07, 11 | planned |
+| [6672](https://datatracker.ietf.org/doc/html/rfc6672)                                             | DNAME Redirection                                      | 09     | planned |
+| [6698](https://datatracker.ietf.org/doc/html/rfc6698)                                             | DANE TLSA                                              | 09     | planned |
+| [6761](https://datatracker.ietf.org/doc/html/rfc6761)                                             | Special-Use Domain Names                               | 05     | planned |
+| [6781](https://datatracker.ietf.org/doc/html/rfc6781)                                             | DNSSEC Operational Practices                           | 11     | planned |
+| [6840](https://datatracker.ietf.org/doc/html/rfc6840)                                             | DNSSEC Clarifications and Implementation Notes         | 07     | planned |
+| [6844](https://datatracker.ietf.org/doc/html/rfc6844)                                             | CAA record                                             | 09     | planned |
+| [6891](https://datatracker.ietf.org/doc/html/rfc6891)                                             | EDNS(0)                                                | 01     | planned |
+| [7129](https://datatracker.ietf.org/doc/html/rfc7129)                                             | Authenticated Denial of Existence                      | 07     | planned |
+| [7218](https://datatracker.ietf.org/doc/html/rfc7218)                                             | DANE Acronyms                                          | 09     | planned |
+| [7314](https://datatracker.ietf.org/doc/html/rfc7314)                                             | EDNS EXPIRE Option                                     | 10     | planned |
+| [7479](https://datatracker.ietf.org/doc/html/rfc7479)                                             | Ed25519 in SSHFP                                       | 09     | planned |
+| [7553](https://datatracker.ietf.org/doc/html/rfc7553)                                             | URI record                                             | 09     | planned |
+| [7583](https://datatracker.ietf.org/doc/html/rfc7583)                                             | DNSSEC Key Rollover Timing                             | 11     | planned |
+| [7671](https://datatracker.ietf.org/doc/html/rfc7671)                                             | DANE Updates and Operational Guidance                  | 09     | planned |
+| [7766](https://datatracker.ietf.org/doc/html/rfc7766)                                             | DNS Transport over TCP                                 | 01     | planned |
+| [7793](https://datatracker.ietf.org/doc/html/rfc7793)                                             | 100.64.0.0/10 in Locally-Served Zones                  | 05     | planned |
+| [7816](https://datatracker.ietf.org/doc/html/rfc7816)                                             | QNAME Minimisation (obsoleted by 9156)                 | 05     | planned |
+| [7830](https://datatracker.ietf.org/doc/html/rfc7830)                                             | EDNS(0) Padding                                        | 08     | planned |
+| [7858](https://datatracker.ietf.org/doc/html/rfc7858)                                             | DNS over TLS (DoT)                                     | 08     | planned |
+| [7871](https://datatracker.ietf.org/doc/html/rfc7871)                                             | EDNS Client Subnet (ECS)                               | 05     | planned |
+| [8080](https://datatracker.ietf.org/doc/html/rfc8080)                                             | EdDSA for DNSSEC                                       | 07, 11 | planned |
+| [8109](https://datatracker.ietf.org/doc/html/rfc8109)                                             | Priming Queries (obsoleted by 9609)                    | 05     | planned |
+| [8375](https://datatracker.ietf.org/doc/html/rfc8375)                                             | Special-Use Domain 'home.arpa.'                        | 05     | planned |
+| [8484](https://datatracker.ietf.org/doc/html/rfc8484)                                             | DNS over HTTPS (DoH)                                   | 08     | planned |
+| [8709](https://datatracker.ietf.org/doc/html/rfc8709)                                             | Ed25519/Ed448 for SSH                                  | 09     | planned |
+| [8767](https://datatracker.ietf.org/doc/html/rfc8767)                                             | Serving Stale Data                                     | 06     | planned |
+| [8806](https://datatracker.ietf.org/doc/html/rfc8806)                                             | Running a Root Server Local to a Resolver              | 16     | planned |
+| [8914](https://datatracker.ietf.org/doc/html/rfc8914)                                             | Extended DNS Errors                                    | 07     | planned |
+| [8945](https://datatracker.ietf.org/doc/html/rfc8945)                                             | TSIG                                                   | 10     | planned |
+| [8976](https://datatracker.ietf.org/doc/html/rfc8976)                                             | ZONEMD Message Digest for Zones                        | 10     | planned |
+| [9103](https://datatracker.ietf.org/doc/html/rfc9103)                                             | Zone Transfer over TLS (XoT)                           | 10     | planned |
+| [9156](https://datatracker.ietf.org/doc/html/rfc9156)                                             | QNAME Minimisation                                     | 05     | planned |
+| [9250](https://datatracker.ietf.org/doc/html/rfc9250)                                             | DNS over Dedicated QUIC (DoQ)                          | 08, 10 | planned |
+| [9276](https://datatracker.ietf.org/doc/html/rfc9276)                                             | NSEC3 Parameter Guidance                               | 11     | planned |
+| [9432](https://datatracker.ietf.org/doc/html/rfc9432)                                             | DNS Catalog Zones                                      | 10     | planned |
+| [9460](https://datatracker.ietf.org/doc/html/rfc9460)                                             | SVCB and HTTPS Records                                 | 09     | planned |
+| [9462](https://datatracker.ietf.org/doc/html/rfc9462)                                             | Discovery of Designated Resolvers (DDR)                | 08     | planned |
+| [9520](https://datatracker.ietf.org/doc/html/rfc9520)                                             | Negative Caching of DNS Resolution Failures            | 02     | planned |
+| [9609](https://datatracker.ietf.org/doc/html/rfc9609)                                             | Initializing a Resolver with Priming Queries           | 05     | planned |
+| [5011](https://datatracker.ietf.org/doc/html/rfc5011)                                             | Automated Trust Anchor Updates (added in gap analysis) | 07     | planned |
+| [draft-vixie-dnsext-dns0x20](https://datatracker.ietf.org/doc/html/draft-vixie-dnsext-dns0x20-00) | 0x20 Case Randomization                                | 05     | planned |
 
 ## DHCP
 
-| RFC | Title | Phase | Status |
-|---|---|---|---|
-| [2131](https://datatracker.ietf.org/doc/html/rfc2131) | Dynamic Host Configuration Protocol | 13 | planned |
-| [2132](https://datatracker.ietf.org/doc/html/rfc2132) | DHCP Options and BOOTP Vendor Extensions | 13 | planned |
-| [3396](https://datatracker.ietf.org/doc/html/rfc3396) | Encoding Long Options in DHCPv4 | 13 | planned |
-| [3397](https://datatracker.ietf.org/doc/html/rfc3397) | DHCP Domain Search Option | 13 | planned |
-| [3442](https://datatracker.ietf.org/doc/html/rfc3442) | Classless Static Route Option | 13 | planned |
-| [4702](https://datatracker.ietf.org/doc/html/rfc4702) | Client FQDN Option | 13 | planned |
-| [5417](https://datatracker.ietf.org/doc/html/rfc5417) | CAPWAP Access Controller DHCP Option | 13 | planned |
-| [5859](https://datatracker.ietf.org/doc/html/rfc5859) | TFTP Server Address Option | 13 | planned |
+| RFC                                                   | Title                                    | Phase | Status  |
+| ----------------------------------------------------- | ---------------------------------------- | ----- | ------- |
+| [2131](https://datatracker.ietf.org/doc/html/rfc2131) | Dynamic Host Configuration Protocol      | 13    | planned |
+| [2132](https://datatracker.ietf.org/doc/html/rfc2132) | DHCP Options and BOOTP Vendor Extensions | 13    | planned |
+| [3396](https://datatracker.ietf.org/doc/html/rfc3396) | Encoding Long Options in DHCPv4          | 13    | planned |
+| [3397](https://datatracker.ietf.org/doc/html/rfc3397) | DHCP Domain Search Option                | 13    | planned |
+| [3442](https://datatracker.ietf.org/doc/html/rfc3442) | Classless Static Route Option            | 13    | planned |
+| [4702](https://datatracker.ietf.org/doc/html/rfc4702) | Client FQDN Option                       | 13    | planned |
+| [5417](https://datatracker.ietf.org/doc/html/rfc5417) | CAPWAP Access Controller DHCP Option     | 13    | planned |
+| [5859](https://datatracker.ietf.org/doc/html/rfc5859) | TFTP Server Address Option               | 13    | planned |
 
 ## Other
 
-| Spec | Title | Phase | Status |
-|---|---|---|---|
-| [PROXY protocol](https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt) | HAProxy PROXY protocol v1 and v2 | 08 | planned |
-| [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555) | ACME (Automatic Certificate Management Environment) | 08, 09 | planned |
+| Spec                                                                          | Title                                               | Phase  | Status  |
+| ----------------------------------------------------------------------------- | --------------------------------------------------- | ------ | ------- |
+| [PROXY protocol](https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt) | HAProxy PROXY protocol v1 and v2                    | 08     | planned |
+| [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)                     | ACME (Automatic Certificate Management Environment) | 08, 09 | planned |

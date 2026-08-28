@@ -5,11 +5,11 @@ ADR-012, ADR-013, ADR-014.
 
 ## Two roots
 
-| Root | Native Linux | Docker | Contains |
-|---|---|---|---|
-| Config root | `/etc/ariadne` | `/data/config` | Human intent. Text files you may edit. |
-| State root | `/var/lib/ariadne` | `/data/state` | Machine-managed data. Do not hand-edit. |
-| Runtime | `/run/ariadne` | `/run/ariadne` | Unix domain sockets, PID file. |
+| Root        | Native Linux       | Docker         | Contains                                |
+| ----------- | ------------------ | -------------- | --------------------------------------- |
+| Config root | `/etc/ariadne`     | `/data/config` | Human intent. Text files you may edit.  |
+| State root  | `/var/lib/ariadne` | `/data/state`  | Machine-managed data. Do not hand-edit. |
+| Runtime     | `/run/ariadne`     | `/run/ariadne` | Unix domain sockets, PID file.          |
 
 `--data-dir=/data` is shorthand that sets both roots underneath one directory, which
 is what the Docker image uses (one volume, two subdirectories). macOS development
@@ -84,12 +84,12 @@ Rules:
 
 ## Ownership and permissions
 
-| Path | Owner | Mode |
-|---|---|---|
-| `CONFIG_ROOT/bootstrap.toml` | root | 0644 (read-only to service) |
-| `CONFIG_ROOT/` and other config files | service account | 0640, directory 0750 |
-| `STATE_ROOT/` | service account | directory 0750 |
-| Anything tagged S | service account | 0600, directory 0700 |
+| Path                                  | Owner           | Mode                        |
+| ------------------------------------- | --------------- | --------------------------- |
+| `CONFIG_ROOT/bootstrap.toml`          | root            | 0644 (read-only to service) |
+| `CONFIG_ROOT/` and other config files | service account | 0640, directory 0750        |
+| `STATE_ROOT/`                         | service account | directory 0750              |
+| Anything tagged S                     | service account | 0600, directory 0700        |
 
 The service account needs write access to the config directory (API and CLI writes
 land there) but not to `bootstrap.toml`.
@@ -98,14 +98,14 @@ land there) but not to `bootstrap.toml`.
 
 One writer per file, always:
 
-| Data | Sole writer |
-|---|---|
-| Config files | the config manager (API, CLI, watcher, and cluster all funnel through it) |
-| Zone journals | the zone engine |
-| `leases.sqlite` | the DHCP engine |
-| `telemetry.sqlite` | the telemetry writer task (batched) |
-| `auth.sqlite` | the auth manager |
-| `control.sqlite` | the command applier |
+| Data               | Sole writer                                                               |
+| ------------------ | ------------------------------------------------------------------------- |
+| Config files       | the config manager (API, CLI, watcher, and cluster all funnel through it) |
+| Zone journals      | the zone engine                                                           |
+| `leases.sqlite`    | the DHCP engine                                                           |
+| `telemetry.sqlite` | the telemetry writer task (batched)                                       |
+| `auth.sqlite`      | the auth manager                                                          |
+| `control.sqlite`   | the command applier                                                       |
 
 ## Backup and restore
 
@@ -128,7 +128,7 @@ epoch (fencing) so a restored stale node cannot act as primary.
 
 From the external review, all of these are real and must be handled:
 
-- A partially written file can momentarily be *valid* TOML or a valid truncated zone.
+- A partially written file can momentarily be _valid_ TOML or a valid truncated zone.
   Treat filesystem events as hints, verify by content hash, and reconcile
   periodically instead of trusting one event.
 - Writes must be temp file, `fsync`, rename, then `fsync` the parent directory.

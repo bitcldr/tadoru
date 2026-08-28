@@ -27,24 +27,31 @@ Rules for every file in `docs/`. These are hard rules, not suggestions.
 # Feature name
 
 ## What
+
 One paragraph, plain words.
 
 ## Why
+
 Purpose. What breaks without it.
 
 ## Spec
+
 The RFC distilled: only the MUST and SHOULD rules that apply to us, with section
 references (written as "section X.Y").
 
 ## Design
+
 The Rust plan: which crate, key types and traits, concurrency notes, allocation notes.
 
 ## Tasks
+
 - [ ] Small, ordered steps.
 
 ## Testing
+
 How to prove it works: dig commands, test vectors, fuzz targets, conformance checks.
 
 ## References
+
 RFC links, related docs, useful articles.
 ```

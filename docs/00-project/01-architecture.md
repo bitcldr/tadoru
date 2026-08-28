@@ -102,15 +102,15 @@ take DNS down.
 Storage splits by data category (ADR-012). Full per-file detail, including replication
 scope and permissions, lives in `05-storage-layout.md`.
 
-| Data | Store | Why |
-|---|---|---|
-| Settings, client groups, blocklist URLs, DHCP scopes, user identities, zone metadata | TOML files (config root) | Human intent: SSH-editable, greppable, reviewable |
-| Zone data | RFC 1035 master files + per-zone append-only journal | The industry's editable format; journal absorbs dynamic updates |
-| Revisions, command log, audit | `control.sqlite` | Ordered, queryable, transactional |
-| Credential verifiers, tokens, TOTP seeds, sessions | `auth.sqlite` | Secrets are never configuration |
-| DHCP offers and leases, DNS registration outbox | `leases.sqlite` | Needs transactions and uniqueness constraints to prevent double allocation |
-| Query log and stats aggregates | `telemetry.sqlite` | Indexed per-client historical queries; off the hot path |
-| Compiled blocklists, signed zones, secondary zones, cache snapshot | Purpose-built files (generated) | Large, rebuildable, machine-owned |
+| Data                                                                                 | Store                                                | Why                                                                        |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------- | -------------------------------------------------------------------------- |
+| Settings, client groups, blocklist URLs, DHCP scopes, user identities, zone metadata | TOML files (config root)                             | Human intent: SSH-editable, greppable, reviewable                          |
+| Zone data                                                                            | RFC 1035 master files + per-zone append-only journal | The industry's editable format; journal absorbs dynamic updates            |
+| Revisions, command log, audit                                                        | `control.sqlite`                                     | Ordered, queryable, transactional                                          |
+| Credential verifiers, tokens, TOTP seeds, sessions                                   | `auth.sqlite`                                        | Secrets are never configuration                                            |
+| DHCP offers and leases, DNS registration outbox                                      | `leases.sqlite`                                      | Needs transactions and uniqueness constraints to prevent double allocation |
+| Query log and stats aggregates                                                       | `telemetry.sqlite`                                   | Indexed per-client historical queries; off the hot path                    |
+| Compiled blocklists, signed zones, secondary zones, cache snapshot                   | Purpose-built files (generated)                      | Large, rebuildable, machine-owned                                          |
 
 There is no global cross-store transaction, and none is wanted. State transitions are
 designed instead: a DHCP scope change explicitly rejects or grandfathers conflicting
