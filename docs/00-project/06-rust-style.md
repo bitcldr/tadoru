@@ -34,6 +34,32 @@ Reasons:
 Use `is_` only where the predicate describes the receiver as a whole and reads as an
 adjective, matching the standard library: `is_empty`, `is_response`.
 
+### Accessors that return a fragment
+
+Name an accessor after its field when it returns the **complete** value in its proper
+type. Widths and representation details stay out of the name:
+
+```rust
+pub const fn opcode(self) -> Opcode      // the whole opcode, as an Opcode
+```
+
+When an accessor returns only **part** of a value, say so in the name and return a raw
+integer rather than the semantic type:
+
+```rust
+pub(crate) const fn rcode_low4(self) -> u8   // four of the twelve bits
+```
+
+Both signals matter. A method named `rcode` returning `u8` reads as the response code
+and is not one; and `Message::rcode() -> Rcode` will exist, so two methods called
+`rcode` returning different types would invite exactly the mistake the split is meant
+to prevent. Use one vocabulary word for the fragment across the whole split - here
+`low4` appears in `Rcode::low4`, `Flags::rcode_low4`, `Flags::with_rcode_low4`, and
+`Rcode::from_parts` - so the reader can follow it end to end.
+
+The same applies to layout constants: `wire::RCODE_LOW4`, not `wire::RCODE`, because
+the flags word does not hold the whole code.
+
 ### Builders that consume self
 
 A setter that returns a modified copy is named `with_<field>`:
