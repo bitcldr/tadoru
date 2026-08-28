@@ -1,0 +1,17 @@
+[package]
+name = "pipeline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Rule: knows nothing about sockets. Transports adapt bytes onto DnsService.
+[dependencies]
+dns-proto.workspace = true
+ariadne-core.workspace = true
+tokio = { workspace = true, features = ["time", "sync"] }
+tracing.workspace = true
+metrics.workspace = true
+arc-swap.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "ariadne-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dns-proto.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "dns-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Rule: no IO, no async. This crate parses and builds bytes, nothing else.
+# See docs/01-wire-format-and-transports/.
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true
