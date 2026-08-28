@@ -8,14 +8,18 @@
 //!
 //! Implementation follows docs/01-wire-format-and-transports/ in file order.
 
+mod class;
 mod error;
 mod flags;
 mod header;
 mod opcode;
 mod rcode;
+mod record_type;
 
+pub use class::Class;
 pub use error::ProtoError;
 pub use flags::{Flags, MessageKind};
 pub use header::Header;
 pub use opcode::Opcode;
 pub use rcode::Rcode;
+pub use record_type::RecordType;

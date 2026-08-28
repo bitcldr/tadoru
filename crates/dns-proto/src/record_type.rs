@@ -1,0 +1,153 @@
+//! Resource record types (RFC 1035 section 3.2.2 and later registrations).
+
+use core::fmt;
+
+/// The type of a resource record, or the type asked for in a question.
+///
+/// A newtype over the wire value rather than an enum, for the reason given in
+/// [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597): a type we do not
+/// recognize must round-trip unchanged. An enum would force every match to
+/// funnel unknown values into a lossy bucket.
+///
+/// Values above 255 exist (for example SVCB and HTTPS), so this wraps a `u16`
+/// and the whole space is valid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RecordType(u16);
+
+impl RecordType {
+    // Types used in phases 01 to 05. The rest of the catalogue arrives with
+    // phases 07 and 09; see docs/00-project/03-rfc-index.md.
+
+    /// IPv4 host address (RFC 1035).
+    pub const A: Self = Self(1);
+    /// Authoritative name server (RFC 1035).
+    pub const NS: Self = Self(2);
+    /// Canonical name, an alias (RFC 1035).
+    pub const CNAME: Self = Self(5);
+    /// Start of a zone of authority (RFC 1035).
+    pub const SOA: Self = Self(6);
+    /// Domain name pointer, used for reverse lookups (RFC 1035).
+    pub const PTR: Self = Self(12);
+    /// Mail exchange (RFC 1035).
+    pub const MX: Self = Self(15);
+    /// Text strings (RFC 1035).
+    pub const TXT: Self = Self(16);
+    /// IPv6 host address (RFC 3596).
+    pub const AAAA: Self = Self(28);
+    /// Service location (RFC 2782).
+    pub const SRV: Self = Self(33);
+    /// EDNS pseudo-record (RFC 6891). Never stored in a zone.
+    pub const OPT: Self = Self(41);
+
+    // Query-only types (QTYPE values, RFC 1035 section 3.2.3). They may appear
+    // in a question but never as the type of a stored record.
+
+    /// Zone transfer (RFC 5936). Phase 10.
+    pub const AXFR: Self = Self(252);
+    /// Incremental zone transfer (RFC 1995). Phase 10.
+    pub const IXFR: Self = Self(251);
+    /// Any type the server holds (RFC 8482 restricts what we answer).
+    pub const ANY: Self = Self(255);
+
+    /// Build from a wire value. Every `u16` is a valid type, so this cannot
+    /// fail; unassigned values are preserved deliberately.
+    pub const fn new(value: u16) -> Self {
+        Self(value)
+    }
+
+    pub const fn value(self) -> u16 {
+        self.0
+    }
+
+    /// True for types that may only appear in a question, never as a stored
+    /// record. Used when validating zone data and dynamic updates.
+    pub const fn is_query_only(self) -> bool {
+        matches!(self.0, 251..=255)
+    }
+
+    /// True for the EDNS pseudo-record, which is message metadata rather than
+    /// zone data and must not be treated as an answer.
+    pub const fn is_pseudo(self) -> bool {
+        self.0 == Self::OPT.0
+    }
+}
+
+impl fmt::Display for RecordType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match *self {
+            Self::A => "A",
+            Self::NS => "NS",
+            Self::CNAME => "CNAME",
+            Self::SOA => "SOA",
+            Self::PTR => "PTR",
+            Self::MX => "MX",
+            Self::TXT => "TXT",
+            Self::AAAA => "AAAA",
+            Self::SRV => "SRV",
+            Self::OPT => "OPT",
+            Self::IXFR => "IXFR",
+            Self::AXFR => "AXFR",
+            Self::ANY => "ANY",
+            // RFC 3597 section 5 presentation format for unknown types.
+            Self(other) => return write!(f, "TYPE{other}"),
+        };
+        f.write_str(name)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// Hand-written from the IANA DNS parameters registry, not derived from the
+    /// constants themselves.
+    #[test]
+    fn well_known_types_have_the_assigned_numbers() {
+        assert_eq!(RecordType::A.value(), 1);
+        assert_eq!(RecordType::NS.value(), 2);
+        assert_eq!(RecordType::CNAME.value(), 5);
+        assert_eq!(RecordType::SOA.value(), 6);
+        assert_eq!(RecordType::PTR.value(), 12);
+        assert_eq!(RecordType::MX.value(), 15);
+        assert_eq!(RecordType::TXT.value(), 16);
+        assert_eq!(RecordType::AAAA.value(), 28);
+        assert_eq!(RecordType::SRV.value(), 33);
+        assert_eq!(RecordType::OPT.value(), 41);
+        assert_eq!(RecordType::IXFR.value(), 251);
+        assert_eq!(RecordType::AXFR.value(), 252);
+        assert_eq!(RecordType::ANY.value(), 255);
+    }
+
+    #[test]
+    fn every_wire_value_round_trips() {
+        for value in 0..=u16::MAX {
+            assert_eq!(RecordType::new(value).value(), value);
+        }
+    }
+
+    #[test]
+    fn query_only_types_are_exactly_the_reserved_range() {
+        for value in 0..=u16::MAX {
+            let expected = (251..=255).contains(&value);
+            assert_eq!(
+                RecordType::new(value).is_query_only(),
+                expected,
+                "value {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn opt_is_the_only_pseudo_type_we_recognize() {
+        assert!(RecordType::OPT.is_pseudo());
+        assert!(!RecordType::A.is_pseudo());
+        assert!(!RecordType::ANY.is_pseudo());
+    }
+
+    #[test]
+    fn display_uses_the_rfc_3597_form_for_unknown_types() {
+        assert_eq!(RecordType::AAAA.to_string(), "AAAA");
+        assert_eq!(RecordType::new(64000).to_string(), "TYPE64000");
+    }
+}

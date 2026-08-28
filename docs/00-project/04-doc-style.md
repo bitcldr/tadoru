@@ -46,6 +46,8 @@ The Rust plan: which crate, key types and traits, concurrency notes, allocation 
 ## Tasks
 
 - [ ] Small, ordered steps.
+- [ ] Tick each one the moment it is done and tested, in the same commit as the
+      code. Mark blocked steps inline with what they wait on.
 
 ## Testing
 
