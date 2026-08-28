@@ -59,6 +59,32 @@ pub(crate) const fn to_wire(self) -> u16
 A `From<u16>` that silently masks bits looks lossless at the call site and is not.
 Name the transformation instead.
 
+## Where constants go
+
+Three categories, three placements. The deciding question is "is this a value of the
+type, or a number describing the type's representation?"
+
+| Category | Placement | Example |
+|---|---|---|
+| A value **of** the type (`Self`) | public associated constant in the `impl` | `Rcode::NXDOMAIN`, `RecordType::A` |
+| A bound that is part of the type's contract | public associated constant in the `impl` | `Rcode::MAX`, `Opcode::MAX` |
+| Internal wire layout: bit masks, shifts, offsets | private module named after what it describes, so use sites are prefixed | `wire::AA`, `wire::OPCODE_SHIFT` |
+| Policy, not layout: which fields a rule selects | private file-level constant | `RESPONSE_INHERITED` |
+
+Reasons:
+
+- Associated constants are the only way to write `Rcode::NXDOMAIN`, and callers need
+  `MAX` to validate input, so both are public API on the type.
+- Bit masks are not values of the type - `AA` is a `u16` position, not a `Flags`. As
+  associated constants they would read `Self::AA` and share the namespace with the
+  public API. Grouping them in a module keeps `self.0 & wire::AA` unambiguous and
+  documents the layout as one table.
+- Keep the whole layout in that module, including shifts. A mask table with the shift
+  for one of its own fields sitting outside it is the kind of small inconsistency that
+  makes a reader hunt.
+- Do not put policy in the layout module. Which bits a response inherits is a decision,
+  not a fact about the wire.
+
 ## Types
 
 - Newtypes over primitives for anything with meaning: `Opcode(u8)`, `Rcode(u16)`,
