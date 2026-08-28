@@ -93,7 +93,7 @@ impl Flags {
     /// Unassigned opcodes are preserved rather than rejected; the server
     /// answers NOTIMP.
     pub const fn opcode(self) -> Opcode {
-        Opcode(((self.0 & mask::OPCODE) >> OPCODE_SHIFT) as u8)
+        Opcode::from_bits(((self.0 & mask::OPCODE) >> OPCODE_SHIFT) as u8)
     }
 
     pub const fn authoritative(self) -> bool {
@@ -135,9 +135,10 @@ impl Flags {
         self.set(mask::QR, matches!(kind, MessageKind::Response))
     }
 
+    /// `Opcode` cannot hold a value wider than four bits, so this cannot
+    /// truncate and needs no runtime check.
     pub fn with_opcode(self, opcode: Opcode) -> Self {
-        debug_assert!(opcode.0 <= Opcode::MAX, "opcode wider than four bits");
-        let bits = ((opcode.0 as u16) << OPCODE_SHIFT) & mask::OPCODE;
+        let bits = (opcode.value() as u16) << OPCODE_SHIFT;
         Self((self.0 & !mask::OPCODE) | bits)
     }
 
@@ -179,7 +180,7 @@ impl Flags {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -226,11 +227,24 @@ mod tests {
     #[test]
     fn every_opcode_round_trips_including_unassigned() {
         for raw in 0..=Opcode::MAX {
-            let opcode = Opcode(raw);
+            let opcode = Opcode::new(raw).expect("four-bit value");
             let flags = Flags::query(opcode);
             assert_eq!(flags.opcode(), opcode);
             assert_eq!(Flags::from_wire(flags.to_wire()).opcode(), opcode);
         }
+    }
+
+    /// The opcode sits in bits 11 to 14. Anchored by hand rather than derived
+    /// from `OPCODE_SHIFT`, so a wrong shift cannot pass.
+    #[test]
+    fn opcode_occupies_the_documented_bits() {
+        assert_eq!(Flags::query(Opcode::UPDATE).to_wire(), 0x2800);
+        assert_eq!(Flags::from_wire(0x2800).opcode(), Opcode::UPDATE);
+        assert_eq!(Flags::query(Opcode::NOTIFY).to_wire(), 0x2000);
+        assert_eq!(
+            Flags::query(Opcode::new(Opcode::MAX).expect("four-bit value")).to_wire(),
+            0x7800
+        );
     }
 
     #[test]
@@ -287,10 +301,13 @@ mod tests {
 
     #[test]
     fn response_template_does_not_reflect_client_bits() {
-        // A client sets flags it has no business setting: AA, TC, RA, AD.
-        let query = Flags::from_wire(0x07B0);
+        // A client sets flags it has no business setting: AA, TC, RA, AD, and a
+        // nonzero response code. The nonzero code matters: with RCODE 0 this
+        // test would still pass if `response_to` copied the query's code.
+        let query = Flags::from_wire(0x07B9);
         assert!(query.authoritative() && query.truncated());
         assert!(query.recursion_available() && query.authentic_data());
+        assert_eq!(query.rcode_low4(), 9);
 
         let response = Flags::response_to(query);
 
@@ -299,7 +316,7 @@ mod tests {
         assert!(!response.truncated());
         assert!(!response.recursion_available());
         assert!(!response.authentic_data());
-        assert_eq!(response.rcode_low4(), 0);
+        assert_eq!(response.rcode_low4(), 0, "the server sets its own code");
 
         // Inherited: the operation and the two client-controlled bits.
         assert_eq!(response.opcode(), query.opcode());
@@ -307,11 +324,80 @@ mod tests {
         assert!(response.checking_disabled());
     }
 
+    /// The exact output for every possible input, against a hand-written mask
+    /// rather than the implementation's constant.
+    #[test]
+    fn response_template_is_exhaustively_exact() {
+        const INHERITED: u16 = 0x7800 | 0x0100 | 0x0010; // opcode, RD, CD
+        for raw in 0..=u16::MAX {
+            let response = Flags::response_to(Flags::from_wire(raw));
+            assert_eq!(
+                response.to_wire(),
+                (raw & INHERITED) | 0x8000,
+                "raw {raw:#06x}"
+            );
+        }
+    }
+
+    /// `with_kind` owns the QR bit and must leave the other fifteen alone,
+    /// from every starting state.
+    #[test]
+    fn with_kind_is_local() {
+        for raw in 0..=u16::MAX {
+            let before = Flags::from_wire(raw);
+            for kind in [MessageKind::Query, MessageKind::Response] {
+                let after = before.with_kind(kind);
+                assert_eq!(after.kind(), kind, "raw {raw:#06x}");
+                assert_eq!(
+                    after.to_wire() & !mask::QR,
+                    before.to_wire() & !mask::QR,
+                    "with_kind touched another bit: raw {raw:#06x}"
+                );
+            }
+        }
+    }
+
+    /// `with_opcode` owns bits 11 to 14 only. Starting from every state, not
+    /// just zero, so clearing an unrelated bit would be caught.
+    #[test]
+    fn with_opcode_is_local() {
+        for raw in 0..=u16::MAX {
+            let before = Flags::from_wire(raw);
+            for value in 0..=Opcode::MAX {
+                let opcode = Opcode::new(value).expect("four-bit value");
+                let after = before.with_opcode(opcode);
+                assert_eq!(after.opcode(), opcode, "raw {raw:#06x}");
+                assert_eq!(
+                    after.to_wire() & !mask::OPCODE,
+                    before.to_wire() & !mask::OPCODE,
+                    "with_opcode touched another bit: raw {raw:#06x}"
+                );
+            }
+        }
+    }
+
+    /// `with_rcode_low4` owns the low nibble only.
+    #[test]
+    fn with_rcode_low4_is_local() {
+        for raw in 0..=u16::MAX {
+            let before = Flags::from_wire(raw);
+            for low4 in 0..=0xFu8 {
+                let after = before.with_rcode_low4(low4);
+                assert_eq!(after.rcode_low4(), low4, "raw {raw:#06x}");
+                assert_eq!(
+                    after.to_wire() & !mask::RCODE_LOW4,
+                    before.to_wire() & !mask::RCODE_LOW4,
+                    "with_rcode_low4 touched another bit: raw {raw:#06x}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn response_inherits_the_opcode_it_answers() {
         for raw in 0..=Opcode::MAX {
-            let query = Flags::query(Opcode(raw));
-            assert_eq!(Flags::response_to(query).opcode(), Opcode(raw));
+            let opcode = Opcode::new(raw).expect("four-bit value");
+            assert_eq!(Flags::response_to(Flags::query(opcode)).opcode(), opcode);
         }
     }
 
