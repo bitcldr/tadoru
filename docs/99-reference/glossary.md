@@ -1,0 +1,49 @@
+# Glossary
+
+Common terms and abbreviations used across the docs. Feature files still expand
+abbreviations on first use; this is the quick lookup.
+
+| Term | Meaning |
+|---|---|
+| AA | Authoritative Answer flag in a DNS response header |
+| ACME | Automatic Certificate Management Environment ([RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)), the Let's Encrypt protocol |
+| ACL | Access Control List |
+| AD | Authenticated Data flag: the resolver validated the answer with DNSSEC |
+| ANAME | Proprietary record type: CNAME-like flattening allowed at a zone apex |
+| AXFR | Full zone transfer ([RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936)) |
+| CD | Checking Disabled flag: client asks the resolver not to validate |
+| CNAME | Canonical Name record: an alias to another name |
+| DANE | DNS-Based Authentication of Named Entities ([RFC 6698](https://datatracker.ietf.org/doc/html/rfc6698)) |
+| DHCP | Dynamic Host Configuration Protocol ([RFC 2131](https://datatracker.ietf.org/doc/html/rfc2131)) |
+| DNSSEC | DNS Security Extensions: cryptographic signing of DNS data |
+| DoH | DNS over HTTPS ([RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484)) |
+| DoQ | DNS over QUIC ([RFC 9250](https://datatracker.ietf.org/doc/html/rfc9250)) |
+| DoT | DNS over TLS ([RFC 7858](https://datatracker.ietf.org/doc/html/rfc7858)) |
+| DORA | The DHCP handshake: Discover, Offer, Request, Acknowledge |
+| DS | Delegation Signer record: links a child zone's key into the parent |
+| ECS | EDNS Client Subnet ([RFC 7871](https://datatracker.ietf.org/doc/html/rfc7871)) |
+| EDNS | Extension Mechanisms for DNS ([RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)) |
+| FQDN | Fully Qualified Domain Name (ends at the root, for example `www.example.com.`) |
+| IXFR | Incremental zone transfer ([RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995)) |
+| KSK | Key Signing Key: signs the DNSKEY record set |
+| NSEC/NSEC3 | Records proving a name does not exist (denial of existence) |
+| NXDOMAIN | Response code: the queried name does not exist |
+| NODATA | The name exists but has no records of the queried type |
+| OIDC | OpenID Connect: single sign-on protocol on top of OAuth 2.0 |
+| OTLP | OpenTelemetry Protocol: export format for logs, metrics, traces |
+| PTR | Pointer record: reverse lookup, IP address to name |
+| QNAME | The name being queried |
+| QPS / QPM | Queries per second / per minute |
+| RBAC | Role-Based Access Control |
+| RCODE | Response code field in the DNS header (NOERROR, NXDOMAIN, SERVFAIL, ...) |
+| RR / RRset | Resource Record / the set of records sharing name, type, and class |
+| RRL | Response Rate Limiting: anti-amplification technique for authoritative servers |
+| RRSIG | Resource Record Signature: a DNSSEC signature over an RRset |
+| SOA | Start of Authority record: zone metadata (serial, refresh, retry, expire) |
+| TC | Truncated flag: answer did not fit, retry over TCP |
+| TSIG | Transaction Signature: shared-secret authentication ([RFC 8945](https://datatracker.ietf.org/doc/html/rfc8945)) |
+| TOTP | Time-based One-Time Password: authenticator-app 2FA |
+| TTL | Time To Live: how long a record may be cached, in seconds |
+| WASM | WebAssembly: portable sandboxed bytecode, our plugin format |
+| XoT | Zone transfer over TLS ([RFC 9103](https://datatracker.ietf.org/doc/html/rfc9103)) |
+| ZSK | Zone Signing Key: signs the zone's data records |
