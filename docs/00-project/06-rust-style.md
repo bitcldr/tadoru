@@ -1,0 +1,94 @@
+# Rust Style
+
+Code conventions for Ariadne. The decision behind them is ADR-011: every Rust choice
+follows idiomatic Rust, never a pattern ported from another language. This file records
+the specific rules that ADR-011 implies.
+
+## Naming consistency comes first
+
+Pick one rule per category and apply it with no exceptions. An inconsistent set of
+names is worse than either convention chosen consistently, because the reader has to
+remember which member of the set is the odd one.
+
+Before adding a method to an existing type, read the names already on that type and
+match them. If the new name does not fit the pattern, either rename the whole set or
+choose a different name - do not add the exception.
+
+### Boolean accessors
+
+Name a flag accessor after the field it reads, with no prefix:
+
+```rust
+pub const fn authoritative(self) -> bool     // yes
+pub const fn is_authoritative(self) -> bool  // no, in this project
+```
+
+Reasons:
+
+- It keeps reader and writer symmetric: `authoritative()` pairs with
+  `with_authoritative()`. An `is_` prefix would break the pairing on every setter.
+- Several DNS flags are noun phrases, not adjectives. "Authentic Data" is the term in
+  RFC 4035, so `authentic_data()` is the honest name and `is_authentic_data()` is not.
+- One rule with zero exceptions beats a rule that reads well for half the set.
+
+Use `is_` only where the predicate describes the receiver as a whole and reads as an
+adjective, matching the standard library: `is_empty`, `is_response`.
+
+### Builders that consume self
+
+A setter that returns a modified copy is named `with_<field>`:
+
+```rust
+pub fn with_truncated(self, yes: bool) -> Self
+```
+
+Avoid boolean-blind setters when a type expresses the intent better. Prefer
+`with_kind(MessageKind::Response)` over `with_response(true)`: at the call site,
+`true` alone says nothing.
+
+### Wire conversion
+
+Crate-private, explicitly named, never a `From` implementation when the conversion
+changes the value:
+
+```rust
+pub(crate) const fn from_wire(raw: u16) -> Self  // canonicalizes, so not `From`
+pub(crate) const fn to_wire(self) -> u16
+```
+
+A `From<u16>` that silently masks bits looks lossless at the call site and is not.
+Name the transformation instead.
+
+## Types
+
+- Newtypes over primitives for anything with meaning: `Opcode(u8)`, `Rcode(u16)`,
+  `Revision(u64)`. A bare `u16` count and a `u16` of flags must not be
+  interchangeable.
+- Newtype, not enum, for wire values with unassigned code points (opcodes, record
+  types, response codes): unknown values must round-trip (RFC 3597). Provide
+  associated constants for the known ones and a `Display` that names them.
+- Enum where the set is genuinely closed and exhaustive matching helps:
+  `MessageKind`, `ChangeOrigin`.
+- Enforce invariants at construction so no caller has to remember a cleanup step. If
+  a value must be sanitized before use, sanitize it on the way in.
+- Keep the raw field private. No `pub` tuple fields, no `Deref` to the inner type, no
+  public raw constructor, no generic `set_bit(n, value)`.
+
+## Errors
+
+- One error enum per crate, with `thiserror`. Include position or context in the
+  variant, not only a message.
+- No `unwrap` or `expect` outside tests; the workspace lints deny it.
+- Never panic on network input.
+
+## Tests
+
+- Assert wire values against **hand-written literals**, never against the
+  implementation's own constants. A round-trip test proves encode and decode are
+  inverses, not that either matches the RFC: a symmetric mistake passes.
+- Test the whole input space when it is small enough. Sixteen bits is 65536 cases and
+  runs in milliseconds.
+- Add a locality test for setters: changing one field must leave every other bit
+  unchanged, from every starting state.
+- Name tests as sentences that state the property:
+  `response_template_does_not_reflect_client_bits`.

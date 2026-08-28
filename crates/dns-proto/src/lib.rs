@@ -5,5 +5,17 @@
 //! - Zero-copy where possible: parsed types borrow the packet buffer.
 //! - Never panics on network input; every entry point is fuzzed.
 //! - Unknown record types round-trip losslessly (RFC 3597).
+//!
+//! Implementation follows docs/01-wire-format-and-transports/ in file order.
 
-// Implementation starts with docs/01-wire-format-and-transports/01-dns-message-format.md
+mod error;
+mod flags;
+mod header;
+mod opcode;
+mod rcode;
+
+pub use error::ProtoError;
+pub use flags::{Flags, MessageKind};
+pub use header::Header;
+pub use opcode::Opcode;
+pub use rcode::Rcode;

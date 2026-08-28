@@ -142,7 +142,26 @@ server needs to keep data (cache entries), it converts explicitly to owned types
 - `RecordType` is a `u16` newtype, not a Rust enum. Unknown types must flow through
   unchanged ([RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597)); an enum would
   force a lossy `Unknown` bucket everywhere. Named constants
-  (`RecordType::A`, `RecordType::AAAA`) give readability.
+  (`RecordType::A`, `RecordType::AAAA`) give readability. `Opcode` and `Rcode` follow
+  the same rule for the same reason.
+
+### Flags: canonical newtype (implemented)
+
+`Flags` wraps the wire `u16`. Two rules came out of an external review:
+
+- **Canonicalize on parse.** `Flags::from_wire` clears the reserved Z bit, so every
+  value that exists is safe to transmit. Relying on callers to sanitize before sending
+  is a footgun, and there is no `From<u16>` because a conversion that silently changes
+  the value should not look free.
+- **The response code does not belong to `Flags`.** `Rcode` is a twelve-bit
+  message-level value: four bits in the header, eight in the EDNS OPT record. `Flags`
+  exposes only crate-private `rcode_low4` accessors; `Message` owns `rcode()` and
+  `set_rcode()` and does the splitting. Setting an extended code with no OPT record is
+  an error, never a silent truncation to a different valid-looking code.
+
+Response construction inverts the default: `Flags::response_to(query)` inherits only
+the opcode, RD, and CD. AA, TC, RA, AD, and the response code start cleared and must be
+set deliberately, so untrusted client bits can never be reflected back.
 - Parse errors are one enum (`ProtoError`) with position info; no panics, no
   `unwrap()` on network data. Clippy lint `unwrap_used` is denied in this crate.
 - The writer takes `&mut Vec<u8>` (or a small builder over one) so response
@@ -150,9 +169,10 @@ server needs to keep data (cache entries), it converts explicitly to owned types
 
 ## Tasks
 
-- [ ] Crate skeleton, `ProtoError`, deny-unwrap lints.
-- [ ] `Header` + `Flags`: parse, write, unit tests with hand-built byte vectors.
-- [ ] `RecordType`, `Class`, `Rcode`, `Opcode` newtypes with constants and Display.
+- [x] Crate skeleton, `ProtoError`, deny-unwrap lints.
+- [x] `Header` + `Flags`: parse, write, unit tests with hand-built byte vectors.
+- [x] `Opcode` and `Rcode` newtypes with constants and Display.
+- [ ] `RecordType` and `Class` newtypes with constants and Display.
 - [ ] `Question` parse/write (depends on Name, next file).
 - [ ] `Record` parse/write with raw RDATA (typed RDATA comes in the record types file).
 - [ ] `Message` parse/write; counts validated against actual remaining bytes.
