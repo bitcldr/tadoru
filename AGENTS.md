@@ -51,9 +51,26 @@ cargo run              # run the server
 Fuzzing (from `crates/dns-proto/`): `cargo fuzz run <target>` — see
 `docs/01-wire-format-and-transports/08-fuzzing.md`.
 
-## Bookkeeping when finishing work
+## Keep docs up to date
 
-- Tick the feature's task checklist in its `docs/` file.
-- Update the status column in `docs/00-project/03-rfc-index.md` when an RFC's
-  implementation lands.
-- Record benchmark results in `docs/99-reference/benchmarks.md` with the commit hash.
+Docs are the source of truth, so stale docs are bugs. Doc updates belong in the
+**same commit** as the change that makes them necessary:
+
+- **Design changed during implementation?** Update the feature file's Design
+  section to describe what was actually built, and note why the plan changed.
+- **New or reversed decision?** Append an ADR to `docs/00-project/02-decisions.md`
+  (append-only; supersede, never edit old entries).
+- **Crate added, removed, or dependency direction changed?** Update the crate map
+  and rules in `docs/00-project/01-architecture.md`.
+- **Phase scope changed?** Update that phase's `00-phase.md` (features list, exit
+  criteria) so it stays the truthful plan.
+- **Feature done?** Tick its task checklist in the feature file.
+- **RFC behavior landed?** Update the status column in
+  `docs/00-project/03-rfc-index.md` (`planned` -> `partial`/`done`).
+- **Benchmark run?** Record results in `docs/99-reference/benchmarks.md` with the
+  commit hash.
+- **New term or abbreviation used across docs?** Add it to
+  `docs/99-reference/glossary.md`.
+
+Before ending a work session, verify the current phase's `00-phase.md` and the
+touched feature files still match reality; fix them if not.
