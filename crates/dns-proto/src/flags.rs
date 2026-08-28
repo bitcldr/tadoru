@@ -1,0 +1,325 @@
+//! The sixteen-bit flags word of a DNS header (RFC 1035 section 4.1.1).
+
+use crate::Opcode;
+
+/// Bit masks. Each position is named exactly once here; the tests assert these
+/// against hand-written literals so a wrong constant cannot hide behind a
+/// symmetric round trip.
+mod mask {
+    /// Query or response.
+    pub const QR: u16 = 0b1000_0000_0000_0000;
+    /// Four-bit operation code.
+    pub const OPCODE: u16 = 0b0111_1000_0000_0000;
+    /// Authoritative answer.
+    pub const AA: u16 = 0b0000_0100_0000_0000;
+    /// Truncated.
+    pub const TC: u16 = 0b0000_0010_0000_0000;
+    /// Recursion desired.
+    pub const RD: u16 = 0b0000_0001_0000_0000;
+    /// Recursion available.
+    pub const RA: u16 = 0b0000_0000_1000_0000;
+    /// Reserved. Must be zero on send, ignored on receive.
+    pub const Z: u16 = 0b0000_0000_0100_0000;
+    /// Authentic data (RFC 4035).
+    pub const AD: u16 = 0b0000_0000_0010_0000;
+    /// Checking disabled (RFC 4035).
+    pub const CD: u16 = 0b0000_0000_0001_0000;
+    /// The four response-code bits carried by the header.
+    // Read by `Message` once it lands; the tests below assert its value.
+    #[allow(dead_code)]
+    pub const RCODE_LOW4: u16 = 0b0000_0000_0000_1111;
+}
+
+/// Where the opcode field starts.
+const OPCODE_SHIFT: u32 = 11;
+
+/// The fields a response may inherit from its query: the operation being
+/// answered, and the two bits the client legitimately controls.
+///
+/// Everything else (AA, TC, RA, AD, and the response code) must be set
+/// deliberately by the server, so untrusted client bits cannot be reflected.
+const RESPONSE_INHERITED: u16 = mask::OPCODE | mask::RD | mask::CD;
+
+/// Whether a message is a query or a response.
+///
+/// The QR bit as a type, so it cannot be mistaken for any other boolean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MessageKind {
+    Query,
+    Response,
+}
+
+/// The flags word, stored in wire form.
+///
+/// Invariant: the reserved Z bit is always zero. It is cleared at every
+/// construction point, so any `Flags` value that exists is safe to transmit
+/// without a caller remembering to sanitize it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Flags(u16);
+
+impl Flags {
+    /// Interpret a wire value, clearing the reserved bit.
+    pub(crate) const fn from_wire(raw: u16) -> Self {
+        Self(raw & !mask::Z)
+    }
+
+    /// The wire value, ready to serialize.
+    pub(crate) const fn to_wire(self) -> u16 {
+        self.0
+    }
+
+    /// Flags for a new query: the given operation, nothing else set.
+    pub fn query(opcode: Opcode) -> Self {
+        Self(0).with_opcode(opcode)
+    }
+
+    /// Flags for a response to `query`, inheriting only the operation code,
+    /// recursion-desired, and checking-disabled. All server-controlled fields
+    /// start cleared.
+    pub fn response_to(query: Self) -> Self {
+        Self(query.0 & RESPONSE_INHERITED).with_kind(MessageKind::Response)
+    }
+
+    // ---- reads ----
+
+    pub const fn kind(self) -> MessageKind {
+        if self.0 & mask::QR == 0 {
+            MessageKind::Query
+        } else {
+            MessageKind::Response
+        }
+    }
+
+    /// Unassigned opcodes are preserved rather than rejected; the server
+    /// answers NOTIMP.
+    pub const fn opcode(self) -> Opcode {
+        Opcode(((self.0 & mask::OPCODE) >> OPCODE_SHIFT) as u8)
+    }
+
+    pub const fn authoritative(self) -> bool {
+        self.0 & mask::AA != 0
+    }
+
+    pub const fn truncated(self) -> bool {
+        self.0 & mask::TC != 0
+    }
+
+    pub const fn recursion_desired(self) -> bool {
+        self.0 & mask::RD != 0
+    }
+
+    pub const fn recursion_available(self) -> bool {
+        self.0 & mask::RA != 0
+    }
+
+    pub const fn authentic_data(self) -> bool {
+        self.0 & mask::AD != 0
+    }
+
+    pub const fn checking_disabled(self) -> bool {
+        self.0 & mask::CD != 0
+    }
+
+    /// Only the header's four response-code bits. The full twelve-bit value is
+    /// owned by `Message`, which joins this with the OPT record, so this stays
+    /// crate-private (see `Rcode`).
+    // Used by `Message` once it lands (docs/01-wire-format-and-transports/04-edns.md).
+    #[allow(dead_code)]
+    pub(crate) const fn rcode_low4(self) -> u8 {
+        (self.0 & mask::RCODE_LOW4) as u8
+    }
+
+    // ---- writes ----
+
+    pub fn with_kind(self, kind: MessageKind) -> Self {
+        self.set(mask::QR, matches!(kind, MessageKind::Response))
+    }
+
+    pub fn with_opcode(self, opcode: Opcode) -> Self {
+        debug_assert!(opcode.0 <= Opcode::MAX, "opcode wider than four bits");
+        let bits = ((opcode.0 as u16) << OPCODE_SHIFT) & mask::OPCODE;
+        Self((self.0 & !mask::OPCODE) | bits)
+    }
+
+    pub fn with_authoritative(self, yes: bool) -> Self {
+        self.set(mask::AA, yes)
+    }
+
+    pub fn with_truncated(self, yes: bool) -> Self {
+        self.set(mask::TC, yes)
+    }
+
+    pub fn with_recursion_desired(self, yes: bool) -> Self {
+        self.set(mask::RD, yes)
+    }
+
+    pub fn with_recursion_available(self, yes: bool) -> Self {
+        self.set(mask::RA, yes)
+    }
+
+    pub fn with_authentic_data(self, yes: bool) -> Self {
+        self.set(mask::AD, yes)
+    }
+
+    pub fn with_checking_disabled(self, yes: bool) -> Self {
+        self.set(mask::CD, yes)
+    }
+
+    /// Set the header's four response-code bits. Crate-private for the same
+    /// reason as `rcode_low4`.
+    // Used by `Message` once it lands (docs/01-wire-format-and-transports/04-edns.md).
+    #[allow(dead_code)]
+    pub(crate) fn with_rcode_low4(self, low4: u8) -> Self {
+        Self((self.0 & !mask::RCODE_LOW4) | (low4 as u16 & mask::RCODE_LOW4))
+    }
+
+    const fn set(self, bit: u16, yes: bool) -> Self {
+        Self(if yes { self.0 | bit } else { self.0 & !bit })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Hand-written from RFC 1035 section 4.1.1 and RFC 4035. Deliberately not
+    /// derived from `mask`, so this catches a mistyped constant that a
+    /// round-trip test would miss.
+    #[test]
+    fn masks_match_the_rfc() {
+        assert_eq!(mask::QR, 0x8000);
+        assert_eq!(mask::OPCODE, 0x7800);
+        assert_eq!(mask::AA, 0x0400);
+        assert_eq!(mask::TC, 0x0200);
+        assert_eq!(mask::RD, 0x0100);
+        assert_eq!(mask::RA, 0x0080);
+        assert_eq!(mask::Z, 0x0040);
+        assert_eq!(mask::AD, 0x0020);
+        assert_eq!(mask::CD, 0x0010);
+        assert_eq!(mask::RCODE_LOW4, 0x000F);
+    }
+
+    #[test]
+    fn standard_recursive_query_decodes() {
+        let flags = Flags::from_wire(0x0100);
+        assert_eq!(flags.kind(), MessageKind::Query);
+        assert_eq!(flags.opcode(), Opcode::QUERY);
+        assert!(flags.recursion_desired());
+        assert!(!flags.authoritative());
+        assert!(!flags.truncated());
+        assert_eq!(flags.rcode_low4(), 0);
+    }
+
+    #[test]
+    fn authoritative_nxdomain_response_decodes() {
+        let flags = Flags::from_wire(0x8583);
+        assert_eq!(flags.kind(), MessageKind::Response);
+        assert_eq!(flags.opcode(), Opcode::QUERY);
+        assert!(flags.authoritative());
+        assert!(flags.recursion_desired());
+        assert!(flags.recursion_available());
+        assert!(!flags.truncated());
+        assert_eq!(flags.rcode_low4(), 3);
+    }
+
+    #[test]
+    fn every_opcode_round_trips_including_unassigned() {
+        for raw in 0..=Opcode::MAX {
+            let opcode = Opcode(raw);
+            let flags = Flags::query(opcode);
+            assert_eq!(flags.opcode(), opcode);
+            assert_eq!(Flags::from_wire(flags.to_wire()).opcode(), opcode);
+        }
+    }
+
+    #[test]
+    fn z_bit_never_survives_construction() {
+        assert_eq!(Flags::from_wire(mask::Z).to_wire(), 0);
+        assert_eq!(Flags::from_wire(0x8543).to_wire(), 0x8503);
+    }
+
+    /// The whole input space is only 65536 values, so test all of it rather
+    /// than sampling.
+    #[test]
+    fn wire_round_trip_is_exhaustive() {
+        for raw in 0..=u16::MAX {
+            let expected = raw & !mask::Z;
+            assert_eq!(
+                Flags::from_wire(raw).to_wire(),
+                expected,
+                "raw {raw:#06x}"
+            );
+        }
+    }
+
+    /// A setter must change its own bit and nothing else, from every possible
+    /// starting state.
+    /// A bit mask paired with the setter and getter that own it.
+    type BitCase = (u16, fn(Flags, bool) -> Flags, fn(Flags) -> bool);
+
+    #[test]
+    fn setters_are_local() {
+        let cases: [BitCase; 6] = [
+            (mask::AA, Flags::with_authoritative, Flags::authoritative),
+            (mask::TC, Flags::with_truncated, Flags::truncated),
+            (mask::RD, Flags::with_recursion_desired, Flags::recursion_desired),
+            (mask::RA, Flags::with_recursion_available, Flags::recursion_available),
+            (mask::AD, Flags::with_authentic_data, Flags::authentic_data),
+            (mask::CD, Flags::with_checking_disabled, Flags::checking_disabled),
+        ];
+
+        for raw in 0..=u16::MAX {
+            let before = Flags::from_wire(raw);
+            for (bit, setter, getter) in cases {
+                for value in [true, false] {
+                    let after = setter(before, value);
+                    assert_eq!(getter(after), value, "raw {raw:#06x} bit {bit:#06x}");
+                    assert_eq!(
+                        after.to_wire() & !bit,
+                        before.to_wire() & !bit,
+                        "setter touched another bit: raw {raw:#06x} bit {bit:#06x}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn response_template_does_not_reflect_client_bits() {
+        // A client sets flags it has no business setting: AA, TC, RA, AD.
+        let query = Flags::from_wire(0x07B0);
+        assert!(query.authoritative() && query.truncated());
+        assert!(query.recursion_available() && query.authentic_data());
+
+        let response = Flags::response_to(query);
+
+        assert_eq!(response.kind(), MessageKind::Response);
+        assert!(!response.authoritative());
+        assert!(!response.truncated());
+        assert!(!response.recursion_available());
+        assert!(!response.authentic_data());
+        assert_eq!(response.rcode_low4(), 0);
+
+        // Inherited: the operation and the two client-controlled bits.
+        assert_eq!(response.opcode(), query.opcode());
+        assert!(response.recursion_desired());
+        assert!(response.checking_disabled());
+    }
+
+    #[test]
+    fn response_inherits_the_opcode_it_answers() {
+        for raw in 0..=Opcode::MAX {
+            let query = Flags::query(Opcode(raw));
+            assert_eq!(Flags::response_to(query).opcode(), Opcode(raw));
+        }
+    }
+
+    #[test]
+    fn response_to_never_leaks_a_reserved_bit() {
+        for raw in 0..=u16::MAX {
+            let response = Flags::response_to(Flags::from_wire(raw));
+            assert_eq!(response.to_wire() & mask::Z, 0, "raw {raw:#06x}");
+        }
+    }
+}

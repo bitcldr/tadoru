@@ -19,9 +19,12 @@ touching logic.
 No RFC defines this; it is our architecture. Behavior rules the pipeline owns from
 phase 01:
 
-- Response header discipline: echo ID and question; QR=1; RA reflects whether
-  recursion is offered (phase 02+; false for now); AA only from authoritative
-  answers; RD echoed.
+- Response header discipline: build responses with `Header::response_to`, which
+  inherits only the identifier, question count, opcode, RD, and CD. QR is set; AA, TC,
+  RA, AD, and the response code start cleared and must be set deliberately by the
+  stage that knows the answer. Never copy a query's flags wholesale and patch them -
+  that reflects untrusted client bits back out. A test asserts this
+  (`response_template_does_not_reflect_client_bits`).
 - Opcode routing: QUERY handled; everything else NOTIMP (NOTIFY and UPDATE claim
   their slots in phases 10 and 09).
 - Exactly one question supported (QDCOUNT != 1 gets FORMERR) - matches all major
