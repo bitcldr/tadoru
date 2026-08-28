@@ -1,0 +1,50 @@
+# Documentation Style Guide
+
+Rules for every file in `docs/`. These are hard rules, not suggestions.
+
+## Rules
+
+1. **No special characters that cannot be typed on a keyboard.** Never use the section
+   sign character. Write "RFC 1035 section 4.1.1" instead.
+2. **Each file is self-contained.** A feature file must hold everything needed to
+   implement its scope: what to build, why, the relevant spec parts, the Rust design,
+   tasks, and how to test. The reader should not need to open the RFC to start working.
+3. **Write like a technical book.** Clean, concise, simple phrasing. Short sentences.
+   Avoid complex wording. Explain the idea first, the detail second.
+4. **Expand every abbreviation on first use** and link to more details. Example:
+   "EDNS (Extension Mechanisms for DNS, [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891))".
+   For general terms link to Wikipedia, for protocol terms link to the RFC.
+
+## File naming
+
+- Phase directories: `NN-phase-name/` where NN is the work order (01, 02, ...).
+- Feature files inside a phase: `NN-feature-name.md`, ordered by implementation order.
+- `00-phase.md` in each phase directory states the phase goal and exit criteria.
+
+## Feature file template
+
+```markdown
+# Feature name
+
+## What
+One paragraph, plain words.
+
+## Why
+Purpose. What breaks without it.
+
+## Spec
+The RFC distilled: only the MUST and SHOULD rules that apply to us, with section
+references (written as "section X.Y").
+
+## Design
+The Rust plan: which crate, key types and traits, concurrency notes, allocation notes.
+
+## Tasks
+- [ ] Small, ordered steps.
+
+## Testing
+How to prove it works: dig commands, test vectors, fuzz targets, conformance checks.
+
+## References
+RFC links, related docs, useful articles.
+```
