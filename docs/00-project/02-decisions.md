@@ -104,3 +104,27 @@ by an external model review (OpenAI Codex).
   transport-neutral from the start.
 - **Consequences:** No throwaway persistence hacks; performance is measured from the
   first deployable build.
+
+## ADR-011: Rust decisions follow idiomatic Rust, not patterns ported from other languages
+
+- **Context:** This is a Rust learning project. The easiest mistake for contributors
+  (human or agent) coming from Java/C#/Go is to port that language's patterns into
+  Rust, which produces working but un-Rusty code and defeats the learning goal.
+- **Decision:** Every design and code decision picks the idiomatic Rust approach.
+  Concretely:
+  - Model states and errors with enums, `Result`, and exhaustive `match` - no
+    sentinel values, no error codes, no exception-style flows.
+  - Ownership and borrowing express design intent: borrow on the hot path, convert
+    to owned at explicit boundaries; no defensive cloning to silence the borrow
+    checker.
+  - Newtypes over primitive obsession (`RecordType(u16)`, not bare `u16`).
+  - Crate boundaries and concrete types over interface-first design; traits need two
+    real implementations (ADR-006). No dependency-injection containers, no factory
+    hierarchies, no getter/setter classes.
+  - Prefer the standard library and small focused crates over frameworks.
+  - Make invalid states unrepresentable in types before adding runtime validation.
+  - When idiom and habit conflict, idiom wins; when two idiomatic options exist,
+    measure or pick the simpler one.
+- **Consequences:** Some designs will feel unfamiliar coming from OOP languages -
+  that is the point. Reviews (including Codex consultations) should flag un-Rusty
+  patterns explicitly.
