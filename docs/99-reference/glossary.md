@@ -7,6 +7,7 @@ abbreviations on first use; this is the quick lookup.
 |---|---|
 | AA | Authoritative Answer flag in a DNS response header |
 | ACME | Automatic Certificate Management Environment ([RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)), the Let's Encrypt protocol |
+| ABP | Adblock Plus: its filter syntax (`\|\|example.com^`) is used by many blocklists |
 | ACL | Access Control List |
 | AD | Authenticated Data flag: the resolver validated the answer with DNSSEC |
 | ANAME | Proprietary record type: CNAME-like flattening allowed at a zone apex |
@@ -14,6 +15,7 @@ abbreviations on first use; this is the quick lookup.
 | CD | Checking Disabled flag: client asks the resolver not to validate |
 | CNAME | Canonical Name record: an alias to another name |
 | DANE | DNS-Based Authentication of Named Entities ([RFC 6698](https://datatracker.ietf.org/doc/html/rfc6698)) |
+| DDR | Discovery of Designated Resolvers ([RFC 9462](https://datatracker.ietf.org/doc/html/rfc9462)): how a client finds the encrypted version of its resolver |
 | DHCP | Dynamic Host Configuration Protocol ([RFC 2131](https://datatracker.ietf.org/doc/html/rfc2131)) |
 | DNSSEC | DNS Security Extensions: cryptographic signing of DNS data |
 | DoH | DNS over HTTPS ([RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484)) |
@@ -23,7 +25,10 @@ abbreviations on first use; this is the quick lookup.
 | DS | Delegation Signer record: links a child zone's key into the parent |
 | ECS | EDNS Client Subnet ([RFC 7871](https://datatracker.ietf.org/doc/html/rfc7871)) |
 | EDNS | Extension Mechanisms for DNS ([RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)) |
+| FHS | Filesystem Hierarchy Standard: the Linux convention that config goes in `/etc` and state in `/var/lib` |
 | FQDN | Fully Qualified Domain Name (ends at the root, for example `www.example.com.`) |
+| Generation | One durable, validated set of config files activated atomically (ADR-013) |
+| Journal | Append-only log of dynamic updates for a zone, checkpointed into the master file |
 | IXFR | Incremental zone transfer ([RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995)) |
 | KSK | Key Signing Key: signs the DNSKEY record set |
 | NSEC/NSEC3 | Records proving a name does not exist (denial of existence) |
@@ -44,6 +49,7 @@ abbreviations on first use; this is the quick lookup.
 | TSIG | Transaction Signature: shared-secret authentication ([RFC 8945](https://datatracker.ietf.org/doc/html/rfc8945)) |
 | TOTP | Time-based One-Time Password: authenticator-app 2FA |
 | TTL | Time To Live: how long a record may be cached, in seconds |
+| WAL | Write-Ahead Logging: the SQLite journal mode we use, allowing one writer with concurrent readers |
 | WASM | WebAssembly: portable sandboxed bytecode, our plugin format |
 | XoT | Zone transfer over TLS ([RFC 9103](https://datatracker.ietf.org/doc/html/rfc9103)) |
 | ZSK | Zone Signing Key: signs the zone's data records |

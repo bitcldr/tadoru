@@ -30,6 +30,13 @@ Stable first: DoT and DoH over HTTP/1.1 and HTTP/2. Then DoQ and DoH over HTTP/3
 6. `06-acme.md` - RFC 8555 client: HTTP-01 and TLS-ALPN-01 now; DNS-01 self-solve
    arrives with the authoritative engine (phase 09). Key storage and rotation.
 7. `07-proxy-protocol.md` - HAProxy PROXY v1/v2 for UDP and TCP, reverse-proxy ACL.
+   The client address recovered from the PROXY header feeds the asserted-identity
+   field of the client model (ADR-015), so group policies work behind a load balancer.
+8. `08-discovery-of-designated-resolvers.md` - answer `resolver.arpa` queries by
+   advertising our own DoT/DoH/DoQ endpoints (Discovery of Designated Resolvers, DDR,
+   [RFC 9462](https://datatracker.ietf.org/doc/html/rfc9462)). Clients that would
+   otherwise silently upgrade to a public resolver stay on ours. This is the correct
+   answer to the bypass problem that phase 04 only blocks.
 
 ## Key design notes
 

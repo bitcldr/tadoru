@@ -27,7 +27,10 @@ Zones hosted on Ariadne are signed and validate publicly.
 
 ## Key design notes
 
-- Signing state lives with the zone in the store; compiled zone snapshots include
-  precomputed denial chains.
-- Private keys never leave the node unencrypted; key material handling documented in
-  the secrets plan (phase 14 doc).
+- Signing policy lives in the zone's `zone.toml`; signed output is a generated
+  artifact (`STATE_ROOT/zones/<zone-id>/signed.zone`) and never overwrites the
+  unsigned master file. Compiled zone snapshots include precomputed denial chains.
+- Private keys live in `STATE_ROOT/secrets/dnssec/<zone-id>/` with mode 0600, never in
+  a config file (ADR-012). In a cluster they replicate only through explicit secret
+  commands, not as part of an ordinary config generation. Key material handling is
+  documented in the secrets plan (phase 14).
