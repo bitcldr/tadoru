@@ -26,6 +26,9 @@ Current phase: **01 (wire format and transports)**.
   input; unknown record types round-trip losslessly (RFC 3597).
 - A trait is introduced only when a second implementation is real; otherwise
   concrete types and crate boundaries (ADR-006).
+- Every Rust decision follows the idiomatic Rust approach, never patterns ported
+  from Java/C#/Go: enums + `Result` + `match`, ownership over defensive clones,
+  newtypes, invalid states unrepresentable, no DI containers or factories (ADR-011).
 - Every config mutation goes through the command write path (ADR-005); nothing
   writes the store directly from API handlers.
 - Workspace lints: `unsafe_code` and `clippy::unwrap_used` are denied. Do not
