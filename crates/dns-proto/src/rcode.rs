@@ -9,8 +9,11 @@ use core::fmt;
 /// (RFC 6891 section 6.1.3). This type always holds the whole twelve-bit
 /// value, so no caller has to think about the halves. `Message` owns the
 /// splitting and joining; the per-half accessors are crate-private.
+///
+/// Invariant: the value always fits twelve bits. The field is private and
+/// every constructor enforces the range, so `high8` cannot truncate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Rcode(pub(crate) u16);
+pub struct Rcode(u16);
 
 impl Rcode {
     /// No error.
@@ -29,10 +32,28 @@ impl Rcode {
     pub const BADVERS: Self = Self(16);
 
     /// The largest value the twelve-bit space can hold.
-    #[allow(dead_code)]
-    pub(crate) const MAX: u16 = 0xFFF;
+    pub const MAX: u16 = 0xFFF;
 
-    // The four accessors below are used by `Message` once it lands
+    /// The largest value expressible without an OPT record.
+    pub const MAX_WITHOUT_OPT: u16 = 0xF;
+
+    /// Build a response code, including unassigned code points.
+    ///
+    /// Returns `None` above [`Rcode::MAX`], because such a value cannot be
+    /// represented even with an OPT record.
+    pub const fn new(value: u16) -> Option<Self> {
+        if value <= Self::MAX {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    pub const fn value(self) -> u16 {
+        self.0
+    }
+
+    // The three accessors below are used by `Message` once it lands
     // (docs/01-wire-format-and-transports/04-edns.md); the tests exercise them
     // now because the split is easy to get wrong and expensive to get wrong.
 
@@ -51,10 +72,11 @@ impl Rcode {
     /// True when this code cannot be expressed without an OPT record.
     #[allow(dead_code)]
     pub(crate) const fn needs_opt(self) -> bool {
-        self.0 > 0xF
+        self.0 > Self::MAX_WITHOUT_OPT
     }
 
-    /// Rejoin a header nibble and an OPT record's extension byte.
+    /// Rejoin a header nibble and an OPT record's extension byte. Both inputs
+    /// come from the wire, so the result always fits twelve bits.
     #[allow(dead_code)]
     pub(crate) const fn from_parts(low4: u8, high8: u8) -> Self {
         Self(((high8 as u16) << 4) | (low4 as u16 & 0xF))
@@ -78,19 +100,33 @@ impl fmt::Display for Rcode {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
     /// Hand-written from RFC 1035 section 4.1.1 and RFC 6891.
     #[test]
     fn well_known_codes_have_the_assigned_values() {
-        assert_eq!(Rcode::NOERROR.0, 0);
-        assert_eq!(Rcode::FORMERR.0, 1);
-        assert_eq!(Rcode::SERVFAIL.0, 2);
-        assert_eq!(Rcode::NXDOMAIN.0, 3);
-        assert_eq!(Rcode::NOTIMP.0, 4);
-        assert_eq!(Rcode::REFUSED.0, 5);
-        assert_eq!(Rcode::BADVERS.0, 16);
+        assert_eq!(Rcode::NOERROR.value(), 0);
+        assert_eq!(Rcode::FORMERR.value(), 1);
+        assert_eq!(Rcode::SERVFAIL.value(), 2);
+        assert_eq!(Rcode::NXDOMAIN.value(), 3);
+        assert_eq!(Rcode::NOTIMP.value(), 4);
+        assert_eq!(Rcode::REFUSED.value(), 5);
+        assert_eq!(Rcode::BADVERS.value(), 16);
+    }
+
+    /// Anchored by hand so a symmetric split/join mistake cannot pass: an
+    /// inverse test alone would accept swapped halves.
+    #[test]
+    fn split_places_each_half_where_the_wire_expects_it() {
+        let rcode = Rcode::new(0xABC).expect("inside twelve bits");
+        assert_eq!(rcode.low4(), 0x0C, "header nibble");
+        assert_eq!(rcode.high8(), 0xAB, "OPT extension byte");
+
+        assert_eq!(Rcode::from_parts(0x0C, 0xAB), rcode);
+        // Halves swapped must not reconstruct the original.
+        assert_ne!(Rcode::from_parts(0xAB & 0xF, 0x0C), rcode);
     }
 
     /// The whole twelve-bit space must survive being split across the header
@@ -98,7 +134,7 @@ mod tests {
     #[test]
     fn split_and_rejoin_is_exhaustive() {
         for raw in 0..=Rcode::MAX {
-            let rcode = Rcode(raw);
+            let rcode = Rcode::new(raw).expect("inside twelve bits");
             assert_eq!(
                 Rcode::from_parts(rcode.low4(), rcode.high8()),
                 rcode,
@@ -109,12 +145,16 @@ mod tests {
 
     #[test]
     fn only_codes_above_four_bits_need_an_opt_record() {
-        for raw in 0..=0xF {
-            assert!(!Rcode(raw).needs_opt(), "raw {raw:#05x}");
-            assert_eq!(Rcode(raw).high8(), 0);
+        for raw in 0..=Rcode::MAX_WITHOUT_OPT {
+            let rcode = Rcode::new(raw).expect("inside twelve bits");
+            assert!(!rcode.needs_opt(), "raw {raw:#05x}");
+            assert_eq!(rcode.high8(), 0);
         }
-        for raw in 0x10..=Rcode::MAX {
-            assert!(Rcode(raw).needs_opt(), "raw {raw:#05x}");
+        for raw in (Rcode::MAX_WITHOUT_OPT + 1)..=Rcode::MAX {
+            assert!(
+                Rcode::new(raw).expect("inside twelve bits").needs_opt(),
+                "raw {raw:#05x}"
+            );
         }
     }
 
@@ -127,8 +167,29 @@ mod tests {
     }
 
     #[test]
+    fn rejects_values_wider_than_twelve_bits() {
+        assert_eq!(Rcode::new(Rcode::MAX + 1), None);
+        assert_eq!(Rcode::new(u16::MAX), None);
+    }
+
+    /// Every value the wire can produce must be constructible.
+    #[test]
+    fn accepts_every_value_the_wire_can_carry() {
+        for low4 in 0..=0xFu8 {
+            for high8 in 0..=u8::MAX {
+                let rcode = Rcode::from_parts(low4, high8);
+                assert!(rcode.value() <= Rcode::MAX);
+                assert_eq!(Rcode::new(rcode.value()), Some(rcode));
+            }
+        }
+    }
+
+    #[test]
     fn display_names_known_codes_and_numbers_the_rest() {
         assert_eq!(Rcode::NXDOMAIN.to_string(), "NXDOMAIN");
-        assert_eq!(Rcode(3999).to_string(), "RCODE3999");
+        assert_eq!(
+            Rcode::new(3999).expect("inside twelve bits").to_string(),
+            "RCODE3999"
+        );
     }
 }

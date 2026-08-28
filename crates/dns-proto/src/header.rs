@@ -7,22 +7,20 @@ use crate::{Flags, MessageKind, Opcode, ProtoError};
 /// The section counts are promises the sender makes, not facts: a hostile
 /// message can claim sixty-five thousand answers in a twenty-byte body. Code
 /// that walks sections must trust the remaining bytes, never these numbers.
-/// `Message` is responsible for keeping them consistent with the sections it
-/// actually holds when serializing.
+///
+/// For that reason the counts are readable but not publicly writable. `Message`
+/// sets them from the sections it actually holds, so a header can never claim
+/// records that are not there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
     /// Chosen by the client, echoed by the server. Part of the anti-spoofing
     /// story in phase 05.
     pub id: u16,
     pub flags: Flags,
-    /// Questions. In practice always one.
-    pub qd_count: u16,
-    /// Records in the answer section.
-    pub an_count: u16,
-    /// Records in the authority section.
-    pub ns_count: u16,
-    /// Records in the additional section, including the OPT pseudo-record.
-    pub ar_count: u16,
+    qd_count: u16,
+    an_count: u16,
+    ns_count: u16,
+    ar_count: u16,
 }
 
 impl Header {
@@ -60,7 +58,39 @@ impl Header {
         out.extend_from_slice(&self.ar_count.to_be_bytes());
     }
 
-    /// A query header with one question.
+    /// Questions promised by the sender. In practice one.
+    pub const fn qd_count(&self) -> u16 {
+        self.qd_count
+    }
+
+    /// Answer records promised by the sender.
+    pub const fn an_count(&self) -> u16 {
+        self.an_count
+    }
+
+    /// Authority records promised by the sender.
+    pub const fn ns_count(&self) -> u16 {
+        self.ns_count
+    }
+
+    /// Additional records promised by the sender, including the OPT record.
+    pub const fn ar_count(&self) -> u16 {
+        self.ar_count
+    }
+
+    /// Overwrite the counts from the sections a message actually holds. Called
+    /// by `Message` on serialization; crate-private so no outside caller can
+    /// desynchronize the header from its content.
+    #[allow(dead_code)]
+    pub(crate) fn set_counts(&mut self, qd: u16, an: u16, ns: u16, ar: u16) {
+        self.qd_count = qd;
+        self.an_count = an;
+        self.ns_count = ns;
+        self.ar_count = ar;
+    }
+
+    /// A header for a new query. The caller must append exactly one question;
+    /// `Message` enforces that when it serializes.
     pub fn query(id: u16, opcode: Opcode) -> Self {
         Self {
             id,
@@ -72,14 +102,18 @@ impl Header {
         }
     }
 
-    /// A response header for `query`: same identifier, sanitized flags, and
-    /// the question echoed back. Section counts start at zero because the
-    /// server has not added records yet.
+    /// A response header for `query`: same identifier and sanitized flags.
+    ///
+    /// **All section counts start at zero, including the question count.** The
+    /// query's count is a claim about bytes we may have failed to parse, so
+    /// copying it could produce a response promising questions it does not
+    /// carry - exactly what happens on a malformed query answered with FORMERR.
+    /// `Message` raises the count when it actually echoes a parsed question.
     pub fn response_to(query: &Self) -> Self {
         Self {
             id: query.id,
             flags: Flags::response_to(query.flags),
-            qd_count: query.qd_count,
+            qd_count: 0,
             an_count: 0,
             ns_count: 0,
             ar_count: 0,
@@ -93,14 +127,15 @@ impl Header {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
-    /// A real `dig google.com` query, captured byte for byte.
+    /// A real `dig google.com` query, captured byte for byte. `dig` sets both
+    /// RD and AD by default, which is why the flags word is 0x0120.
     const QUERY: [u8; Header::LEN] = [
         0x12, 0x34, // id
-        0x01, 0x20, // flags: RD set, Z clear
+        0x01, 0x20, // flags: RD and AD set, Z clear
         0x00, 0x01, // one question
         0x00, 0x00, // no answers
         0x00, 0x00, // no authority records
@@ -114,10 +149,15 @@ mod tests {
         assert_eq!(header.flags.kind(), MessageKind::Query);
         assert_eq!(header.flags.opcode(), Opcode::QUERY);
         assert!(header.flags.recursion_desired());
-        assert_eq!(header.qd_count, 1);
-        assert_eq!(header.an_count, 0);
-        assert_eq!(header.ns_count, 0);
-        assert_eq!(header.ar_count, 1);
+        assert!(header.flags.authentic_data(), "dig sets AD by default");
+        assert!(!header.flags.authoritative());
+        assert!(!header.flags.truncated());
+        assert!(!header.flags.recursion_available());
+        assert!(!header.flags.checking_disabled());
+        assert_eq!(header.qd_count(), 1);
+        assert_eq!(header.an_count(), 0);
+        assert_eq!(header.ns_count(), 0);
+        assert_eq!(header.ar_count(), 1);
     }
 
     #[test]
@@ -180,16 +220,56 @@ mod tests {
     }
 
     #[test]
-    fn response_echoes_the_identifier_and_question_count() {
+    fn response_echoes_the_identifier_but_no_counts() {
         let query = Header::parse(&QUERY).unwrap();
         let response = Header::response_to(&query);
 
         assert_eq!(response.id, query.id);
-        assert_eq!(response.qd_count, query.qd_count);
         assert!(response.is_response());
-        assert_eq!(response.an_count, 0);
-        // The query's additional record does not carry over: the server
-        // decides its own additional section.
-        assert_eq!(response.ar_count, 0);
+
+        // Every count starts at zero, including questions: the query's counts
+        // describe bytes we may not have parsed. `Message` raises them as it
+        // adds sections.
+        assert_eq!(response.qd_count(), 0);
+        assert_eq!(response.an_count(), 0);
+        assert_eq!(response.ns_count(), 0);
+        assert_eq!(response.ar_count(), 0);
+    }
+
+    /// A hostile query claims counts far beyond what its body can hold. The
+    /// response must not repeat the claim.
+    #[test]
+    fn response_to_a_lying_query_promises_nothing() {
+        let mut buf = QUERY;
+        buf[4] = 0xFF; // qd_count high byte
+        buf[5] = 0xFF; // qd_count low byte
+        buf[6] = 0xFF; // an_count high byte
+        buf[7] = 0xFF;
+
+        let query = Header::parse(&buf).unwrap();
+        assert_eq!(query.qd_count(), 0xFFFF, "the claim is parsed as-is");
+
+        let response = Header::response_to(&query);
+        assert_eq!(response.qd_count(), 0);
+        assert_eq!(response.an_count(), 0);
+
+        let mut out = Vec::new();
+        response.write(&mut out);
+        assert_eq!(&out[4..12], &[0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn set_counts_replaces_every_count() {
+        let mut header = Header::query(1, Opcode::QUERY);
+        header.set_counts(1, 2, 3, 4);
+        assert_eq!(
+            (
+                header.qd_count(),
+                header.an_count(),
+                header.ns_count(),
+                header.ar_count()
+            ),
+            (1, 2, 3, 4)
+        );
     }
 }
