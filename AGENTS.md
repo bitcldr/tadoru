@@ -80,7 +80,13 @@ Docs are the source of truth, so stale docs are bugs. Doc updates belong in the
   criteria) so it stays the truthful plan.
 - **Phase started, finished, or feature docs written?** Update the status table in
   `docs/README.md`.
-- **Feature done?** Tick its task checklist in the feature file.
+- **Task done? Tick it immediately**, in the same commit as the code. Never leave a
+  finished task unticked and never tick one that is not finished and tested. If a
+  task turns out to be blocked, say so inline (`- [ ] X (needs Y from file NN)`)
+  rather than leaving it silently undone; if it is no longer needed, delete it and
+  note why. If work produced a task the file does not list, add it. The checklists
+  are the record of where the phase actually stands, so a stale one misleads the
+  next session into redoing or skipping work.
 - **RFC behavior landed?** Update the status column in
   `docs/00-project/03-rfc-index.md` (`planned` -> `partial`/`done`).
 - **Benchmark run?** Record results in `docs/99-reference/benchmarks.md` with the
