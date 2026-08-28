@@ -20,8 +20,12 @@ ariadne/
 │   ├── cluster/      # Replication: command log, primary/secondary, gossip purge hints.
 │   ├── dhcpd/        # DHCP engine: scopes, leases. Emits DNS updates through a coordinator, not into zone directly.
 │   └── api/          # HTTP API (axum). Maps DTOs to control-plane commands. Never mutates the store directly.
-└── src/main.rs       # Thin binary: read bootstrap TOML, wire crates together.
+└── ariadne/          # Thin binary crate: read bootstrap TOML, wire crates together.
 ```
+
+Crates are created when their phase starts (phase 01 creates dns-proto, core,
+pipeline, server, and the binary); the map above is the target shape, not a promise
+that every directory exists today.
 
 Dependency rules that prevent cycles (from external review):
 
