@@ -1,0 +1,16 @@
+[package]
+name = "server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Rule: transport adapters only. All DNS logic lives in `pipeline`.
+[dependencies]
+pipeline.workspace = true
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "io-util", "sync", "time", "macros"] }
+socket2.workspace = true
+tracing.workspace = true
+metrics.workspace = true
+
+[lints]
+workspace = true

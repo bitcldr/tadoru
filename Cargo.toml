@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "ariadne"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/dfisenko/ariadne"
+
+[workspace.dependencies]
+# Foundation (ADR-001). Protocol logic is always hand-rolled; these are the
+# runtime, TLS, and HTTP building blocks only.
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+metrics = "0.24"
+metrics-exporter-prometheus = { version = "0.17", default-features = false }
+arc-swap = "1"
+socket2 = { version = "0.6", features = ["all"] }
+thiserror = "2"
+
+# Internal crates
+dns-proto = { path = "crates/dns-proto" }
+dhcp-proto = { path = "crates/dhcp-proto" }
+ariadne-core = { path = "crates/core" }
+pipeline = { path = "crates/pipeline" }
+server = { path = "crates/server" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
