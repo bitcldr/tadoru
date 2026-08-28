@@ -25,10 +25,19 @@ Round out operational features and take on the deferred learning projects.
 7. `07-dns-client.md` - built-in DNS client API (resolve + import responses to local
    zones), the `ariadne dig` subcommand.
 8. `08-update-check.md` - version check against GitHub releases (opt-in).
-9. `09-raft-experiment.md` - the distributed-systems learning phase: Raft (hand-rolled
-   or openraft) behind the replication trait from phase 12; leader election replaces
-   manual promote.
-10. `10-dhcp-lease-replication.md` - design doc for DHCP high availability (deferred
+9. `09-debug-bundle.md` - `ariadne debug-bundle`: a redacted archive with versions,
+   effective config, health, recent errors, and counters for bug reports. Redaction is
+   mandatory: no secrets, and query data only with explicit opt-in.
+10. `10-neighbor-enrichment.md` - optional MAC-to-name enrichment from the system
+    neighbor table (ARP/NDP) for the dashboard. Treated as **untrusted hints only** -
+    never an input to policy decisions.
+11. `11-optional-ntp-server.md` - reconsider serving NTP (Network Time Protocol) to the
+    LAN, which a common blocker added. Serving time is defensible; the rejected part
+    was Ariadne setting the host clock (see phase 07). Decide with a fresh ADR.
+12. `12-raft-experiment.md` - the distributed-systems learning phase: Raft
+    (hand-rolled or openraft) behind the replication interface from phase 12; leader
+    election replaces manual promote.
+13. `13-dhcp-lease-replication.md` - design doc for DHCP high availability (deferred
     hard problem; likely split scopes first, then failover protocol).
 
 ## Key design notes

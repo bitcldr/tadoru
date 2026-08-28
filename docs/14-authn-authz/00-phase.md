@@ -17,16 +17,21 @@ sign-on.
 
 1. `01-rbac.md` - users, groups, section permissions (view/modify/delete), and
    per-object permissions (user X can modify zone Y) - a finding of the audit of the reference server.
-2. `02-sessions-and-tokens.md` - session management API, token listing/revocation,
-   token hashing at rest.
+   Identities and role assignments live in `users.toml` (configuration, replicated);
+   nothing secret goes there.
+2. `02-sessions-and-tokens.md` - session management API, token listing and revocation,
+   token verifiers hashed at rest. All of it in `auth.sqlite`, never in a config file
+   (ADR-012).
 3. `03-totp.md` - TOTP 2FA: enrollment, verification, recovery codes.
 4. `04-oidc.md` - OIDC SSO: authorization code flow, JIT (just-in-time) user
    provisioning, group mapping.
 5. `05-audit-log.md` - append-only audit of every command (the command log from phase
    03 makes this nearly free), retention, query API.
-6. `06-secrets-plan.md` - storage and rotation for: password hashes (argon2), token
-   hashes, TOTP seeds, TSIG keys, ACME account keys, cluster identity keys, OIDC
-   client secrets (review finding 15).
+6. `06-secrets-plan.md` - storage and rotation for: password verifiers (argon2), token
+   verifiers, TOTP seeds, TSIG keys, ACME account keys, cluster identity keys, OIDC
+   client secrets. The rule from ADR-012: secrets live in `auth.sqlite` or mode-0600
+   files under the state root, never in configuration. Cluster replication of secrets
+   uses explicit secret commands, not ordinary config generations.
 
 ## Key design notes
 

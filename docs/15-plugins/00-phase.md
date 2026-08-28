@@ -5,6 +5,10 @@
 Custom request handling without recompiling Ariadne: the equivalent of the reference server's
 "DNS Apps", but sandboxed WASM (WebAssembly) instead of .NET DLL files.
 
+**Narrowed scope (ADR-015):** per-client and per-group blocking policy, regex rules,
+and advanced blocking are core features delivered in phase 04, not plugins. This phase
+covers only behavior that configuration genuinely cannot express.
+
 ## Exit criteria
 
 - A plugin written in Rust, compiled to WASM, answers APP record requests.
@@ -21,8 +25,8 @@ Custom request handling without recompiling Ariadne: the equivalent of the refer
    model.
 3. `03-app-records.md` - the proprietary APP record type routing requests to plugins.
 4. `04-builtin-plugins.md` - ship as plugins to prove the interface: split horizon,
-   geolocation responses, DNS64 (RFC 6147), advanced blocking (regex lists per client
-   subnet), advanced forwarding (bulk conditional forwarding).
+   geolocation responses, DNS64 (RFC 6147), advanced forwarding (bulk conditional
+   forwarding), failover and health-checked answers.
 
 ## Key design notes
 

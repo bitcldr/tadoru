@@ -24,20 +24,27 @@ parity with it, while being faster and lighter.
 
 - **UI dashboard.** Server only. The HTTP API is designed API-first with an OpenAPI
   contract so a UI can be added later with zero server changes.
-- **DHCPv6.** The DHCP server is IPv4 only, same as the reference server.
+- **DHCPv6 and Router Advertisements.** The DHCP server is IPv4 only, same as
+  the reference server. If this is ever revisited, Router Advertisement with RDNSS (Recursive
+  DNS Server option) is the better fit for a homelab than stateful DHCPv6, and it
+  would be its own phase after phase 13. IPv6 support in the DNS server core is
+  unaffected and included.
 - **Hand-rolled crypto or TLS.** We use audited crates (rustls, ring/RustCrypto).
   Everything above them is ours.
 
 ## What we do better than the reference server
 
-| Area | Reference server | Ariadne |
-|---|---|---|
-| Runtime | .NET | Single static Rust binary (~10 MB, musl) |
-| TLS certificates | Manual PKCS #12 files | Built-in ACME (Let's Encrypt), including DNS-01 self-solve |
-| Plugins ("DNS Apps") | .NET DLL files | WASM (WebAssembly) sandboxed plugins |
-| Metrics | Third-party exporters | Native Prometheus endpoint + OTLP (OpenTelemetry Protocol) |
-| Settings API | One flat call with ~90 parameters | Grouped REST resources with OpenAPI schema |
-| Memory footprint | Hundreds of MB | Raspberry Pi friendly |
+| Area                 | Reference server                  | Ariadne                                                    |
+| -------------------- | --------------------------------- | ---------------------------------------------------------- |
+| Runtime              | .NET                              | Single static Rust binary (~10 MB, musl)                   |
+| TLS certificates     | Manual PKCS #12 files             | Built-in ACME (Let's Encrypt), including DNS-01 self-solve |
+| Plugins ("DNS Apps") | .NET DLL files                    | WASM (WebAssembly) sandboxed plugins                       |
+| Metrics              | Third-party exporters             | Native Prometheus endpoint + OTLP (OpenTelemetry Protocol) |
+| Settings API         | One flat call with ~90 parameters | Grouped REST resources with OpenAPI schema                 |
+| Configuration format | Hand-rolled binary files          | Editable TOML files you can change over SSH (ADR-012)      |
+| Client policies      | Per-client via a plugin app       | Client groups and per-group policy in core (ADR-015)       |
+| Query log            | Optional app, external database   | Built in: indexed SQLite with per-client history           |
+| Memory footprint     | Hundreds of MB                    | Raspberry Pi friendly                                      |
 
 ## The from-scratch line
 
@@ -45,7 +52,8 @@ We hand-roll: DNS and DHCP wire codecs, recursive resolver, cache, authoritative
 engine, DNSSEC validation and signing logic, zone transfers, clustering, blocking engine.
 
 We use proven crates for: async runtime (tokio), TLS (rustls), QUIC (quinn), HTTP (hyper,
-h3, axum for the API only), crypto primitives (ring/RustCrypto), embedded storage (redb).
+h3, axum for the API only), crypto primitives (ring/RustCrypto), TOML parsing (toml,
+toml_edit), and SQLite for state and telemetry (ADR-012).
 
 Rule of thumb everywhere: **a trait only when a second implementation is real; concrete
 otherwise.** The crate boundary is the abstraction.

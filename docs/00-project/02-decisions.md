@@ -17,6 +17,8 @@ by an external model review (OpenAI Codex).
 
 ## ADR-002: Bootstrap TOML + embedded redb store, API-first config
 
+**SUPERSEDED by ADR-012 on 2026-08-28.** Kept for the record; do not implement.
+
 - **Context:** Zero-config goal, future UI, cluster replication of settings.
 - **Decision:** Tiny bootstrap TOML (listen addresses, data dir, node name) with full
   defaults. Everything else lives in redb as versioned JSON records, mutated only
@@ -57,10 +59,13 @@ by an external model review (OpenAI Codex).
 
 ## ADR-006: Crate boundary is the abstraction; traits need two real implementations
 
-- **Context:** Question: should `store` hide redb behind a trait "just in case"?
-- **Decision:** No. `store::Store` is a concrete struct whose public API speaks domain
-  types and never leaks redb types. A trait is introduced only when a second
-  implementation is real.
+- **Context:** Question: should the storage crate hide its engine behind a trait "just
+  in case"?
+- **Decision:** No. Storage types are concrete structs whose public APIs speak domain
+  types and never leak engine types. A trait is introduced only when a second
+  implementation is real. (The engine choice changed in ADR-012; this rule did not,
+  and now applies to `ConfigManager`, `ControlStore`, `AuthStore`, `LeaseStore`, and
+  `TelemetryStore`.)
 - **Consequences:** Less boilerplate, no premature interface guessing. Swapping the
   engine later means rewriting crate internals only.
 
@@ -128,3 +133,110 @@ by an external model review (OpenAI Codex).
 - **Consequences:** Some designs will feel unfamiliar coming from OOP languages -
   that is the point. Reviews (including Codex consultations) should flag un-Rusty
   patterns explicitly.
+
+## ADR-012: Config lives in text files; state and telemetry live in SQLite (supersedes ADR-002)
+
+Decided 2026-08-28 after studying how the reference server and a common blocker store data, and after an
+external model review (Codex) of the proposed reversal.
+
+- **Context:** ADR-002 put all configuration in an embedded redb store, mutated only
+  through the HTTP API. The owner's actual workflow is to connect over SSH (Secure
+  Shell) and edit settings by hand, which a binary store makes impossible. Research
+  showed that neither reference implementation uses a general-purpose database for
+  config: the reference server writes hand-rolled binary files (`dns.config`, `auth.config`,
+  per-zone binary files, binary stats files) and offers query logging only as an
+  optional app backed by SQLite or a real database; a common blocker uses a
+  human-editable single TOML file plus separate SQLite databases for lists and queries.
+- **Decision:** Storage splits by data category, and redb is dropped entirely.
+  1. **Config (human intent)** lives in TOML files, which are the source of truth,
+     watched for external edits: settings, client groups and policies, blocklist
+     source URLs, DHCP scope definitions, zone metadata, user identities and roles.
+  2. **Zone data** lives in RFC 1035 master files (text, hand-editable) with a
+     per-zone append-only journal for dynamic updates (RFC 2136), checkpointed into
+     the master file - the BIND journal model.
+  3. **Runtime state** lives in SQLite databases, one per concern: `control.sqlite`
+     (revisions, command log, audit), `auth.sqlite` (credential verifiers, tokens,
+     TOTP seeds, sessions), `leases.sqlite` (DHCP offers, leases, DNS outbox).
+  4. **Observability** lives in `telemetry.sqlite`: indexed query log and stats
+     aggregates, off the DNS hot path, batched writes, bounded ingestion queue.
+     This replaces the append-only query log files of the original plan, because
+     per-client historical filtering needs a real index.
+  5. **Secrets are never configuration.** Credential verifiers, tokens, TOTP seeds,
+     DNSSEC private keys, ACME account keys, and node identity keys live in
+     `auth.sqlite` or in mode-0600 files under the state root, never in a TOML file
+     that users are encouraged to edit and copy.
+  6. **Generated and downloaded artifacts are state**, not config: compiled
+     blocklists (millions of domains), signed zone output, transferred secondary
+     zones, cache snapshots.
+- **Consequences:**
+  - Two storage technologies instead of one, which is honest about two different
+    jobs: small transactional replicated intent versus large append-heavy local data.
+    Global cross-store atomicity was never available under redb either (ADR-002
+    already used separate write paths), so nothing is lost.
+  - The RFC 1035 master file parser becomes load-bearing rather than an
+    import/export convenience, which moves work earlier in phase 09.
+  - No schema migrations for config; a text file with a version key and a documented
+    upgrade path replaces them. SQLite schemas still need migrations.
+  - A damaged or partially-written config file must never be replaced by defaults,
+    and a bad hand edit must never stop DNS service: validate on load, keep the last
+    known good snapshot, log loudly, report on the health endpoint.
+  - Full layout, ownership, permissions, and replication scope per file:
+    `docs/00-project/05-storage-layout.md`.
+
+## ADR-013: Config changes ship as durable generations, not loose file writes
+
+- **Context:** The first version of the reversal shipped "write the changed files,
+  bump a revision number, reload", and cluster replication shipped a changed file
+  set. Review found this is not atomic: a crash between steps leaves files, the
+  revision marker, and runtime state disagreeing, which silently breaks the ordered
+  command guarantee of ADR-005.
+- **Decision:** The unit of config change is a durable generation:
+  `ConfigGeneration { revision, parent_revision, manifest, files, deletions }`.
+  Applying one means: stage the complete generation in a temporary directory,
+  validate all of it, `fsync` the files, atomically flip a `current` pointer, then
+  publish the rebuilt snapshot via `arc_swap`. Secondaries perform the identical
+  staged activation. Generations flow through the single ordered command stream, so
+  ADR-007 (one source of truth per zone) stands unchanged - there is no second raw
+  file replication channel.
+- **Consequences:** Any interrupted change leaves the previous generation active and
+  intact. Rollback is flipping the pointer back. Backups capture "the active
+  generation" as a well-defined object rather than a directory scrape.
+
+## ADR-014: Hand edits are supported through a locking CLI, not through hash checks
+
+- **Context:** To reconcile hand edits with API writes, the plan was to have API
+  writes carry the hash of the file they read and reject on mismatch. Review pointed
+  out this cannot work: POSIX offers no compare-and-swap for "replace this file only
+  if its content hash is still H", so a user's save can land between the check and
+  the rename, silently losing one of the two writes.
+- **Decision:**
+  - `ariadne config edit` is the supported SSH workflow: it takes the config manager
+    lock, opens the file in `$EDITOR`, validates on save, and applies as a generation.
+    `ariadne config apply <file>` does the same non-interactively.
+  - Raw editor saves remain supported and are picked up by the watcher. They are
+    safe when no API write is racing them, and this limit is documented rather than
+    papered over.
+  - The watcher imports accepted external changes as commands with
+    `ChangeOrigin::Filesystem`, so hand edits appear in the audit log with an
+    explicitly unknown human identity.
+  - The config manager is the single writer for every config file; API, CLI,
+    watcher, and cluster paths all funnel through it.
+- **Consequences:** Honest guarantees. The audit log covers hand edits. Users who
+  want conflict-free editing have a first-class tool instead of a warning.
+
+## ADR-015: Per-client and per-group policy is core, not a plugin
+
+- **Context:** The gap analysis against a common blocker found that per-client and per-group blocking
+  policy (clients map to groups; lists and rules attach to groups) is the single
+  feature homelab users care most about, and the original plan pushed it to the
+  phase 15 plugin system.
+- **Decision:** The client identity and group policy model is part of the core
+  server: clients are selected by IP address, subnet, interface, and later by MAC
+  address (phase 13) or asserted identity such as trusted inbound EDNS Client Subnet
+  (phase 05) and PROXY protocol (phase 08). Observed identity and asserted identity
+  are separate fields and never conflated. Policy evaluation happens per request
+  against a policy-neutral shared cache, so ADR-004 (generation-keyed cache) holds.
+  Phase 15 narrows to genuinely custom behavior that no configuration can express.
+- **Consequences:** Phase 04 grows a data model it did not have. Blocking decisions
+  become explainable (which group, which list, which rule), which the future
+  dashboard needs.

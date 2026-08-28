@@ -23,10 +23,17 @@ Data) bit is honest. This completes the resolver started in phase 05.
    crypto via ring/RustCrypto only.
 3. `03-denial-of-existence.md` - NSEC, NSEC3 (RFC 5155), RFC 7129; aggressive negative
    caching considerations.
-4. `04-trust-anchors.md` - root anchor storage, RFC 5011 automated updates, the
-   clock-vs-DNSSEC bootstrap problem (Raspberry Pi has no RTC; document the grace
-   strategy for validation before NTP sync).
-5. `05-extended-dns-errors.md` - RFC 8914: tell clients why validation failed.
+4. `04-trust-anchors.md` - root anchor storage, RFC 5011 automated updates.
+5. `05-clock-sanity-gate.md` - the clock-versus-DNSSEC bootstrap problem: a
+   Raspberry Pi has no RTC (real-time clock), so signature validity checks fail
+   before NTP (Network Time Protocol) sync. This is a **read-only sanity gate**: on a
+   clearly implausible clock, report the condition on the health endpoint and in
+   Extended DNS Errors, and apply the documented grace policy instead of validating
+   against a wrong time. Ariadne never sets the system clock and never runs an
+   embedded time client for this purpose - external review rejected that on privilege
+   and unauthenticated-time grounds. Integration with chrony or systemd-timesyncd is
+   documented instead, and DHCP option 42 (NTP servers) is handled in phase 13.
+6. `06-extended-dns-errors.md` - RFC 8914: tell clients why validation failed.
 
 ## Key design notes
 

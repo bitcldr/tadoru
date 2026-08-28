@@ -78,6 +78,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [9276](https://datatracker.ietf.org/doc/html/rfc9276) | NSEC3 Parameter Guidance | 11 | planned |
 | [9432](https://datatracker.ietf.org/doc/html/rfc9432) | DNS Catalog Zones | 10 | planned |
 | [9460](https://datatracker.ietf.org/doc/html/rfc9460) | SVCB and HTTPS Records | 09 | planned |
+| [9462](https://datatracker.ietf.org/doc/html/rfc9462) | Discovery of Designated Resolvers (DDR) | 08 | planned |
 | [9520](https://datatracker.ietf.org/doc/html/rfc9520) | Negative Caching of DNS Resolution Failures | 02 | planned |
 | [9609](https://datatracker.ietf.org/doc/html/rfc9609) | Initializing a Resolver with Priming Queries | 05 | planned |
 | [5011](https://datatracker.ietf.org/doc/html/rfc5011) | Automated Trust Anchor Updates (added in gap analysis) | 07 | planned |
