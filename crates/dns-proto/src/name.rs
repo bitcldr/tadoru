@@ -1,0 +1,696 @@
+//! Domain names and compression pointers (RFC 1035 sections 2.3.1, 3.1, 4.1.4).
+//!
+//! This is the most attacked parser in a DNS server. Compression pointers have
+//! produced loops, out-of-bounds reads, and decompression bombs in most
+//! implementations that have shipped one. The defenses live here, not in the
+//! callers.
+
+use core::fmt::{self, Write as _};
+use std::borrow::Cow;
+
+use crate::ProtoError;
+
+/// Limits from RFC 1035 section 2.3.4, plus one of our own.
+mod limit {
+    /// Longest single label, in bytes.
+    pub const LABEL: usize = 63;
+    /// Longest whole name on the wire, counting length bytes and the root byte.
+    pub const NAME: usize = 255;
+    /// Most compression pointers we will follow for one name. Backwards-only
+    /// pointers already make loops impossible, so this only bounds absurd
+    /// chains; no real encoder comes close.
+    pub const JUMPS: usize = 64;
+}
+
+/// The two high bits of a length byte select what it means.
+mod label_kind {
+    /// A plain length byte: 00 followed by six length bits.
+    pub const PLAIN: u8 = 0b0000_0000;
+    /// A compression pointer: 11 followed by fourteen offset bits.
+    pub const POINTER: u8 = 0b1100_0000;
+    /// Mask selecting the two high bits.
+    pub const MASK: u8 = 0b1100_0000;
+}
+
+/// A domain name, stored decompressed in wire form.
+///
+/// The bytes are a sequence of length-prefixed labels ending with a zero byte,
+/// exactly as they appear on the wire with every compression pointer resolved.
+/// DNS names are always absolute, so the trailing root byte is always present.
+///
+/// A name that arrived without pointers borrows the packet buffer. Only a name
+/// that had to be reassembled allocates, which is the uncommon case on the hot
+/// path: the question section of a query is never compressed.
+#[derive(Debug, Clone)]
+pub struct Name<'a> {
+    /// Validated: every label within limits, total length within limits,
+    /// terminated by a root byte.
+    bytes: Cow<'a, [u8]>,
+}
+
+impl<'a> Name<'a> {
+    /// The root name, a single zero byte.
+    pub fn root() -> Self {
+        Self {
+            bytes: Cow::Borrowed(&[0]),
+        }
+    }
+
+    /// Read a name starting at `start` in `message`.
+    ///
+    /// Returns the name and the offset just past it **in the original stream**:
+    /// if the name ended in a compression pointer, that is the offset after the
+    /// two pointer bytes, not after wherever the pointer led. Getting this wrong
+    /// desynchronizes the rest of the message, so it has its own test.
+    pub fn parse(message: &'a [u8], start: usize) -> Result<(Self, usize), ProtoError> {
+        // Bytes of the decompressed name accumulated so far. Stays `None` while
+        // the name is contiguous, which lets the common case borrow.
+        let mut assembled: Option<Vec<u8>> = None;
+        // Start of the run of bytes we are currently walking.
+        let mut segment_start = start;
+        let mut pos = start;
+        // Set the first time we follow a pointer.
+        let mut end_in_stream: Option<usize> = None;
+        let mut jumps = 0usize;
+        // Length of the decompressed name, checked as we go so a bomb cannot
+        // expand before we notice.
+        let mut total = 0usize;
+
+        loop {
+            let byte = *message
+                .get(pos)
+                .ok_or(ProtoError::UnexpectedEnd {
+                    offset: pos,
+                    needed: 1,
+                    available: 0,
+                })?;
+
+            match byte & label_kind::MASK {
+                label_kind::PLAIN if byte == 0 => {
+                    total += 1;
+                    if total > limit::NAME {
+                        return Err(ProtoError::NameTooLong { offset: start });
+                    }
+
+                    let segment_end = pos + 1;
+                    let bytes = match assembled {
+                        Some(mut owned) => {
+                            owned.extend_from_slice(&message[segment_start..segment_end]);
+                            Cow::Owned(owned)
+                        }
+                        None => Cow::Borrowed(&message[segment_start..segment_end]),
+                    };
+
+                    return Ok((Self { bytes }, end_in_stream.unwrap_or(segment_end)));
+                }
+
+                label_kind::PLAIN => {
+                    let len = byte as usize;
+                    if len > limit::LABEL {
+                        return Err(ProtoError::LabelTooLong { offset: pos, len });
+                    }
+
+                    let label_end = pos + 1 + len;
+                    if label_end > message.len() {
+                        return Err(ProtoError::UnexpectedEnd {
+                            offset: pos,
+                            needed: 1 + len,
+                            available: message.len().saturating_sub(pos),
+                        });
+                    }
+
+                    total += 1 + len;
+                    if total > limit::NAME {
+                        return Err(ProtoError::NameTooLong { offset: start });
+                    }
+
+                    pos = label_end;
+                }
+
+                label_kind::POINTER => {
+                    let low = *message.get(pos + 1).ok_or(ProtoError::UnexpectedEnd {
+                        offset: pos,
+                        needed: 2,
+                        available: message.len().saturating_sub(pos),
+                    })?;
+                    let target = (((byte & !label_kind::MASK) as usize) << 8) | low as usize;
+
+                    // The name ends here as far as the enclosing message is
+                    // concerned, however far the pointer chain runs.
+                    if end_in_stream.is_none() {
+                        end_in_stream = Some(pos + 2);
+                    }
+
+                    // Backwards only. This is stricter than the RFC and is what
+                    // makes loops impossible: every jump lowers `pos`.
+                    if target >= pos {
+                        return Err(ProtoError::ForwardPointer { offset: pos, target });
+                    }
+                    // Unreachable while the rule above holds: `pos` is a valid
+                    // index, so a target below it is inside the message. Kept as
+                    // defence in depth if that rule is ever relaxed.
+                    if target >= message.len() {
+                        return Err(ProtoError::PointerOutOfRange { offset: pos, target });
+                    }
+
+                    jumps += 1;
+                    if jumps > limit::JUMPS {
+                        return Err(ProtoError::TooManyPointerJumps {
+                            offset: start,
+                            limit: limit::JUMPS,
+                        });
+                    }
+
+                    // Flush what we walked before the pointer, then continue at
+                    // the target.
+                    assembled
+                        .get_or_insert_with(Vec::new)
+                        .extend_from_slice(&message[segment_start..pos]);
+                    pos = target;
+                    segment_start = target;
+                }
+
+                _ => {
+                    return Err(ProtoError::ReservedLabelType { offset: pos, byte });
+                }
+            }
+        }
+    }
+
+    /// Append the name uncompressed. Compression needs the offsets of names
+    /// already written, so it belongs to the message writer.
+    pub fn write(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.bytes);
+    }
+
+    /// Wire length, counting length bytes and the root byte.
+    pub fn wire_len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn is_root(&self) -> bool {
+        self.bytes.as_ref() == [0]
+    }
+
+    /// The labels, outermost first, without their length bytes. The root byte
+    /// is not a label and is not yielded.
+    pub fn labels(&self) -> Labels<'_> {
+        Labels {
+            bytes: &self.bytes,
+            pos: 0,
+        }
+    }
+
+    pub fn label_count(&self) -> usize {
+        self.labels().count()
+    }
+
+    /// True when `self` is `other` or sits beneath it. Comparison ignores ASCII
+    /// case, as RFC 1035 section 2.3.3 requires.
+    pub fn is_subdomain_of(&self, other: &Name<'_>) -> bool {
+        let mine = self.label_count();
+        let theirs = other.label_count();
+        if theirs > mine {
+            return false;
+        }
+        self.labels()
+            .skip(mine - theirs)
+            .zip(other.labels())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+    }
+
+    /// Take ownership so the name can outlive the packet buffer, for example to
+    /// go into a cache entry.
+    pub fn into_owned(self) -> Name<'static> {
+        Name {
+            bytes: Cow::Owned(self.bytes.into_owned()),
+        }
+    }
+}
+
+/// Iterator over a name's labels.
+pub struct Labels<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Iterator for Labels<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        // The name was validated on construction, so every length byte here is
+        // in range and the slice cannot run short.
+        let len = *self.bytes.get(self.pos)? as usize;
+        if len == 0 {
+            return None;
+        }
+        let start = self.pos + 1;
+        let label = self.bytes.get(start..start + len)?;
+        self.pos = start + len;
+        Some(label)
+    }
+}
+
+/// Case-insensitive for ASCII letters, as the DNS requires. The original bytes
+/// are preserved for the 0x20 randomization check in phase 05, so only
+/// comparison folds case, never storage.
+impl PartialEq for Name<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes.len() == other.bytes.len()
+            && self
+                .bytes
+                .iter()
+                .zip(other.bytes.iter())
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+    }
+}
+
+impl Eq for Name<'_> {}
+
+/// Must agree with `PartialEq`, so hash the case-folded bytes.
+impl core::hash::Hash for Name<'_> {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        for byte in self.bytes.iter() {
+            state.write_u8(byte.to_ascii_lowercase());
+        }
+    }
+}
+
+/// Presentation format (RFC 1035 section 5.1): labels joined by dots, with
+/// dots, backslashes, and non-printable bytes escaped. Always ends in a dot
+/// because names are absolute.
+impl fmt::Display for Name<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_root() {
+            return f.write_str(".");
+        }
+        for label in self.labels() {
+            for &byte in label {
+                match byte {
+                    b'.' => f.write_str("\\.")?,
+                    b'\\' => f.write_str("\\\\")?,
+                    0x21..=0x7E => f.write_char(byte as char)?,
+                    other => write!(f, "\\{other:03}")?,
+                }
+            }
+            f.write_char('.')?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// `example.com` with no compression, then a byte that must be left alone.
+    const SIMPLE: &[u8] = b"\x07example\x03com\x00!";
+
+    #[test]
+    fn parses_an_uncompressed_name() {
+        let (name, end) = Name::parse(SIMPLE, 0).unwrap();
+        assert_eq!(name.to_string(), "example.com.");
+        assert_eq!(end, 13, "just past the root byte, not past the trailing !");
+        assert_eq!(name.wire_len(), 13);
+        assert_eq!(
+            name.labels().collect::<Vec<_>>(),
+            vec![b"example".as_slice(), b"com".as_slice()]
+        );
+    }
+
+    #[test]
+    fn an_uncompressed_name_borrows_the_packet() {
+        let (name, _) = Name::parse(SIMPLE, 0).unwrap();
+        assert!(
+            matches!(name.bytes, Cow::Borrowed(_)),
+            "the common case must not allocate"
+        );
+    }
+
+    #[test]
+    fn parses_the_root_name() {
+        let (name, end) = Name::parse(b"\x00", 0).unwrap();
+        assert!(name.is_root());
+        assert_eq!(name.to_string(), ".");
+        assert_eq!(end, 1);
+        assert_eq!(name.label_count(), 0);
+    }
+
+    /// `mail.example.com` encoded as one new label plus a pointer to the
+    /// `example.com` already in the message, exactly as a real server writes it.
+    #[test]
+    fn follows_a_compression_pointer() {
+        // 0                     13
+        // \x07example\x03com\x00 \x04mail\xC0\x00
+        let mut message = b"\x07example\x03com\x00".to_vec();
+        message.extend_from_slice(b"\x04mail\xC0\x00");
+
+        let (name, end) = Name::parse(&message, 13).unwrap();
+        assert_eq!(name.to_string(), "mail.example.com.");
+        assert_eq!(
+            end, 20,
+            "past the two pointer bytes, not past where they led"
+        );
+        assert!(
+            matches!(name.bytes, Cow::Owned(_)),
+            "a reassembled name owns its bytes"
+        );
+    }
+
+    #[test]
+    fn follows_a_chain_of_pointers() {
+        // "com" at 0, "example" + pointer at 4, "mail" + pointer at 13.
+        let mut message = b"\x03com\x00".to_vec(); // 0..5
+        message.extend_from_slice(b"\x07example\xC0\x00"); // 5..15
+        message.extend_from_slice(b"\x04mail\xC0\x05"); // 15..22
+
+        let (name, end) = Name::parse(&message, 15).unwrap();
+        assert_eq!(name.to_string(), "mail.example.com.");
+        assert_eq!(end, 22);
+    }
+
+    #[test]
+    fn compressed_and_uncompressed_encodings_are_equal() {
+        let mut message = b"\x07example\x03com\x00".to_vec();
+        message.extend_from_slice(b"\xC0\x00");
+
+        let (direct, _) = Name::parse(&message, 0).unwrap();
+        let (via_pointer, _) = Name::parse(&message, 13).unwrap();
+        assert_eq!(direct, via_pointer);
+        assert_eq!(direct.to_string(), via_pointer.to_string());
+    }
+
+    // ---- hostile input ----
+
+    #[test]
+    fn rejects_a_self_pointer() {
+        // A pointer at offset 0 aiming at offset 0.
+        let error = Name::parse(b"\xC0\x00", 0).unwrap_err();
+        assert_eq!(
+            error,
+            ProtoError::ForwardPointer {
+                offset: 0,
+                target: 0
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_a_forward_pointer() {
+        // Offset 0 points at offset 4, which is where the real name sits. A loop
+        // needs at least one forward jump, so refusing them ends the whole class.
+        let message = b"\xC0\x04\x00\x00\x03com\x00";
+        let error = Name::parse(message, 0).unwrap_err();
+        assert_eq!(
+            error,
+            ProtoError::ForwardPointer {
+                offset: 0,
+                target: 4
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_a_two_step_loop() {
+        // 0: pointer to 4. 4: pointer to 0. The first jump is forward, so this
+        // cannot even start.
+        let message = b"\xC0\x04\x00\x00\xC0\x00";
+        assert!(matches!(
+            Name::parse(message, 0),
+            Err(ProtoError::ForwardPointer { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_a_pointer_past_the_end() {
+        // Aims at 0x3FFF, far beyond this two-byte message. The backwards rule
+        // catches it first, which is why the range check below is unreachable.
+        assert_eq!(
+            Name::parse(b"\xFF\xFF", 0).unwrap_err(),
+            ProtoError::ForwardPointer {
+                offset: 0,
+                target: 0x3FFF
+            }
+        );
+    }
+
+    /// The backwards-only rule makes the range check redundant: a target below
+    /// the pointer's own position is below the message length by construction.
+    /// The check stays as defence in depth, and this test records why it never
+    /// fires today, so a future relaxation of the rule has to confront it.
+    #[test]
+    fn a_backwards_pointer_is_always_in_range() {
+        // A pointer near the end of a long message, aiming backwards at a root
+        // byte. Nothing here can be out of range.
+        let mut message = vec![0u8; 300];
+        message[298] = 0xC0;
+        message[299] = 0x00;
+
+        let (name, end) = Name::parse(&message, 298).unwrap();
+        assert!(name.is_root());
+        assert_eq!(end, 300);
+    }
+
+    #[test]
+    fn rejects_an_oversized_label() {
+        // 0x40 has the reserved 01 bit pattern, so a 64-byte label cannot even be
+        // expressed. A length byte of 64 is therefore a reserved type, not an
+        // oversized label - worth knowing when reading the error.
+        let error = Name::parse(b"\x40aaaa", 0).unwrap_err();
+        assert_eq!(
+            error,
+            ProtoError::ReservedLabelType {
+                offset: 0,
+                byte: 0x40
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_both_reserved_label_types() {
+        for byte in [0x40u8, 0x80] {
+            let message = [byte, b'a'];
+            assert_eq!(
+                Name::parse(&message, 0).unwrap_err(),
+                ProtoError::ReservedLabelType { offset: 0, byte }
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_the_longest_legal_label() {
+        let mut message = vec![63u8];
+        message.extend(std::iter::repeat_n(b'a', 63));
+        message.push(0);
+
+        let (name, end) = Name::parse(&message, 0).unwrap();
+        assert_eq!(name.labels().next().unwrap().len(), 63);
+        assert_eq!(end, 65);
+    }
+
+    #[test]
+    fn rejects_a_name_longer_than_255_bytes() {
+        // Four-byte labels ("\x03abc") repeated: 64 of them is 256 bytes before
+        // the root byte.
+        let mut message = Vec::new();
+        for _ in 0..64 {
+            message.extend_from_slice(b"\x03abc");
+        }
+        message.push(0);
+
+        assert_eq!(
+            Name::parse(&message, 0).unwrap_err(),
+            ProtoError::NameTooLong { offset: 0 }
+        );
+    }
+
+    /// The decompression bomb: a small packet whose pointers expand past the
+    /// limit. The length check must fire while following pointers, not after.
+    #[test]
+    fn rejects_a_decompression_bomb() {
+        // Each entry appends a 10-byte label and points at the previous entry,
+        // so the decompressed length grows by 10 per link while the packet grows
+        // by 13.
+        let mut message = b"\x0Aaaaaaaaaaa\x00".to_vec();
+        let mut previous = 0usize;
+        for _ in 0..40 {
+            let here = message.len();
+            message.extend_from_slice(b"\x0Aaaaaaaaaaa");
+            // A pointer is fourteen bits across two bytes. Writing only the low
+            // byte works until the target passes 255, then silently aims into
+            // the middle of a label - which is how this test was wrong first.
+            assert!(previous <= 0x3FFF, "offset must fit a pointer");
+            message.push(0xC0 | (previous >> 8) as u8);
+            message.push((previous & 0xFF) as u8);
+            previous = here;
+        }
+
+        let error = Name::parse(&message, previous).unwrap_err();
+        assert_eq!(error, ProtoError::NameTooLong { offset: previous });
+    }
+
+    #[test]
+    fn rejects_a_truncated_label() {
+        // Claims seven bytes but only four follow.
+        let error = Name::parse(b"\x07exam", 0).unwrap_err();
+        assert_eq!(
+            error,
+            ProtoError::UnexpectedEnd {
+                offset: 0,
+                needed: 8,
+                available: 5,
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_a_name_with_no_terminator() {
+        let error = Name::parse(b"\x03com", 0).unwrap_err();
+        assert!(matches!(error, ProtoError::UnexpectedEnd { .. }));
+    }
+
+    #[test]
+    fn rejects_a_half_written_pointer() {
+        let error = Name::parse(b"\x03com\xC0", 0).unwrap_err();
+        assert_eq!(
+            error,
+            ProtoError::UnexpectedEnd {
+                offset: 4,
+                needed: 2,
+                available: 1,
+            }
+        );
+    }
+
+    /// Any offset into any buffer must either parse or return an error, never
+    /// panic and never loop.
+    #[test]
+    fn never_panics_on_arbitrary_input() {
+        let corpus: &[&[u8]] = &[
+            b"",
+            b"\x00",
+            b"\xC0",
+            b"\xC0\x00",
+            b"\xFF\xFF\xFF\xFF",
+            b"\x3F",
+            b"\x07example\x03com\x00\xC0\x00\xC0\x0D",
+            &[0xC0, 0x02, 0xC0, 0x00],
+            &[0x01, b'a', 0xC0, 0x00],
+        ];
+
+        for message in corpus {
+            for start in 0..=message.len() {
+                let _ = Name::parse(message, start);
+            }
+        }
+    }
+
+    // ---- comparison and presentation ----
+
+    #[test]
+    fn comparison_ignores_ascii_case() {
+        let (lower, _) = Name::parse(b"\x07example\x03com\x00", 0).unwrap();
+        let (mixed, _) = Name::parse(b"\x07ExAmPlE\x03COM\x00", 0).unwrap();
+        assert_eq!(lower, mixed);
+    }
+
+    #[test]
+    fn hashing_agrees_with_equality() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let hash_of = |bytes: &[u8]| {
+            let (name, _) = Name::parse(bytes, 0).unwrap();
+            let mut hasher = DefaultHasher::new();
+            name.hash(&mut hasher);
+            hasher.finish()
+        };
+
+        assert_eq!(
+            hash_of(b"\x07example\x03com\x00"),
+            hash_of(b"\x07EXAMPLE\x03Com\x00")
+        );
+    }
+
+    #[test]
+    fn storage_preserves_the_original_case() {
+        // Needed for the 0x20 randomization check in phase 05: we must be able
+        // to see the case the peer sent back, even though comparison folds it.
+        let (name, _) = Name::parse(b"\x07ExAmPlE\x03com\x00", 0).unwrap();
+        assert_eq!(name.labels().next().unwrap(), b"ExAmPlE");
+        assert_eq!(name.to_string(), "ExAmPlE.com.");
+    }
+
+    #[test]
+    fn recognizes_subdomains() {
+        let parse = |bytes: &'static [u8]| Name::parse(bytes, 0).unwrap().0;
+
+        let com = parse(b"\x03com\x00");
+        let example = parse(b"\x07example\x03com\x00");
+        let mail = parse(b"\x04mail\x07example\x03com\x00");
+        let other = parse(b"\x07example\x03net\x00");
+
+        assert!(mail.is_subdomain_of(&example));
+        assert!(mail.is_subdomain_of(&com));
+        assert!(example.is_subdomain_of(&com));
+        // A name is a subdomain of itself, which is what zone lookup wants.
+        assert!(example.is_subdomain_of(&example));
+        assert!(!com.is_subdomain_of(&example));
+        assert!(!other.is_subdomain_of(&example));
+        // Everything sits under the root.
+        assert!(mail.is_subdomain_of(&Name::root()));
+    }
+
+    #[test]
+    fn subdomain_check_ignores_case() {
+        let (mail, _) = Name::parse(b"\x04mail\x07EXAMPLE\x03com\x00", 0).unwrap();
+        let (example, _) = Name::parse(b"\x07example\x03COM\x00", 0).unwrap();
+        assert!(mail.is_subdomain_of(&example));
+    }
+
+    #[test]
+    fn subdomain_check_does_not_match_partial_labels() {
+        let (evil, _) = Name::parse(b"\x0Anotexample\x03com\x00", 0).unwrap();
+        let (example, _) = Name::parse(b"\x07example\x03com\x00", 0).unwrap();
+        assert!(!evil.is_subdomain_of(&example));
+    }
+
+    #[test]
+    fn display_escapes_dots_backslashes_and_unprintable_bytes() {
+        // A label containing a literal dot, a backslash, and a control byte.
+        let message = b"\x05a.b\\c\x03com\x00";
+        let (name, _) = Name::parse(message, 0).unwrap();
+        assert_eq!(name.to_string(), "a\\.b\\\\c.com.");
+
+        let message = b"\x02a\x09\x03com\x00";
+        let (name, _) = Name::parse(message, 0).unwrap();
+        assert_eq!(name.to_string(), "a\\009.com.");
+    }
+
+    #[test]
+    fn write_reproduces_the_decompressed_bytes() {
+        let mut message = b"\x07example\x03com\x00".to_vec();
+        message.extend_from_slice(b"\x04mail\xC0\x00");
+
+        let (name, _) = Name::parse(&message, 13).unwrap();
+        let mut out = Vec::new();
+        name.write(&mut out);
+
+        assert_eq!(out, b"\x04mail\x07example\x03com\x00");
+        // And what we wrote parses back to the same name.
+        let (reparsed, end) = Name::parse(&out, 0).unwrap();
+        assert_eq!(reparsed, name);
+        assert_eq!(end, out.len());
+    }
+
+    #[test]
+    fn into_owned_outlives_the_packet() {
+        let owned = {
+            let message = b"\x07example\x03com\x00".to_vec();
+            let (name, _) = Name::parse(&message, 0).unwrap();
+            name.into_owned()
+        };
+        assert_eq!(owned.to_string(), "example.com.");
+    }
+}

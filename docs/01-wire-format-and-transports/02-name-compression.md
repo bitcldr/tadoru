@@ -50,6 +50,16 @@ Rules:
 
 ### Attack surface (our rules, stricter than the RFC)
 
+One consequence found while implementing: enforcing backwards-only pointers makes the
+"pointer past the end of the message" check unreachable, because a target below the
+pointer's own position is inside the message by construction. The check stays as
+defence in depth, and a test records the reasoning so a future relaxation has to
+confront it.
+
+A second: a length byte of 64 or above cannot be an oversized label, because those bit
+patterns are reserved label types. `LabelTooLong` is therefore also unreachable today;
+oversized labels surface as `ReservedLabelType`.
+
 1. **Pointers must point backwards only** (offset strictly less than the current
    pointer position). Forward pointers enable loops; no legitimate encoder emits them.
 2. **Bound the total jumps** per name (our limit: 64, well above any real message).
@@ -98,13 +108,18 @@ impl<'a> Name<'a> {
 
 ## Tasks
 
-- [ ] Label and name validation (lengths, total, reserved bits).
-- [ ] Pointer-free parse (borrowed).
-- [ ] Pointer chase with backwards-only + jump budget + incremental length check.
-- [ ] Position-after-name bookkeeping test cases.
-- [ ] Case-insensitive equality and hash; `is_subdomain_of`.
-- [ ] Writer with compression map; round-trip tests compressed and uncompressed.
-- [ ] Fuzz target: `Name::parse` on arbitrary buffers at arbitrary offsets.
+- [x] Label and name validation (lengths, total, reserved bits).
+- [x] Pointer-free parse (borrowed).
+- [x] Pointer chase with backwards-only + jump budget + incremental length check.
+- [x] Position-after-name bookkeeping test cases.
+- [x] Case-insensitive equality and hash; `is_subdomain_of`.
+- [x] Uncompressed writer plus round-trip tests for compressed and uncompressed
+      encodings.
+- [ ] Writer with compression map (needs the message writer, which owns the
+      offset table; see `01-dns-message-format.md`).
+- [ ] Fuzz target: `Name::parse` on arbitrary buffers at arbitrary offsets
+      (needs the cargo-fuzz setup in `08-fuzzing.md`). A hand-written
+      never-panics corpus test covers this in the meantime.
 
 ## Testing
 
