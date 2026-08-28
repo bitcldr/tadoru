@@ -79,8 +79,15 @@ pub struct Edns<'a> {
 - The pipeline (file 07) owns the truncation decision: serialize, compare against the
   effective limit, trim and set TC. The writer supports "serialize up to N bytes,
   report what fit" so we do not serialize twice.
-- `Rcode` type is 12-bit aware from the start: one type, header bits + OPT bits
-  combined, so no code ever handles "the two halves" separately.
+- `Rcode` type is 12-bit aware from the start: one type, header bits plus OPT bits
+  combined, so no code ever handles "the two halves" separately. Implemented already:
+  `Rcode::low4`, `high8`, `needs_opt`, and `from_parts` are crate-private, and
+  `Flags` exposes no public response-code accessor at all.
+- **`Message` owns the response code.** `Message::rcode()` joins the header nibble
+  with the OPT extension byte; `Message::set_rcode()` splits it. An extended code
+  (above 15) with no OPT record must return an error, never silently truncate into a
+  different valid-looking code. This ownership rule came from an external review and is
+  the reason `Flags` has no public rcode setter.
 
 ## Tasks
 

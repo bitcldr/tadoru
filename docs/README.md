@@ -11,7 +11,7 @@ exit criteria in its `00-phase.md` are met.
 
 | Phase | Status | Notes |
 |---|---|---|
-| 01 wire format and transports | in progress | Feature docs written; workspace scaffolded; code starts with the message header |
+| 01 wire format and transports | in progress | Header, flags, opcode, and rcode done; next: names and compression |
 | 02 forwarder and cache | not started | |
 | 03 config files, state stores, API | not started | Plan rewritten 2026-08-28 (ADR-012) |
 | 04 blocking, client groups, first deploy | not started | First homelab deployment milestone |
@@ -32,7 +32,7 @@ exit criteria in its `00-phase.md` are met.
 
 | Directory | Contents |
 |---|---|
-| `00-project/` | Vision, architecture, decision log (ADRs), RFC index, doc style guide, storage layout |
+| `00-project/` | Vision, architecture, decision log (ADRs), RFC index, doc style guide, storage layout, Rust style |
 | `01-wire-format-and-transports/` | Phase 01: DNS wire format, UDP + TCP, EDNS, fuzzing |
 | `02-forwarder-and-cache/` | Phase 02: upstream forwarding, bounded L1 cache, negative caching |
 | `03-config-store-and-api/` | Phase 03: TOML config files, generations, SQLite state stores, HTTP API, query log |

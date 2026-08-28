@@ -1,5 +1,6 @@
 /target
 **/*.rs.bk
+CLAUDE.local.md
 /fuzz/target
 /fuzz/artifacts
 .DS_Store
