@@ -2,10 +2,14 @@
 
 use crate::Opcode;
 
-/// Bit masks. Each position is named exactly once here; the tests assert these
-/// against hand-written literals so a wrong constant cannot hide behind a
-/// symmetric round trip.
-mod mask {
+/// The wire layout of the flags word: where each field lives. Every position is
+/// named exactly once here, and the tests assert these against hand-written
+/// literals so a wrong constant cannot hide behind a symmetric round trip.
+///
+/// These are private implementation details, not values of `Flags`, which is why
+/// they are a module of integers rather than associated constants
+/// (docs/00-project/06-rust-style.md).
+mod wire {
     /// Query or response.
     pub const QR: u16 = 0b1000_0000_0000_0000;
     /// Four-bit operation code.
@@ -28,17 +32,17 @@ mod mask {
     // Read by `Message` once it lands; the tests below assert its value.
     #[allow(dead_code)]
     pub const RCODE_LOW4: u16 = 0b0000_0000_0000_1111;
-}
 
-/// Where the opcode field starts.
-const OPCODE_SHIFT: u32 = 11;
+    /// Bit position where the opcode field starts.
+    pub const OPCODE_SHIFT: u32 = 11;
+}
 
 /// The fields a response may inherit from its query: the operation being
 /// answered, and the two bits the client legitimately controls.
 ///
 /// Everything else (AA, TC, RA, AD, and the response code) must be set
 /// deliberately by the server, so untrusted client bits cannot be reflected.
-const RESPONSE_INHERITED: u16 = mask::OPCODE | mask::RD | mask::CD;
+const RESPONSE_INHERITED: u16 = wire::OPCODE | wire::RD | wire::CD;
 
 /// Whether a message is a query or a response.
 ///
@@ -60,7 +64,7 @@ pub struct Flags(u16);
 impl Flags {
     /// Interpret a wire value, clearing the reserved bit.
     pub(crate) const fn from_wire(raw: u16) -> Self {
-        Self(raw & !mask::Z)
+        Self(raw & !wire::Z)
     }
 
     /// The wire value, ready to serialize.
@@ -83,7 +87,7 @@ impl Flags {
     // ---- reads ----
 
     pub const fn kind(self) -> MessageKind {
-        if self.0 & mask::QR == 0 {
+        if self.0 & wire::QR == 0 {
             MessageKind::Query
         } else {
             MessageKind::Response
@@ -93,31 +97,31 @@ impl Flags {
     /// Unassigned opcodes are preserved rather than rejected; the server
     /// answers NOTIMP.
     pub const fn opcode(self) -> Opcode {
-        Opcode::from_bits(((self.0 & mask::OPCODE) >> OPCODE_SHIFT) as u8)
+        Opcode::from_bits(((self.0 & wire::OPCODE) >> wire::OPCODE_SHIFT) as u8)
     }
 
     pub const fn authoritative(self) -> bool {
-        self.0 & mask::AA != 0
+        self.0 & wire::AA != 0
     }
 
     pub const fn truncated(self) -> bool {
-        self.0 & mask::TC != 0
+        self.0 & wire::TC != 0
     }
 
     pub const fn recursion_desired(self) -> bool {
-        self.0 & mask::RD != 0
+        self.0 & wire::RD != 0
     }
 
     pub const fn recursion_available(self) -> bool {
-        self.0 & mask::RA != 0
+        self.0 & wire::RA != 0
     }
 
     pub const fn authentic_data(self) -> bool {
-        self.0 & mask::AD != 0
+        self.0 & wire::AD != 0
     }
 
     pub const fn checking_disabled(self) -> bool {
-        self.0 & mask::CD != 0
+        self.0 & wire::CD != 0
     }
 
     /// Only the header's four response-code bits. The full twelve-bit value is
@@ -126,44 +130,44 @@ impl Flags {
     // Used by `Message` once it lands (docs/01-wire-format-and-transports/04-edns.md).
     #[allow(dead_code)]
     pub(crate) const fn rcode_low4(self) -> u8 {
-        (self.0 & mask::RCODE_LOW4) as u8
+        (self.0 & wire::RCODE_LOW4) as u8
     }
 
     // ---- writes ----
 
     pub fn with_kind(self, kind: MessageKind) -> Self {
-        self.set(mask::QR, matches!(kind, MessageKind::Response))
+        self.set(wire::QR, matches!(kind, MessageKind::Response))
     }
 
     /// `Opcode` cannot hold a value wider than four bits, so this cannot
     /// truncate and needs no runtime check.
     pub fn with_opcode(self, opcode: Opcode) -> Self {
-        let bits = (opcode.value() as u16) << OPCODE_SHIFT;
-        Self((self.0 & !mask::OPCODE) | bits)
+        let bits = (opcode.value() as u16) << wire::OPCODE_SHIFT;
+        Self((self.0 & !wire::OPCODE) | bits)
     }
 
     pub fn with_authoritative(self, yes: bool) -> Self {
-        self.set(mask::AA, yes)
+        self.set(wire::AA, yes)
     }
 
     pub fn with_truncated(self, yes: bool) -> Self {
-        self.set(mask::TC, yes)
+        self.set(wire::TC, yes)
     }
 
     pub fn with_recursion_desired(self, yes: bool) -> Self {
-        self.set(mask::RD, yes)
+        self.set(wire::RD, yes)
     }
 
     pub fn with_recursion_available(self, yes: bool) -> Self {
-        self.set(mask::RA, yes)
+        self.set(wire::RA, yes)
     }
 
     pub fn with_authentic_data(self, yes: bool) -> Self {
-        self.set(mask::AD, yes)
+        self.set(wire::AD, yes)
     }
 
     pub fn with_checking_disabled(self, yes: bool) -> Self {
-        self.set(mask::CD, yes)
+        self.set(wire::CD, yes)
     }
 
     /// Set the header's four response-code bits. Crate-private for the same
@@ -171,7 +175,7 @@ impl Flags {
     // Used by `Message` once it lands (docs/01-wire-format-and-transports/04-edns.md).
     #[allow(dead_code)]
     pub(crate) fn with_rcode_low4(self, low4: u8) -> Self {
-        Self((self.0 & !mask::RCODE_LOW4) | (low4 as u16 & mask::RCODE_LOW4))
+        Self((self.0 & !wire::RCODE_LOW4) | (low4 as u16 & wire::RCODE_LOW4))
     }
 
     const fn set(self, bit: u16, yes: bool) -> Self {
@@ -189,16 +193,16 @@ mod tests {
     /// round-trip test would miss.
     #[test]
     fn masks_match_the_rfc() {
-        assert_eq!(mask::QR, 0x8000);
-        assert_eq!(mask::OPCODE, 0x7800);
-        assert_eq!(mask::AA, 0x0400);
-        assert_eq!(mask::TC, 0x0200);
-        assert_eq!(mask::RD, 0x0100);
-        assert_eq!(mask::RA, 0x0080);
-        assert_eq!(mask::Z, 0x0040);
-        assert_eq!(mask::AD, 0x0020);
-        assert_eq!(mask::CD, 0x0010);
-        assert_eq!(mask::RCODE_LOW4, 0x000F);
+        assert_eq!(wire::QR, 0x8000);
+        assert_eq!(wire::OPCODE, 0x7800);
+        assert_eq!(wire::AA, 0x0400);
+        assert_eq!(wire::TC, 0x0200);
+        assert_eq!(wire::RD, 0x0100);
+        assert_eq!(wire::RA, 0x0080);
+        assert_eq!(wire::Z, 0x0040);
+        assert_eq!(wire::AD, 0x0020);
+        assert_eq!(wire::CD, 0x0010);
+        assert_eq!(wire::RCODE_LOW4, 0x000F);
     }
 
     #[test]
@@ -235,7 +239,7 @@ mod tests {
     }
 
     /// The opcode sits in bits 11 to 14. Anchored by hand rather than derived
-    /// from `OPCODE_SHIFT`, so a wrong shift cannot pass.
+    /// from `wire::OPCODE_SHIFT`, so a wrong shift cannot pass.
     #[test]
     fn opcode_occupies_the_documented_bits() {
         assert_eq!(Flags::query(Opcode::UPDATE).to_wire(), 0x2800);
@@ -249,7 +253,7 @@ mod tests {
 
     #[test]
     fn z_bit_never_survives_construction() {
-        assert_eq!(Flags::from_wire(mask::Z).to_wire(), 0);
+        assert_eq!(Flags::from_wire(wire::Z).to_wire(), 0);
         assert_eq!(Flags::from_wire(0x8543).to_wire(), 0x8503);
     }
 
@@ -258,7 +262,7 @@ mod tests {
     #[test]
     fn wire_round_trip_is_exhaustive() {
         for raw in 0..=u16::MAX {
-            let expected = raw & !mask::Z;
+            let expected = raw & !wire::Z;
             assert_eq!(
                 Flags::from_wire(raw).to_wire(),
                 expected,
@@ -275,12 +279,12 @@ mod tests {
     #[test]
     fn setters_are_local() {
         let cases: [BitCase; 6] = [
-            (mask::AA, Flags::with_authoritative, Flags::authoritative),
-            (mask::TC, Flags::with_truncated, Flags::truncated),
-            (mask::RD, Flags::with_recursion_desired, Flags::recursion_desired),
-            (mask::RA, Flags::with_recursion_available, Flags::recursion_available),
-            (mask::AD, Flags::with_authentic_data, Flags::authentic_data),
-            (mask::CD, Flags::with_checking_disabled, Flags::checking_disabled),
+            (wire::AA, Flags::with_authoritative, Flags::authoritative),
+            (wire::TC, Flags::with_truncated, Flags::truncated),
+            (wire::RD, Flags::with_recursion_desired, Flags::recursion_desired),
+            (wire::RA, Flags::with_recursion_available, Flags::recursion_available),
+            (wire::AD, Flags::with_authentic_data, Flags::authentic_data),
+            (wire::CD, Flags::with_checking_disabled, Flags::checking_disabled),
         ];
 
         for raw in 0..=u16::MAX {
@@ -349,8 +353,8 @@ mod tests {
                 let after = before.with_kind(kind);
                 assert_eq!(after.kind(), kind, "raw {raw:#06x}");
                 assert_eq!(
-                    after.to_wire() & !mask::QR,
-                    before.to_wire() & !mask::QR,
+                    after.to_wire() & !wire::QR,
+                    before.to_wire() & !wire::QR,
                     "with_kind touched another bit: raw {raw:#06x}"
                 );
             }
@@ -368,8 +372,8 @@ mod tests {
                 let after = before.with_opcode(opcode);
                 assert_eq!(after.opcode(), opcode, "raw {raw:#06x}");
                 assert_eq!(
-                    after.to_wire() & !mask::OPCODE,
-                    before.to_wire() & !mask::OPCODE,
+                    after.to_wire() & !wire::OPCODE,
+                    before.to_wire() & !wire::OPCODE,
                     "with_opcode touched another bit: raw {raw:#06x}"
                 );
             }
@@ -385,8 +389,8 @@ mod tests {
                 let after = before.with_rcode_low4(low4);
                 assert_eq!(after.rcode_low4(), low4, "raw {raw:#06x}");
                 assert_eq!(
-                    after.to_wire() & !mask::RCODE_LOW4,
-                    before.to_wire() & !mask::RCODE_LOW4,
+                    after.to_wire() & !wire::RCODE_LOW4,
+                    before.to_wire() & !wire::RCODE_LOW4,
                     "with_rcode_low4 touched another bit: raw {raw:#06x}"
                 );
             }
@@ -405,7 +409,7 @@ mod tests {
     fn response_to_never_leaks_a_reserved_bit() {
         for raw in 0..=u16::MAX {
             let response = Flags::response_to(Flags::from_wire(raw));
-            assert_eq!(response.to_wire() & mask::Z, 0, "raw {raw:#06x}");
+            assert_eq!(response.to_wire() & wire::Z, 0, "raw {raw:#06x}");
         }
     }
 }
