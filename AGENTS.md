@@ -1,0 +1,59 @@
+# Ariadne — Agent Steering
+
+Ariadne is a DNS + DHCP server written in Rust from scratch (Technitium-inspired,
+homelab-targeted, learning-focused). **The `docs/` directory is the source of truth
+for what to build and how.** Read before coding:
+
+1. `docs/README.md` — map of all documentation.
+2. `docs/00-project/01-architecture.md` — crate layout and dependency rules
+   (which crate may depend on which; violations are design bugs).
+3. `docs/00-project/02-decisions.md` — ADR log. Do not contradict an ADR without
+   appending a new one that supersedes it.
+4. `docs/NN-*/00-phase.md` of the current phase — goal, exit criteria, and the
+   ordered feature files. Implement feature files in order.
+
+## Work order
+
+Phases are the numbered `docs/` directories; work them in directory-name order.
+Current phase: **01 (wire format and transports)**.
+
+## Hard rules
+
+- Protocol logic (DNS/DHCP wire, resolver, cache, zones, DNSSEC logic) is always
+  hand-rolled. Runtime/TLS/QUIC/HTTP/crypto primitives come from tokio, rustls,
+  quinn, hyper/h3, ring/RustCrypto (ADR-001).
+- `dns-proto` and `dhcp-proto`: no IO, no async, no tokio; never panic on network
+  input; unknown record types round-trip losslessly (RFC 3597).
+- A trait is introduced only when a second implementation is real; otherwise
+  concrete types and crate boundaries (ADR-006).
+- Every config mutation goes through the command write path (ADR-005); nothing
+  writes the store directly from API handlers.
+- Workspace lints: `unsafe_code` and `clippy::unwrap_used` are denied. Do not
+  weaken them.
+
+## Docs style (docs/00-project/04-doc-style.md)
+
+- No section-sign character; write "RFC 1035 section 4.1.1".
+- Simple, technical-book phrasing; each file self-contained.
+- Expand every abbreviation on first use with a link.
+- New feature docs follow the template in the style guide.
+
+## Commands
+
+```bash
+cargo build            # build everything
+cargo test             # run all tests
+cargo test -p dns-proto  # tests for one crate
+cargo clippy --all-targets
+cargo run              # run the server
+```
+
+Fuzzing (from `crates/dns-proto/`): `cargo fuzz run <target>` — see
+`docs/01-wire-format-and-transports/08-fuzzing.md`.
+
+## Bookkeeping when finishing work
+
+- Tick the feature's task checklist in its `docs/` file.
+- Update the status column in `docs/00-project/03-rfc-index.md` when an RFC's
+  implementation lands.
+- Record benchmark results in `docs/99-reference/benchmarks.md` with the commit hash.
