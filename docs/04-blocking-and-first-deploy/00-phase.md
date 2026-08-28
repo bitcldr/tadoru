@@ -1,40 +1,86 @@
-# Phase 04: Blocking, Local Records, First Homelab Deploy
+# Phase 04: Blocking, Client Groups, Local Records, First Homelab Deploy
 
 ## Goal
 
-Ariadne replaces Pi-hole: ad and malware blocking from blocklist URLs plus local name
-records, deployed for real in the homelab with basic packaging and a benchmark
-baseline.
+Ariadne replaces Pi-hole: ad and malware blocking with per-client group policies, plus
+local name records, deployed for real in the homelab with basic packaging and a
+benchmark baseline.
 
 ## Exit criteria
 
-- Blocklists download, parse, and refresh on an interval; ads are blocked on the LAN.
+- Blocklists download, compile, and refresh on an interval; ads are blocked on the LAN.
+- Two client groups behave differently (for example a "kids" group with stricter lists
+  and a "trusted" group that bypasses blocking).
 - `nas.home.arpa` and friends resolve from a local zone.
-- Docker image and systemd unit exist; binary drops privileges after binding port 53.
+- A blocked query's log entry names the group, the list, and the rule that blocked it.
+- Docker image and systemd unit exist; the binary drops privileges after binding
+  port 53.
 - Benchmark harness runs and the first numbers are recorded in
   `docs/99-reference/benchmarks.md`.
 - Ariadne is the primary DNS server for the homelab.
 
 ## Features
 
-1. `01-blocklist-engine.md` - URL fetch, hosts/domain-list parsing, compressed
-   in-memory set, update interval, manual allow/block zones with import/export/flush.
-2. `02-blocking-responses.md` - response modes: 0.0.0.0 (default), NXDOMAIN, custom
-   address; blocking answer TTL; TXT blocking report; bypass list by client IP;
-   temporary disable with auto re-enable timer.
-3. `03-cname-cloaking.md` - block domains whose CNAME chain resolves to a blocked name.
-4. `04-local-zone-lite.md` - a minimal but honest authoritative core: AA bit, SOA,
-   NXDOMAIN semantics, CNAME handling. Explicitly zone data, not policy rewrites, so
-   phase 09 extends it instead of replacing it (external review finding).
-5. `05-packaging-basics.md` - Dockerfile (multi-arch: amd64, arm64), systemd unit,
-   privilege dropping, /health endpoint, one-line install script draft.
-6. `06-benchmark-harness.md` - dnsperf-based workload, flamegraph workflow, the 100k
-   qps target defined as: cached UDP responses by packet size, core count, hit ratio,
-   platform.
+1. `01-blocklist-engine.md` - fetch source URLs, parse hosts and domain-list formats,
+   compile into a compressed in-memory set, refresh on an interval. Manual allow and
+   block entries with import and export.
+2. `02-atomic-list-compilation.md` - compile off the serving path, validate, swap in
+   atomically, keep the last known good compiled set if a fetch or parse fails
+   (external review finding). Per-source provenance: fetch status, checksum, last
+   success, and counts of accepted, ignored, and invalid lines.
+3. `03-abp-syntax.md` - the DNS-relevant subset of Adblock Plus syntax
+   (`||example.com^`, exception rules) used by widely deployed lists such as OISD and
+   Hagezi. Unsupported constructs are counted and reported, never silently dropped.
+4. `04-blocking-responses.md` - response modes: `0.0.0.0` (default), NXDOMAIN, custom
+   address; blocking answer TTL; TXT blocking report; bypass list by client address;
+   temporary disable with an auto re-enable timer.
+5. `05-client-identity.md` - the logical client identity model (ADR-015): selectors by
+   IP address, subnet, and interface now; observed identity and asserted identity kept
+   as separate fields so MAC addresses (phase 13), trusted EDNS Client Subnet
+   (phase 05), and PROXY protocol identity (phase 08) can extend it without a rewrite.
+6. `06-client-groups.md` - clients map to groups; lists, rules, and blocking settings
+   attach to groups. Evaluation happens per request against the shared,
+   policy-neutral cache, so ADR-004 holds.
+7. `07-regex-rules.md` - regular expression rules as typed fields, not a string
+   dialect: pattern plus optional query-type restriction, action, and negation.
+   Pi-hole's `;querytype=`, `;reply=`, `;invert` modifiers are supported as an
+   **import format** that maps onto those fields. Includes `ariadne regex-test`.
+8. `08-cname-cloaking.md` - block domains whose CNAME chain resolves to a blocked
+   name, recording the full chain in the decision log.
+9. `09-bypass-prevention.md` - answer the Mozilla DoH canary domain
+   (`use-application-dns.net`) so browsers respect local DNS, and optionally block
+   iCloud Private Relay discovery. Deliberately excludes `_esni` (obsolete).
+   Discovery of Designated Resolvers (`resolver.arpa`) is handled properly in
+   phase 08 by advertising our own encrypted endpoints, not by blocking.
+10. `10-local-zone-lite.md` - a minimal but honest authoritative core: AA bit, SOA,
+    NXDOMAIN semantics, CNAME handling, local CNAME records. Explicitly zone data in
+    an RFC 1035 master file, not policy rewrites, so phase 09 extends it instead of
+    replacing it.
+11. `11-first-deploy-safety.md` - safe listening defaults, a basic recursion ACL,
+    DNS rebinding protection, and private reverse zone handling pulled forward from
+    phase 05 (external review finding): a box on the LAN should be safe on day one.
+12. `12-reverse-forwarding.md` - conditional forwarding of a domain suffix and the
+    private reverse zones to the router, so LAN hostnames resolve before Ariadne runs
+    DHCP in phase 13. **Stretch:** may slip to phase 05.
+13. `13-packaging-basics.md` - Dockerfile (multi-arch amd64 and arm64), systemd unit,
+    privilege dropping, `/health` endpoint, one-line install script draft.
+14. `14-benchmark-harness.md` - dnsperf workload, flamegraph workflow, the 100k qps
+    target defined as cached UDP responses by packet size, core count, hit ratio, and
+    platform.
+
+## Scope control
+
+This phase absorbed several findings from the Pi-hole gap analysis and risks bloating.
+The exit criteria above are fixed. If time runs long, these are the designated
+spillovers, in order: reverse forwarding (12), regex rule modifiers beyond plain
+patterns (07), and group selectors beyond IP and subnet (05, since MAC selectors need
+phase 13 anyway).
 
 ## Key design notes
 
-- This is the first deployment milestone, so crash-safety and packaging belong here,
-  not in phase 16 (review finding).
-- Local-zone-lite is the seed of the phase 09 zone engine. Its lookup semantics must be
-  correct from the start even though its feature set is tiny.
+- This is the first deployment milestone, so crash-safety, packaging, and privilege
+  dropping belong here, not in phase 16.
+- Every blocking decision is explainable: group, list, rule, and CNAME chain are
+  recorded in the query log written in phase 03.
+- Local-zone-lite is the seed of the phase 09 zone engine. Its lookup semantics must
+  be correct from the start even though its feature set is tiny.

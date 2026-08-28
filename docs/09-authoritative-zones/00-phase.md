@@ -22,18 +22,36 @@ authoritative engine.
    hash generation from PEM certificates), SSHFP, SVCB/HTTPS, URI, DNAME.
 3. `03-aname.md` - proprietary ANAME (CNAME flattening at apex and subdomains,
    multiple ANAME records).
-4. `04-zone-files.md` - RFC 1035 master file parser/writer for import/export.
+4. `04-zone-files.md` - RFC 1035 master file parser and writer. These files are the
+   **source of truth** for unsigned primary zones (ADR-012), not an import format, so
+   the parser must handle the full grammar: `$ORIGIN`, `$TTL`, `$INCLUDE` (with depth
+   and path-traversal limits), parentheses, comments, and the RFC 3597 generic
+   `\# <len> <hex>` form. Round-trip fidelity matters: a rewrite must not destroy a
+   user's comments or layout more than necessary.
 5. `05-dynamic-updates.md` - RFC 2136 through the command write path (ADR-007),
    security policies, record aging (auto-remove expired records).
-6. `06-zone-types.md` - Primary, Stub, Conditional Forwarder zones; static stub via
-   NS records; enable/disable zones and records; wildcard subdomains.
-7. `07-zone-defaults.md` - default record/NS/SOA TTLs, responsible person, SOA serial
+   Updates append to a per-zone journal (`updates.jnl`) with checksums and transaction
+   boundaries; an incomplete tail is discarded, never half-applied. The master file is
+   checkpointed before the journal is truncated - the BIND journal model.
+6. `06-freeze-thaw.md` - hand-editing a zone whose journal has unapplied transactions
+   creates ambiguous history. `ariadne zone freeze <zone>` flushes the journal and
+   marks the master editable; `thaw` validates, requires the SOA serial to have moved
+   forward, and resumes dynamic updates. External review flagged this as mandatory,
+   not optional.
+7. `07-zone-types.md` - Primary, Stub, Conditional Forwarder zones; static stub via
+   NS records; enable/disable zones and records; wildcard subdomains. Zone metadata
+   lives in `zones/<zone-id>/zone.toml` (type, ACLs, update and DNSSEC policy),
+   separate from the record data.
+8. `08-zone-defaults.md` - default record/NS/SOA TTLs, responsible person, SOA serial
    date scheme (YYYYMMDDNN), per-zone query ACL (Technitium audit).
-8. `08-acme-dns01.md` - self-solving DNS-01: publish the challenge TXT record into our
+9. `09-acme-dns01.md` - self-solving DNS-01: publish the challenge TXT record into our
    own zone, complete issuance without port 80.
 
 ## Key design notes
 
-- The zone engine consumes immutable compiled zone snapshots; the store compiles them
-  on change (crate rule from architecture doc).
+- The zone engine consumes immutable compiled zone snapshots; the config manager
+  compiles them from master file plus journal on change (crate rule from architecture
+  doc). The engine itself never opens a file.
 - Authoritative answers bypass the recursive cache entirely (ADR-004).
+- DNSSEC re-signing never rewrites the unsigned source file; signed output is a
+  generated artifact in the state root (ADR-012).

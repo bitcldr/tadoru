@@ -12,15 +12,16 @@ ariadne/
 │   ├── dhcp-proto/   # DHCP/BOOTP wire format and options. No IO. Fuzzable.
 │   ├── core/         # Shared domain types: cache keys, query context, config snapshot types.
 │   ├── cache/        # L1 in-memory cache (concrete, sync) + optional async L2 trait.
-│   ├── zone/         # Authoritative engine. Consumes immutable compiled zone data. Never opens the DB.
+│   ├── zone/         # Authoritative engine. Consumes immutable compiled zone data. Never touches storage.
 │   ├── resolver/     # Recursive iteration, forwarders, DNSSEC validation. Depends on cache, never the reverse.
-│   ├── store/        # redb wrapper. Concrete struct, no trait. Public API speaks domain types only.
+│   ├── config/       # Config manager: TOML files, watcher, generations, snapshot builder. Sole writer of config.
+│   ├── state/        # SQLite stores: control, auth, leases, telemetry. Concrete types, one per concern.
 │   ├── pipeline/     # Transport-neutral request pipeline (the DnsService). Policy, blocking, routing.
 │   ├── server/       # Transport adapters only: UDP/TCP/DoT/DoH/DoQ + PROXY protocol -> DnsService.
-│   ├── cluster/      # Replication: command log, primary/secondary, gossip purge hints.
+│   ├── cluster/      # Replication: config generations, primary/secondary, gossip purge hints.
 │   ├── dhcpd/        # DHCP engine: scopes, leases. Emits DNS updates through a coordinator, not into zone directly.
-│   └── api/          # HTTP API (axum). Maps DTOs to control-plane commands. Never mutates the store directly.
-└── ariadne/          # Thin binary crate: read bootstrap TOML, wire crates together.
+│   └── api/          # HTTP API (axum). Maps DTOs to control-plane commands. Never writes files or databases directly.
+└── ariadne/          # Thin binary crate: read bootstrap.toml, wire crates together, CLI subcommands.
 ```
 
 Crates are created when their phase starts (phase 01 creates dns-proto, core,
@@ -31,44 +32,62 @@ Dependency rules that prevent cycles (from external review):
 
 - Cache keys and results live in `core`, so `resolver` depends on `cache` and never the
   reverse.
-- `zone` consumes immutable compiled zone data handed to it; it never opens redb.
+- `zone` consumes immutable compiled zone data handed to it; it never opens a file or
+  a database.
 - `api` and `cluster` both produce commands; neither calls the other.
 - `dhcpd` requests DNS record changes through an application-level coordinator in the
   binary crate, not by depending on `zone`.
 - The request pipeline lives in its own crate; `server` only adapts bytes from a
   transport into calls on the pipeline.
+- `config` and `state` are separate crates because they are separate technologies with
+  separate failure modes (ADR-012). Neither exposes a universal storage trait; both
+  offer concrete types whose public APIs speak domain types only (ADR-006, ADR-011).
 
 ## Request flow
 
 One pipeline regardless of transport:
 
 ```
-transport -> decode (dns-proto) -> client policy (ACL, rate limit, blocking) ->
+transport -> decode (dns-proto) -> client identity + policy (ACL, rate limit, group blocking) ->
   zone match? -> zone engine
   else       -> L1 cache hit? -> answer (maybe stale + background refresh)
                 else          -> resolver (recurse or forward) -> cache fill
--> post-process (EDNS, padding, logging, metrics) -> encode -> transport
+-> post-process (EDNS, padding, telemetry, metrics) -> encode -> transport
 ```
 
 ## Write path (control plane)
 
-Every mutation is a versioned, idempotent command from day one:
+Every mutation is an ordered, idempotent command (ADR-005). Config changes commit as
+durable generations (ADR-013):
 
 ```
-API request -> DTO -> Command { id, revision, payload } -> apply to store -> notify
+API request / CLI / watcher / cluster
+  -> Command { id, origin, revision, payload }
+  -> validate
+  -> stage generation (temp dir) -> fsync -> flip `current` pointer
+  -> rebuild immutable snapshot -> publish via arc_swap
+  -> record in control.sqlite (audit)
 ```
 
-On a cluster secondary the command is proxied to the primary (not redirected).
-This command log is what makes Raft possible later without rewriting write paths.
+`ChangeOrigin` is an enum: `Api`, `Filesystem`, `Cluster`, `DynamicUpdate`. Hand edits
+enter as `Filesystem` commands so they appear in the audit log (ADR-014).
+
+On a cluster secondary the command is proxied to the primary (not redirected), and
+generations arrive through the same ordered stream - there is no separate raw file
+replication channel (ADR-007, ADR-013).
 
 ## Hot reload
 
-1. A config change commits to the store.
-2. A builder assembles one immutable, validated runtime snapshot.
+1. A generation activates (see above).
+2. A builder assembles one immutable, validated runtime snapshot from the generation.
 3. The snapshot is published atomically via `arc_swap`; the hot path reads it lock-free.
 4. `tokio::sync::watch` notifies reconcilers (for example the listener manager) that a
    new revision exists. Watch channels may skip intermediate values, so they carry only
    "latest revision" signals, never ordered mutations or purge events.
+
+A generation that fails validation never activates: the previous snapshot stays live,
+the failure is logged and surfaced on the health endpoint. A bad hand edit must never
+take DNS down.
 
 ## Threading model
 
@@ -76,13 +95,25 @@ This command log is what makes Raft possible later without rewriting write paths
 - UDP: one socket per worker with SO_REUSEPORT on Linux for kernel-level load spreading.
 - Buffer pooling on the hot path to control allocations.
 - L1 cache: sharded, synchronous, lock-per-shard or lock-free; measured, not guessed.
+- SQLite transactions and file locks never span an `.await` point.
 
-## Data stores (separate write paths)
+## Data stores
 
-| Data | Store | Why separate |
+Storage splits by data category (ADR-012). Full per-file detail, including replication
+scope and permissions, lives in `05-storage-layout.md`.
+
+| Data | Store | Why |
 |---|---|---|
-| Config, zones, users, scopes | redb (single writer) | Low write rate, needs transactions and versions |
-| Query log | Append-only files | High churn must not block config writes |
-| Stats aggregates | In-memory + periodic spill | Same reason |
-| DHCP leases | Own redb table or file, own write path | Frequent renewals |
-| Cache snapshots | Own file, periodic | Crash-safe warm restarts |
+| Settings, client groups, blocklist URLs, DHCP scopes, user identities, zone metadata | TOML files (config root) | Human intent: SSH-editable, greppable, reviewable |
+| Zone data | RFC 1035 master files + per-zone append-only journal | The industry's editable format; journal absorbs dynamic updates |
+| Revisions, command log, audit | `control.sqlite` | Ordered, queryable, transactional |
+| Credential verifiers, tokens, TOTP seeds, sessions | `auth.sqlite` | Secrets are never configuration |
+| DHCP offers and leases, DNS registration outbox | `leases.sqlite` | Needs transactions and uniqueness constraints to prevent double allocation |
+| Query log and stats aggregates | `telemetry.sqlite` | Indexed per-client historical queries; off the hot path |
+| Compiled blocklists, signed zones, secondary zones, cache snapshot | Purpose-built files (generated) | Large, rebuildable, machine-owned |
+
+There is no global cross-store transaction, and none is wanted. State transitions are
+designed instead: a DHCP scope change explicitly rejects or grandfathers conflicting
+leases, and DHCP-to-DNS registration uses a transactional outbox in `leases.sqlite`
+(commit the lease and the registration request together, acknowledge, then retry the
+DNS command until it applies).

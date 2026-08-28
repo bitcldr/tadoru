@@ -1,45 +1,83 @@
-# Phase 03: Config Store and HTTP API
+# Phase 03: Configuration Files, State Stores, and HTTP API
 
 ## Goal
 
-Durable configuration and a management API before anything is deployed. Every mutation
-is a versioned command from day one (see ADR-005) so clustering and Raft can arrive
-later without rewriting write paths.
+Durable configuration and a management API before anything is deployed. Config lives in
+TOML files you can edit over SSH; state and telemetry live in SQLite; every mutation
+commits as an ordered generation (ADR-012, ADR-013, ADR-014).
 
 ## Why before the first deploy
 
-The blocking phase needs somewhere durable for blocklist URLs, local records, and
-credentials. Shipping phase 04 without this would create throwaway persistence hacks.
+The blocking phase needs somewhere durable for blocklist URLs, client groups, local
+records, and credentials. Shipping phase 04 without this would create throwaway
+persistence hacks.
 
 ## Exit criteria
 
-- Server boots with no config file and sane defaults (zero-config goal).
-- All settings readable and writable via `/api/v1` with OpenAPI schema published.
-- A settings change (for example upstream list) applies without restart.
-- First-boot setup token flow works in both terminal and Docker.
-- `ariadne export` / `ariadne import` work offline (recovery path).
+- Server boots with no config files at all and serves with sane defaults, writing
+  commented default files on first boot (zero-config goal).
+- `ariadne config edit server.toml` opens an editor, validates on save, and applies
+  without a restart.
+- A hand edit made with `vim` over SSH is detected, validated, applied, and appears in
+  the audit log with origin `filesystem`.
+- An invalid or truncated config file does **not** take DNS down: the last known good
+  snapshot keeps serving, the failure appears in logs and on `/health`.
+- All settings readable and writable via `/api/v1` with a published OpenAPI schema.
+- Query log answers "everything client X asked between two timestamps" from SQLite.
+- First-boot setup token flow works in both a terminal and Docker.
+- `ariadne backup` and `ariadne restore` round-trip a full configuration.
 
 ## Features
 
-1. `01-bootstrap-toml.md` - the tiny startup file: listen addresses, data dir, node name.
-2. `02-redb-store.md` - typed schema-versioned JSON records, transactions, migrations,
-   the concrete `Store` struct (ADR-006).
-3. `03-command-write-path.md` - Command { id, revision, payload }, idempotent replay,
-   optimistic concurrency. The single most important design piece of this phase.
-4. `04-http-api.md` - axum, grouped REST resources (not one flat settings call),
-   utoipa OpenAPI, Unix domain socket option, reverse-proxy real-IP handling.
-5. `05-auth-tokens.md` - setup token flow (ADR-008), admin user, non-expiring API
-   tokens, argon2 password hashing.
-6. `06-hot-reload.md` - snapshot builder, arc_swap publish, watch notification,
+1. `01-storage-roots.md` - config root and state root, `bootstrap.toml`,
+   `--data-dir`, first-boot default file generation, permissions.
+   Implements `docs/00-project/05-storage-layout.md`.
+2. `02-config-files.md` - the file set (`node.toml`, `server.toml`, `blocking.toml`,
+   `clients.toml`, `dhcp.toml`, `users.toml`, `zones/`), parse with serde into raw
+   types, validate through `TryFrom` into domain types, `toml_edit` for programmatic
+   edits that preserve comments.
+3. `03-generations.md` - `ConfigGeneration { revision, parent_revision, manifest,
+   files, deletions }`: stage, validate, fsync, flip the `current` pointer, publish.
+   Rollback by pointer. The most important design piece of this phase.
+4. `04-command-write-path.md` - `Command { id, origin, revision, payload }`,
+   `ChangeOrigin::{Api, Filesystem, Cluster, DynamicUpdate}`, idempotent replay,
+   ordered application, audit rows in `control.sqlite`.
+5. `05-file-watcher.md` - `notify` with debouncing and rename awareness; events are
+   hints, content hashes are truth; periodic reconcile; never substitute defaults for
+   a damaged existing file.
+6. `06-config-cli.md` - `ariadne config edit|apply|show|validate`, taking the config
+   manager lock so hand editing has a conflict-free path (ADR-014).
+7. `07-hot-reload.md` - snapshot builder, `arc_swap` publish, `watch` notification,
    listener reconciliation with rollback.
-7. `07-query-log.md` - append-only structured log (separate write path from redb),
-   retention (max age), query log API.
-8. `08-stats.md` - in-memory aggregation (top clients/domains, hourly buckets),
-   periodic spill, retention, dashboard-ready endpoints, Prometheus /metrics.
-9. `09-backup-restore.md` - full settings backup/restore, offline export/import CLI.
+8. `08-state-stores.md` - SQLite setup: `control`, `auth`, `leases`, `telemetry`;
+   WAL mode, per-database durability settings, schema migrations, concrete
+   `ControlStore` / `AuthStore` / `LeaseStore` / `TelemetryStore` types (no universal
+   storage trait).
+9. `09-http-api.md` - axum, grouped REST resources (not one flat settings call),
+   utoipa OpenAPI, Unix domain socket option, reverse-proxy real-IP handling.
+10. `10-auth-tokens.md` - setup token flow (ADR-008), admin user, non-expiring API
+    tokens, argon2 password hashing. Identities in `users.toml`, verifiers in
+    `auth.sqlite` - never both in one place.
+11. `11-query-log.md` - `telemetry.sqlite` schema: per-query timestamp, client,
+    question, response code, latency, cache disposition, DNSSEC status, and the
+    blocking decision (which group, list, and rule). Batched writes, bounded
+    ingestion queue, retention by age and size.
+12. `12-privacy-levels.md` - redaction **at ingestion**, not at query time: explicit
+    toggles for storing domains, client addresses, or neither. What is not written
+    cannot leak.
+13. `13-stats.md` - aggregation (top clients and domains, hourly buckets), retention,
+    dashboard-ready endpoints, Prometheus `/metrics`.
+14. `14-backup-restore.md` - manifest-based backup: quiesce writers, SQLite online
+    backup API, active generation plus journals plus secrets, checksums; restore into
+    staging, validate, activate.
 
 ## Key design notes
 
-- Settings partition into cluster-scope vs node-scope now (tables tagged accordingly),
-  even though the cluster arrives in phase 12.
-- High-churn data (query log, stats) never writes through redb's single writer.
+- The config manager is the **single writer** of every config file. API, CLI,
+  watcher, and cluster paths all funnel through it.
+- Secrets never live in TOML (ADR-012). `users.toml` holds identities and roles only.
+- Blocklist *content* is state, not config; only source URLs are configured.
+- The `node.toml` / `server.toml` split makes the cluster replication boundary a file
+  boundary, ready for phase 12.
+- Explainability is a schema requirement from day one: the query log records exactly
+  why a response was what it was, which is what makes a future dashboard useful.

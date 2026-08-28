@@ -9,7 +9,9 @@ for what to build and how.** Read before coding:
    (which crate may depend on which; violations are design bugs).
 3. `docs/00-project/02-decisions.md` — ADR log. Do not contradict an ADR without
    appending a new one that supersedes it.
-4. `docs/NN-*/00-phase.md` of the current phase — goal, exit criteria, and the
+4. `docs/00-project/05-storage-layout.md` — where every file and database lives,
+   what is cluster-replicated vs node-local vs generated vs secret.
+5. `docs/NN-*/00-phase.md` of the current phase — goal, exit criteria, and the
    ordered feature files. Implement feature files in order.
 
 ## Work order
@@ -29,8 +31,12 @@ Current phase: **01 (wire format and transports)**.
 - Every Rust decision follows the idiomatic Rust approach, never patterns ported
   from Java/C#/Go: enums + `Result` + `match`, ownership over defensive clones,
   newtypes, invalid states unrepresentable, no DI containers or factories (ADR-011).
-- Every config mutation goes through the command write path (ADR-005); nothing
-  writes the store directly from API handlers.
+- Every config mutation goes through the command write path (ADR-005) and commits as
+  a durable generation (ADR-013); the config manager is the sole writer of config
+  files. API handlers never write files or databases directly.
+- Config is TOML text files (source of truth, hand-editable); state and telemetry are
+  SQLite; secrets are never in config (ADR-012). Blocklist content, signed zones, and
+  cache snapshots are generated state, not config.
 - Workspace lints: `unsafe_code` and `clippy::unwrap_used` are denied. Do not
   weaken them.
 

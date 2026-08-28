@@ -30,6 +30,8 @@ external servers (ADR-007).
 
 ## Key design notes
 
-- Secondary zone state (transferred data) is node-local operational data, not cluster
-  config - it flows through the XFR path only.
+- Secondary zone state (transferred data) is node-local generated state written to
+  `STATE_ROOT/zones/<zone-id>/secondary.zone`, not cluster config - it flows through
+  the XFR path only. Only the zone's *definition* (primary addresses, TSIG key name,
+  refresh clamps) is configuration.
 - Dynamic updates received for a secondary zone forward to its primary.
