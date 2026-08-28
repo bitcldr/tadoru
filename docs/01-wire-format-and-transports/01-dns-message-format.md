@@ -162,6 +162,15 @@ server needs to keep data (cache entries), it converts explicitly to owned types
 Response construction inverts the default: `Flags::response_to(query)` inherits only
 the opcode, RD, and CD. AA, TC, RA, AD, and the response code start cleared and must be
 set deliberately, so untrusted client bits can never be reflected back.
+
+The section counts are readable but not publicly writable. A count is a claim the
+sender makes, so `Header::response_to` starts every count at zero rather than echoing
+the query's: on a malformed query answered with FORMERR, echoing would promise
+questions the response does not carry. `Message` sets the counts from the sections it
+actually holds, through a crate-private `set_counts`.
+
+### Error and buffer conventions
+
 - Parse errors are one enum (`ProtoError`) with position info; no panics, no
   `unwrap()` on network data. Clippy lint `unwrap_used` is denied in this crate.
 - The writer takes `&mut Vec<u8>` (or a small builder over one) so response
@@ -172,10 +181,18 @@ set deliberately, so untrusted client bits can never be reflected back.
 - [x] Crate skeleton, `ProtoError`, deny-unwrap lints.
 - [x] `Header` + `Flags`: parse, write, unit tests with hand-built byte vectors.
 - [x] `Opcode` and `Rcode` newtypes with constants and Display.
-- [ ] `RecordType` and `Class` newtypes with constants and Display.
-- [ ] `Question` parse/write (depends on Name, next file).
-- [ ] `Record` parse/write with raw RDATA (typed RDATA comes in the record types file).
-- [ ] `Message` parse/write; counts validated against actual remaining bytes.
+- [x] `RecordType` and `Class` newtypes with constants and Display.
+
+The remaining tasks need `Name`, which arrives in `02-name-compression.md`. They are
+listed here because they belong to this feature; do them after that file lands.
+
+- [ ] `Question` parse/write (needs `Name`).
+- [ ] `Record` parse/write with raw RDATA (needs `Name`; typed RDATA comes in
+      `03-core-record-types.md`).
+- [ ] `Message` parse/write; counts validated against actual remaining bytes, and
+      `set_counts` driven from the real sections.
+- [ ] `Message::rcode` and `Message::set_rcode`: join and split the twelve-bit code
+      across header and OPT record; error when an extended code has no OPT record.
 - [ ] Round-trip property test: parse(write(m)) == m for arbitrary valid messages.
 
 ## Testing
