@@ -189,7 +189,7 @@ mod tests {
     use super::*;
 
     /// Hand-written from RFC 1035 section 4.1.1 and RFC 4035. Deliberately not
-    /// derived from `mask`, so this catches a mistyped constant that a
+    /// derived from `wire`, so this catches a mistyped constant that a
     /// round-trip test would miss.
     #[test]
     fn masks_match_the_rfc() {
@@ -271,11 +271,11 @@ mod tests {
         }
     }
 
-    /// A setter must change its own bit and nothing else, from every possible
-    /// starting state.
     /// A bit mask paired with the setter and getter that own it.
     type BitCase = (u16, fn(Flags, bool) -> Flags, fn(Flags) -> bool);
 
+    /// A setter must change its own bit and nothing else, from every possible
+    /// starting state.
     #[test]
     fn setters_are_local() {
         let cases: [BitCase; 6] = [
