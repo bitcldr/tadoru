@@ -15,6 +15,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [1995](https://datatracker.ietf.org/doc/html/rfc1995)                                             | Incremental Zone Transfer (IXFR)                       | 10     | planned |
 | [1996](https://datatracker.ietf.org/doc/html/rfc1996)                                             | DNS NOTIFY                                             | 10     | planned |
 | [2136](https://datatracker.ietf.org/doc/html/rfc2136)                                             | Dynamic Updates (DNS UPDATE)                           | 09     | planned |
+| [2181](https://datatracker.ietf.org/doc/html/rfc2181) | Clarifications to the DNS Specification | 01 | partial |
 | [2308](https://datatracker.ietf.org/doc/html/rfc2308)                                             | Negative Caching (DNS NCACHE)                          | 02     | planned |
 | [2782](https://datatracker.ietf.org/doc/html/rfc2782)                                             | DNS SRV record                                         | 01     | partial |
 | [2845](https://datatracker.ietf.org/doc/html/rfc2845)                                             | TSIG (obsoleted by 8945)                               | 10     | planned |

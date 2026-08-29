@@ -22,8 +22,21 @@ impl RecordType {
     pub const A: Self = Self(1);
     /// Authoritative name server (RFC 1035).
     pub const NS: Self = Self(2);
+    /// Mail destination. Obsolete (RFC 973), but its payload is a name, so it
+    /// must still be decompressed rather than copied (RFC 3597 section 4).
+    pub const MD: Self = Self(3);
+    /// Mail forwarder. Obsolete for the same reason as MD.
+    pub const MF: Self = Self(4);
     /// Canonical name, an alias (RFC 1035).
     pub const CNAME: Self = Self(5);
+    /// Mailbox. Experimental, carries a name (RFC 1035 section 3.3.3).
+    pub const MB: Self = Self(7);
+    /// Mail group member. Experimental, carries a name.
+    pub const MG: Self = Self(8);
+    /// Mail rename. Experimental, carries a name.
+    pub const MR: Self = Self(9);
+    /// Mailbox information: two names (RFC 1035 section 3.3.7).
+    pub const MINFO: Self = Self(14);
     /// Start of a zone of authority (RFC 1035).
     pub const SOA: Self = Self(6);
     /// Domain name pointer, used for reverse lookups (RFC 1035).
@@ -77,7 +90,13 @@ impl fmt::Display for RecordType {
         let name = match *self {
             Self::A => "A",
             Self::NS => "NS",
+            Self::MD => "MD",
+            Self::MF => "MF",
             Self::CNAME => "CNAME",
+            Self::MB => "MB",
+            Self::MG => "MG",
+            Self::MR => "MR",
+            Self::MINFO => "MINFO",
             Self::SOA => "SOA",
             Self::PTR => "PTR",
             Self::MX => "MX",
@@ -106,7 +125,13 @@ mod tests {
     fn well_known_types_have_the_assigned_numbers() {
         assert_eq!(RecordType::A.value(), 1);
         assert_eq!(RecordType::NS.value(), 2);
+        assert_eq!(RecordType::MD.value(), 3);
+        assert_eq!(RecordType::MF.value(), 4);
         assert_eq!(RecordType::CNAME.value(), 5);
+        assert_eq!(RecordType::MB.value(), 7);
+        assert_eq!(RecordType::MG.value(), 8);
+        assert_eq!(RecordType::MR.value(), 9);
+        assert_eq!(RecordType::MINFO.value(), 14);
         assert_eq!(RecordType::SOA.value(), 6);
         assert_eq!(RecordType::PTR.value(), 12);
         assert_eq!(RecordType::MX.value(), 15);
