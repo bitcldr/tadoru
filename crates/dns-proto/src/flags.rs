@@ -263,11 +263,7 @@ mod tests {
     fn wire_round_trip_is_exhaustive() {
         for raw in 0..=u16::MAX {
             let expected = raw & !wire::Z;
-            assert_eq!(
-                Flags::from_wire(raw).to_wire(),
-                expected,
-                "raw {raw:#06x}"
-            );
+            assert_eq!(Flags::from_wire(raw).to_wire(), expected, "raw {raw:#06x}");
         }
     }
 
@@ -281,10 +277,22 @@ mod tests {
         let cases: [BitCase; 6] = [
             (wire::AA, Flags::with_authoritative, Flags::authoritative),
             (wire::TC, Flags::with_truncated, Flags::truncated),
-            (wire::RD, Flags::with_recursion_desired, Flags::recursion_desired),
-            (wire::RA, Flags::with_recursion_available, Flags::recursion_available),
+            (
+                wire::RD,
+                Flags::with_recursion_desired,
+                Flags::recursion_desired,
+            ),
+            (
+                wire::RA,
+                Flags::with_recursion_available,
+                Flags::recursion_available,
+            ),
             (wire::AD, Flags::with_authentic_data, Flags::authentic_data),
-            (wire::CD, Flags::with_checking_disabled, Flags::checking_disabled),
+            (
+                wire::CD,
+                Flags::with_checking_disabled,
+                Flags::checking_disabled,
+            ),
         ];
 
         for raw in 0..=u16::MAX {
