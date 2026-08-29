@@ -1,0 +1,1026 @@
+//! Record payloads: the RDATA field of a resource record.
+//!
+//! Two rules shape everything here.
+//!
+//! First, **a type we do not recognize must survive unchanged**
+//! ([RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597)). That is why
+//! [`RData`] has an [`RData::Unknown`] variant holding raw bytes rather than
+//! rejecting the record, and why [`crate::RecordType`] is a newtype rather than
+//! an enum.
+//!
+//! Second, **RDATA is not self-contained**. A compressed name inside a record's
+//! payload points somewhere else in the message, usually into the question
+//! section, so parsing needs the whole message buffer and not just the record's
+//! own bytes. See `docs/01-wire-format-and-transports/03-core-record-types.md`.
+
+use core::ops::Range;
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use crate::{Name, ProtoError, RecordType};
+
+/// A resource record's payload, parsed for the types we know and preserved
+/// verbatim for the types we do not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RData<'a> {
+    /// IPv4 address (RFC 1035 section 3.4.1).
+    A(Ipv4Addr),
+    /// IPv6 address (RFC 3596).
+    Aaaa(Ipv6Addr),
+    /// Authoritative name server for a zone (RFC 1035 section 3.3.11).
+    Ns(Name<'a>),
+    /// Canonical name this name is an alias for (RFC 1035 section 3.3.1).
+    Cname(Name<'a>),
+    /// Reverse lookup target (RFC 1035 section 3.3.12).
+    Ptr(Name<'a>),
+    /// Start of authority: zone metadata (RFC 1035 section 3.3.13).
+    Soa(Soa<'a>),
+    /// Mail exchange (RFC 1035 section 3.3.9).
+    Mx {
+        /// Lower is preferred.
+        preference: u16,
+        exchange: Name<'a>,
+    },
+    /// One or more character strings (RFC 1035 section 3.3.14).
+    Txt(TxtData<'a>),
+    /// Service location (RFC 2782).
+    Srv {
+        priority: u16,
+        weight: u16,
+        port: u16,
+        target: Name<'a>,
+    },
+    /// Any type we do not parse, including the EDNS OPT pseudo-record, whose
+    /// options the EDNS layer interprets separately.
+    Unknown(UnknownRdata<'a>),
+}
+
+/// An opaque payload for a type this crate does not interpret.
+///
+/// The bytes are kept exactly as received. Nothing here is decompressed, because
+/// we cannot know whether an unrecognized payload contains names
+/// (RFC 3597 section 4).
+///
+/// The fields are private and [`UnknownRdata::new`] refuses a type that has a
+/// typed variant, so `Unknown` cannot be used to smuggle a malformed A record
+/// past the parser and out through [`RData::write`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownRdata<'a> {
+    rtype: RecordType,
+    data: &'a [u8],
+}
+
+impl<'a> UnknownRdata<'a> {
+    /// Wrap an opaque payload.
+    ///
+    /// Returns `None` when `rtype` is one this crate parses into a typed variant,
+    /// or a question-only type, which cannot appear as a record at all.
+    pub fn new(rtype: RecordType, data: &'a [u8]) -> Option<Self> {
+        if is_typed(rtype) || rtype.is_query_only() {
+            return None;
+        }
+        Some(Self { rtype, data })
+    }
+
+    pub fn record_type(&self) -> RecordType {
+        self.rtype
+    }
+
+    pub fn data(&self) -> &'a [u8] {
+        self.data
+    }
+}
+
+/// True for the types [`RData::parse`] turns into a typed variant. Kept next to
+/// that match so the two cannot drift apart.
+const fn is_typed(rtype: RecordType) -> bool {
+    matches!(
+        rtype,
+        RecordType::A
+            | RecordType::AAAA
+            | RecordType::NS
+            | RecordType::CNAME
+            | RecordType::PTR
+            | RecordType::SOA
+            | RecordType::MX
+            | RecordType::TXT
+            | RecordType::SRV
+    )
+}
+
+/// The fields of a start-of-authority record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Soa<'a> {
+    /// Primary name server for the zone.
+    pub mname: Name<'a>,
+    /// Mailbox of the person responsible, with the at sign written as a dot.
+    pub rname: Name<'a>,
+    /// Version of the zone. Secondaries compare this to decide whether to
+    /// transfer (RFC 1982 defines how to compare it, which phase 10 needs).
+    pub serial: u32,
+    /// How often a secondary should check for a new serial, in seconds.
+    pub refresh: u32,
+    /// How long a secondary waits after a failed check, in seconds.
+    pub retry: u32,
+    /// How long a secondary may keep serving without a successful check.
+    pub expire: u32,
+    /// Negative-caching TTL for names in this zone (RFC 2308), despite the name
+    /// suggesting a minimum TTL.
+    pub minimum: u32,
+}
+
+/// The payload of a TXT record: one or more length-prefixed strings.
+///
+/// Kept as raw bytes with the strings validated to tile the payload exactly.
+/// A TXT record carries no names, so it is never compressed and can always
+/// borrow the message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TxtData<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> TxtData<'a> {
+    /// Wrap already-encoded TXT bytes: a sequence of length-prefixed strings.
+    ///
+    /// Returns `None` unless the lengths tile the input exactly and at least one
+    /// string is present, which is what lets [`TxtData::strings`] iterate without
+    /// re-checking. RFC 1035 section 3.3.14 requires one or more strings, so a
+    /// single zero byte (one empty string) is valid and no bytes at all is not.
+    pub fn new(bytes: &'a [u8]) -> Option<Self> {
+        if bytes.is_empty() {
+            return None;
+        }
+        let mut pos = 0usize;
+        while pos < bytes.len() {
+            let len = *bytes.get(pos)? as usize;
+            pos = pos.checked_add(1)?.checked_add(len)?;
+            if pos > bytes.len() {
+                return None;
+            }
+        }
+        Some(Self { bytes })
+    }
+
+    /// The encoded bytes, ready to write.
+    pub fn as_bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// The strings, in order. Each may be empty and may hold arbitrary bytes,
+    /// so this yields slices rather than `str`.
+    pub fn strings(&self) -> TxtStrings<'a> {
+        TxtStrings {
+            bytes: self.bytes,
+            pos: 0,
+        }
+    }
+}
+
+/// Iterator over a TXT record's character strings.
+pub struct TxtStrings<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Iterator for TxtStrings<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        // Validated on construction, so the lengths tile the payload exactly.
+        let len = *self.bytes.get(self.pos)? as usize;
+        let start = self.pos + 1;
+        let string = self.bytes.get(start..start + len)?;
+        self.pos = start + len;
+        Some(string)
+    }
+}
+
+impl<'a> RData<'a> {
+    /// Parse the payload of a record of type `rtype`.
+    ///
+    /// `message` is the whole DNS message, because a compressed name inside
+    /// RDATA points outside the payload. `rdata` is the range the record's
+    /// RDLENGTH declared.
+    ///
+    /// The fields must fill that range exactly. Leftover bytes are rejected
+    /// rather than ignored: they mean the sender's idea of the record's shape
+    /// differs from ours.
+    pub fn parse(
+        message: &'a [u8],
+        rtype: RecordType,
+        rdata: Range<usize>,
+    ) -> Result<Self, ProtoError> {
+        // AXFR, IXFR, MAILA, MAILB, and ANY are QTYPEs: legal in a question,
+        // never the type of a stored record (RFC 1035 section 3.2.3). Preserving
+        // one as an unknown record would let a peer inject something we would
+        // later treat as zone or cache data.
+        if rtype.is_query_only() {
+            return Err(ProtoError::QuestionOnlyRecordType {
+                offset: rdata.start,
+                rtype,
+            });
+        }
+
+        let mut reader = Reader::new(message, rdata.clone())?;
+
+        let parsed = match rtype {
+            RecordType::A => Self::A(Ipv4Addr::from(reader.array::<4>()?)),
+            RecordType::AAAA => Self::Aaaa(Ipv6Addr::from(reader.array::<16>()?)),
+            RecordType::NS => Self::Ns(reader.name()?),
+            RecordType::CNAME => Self::Cname(reader.name()?),
+            RecordType::PTR => Self::Ptr(reader.name()?),
+            RecordType::SOA => Self::Soa(Soa {
+                mname: reader.name()?,
+                rname: reader.name()?,
+                serial: reader.u32()?,
+                refresh: reader.u32()?,
+                retry: reader.u32()?,
+                expire: reader.u32()?,
+                minimum: reader.u32()?,
+            }),
+            RecordType::MX => Self::Mx {
+                preference: reader.u16()?,
+                exchange: reader.name()?,
+            },
+            RecordType::TXT => Self::Txt(reader.txt()?),
+            RecordType::SRV => Self::Srv {
+                priority: reader.u16()?,
+                weight: reader.u16()?,
+                port: reader.u16()?,
+                target: reader.name()?,
+            },
+            // Everything else, preserved byte for byte. Constructed directly
+            // rather than through `UnknownRdata::new`, because reaching this arm
+            // already proves the type has no typed variant and the check above
+            // ruled out question-only types.
+            other => Self::Unknown(UnknownRdata {
+                rtype: other,
+                data: reader.rest(),
+            }),
+        };
+
+        reader.finish(rdata.start)?;
+        Ok(parsed)
+    }
+
+    /// The type this payload belongs to.
+    pub fn record_type(&self) -> RecordType {
+        match self {
+            Self::A(_) => RecordType::A,
+            Self::Aaaa(_) => RecordType::AAAA,
+            Self::Ns(_) => RecordType::NS,
+            Self::Cname(_) => RecordType::CNAME,
+            Self::Ptr(_) => RecordType::PTR,
+            Self::Soa(_) => RecordType::SOA,
+            Self::Mx { .. } => RecordType::MX,
+            Self::Txt(_) => RecordType::TXT,
+            Self::Srv { .. } => RecordType::SRV,
+            Self::Unknown(unknown) => unknown.record_type(),
+        }
+    }
+
+    /// Append the payload with every name written out in full.
+    ///
+    /// The caller writes RDLENGTH, because the length is only known once this
+    /// has run. Compression is deliberately absent: it needs the table of names
+    /// already in the message, which belongs to the message writer, and per
+    /// RFC 3597 section 4 only the original RFC 1035 types may compress names in
+    /// RDATA at all.
+    pub fn write(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::A(address) => out.extend_from_slice(&address.octets()),
+            Self::Aaaa(address) => out.extend_from_slice(&address.octets()),
+            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) => name.write(out),
+            Self::Soa(soa) => {
+                soa.mname.write(out);
+                soa.rname.write(out);
+                for field in [soa.serial, soa.refresh, soa.retry, soa.expire, soa.minimum] {
+                    out.extend_from_slice(&field.to_be_bytes());
+                }
+            }
+            Self::Mx {
+                preference,
+                exchange,
+            } => {
+                out.extend_from_slice(&preference.to_be_bytes());
+                exchange.write(out);
+            }
+            Self::Txt(txt) => out.extend_from_slice(txt.as_bytes()),
+            Self::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => {
+                out.extend_from_slice(&priority.to_be_bytes());
+                out.extend_from_slice(&weight.to_be_bytes());
+                out.extend_from_slice(&port.to_be_bytes());
+                target.write(out);
+            }
+            Self::Unknown(unknown) => out.extend_from_slice(unknown.data()),
+        }
+    }
+}
+
+/// Reads fields out of one record's RDATA.
+///
+/// Two different bounds apply, which is the whole reason this exists:
+///
+/// - Fixed-size fields may only read inside the RDATA range. Reading past it
+///   would consume the next record's bytes.
+/// - Names are read from the whole message, because a compression pointer aims
+///   outside the range, but the bytes they occupy *in the stream* must still end
+///   inside it.
+struct Reader<'a> {
+    message: &'a [u8],
+    pos: usize,
+    end: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(message: &'a [u8], rdata: Range<usize>) -> Result<Self, ProtoError> {
+        if rdata.end > message.len() || rdata.start > rdata.end {
+            return Err(ProtoError::UnexpectedEnd {
+                offset: rdata.start,
+                needed: rdata.end.saturating_sub(rdata.start),
+                available: message.len().saturating_sub(rdata.start),
+            });
+        }
+        Ok(Self {
+            message,
+            pos: rdata.start,
+            end: rdata.end,
+        })
+    }
+
+    fn remaining(&self) -> usize {
+        self.end - self.pos
+    }
+
+    fn take(&mut self, len: usize) -> Result<&'a [u8], ProtoError> {
+        if self.remaining() < len {
+            return Err(ProtoError::UnexpectedEnd {
+                offset: self.pos,
+                needed: len,
+                available: self.remaining(),
+            });
+        }
+        let taken = &self.message[self.pos..self.pos + len];
+        self.pos += len;
+        Ok(taken)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], ProtoError> {
+        let bytes = self.take(N)?;
+        let mut out = [0u8; N];
+        out.copy_from_slice(bytes);
+        Ok(out)
+    }
+
+    fn u16(&mut self) -> Result<u16, ProtoError> {
+        Ok(u16::from_be_bytes(self.array::<2>()?))
+    }
+
+    fn u32(&mut self) -> Result<u32, ProtoError> {
+        Ok(u32::from_be_bytes(self.array::<4>()?))
+    }
+
+    /// A name, which may be compressed and so may reach outside the payload.
+    ///
+    /// `parse_within` bounds the bytes read *before* any compression pointer to
+    /// the payload, so a lying length byte cannot walk into the next record.
+    /// After a pointer the name is outside the payload by design. That makes an
+    /// "ends past the payload" check unnecessary rather than merely unlikely.
+    fn name(&mut self) -> Result<Name<'a>, ProtoError> {
+        let (name, end) = Name::parse_within(self.message, self.pos, self.end)?;
+        self.pos = end;
+        Ok(name)
+    }
+
+    /// One or more character strings filling the rest of the payload.
+    fn txt(&mut self) -> Result<TxtData<'a>, ProtoError> {
+        let start = self.pos;
+        if self.remaining() == 0 {
+            // RFC 1035 section 3.3.14 requires at least one string. A single
+            // zero byte is a legal empty string; zero bytes is not.
+            return Err(ProtoError::UnexpectedEnd {
+                offset: self.pos,
+                needed: 1,
+                available: 0,
+            });
+        }
+        while self.remaining() > 0 {
+            let len = self.take(1)?[0] as usize;
+            self.take(len)?;
+        }
+        Ok(TxtData {
+            bytes: &self.message[start..self.pos],
+        })
+    }
+
+    /// The remainder of the payload, for types we do not interpret.
+    fn rest(&mut self) -> &'a [u8] {
+        let bytes = &self.message[self.pos..self.end];
+        self.pos = self.end;
+        bytes
+    }
+
+    /// The fields must have consumed the payload exactly.
+    fn finish(self, declared_start: usize) -> Result<(), ProtoError> {
+        if self.pos == self.end {
+            return Ok(());
+        }
+        Err(ProtoError::RdataLengthMismatch {
+            offset: declared_start,
+            declared: self.end - declared_start,
+            used: self.pos - declared_start,
+        })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// Wraps a payload in a buffer and parses it, mimicking a record whose
+    /// RDATA starts at `offset`.
+    fn parse_at(
+        message: &[u8],
+        rtype: RecordType,
+        start: usize,
+        len: usize,
+    ) -> Result<RData<'_>, ProtoError> {
+        RData::parse(message, rtype, start..start + len)
+    }
+
+    fn parse(rtype: RecordType, payload: &[u8]) -> Result<RData<'_>, ProtoError> {
+        RData::parse(payload, rtype, 0..payload.len())
+    }
+
+    // ---- addresses ----
+
+    #[test]
+    fn parses_an_a_record() {
+        let rdata = parse(RecordType::A, &[93, 184, 216, 34]).unwrap();
+        assert_eq!(rdata, RData::A(Ipv4Addr::new(93, 184, 216, 34)));
+        assert_eq!(rdata.record_type(), RecordType::A);
+    }
+
+    #[test]
+    fn parses_an_aaaa_record() {
+        // 2606:2800:220:1:248:1893:25c8:1946
+        let payload = [
+            0x26, 0x06, 0x28, 0x00, 0x02, 0x20, 0x00, 0x01, 0x02, 0x48, 0x18, 0x93, 0x25, 0xc8,
+            0x19, 0x46,
+        ];
+        let rdata = parse(RecordType::AAAA, &payload).unwrap();
+        assert_eq!(
+            rdata,
+            RData::Aaaa("2606:2800:220:1:248:1893:25c8:1946".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn rejects_an_a_record_of_the_wrong_size() {
+        // Three bytes: too short.
+        assert_eq!(
+            parse(RecordType::A, &[1, 2, 3]).unwrap_err(),
+            ProtoError::UnexpectedEnd {
+                offset: 0,
+                needed: 4,
+                available: 3,
+            }
+        );
+
+        // Five bytes: the address parses, then a byte is left over.
+        assert_eq!(
+            parse(RecordType::A, &[1, 2, 3, 4, 5]).unwrap_err(),
+            ProtoError::RdataLengthMismatch {
+                offset: 0,
+                declared: 5,
+                used: 4,
+            }
+        );
+    }
+
+    // ---- names in RDATA ----
+
+    #[test]
+    fn parses_a_cname_record() {
+        let rdata = parse(RecordType::CNAME, b"\x07example\x03com\x00").unwrap();
+        match rdata {
+            RData::Cname(name) => assert_eq!(name.to_string(), "example.com."),
+            other => panic!("expected CNAME, got {other:?}"),
+        }
+    }
+
+    /// The case the two-bound design exists for: a name inside RDATA whose
+    /// pointer aims at the question section, outside the payload.
+    #[test]
+    fn follows_a_compression_pointer_out_of_the_payload() {
+        // Offsets mirror a real response: a 12-byte header, the QNAME at 12,
+        // then a record whose RDATA is a pointer back to it.
+        let mut message = vec![0u8; 12];
+        message.extend_from_slice(b"\x07example\x03com\x00"); // 12..25
+        let rdata_start = message.len(); // 25
+        message.extend_from_slice(b"\x04mail\xC0\x0C"); // 25..32
+
+        let rdata = parse_at(&message, RecordType::NS, rdata_start, 7).unwrap();
+        match rdata {
+            RData::Ns(name) => assert_eq!(name.to_string(), "mail.example.com."),
+            other => panic!("expected NS, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_a_name_that_overruns_its_payload() {
+        // The name needs 13 bytes but RDLENGTH claims 5. The bytes exist in the
+        // message, so only the payload bound catches this. The error names the
+        // offending label rather than the whole name, because reading stops at
+        // the boundary instead of running past it and failing later.
+        let message = b"\x07example\x03com\x00".to_vec();
+        assert_eq!(
+            parse_at(&message, RecordType::CNAME, 0, 5).unwrap_err(),
+            ProtoError::UnexpectedEnd {
+                offset: 0,
+                needed: 8,
+                available: 5,
+            }
+        );
+    }
+
+    /// A lying length byte must not consume the following record's bytes. Here
+    /// the next record begins with a reserved label type: if the name parser
+    /// read past the payload, the error would come from those bytes instead of
+    /// from the boundary.
+    #[test]
+    fn a_name_cannot_read_into_the_next_record() {
+        let mut message = Vec::new();
+        message.extend_from_slice(b"\x09toolong"); // claims 9, supplies 7
+        let declared = message.len();
+        message.extend_from_slice(b"\x40\x00\x00"); // next record: reserved type byte
+
+        let error = RData::parse(&message, RecordType::PTR, 0..declared).unwrap_err();
+        assert_eq!(
+            error,
+            ProtoError::UnexpectedEnd {
+                offset: 0,
+                needed: 10,
+                available: declared,
+            },
+            "the payload bound must decide the error, not the next record"
+        );
+    }
+
+    /// Fixed-size fields must stop at the declared end even when more bytes
+    /// follow in the message.
+    #[test]
+    fn a_fixed_field_stops_at_the_declared_end() {
+        let message = [93, 184, 216, 34, 0xFF, 0xFF, 0xFF, 0xFF];
+        let rdata = parse_at(&message, RecordType::A, 0, 4).unwrap();
+        assert_eq!(rdata, RData::A(Ipv4Addr::new(93, 184, 216, 34)));
+    }
+
+    #[test]
+    fn parses_an_mx_record_with_a_compressed_exchange() {
+        let mut message = vec![0u8; 12];
+        message.extend_from_slice(b"\x07example\x03com\x00"); // 12..25
+        let rdata_start = message.len();
+        message.extend_from_slice(b"\x00\x0A\x04mail\xC0\x0C"); // preference 10 + name
+
+        let rdata = parse_at(&message, RecordType::MX, rdata_start, 9).unwrap();
+        match rdata {
+            RData::Mx {
+                preference,
+                exchange,
+            } => {
+                assert_eq!(preference, 10);
+                assert_eq!(exchange.to_string(), "mail.example.com.");
+            }
+            other => panic!("expected MX, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_an_soa_record() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"\x03ns1\x07example\x03com\x00");
+        payload.extend_from_slice(b"\x05admin\x07example\x03com\x00");
+        for field in [2026082801u32, 7200, 3600, 1209600, 300] {
+            payload.extend_from_slice(&field.to_be_bytes());
+        }
+
+        let rdata = parse(RecordType::SOA, &payload).unwrap();
+        match rdata {
+            RData::Soa(soa) => {
+                assert_eq!(soa.mname.to_string(), "ns1.example.com.");
+                assert_eq!(soa.rname.to_string(), "admin.example.com.");
+                assert_eq!(soa.serial, 2026082801);
+                assert_eq!(soa.refresh, 7200);
+                assert_eq!(soa.retry, 3600);
+                assert_eq!(soa.expire, 1209600);
+                assert_eq!(soa.minimum, 300);
+            }
+            other => panic!("expected SOA, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_an_srv_record() {
+        // priority 10, weight 60, port 5201, target sip.example.com
+        let mut payload = vec![0x00, 0x0A, 0x00, 0x3C, 0x14, 0x51];
+        payload.extend_from_slice(b"\x03sip\x07example\x03com\x00");
+
+        let rdata = parse(RecordType::SRV, &payload).unwrap();
+        match rdata {
+            RData::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => {
+                assert_eq!(priority, 10);
+                assert_eq!(weight, 60);
+                assert_eq!(port, 5201);
+                assert_eq!(target.to_string(), "sip.example.com.");
+            }
+            other => panic!("expected SRV, got {other:?}"),
+        }
+    }
+
+    // ---- text ----
+
+    #[test]
+    fn parses_a_txt_record_with_one_string() {
+        let rdata = parse(RecordType::TXT, b"\x0Bhello world").unwrap();
+        match rdata {
+            RData::Txt(txt) => {
+                assert_eq!(
+                    txt.strings().collect::<Vec<_>>(),
+                    vec![b"hello world".as_slice()]
+                );
+            }
+            other => panic!("expected TXT, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_a_txt_record_with_several_strings() {
+        // Long TXT values arrive split into 255-byte pieces, so several strings
+        // in one record is normal, not exotic.
+        let rdata = parse(RecordType::TXT, b"\x03one\x03two\x00\x05three").unwrap();
+        match rdata {
+            RData::Txt(txt) => assert_eq!(
+                txt.strings().collect::<Vec<_>>(),
+                vec![
+                    b"one".as_slice(),
+                    b"two".as_slice(),
+                    b"".as_slice(),
+                    b"three".as_slice()
+                ]
+            ),
+            other => panic!("expected TXT, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_an_empty_txt_record() {
+        // RFC 1035 section 3.3.14 requires at least one string. A single zero
+        // byte is an empty string and is legal; no bytes at all is not.
+        assert!(parse(RecordType::TXT, b"").is_err());
+        assert!(parse(RecordType::TXT, b"\x00").is_ok());
+    }
+
+    #[test]
+    fn rejects_a_txt_string_that_overruns_the_payload() {
+        // Claims 10 bytes, supplies 3.
+        assert_eq!(
+            parse(RecordType::TXT, b"\x0Aabc").unwrap_err(),
+            ProtoError::UnexpectedEnd {
+                offset: 1,
+                needed: 10,
+                available: 3,
+            }
+        );
+    }
+
+    // ---- unknown types (RFC 3597) ----
+
+    #[test]
+    fn preserves_an_unknown_type_verbatim() {
+        let payload = b"\xDE\xAD\xBE\xEF";
+        let rtype = RecordType::new(64000);
+        let rdata = parse(rtype, payload).unwrap();
+
+        match &rdata {
+            RData::Unknown(unknown) => {
+                assert_eq!(unknown.record_type(), rtype);
+                assert_eq!(unknown.data(), payload.as_slice());
+            }
+            other => panic!("expected Unknown, got {other:?}"),
+        }
+        assert_eq!(rdata.record_type(), rtype);
+
+        let mut out = Vec::new();
+        rdata.write(&mut out);
+        assert_eq!(
+            out, payload,
+            "an unknown type must round-trip byte for byte"
+        );
+    }
+
+    /// `Unknown` must not be usable to carry a payload for a type we parse. Left
+    /// constructible, it would let outside code build an `Unknown` claiming to be
+    /// an A record with one byte of data, which `write` would then emit.
+    #[test]
+    fn unknown_refuses_types_that_have_a_typed_variant() {
+        for rtype in [
+            RecordType::A,
+            RecordType::AAAA,
+            RecordType::NS,
+            RecordType::CNAME,
+            RecordType::PTR,
+            RecordType::SOA,
+            RecordType::MX,
+            RecordType::TXT,
+            RecordType::SRV,
+        ] {
+            assert!(
+                UnknownRdata::new(rtype, b"\x01").is_none(),
+                "{rtype} has a typed variant and must not be wrappable as Unknown"
+            );
+        }
+
+        // OPT has no typed variant here, so it is allowed.
+        assert!(UnknownRdata::new(RecordType::OPT, b"").is_some());
+        assert!(UnknownRdata::new(RecordType::new(64000), b"").is_some());
+    }
+
+    #[test]
+    fn unknown_refuses_question_only_types() {
+        for rtype in [RecordType::AXFR, RecordType::IXFR, RecordType::ANY] {
+            assert!(
+                UnknownRdata::new(rtype, b"").is_none(),
+                "{rtype} may only appear in a question"
+            );
+        }
+    }
+
+    /// A question-only type as a record's type is malformed, not merely unknown:
+    /// preserving it would let a peer inject something later treated as zone or
+    /// cache data.
+    #[test]
+    fn rejects_question_only_types_as_records() {
+        for rtype in [
+            RecordType::IXFR,
+            RecordType::AXFR,
+            RecordType::new(253), // MAILB
+            RecordType::new(254), // MAILA
+            RecordType::ANY,
+        ] {
+            assert_eq!(
+                parse(rtype, b"").unwrap_err(),
+                ProtoError::QuestionOnlyRecordType { offset: 0, rtype },
+                "{rtype} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn does_not_decompress_inside_an_unknown_payload() {
+        // These bytes would be a compression pointer in a known type. In an
+        // unrecognized one we cannot know that, so they stay as data.
+        let mut message = vec![0u8; 12];
+        message.extend_from_slice(b"\x07example\x03com\x00");
+        let start = message.len();
+        message.extend_from_slice(b"\xC0\x0C");
+
+        let rdata = parse_at(&message, RecordType::new(9999), start, 2).unwrap();
+        match rdata {
+            RData::Unknown(unknown) => assert_eq!(unknown.data(), b"\xC0\x0C"),
+            other => panic!("expected Unknown, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn treats_opt_as_an_unparsed_payload() {
+        // The EDNS layer interprets OPT options; at this level it is raw bytes.
+        let payload = b"\x00\x0A\x00\x08\x01\x02\x03\x04\x05\x06\x07\x08";
+        let rdata = parse(RecordType::OPT, payload).unwrap();
+        match rdata {
+            RData::Unknown(unknown) => {
+                assert_eq!(unknown.record_type(), RecordType::OPT);
+                assert_eq!(unknown.data(), payload);
+            }
+            other => panic!("expected Unknown, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unknown_payload_may_be_empty() {
+        let rdata = parse(RecordType::new(7777), b"").unwrap();
+        match rdata {
+            RData::Unknown(unknown) => assert!(unknown.data().is_empty()),
+            other => panic!("expected Unknown, got {other:?}"),
+        }
+    }
+
+    // ---- ranges and round trips ----
+
+    #[test]
+    fn rejects_a_payload_range_outside_the_message() {
+        let message = b"\x01\x02";
+        assert!(RData::parse(message, RecordType::A, 0..99).is_err());
+        assert!(RData::parse(message, RecordType::A, 5..6).is_err());
+    }
+
+    #[test]
+    fn write_round_trips_every_known_type() {
+        let soa_payload = {
+            let mut payload = Vec::new();
+            payload.extend_from_slice(b"\x03ns1\x03com\x00");
+            payload.extend_from_slice(b"\x05admin\x03com\x00");
+            for field in [1u32, 2, 3, 4, 5] {
+                payload.extend_from_slice(&field.to_be_bytes());
+            }
+            payload
+        };
+
+        // The third element says whether the type must land in `Unknown`. Without
+        // it this test would still pass if a typed match arm were deleted: the
+        // bytes would round-trip through `Unknown` unchanged.
+        let cases: Vec<(RecordType, Vec<u8>, bool)> = vec![
+            (RecordType::A, vec![1, 2, 3, 4], false),
+            (RecordType::AAAA, vec![0x20; 16], false),
+            (RecordType::NS, b"\x03ns1\x03com\x00".to_vec(), false),
+            (RecordType::CNAME, b"\x03www\x03com\x00".to_vec(), false),
+            (RecordType::PTR, b"\x04host\x03com\x00".to_vec(), false),
+            (RecordType::SOA, soa_payload, false),
+            (
+                RecordType::MX,
+                b"\x00\x0A\x04mail\x03com\x00".to_vec(),
+                false,
+            ),
+            (RecordType::TXT, b"\x03one\x03two".to_vec(), false),
+            (
+                RecordType::SRV,
+                b"\x00\x01\x00\x02\x00\x03\x03sip\x03com\x00".to_vec(),
+                false,
+            ),
+            (RecordType::OPT, vec![0x00, 0x0C, 0x00, 0x00], true),
+            (RecordType::new(64000), vec![0xAA, 0xBB], true),
+        ];
+
+        for (rtype, payload, expect_unknown) in cases {
+            let rdata = RData::parse(&payload, rtype, 0..payload.len())
+                .unwrap_or_else(|error| panic!("{rtype} failed to parse: {error}"));
+
+            assert_eq!(
+                matches!(rdata, RData::Unknown(_)),
+                expect_unknown,
+                "{rtype} landed in the wrong variant"
+            );
+            assert_eq!(rdata.record_type(), rtype, "{rtype} reported another type");
+
+            let mut out = Vec::new();
+            rdata.write(&mut out);
+            assert_eq!(out, payload, "{rtype} did not round-trip");
+
+            // And the rewritten bytes parse to an equal value.
+            let reparsed = RData::parse(&out, rtype, 0..out.len()).unwrap();
+            assert_eq!(reparsed, rdata, "{rtype} reparsed differently");
+        }
+    }
+
+    /// Every type with a typed variant must produce that variant, asserted one by
+    /// one so a deleted match arm fails loudly rather than falling through to
+    /// `Unknown`.
+    #[test]
+    fn each_known_type_produces_its_own_variant() {
+        assert!(matches!(
+            parse(RecordType::A, &[1, 2, 3, 4]).unwrap(),
+            RData::A(_)
+        ));
+        assert!(matches!(
+            parse(RecordType::AAAA, &[0u8; 16]).unwrap(),
+            RData::Aaaa(_)
+        ));
+        assert!(matches!(
+            parse(RecordType::NS, b"\x03ns1\x00").unwrap(),
+            RData::Ns(_)
+        ));
+        assert!(matches!(
+            parse(RecordType::CNAME, b"\x03www\x00").unwrap(),
+            RData::Cname(_)
+        ));
+        assert!(matches!(
+            parse(RecordType::PTR, b"\x04host\x00").unwrap(),
+            RData::Ptr(_)
+        ));
+        assert!(matches!(
+            parse(RecordType::MX, b"\x00\x0A\x04mail\x00").unwrap(),
+            RData::Mx { .. }
+        ));
+        assert!(matches!(
+            parse(RecordType::TXT, b"\x02hi").unwrap(),
+            RData::Txt(_)
+        ));
+        assert!(matches!(
+            parse(RecordType::SRV, b"\x00\x01\x00\x02\x00\x03\x03sip\x00").unwrap(),
+            RData::Srv { .. }
+        ));
+
+        let mut soa = Vec::from(b"\x03ns1\x00\x05admin\x00".as_slice());
+        soa.extend_from_slice(&[0u8; 20]);
+        assert!(matches!(
+            parse(RecordType::SOA, &soa).unwrap(),
+            RData::Soa(_)
+        ));
+    }
+
+    /// RFC 2782 says an SRV target must not be compressed, but a receiver that
+    /// refuses one breaks resolution against senders that do it anyway, and
+    /// RFC 3597 section 4 expects well-known types to be decompressed on read.
+    /// So we accept it deliberately, and only refuse to *write* compression.
+    #[test]
+    fn accepts_a_compressed_srv_target_although_the_rfc_forbids_writing_one() {
+        let mut message = vec![0u8; 12];
+        message.extend_from_slice(b"\x07example\x03com\x00"); // 12..25
+        let start = message.len();
+        message.extend_from_slice(b"\x00\x01\x00\x02\x00\x03\x03sip\xC0\x0C");
+
+        let rdata = parse_at(&message, RecordType::SRV, start, 12).unwrap();
+        match rdata {
+            RData::Srv { target, .. } => assert_eq!(target.to_string(), "sip.example.com."),
+            other => panic!("expected SRV, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn txt_can_be_built_from_encoded_bytes() {
+        assert!(TxtData::new(b"\x03one\x03two").is_some());
+        assert!(TxtData::new(b"\x00").is_some(), "one empty string is legal");
+        assert!(TxtData::new(b"").is_none(), "zero strings is not");
+        assert!(TxtData::new(b"\x0Aabc").is_none(), "length overruns");
+        assert!(TxtData::new(b"\x03one\x05tw").is_none(), "second overruns");
+
+        let txt = TxtData::new(b"\x03one\x03two").expect("valid");
+        assert_eq!(
+            txt.strings().collect::<Vec<_>>(),
+            vec![b"one".as_slice(), b"two".as_slice()]
+        );
+        assert_eq!(txt.as_bytes(), b"\x03one\x03two");
+    }
+
+    /// A compressed name expands when written, so the output is longer than the
+    /// input. That is expected: the caller computes RDLENGTH from what was
+    /// written, never from what was read.
+    #[test]
+    fn writing_expands_a_compressed_name() {
+        let mut message = vec![0u8; 12];
+        message.extend_from_slice(b"\x07example\x03com\x00");
+        let start = message.len();
+        message.extend_from_slice(b"\x04mail\xC0\x0C");
+
+        let rdata = parse_at(&message, RecordType::CNAME, start, 7).unwrap();
+        let mut out = Vec::new();
+        rdata.write(&mut out);
+
+        assert_eq!(out, b"\x04mail\x07example\x03com\x00");
+        assert_eq!(out.len(), 18, "7 bytes compressed, 18 expanded");
+    }
+
+    #[test]
+    fn never_panics_on_arbitrary_payloads() {
+        let types = [
+            RecordType::A,
+            RecordType::AAAA,
+            RecordType::NS,
+            RecordType::CNAME,
+            RecordType::PTR,
+            RecordType::SOA,
+            RecordType::MX,
+            RecordType::TXT,
+            RecordType::SRV,
+            RecordType::new(64000),
+        ];
+        let corpus: &[&[u8]] = &[
+            b"",
+            b"\x00",
+            b"\xC0\x00",
+            b"\xFF",
+            b"\xFF\xFF\xFF\xFF",
+            b"\x07example\x03com\x00",
+            b"\x3F",
+            &[0xC0, 0x02, 0xC0, 0x00],
+        ];
+
+        for rtype in types {
+            for payload in corpus {
+                for len in 0..=payload.len() {
+                    let _ = RData::parse(payload, rtype, 0..len);
+                }
+            }
+        }
+    }
+}

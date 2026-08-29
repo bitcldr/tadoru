@@ -15,6 +15,7 @@ mod header;
 mod name;
 mod opcode;
 mod rcode;
+mod rdata;
 mod record_type;
 
 pub use class::Class;
@@ -24,4 +25,5 @@ pub use header::Header;
 pub use name::{Labels, Name};
 pub use opcode::Opcode;
 pub use rcode::Rcode;
+pub use rdata::{RData, Soa, TxtData, TxtStrings};
 pub use record_type::RecordType;

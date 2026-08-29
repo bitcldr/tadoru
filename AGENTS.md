@@ -55,12 +55,16 @@ Current phase: **01 (wire format and transports)**.
 ## Commands
 
 ```bash
-cargo build            # build everything
-cargo test             # run all tests
+cargo build              # build everything
+cargo test               # run all tests
 cargo test -p dns-proto  # tests for one crate
 cargo clippy --all-targets
-cargo run              # run the server
+cargo fmt --all          # required before committing
+cargo run                # run the server
 ```
+
+Verify with all three of `cargo test`, `cargo clippy --all-targets`, and
+`cargo fmt --all -- --check` before considering a change finished.
 
 Fuzzing (from `crates/dns-proto/`): `cargo fuzz run <target>` — see
 `docs/01-wire-format-and-transports/08-fuzzing.md`.

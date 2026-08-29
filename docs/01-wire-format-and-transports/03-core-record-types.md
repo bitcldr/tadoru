@@ -16,18 +16,18 @@ breaking when the world deploys a record type we never heard of.
 
 ### Types in this file
 
-| Type | Code | RDATA layout | Source |
-|---|---|---|---|
-| A | 1 | 4 bytes, IPv4 address | RFC 1035 section 3.4.1 |
-| NS | 2 | one name (compressible) | RFC 1035 section 3.3.11 |
-| CNAME | 5 | one name (compressible) | RFC 1035 section 3.3.1 |
-| SOA | 6 | two names + 5 x u32 (serial, refresh, retry, expire, minimum) | RFC 1035 section 3.3.13 |
-| PTR | 12 | one name (compressible) | RFC 1035 section 3.3.12 |
-| MX | 15 | u16 preference + one name (compressible) | RFC 1035 section 3.3.9 |
-| TXT | 16 | one or more character-strings (1 length byte + bytes each) | RFC 1035 section 3.3.14 |
-| AAAA | 28 | 16 bytes, IPv6 address | [RFC 3596](https://datatracker.ietf.org/doc/html/rfc3596) |
-| SRV | 33 | u16 priority + u16 weight + u16 port + one name (NOT compressible) | [RFC 2782](https://datatracker.ietf.org/doc/html/rfc2782) |
-| OPT | 41 | EDNS pseudo-record, own file (04-edns.md) | RFC 6891 |
+| Type  | Code | RDATA layout                                                       | Source                                                    |
+| ----- | ---- | ------------------------------------------------------------------ | --------------------------------------------------------- |
+| A     | 1    | 4 bytes, IPv4 address                                              | RFC 1035 section 3.4.1                                    |
+| NS    | 2    | one name (compressible)                                            | RFC 1035 section 3.3.11                                   |
+| CNAME | 5    | one name (compressible)                                            | RFC 1035 section 3.3.1                                    |
+| SOA   | 6    | two names + 5 x u32 (serial, refresh, retry, expire, minimum)      | RFC 1035 section 3.3.13                                   |
+| PTR   | 12   | one name (compressible)                                            | RFC 1035 section 3.3.12                                   |
+| MX    | 15   | u16 preference + one name (compressible)                           | RFC 1035 section 3.3.9                                    |
+| TXT   | 16   | one or more character-strings (1 length byte + bytes each)         | RFC 1035 section 3.3.14                                   |
+| AAAA  | 28   | 16 bytes, IPv6 address                                             | [RFC 3596](https://datatracker.ietf.org/doc/html/rfc3596) |
+| SRV   | 33   | u16 priority + u16 weight + u16 port + one name (NOT compressible) | [RFC 2782](https://datatracker.ietf.org/doc/html/rfc2782) |
+| OPT   | 41   | EDNS pseudo-record, own file (04-edns.md)                          | RFC 6891                                                  |
 
 The rest of the catalog (TLSA, CAA, SVCB/HTTPS, NAPTR, SSHFP, URI, APL, DNAME,
 DNSSEC types) arrives with the phases that need them (07, 09) - the `RData` enum is
@@ -43,10 +43,21 @@ built to grow.
 
 ### Compression in RDATA
 
-Names inside RDATA of the RFC 1035 types above may arrive compressed and must be
-decompressed on parse. On write, we only compress names in types explicitly allowed
-by RFC 3597 section 4 (NS, CNAME, SOA, PTR, MX here); SRV and everything newer is
-written uncompressed.
+Read and write are deliberately asymmetric.
+
+**On read we accept compression in any type we recognize**, including SRV, even though
+RFC 2782 says an SRV target must not be compressed. Two reasons: RFC 3597 section 4
+expects well-known types to be decompressed on receipt, and refusing a compressed target
+would break resolution against senders that emit one anyway. Being strict here punishes
+our users for someone else's bug. This is a deliberate leniency with a test recording it,
+not an oversight.
+
+**On write we only compress names in the types RFC 3597 section 4 permits** (NS, CNAME,
+SOA, PTR, MX here). SRV and everything newer is written out in full, because a receiver
+that does not recognize the type cannot know a pointer is in there and would copy the
+bytes verbatim into a corrupt record.
+
+Names inside _unknown_ RDATA are never touched in either direction.
 
 ## Design
 
@@ -63,34 +74,113 @@ pub enum RData<'a> {
     Mx { preference: u16, exchange: Name<'a> },
     Txt(TxtData<'a>),                 // iterator over character-strings
     Srv { priority: u16, weight: u16, port: u16, target: Name<'a> },
-    Unknown { rtype: RecordType, data: &'a [u8] },
+    Unknown(UnknownRdata<'a>),   // private fields, validated constructor
 }
 ```
 
+`Unknown` wraps a struct with private fields rather than exposing them, so
+`UnknownRdata::new` can refuse a type that has a typed variant. Left open, outside code
+could build an `Unknown` claiming to be an A record with one byte of payload, and
+`write` would emit it - an invalid state the type now makes unrepresentable (ADR-011).
+
 - Parse dispatch is a match on `RecordType`; anything unmatched lands in `Unknown`
   losslessly. This single arm is the RFC 3597 compliance.
-- RDATA parsing gets the full message buffer plus the RDATA range, because
-  compressed names point outside the RDATA slice - a subtle API requirement that
-  shapes the parser signatures.
-- `RDLENGTH` is validated twice: the RDATA must end exactly at NAME+10+RDLENGTH
-  (no trailing bytes, no reads past it).
 - A/AAAA convert to `std::net::Ipv4Addr`/`Ipv6Addr` - free, copy-sized, and gives
   Display for logs.
+- `SOA` gets its own struct because it has seven fields. `TXT` gets one because its
+  payload is a list of strings that has to be validated as a whole.
+
+### Two bounds, not one
+
+This is the design point of the file. `RData::parse` takes the **whole message** plus
+the RDATA range, and applies a different bound to each kind of field:
+
+| Field kind                                    | May read                    | Why                                                                             |
+| --------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------- |
+| Fixed size (addresses, integers, TXT strings) | only inside the RDATA range | Reading past it would consume the next record's bytes                           |
+| Names                                         | anywhere in the message     | A compression pointer aims outside the payload, usually at the question section |
+
+A name is still not free to run long. Only the run of bytes **before its first
+compression pointer** belongs to the payload, so that run is bounded by the payload end
+and everything after a pointer is bounded by the message. `Name::parse_within` takes
+that limit; a private `Reader` supplies it so no individual field parser has to remember
+the rule.
+
+Bounding during the read rather than checking afterwards matters. Check afterwards and a
+name whose length byte lies about its size first walks into the _next record_, and the
+error you get is decided by that record's bytes rather than by the boundary that was
+actually violated. A test pins this down by putting a reserved label type immediately
+after the payload.
+
+Any API that hands a record parser only "its own" RDATA slice makes compressed names
+inside RDATA impossible to resolve. That is the mistake this signature avoids.
+
+### Question-only types are rejected, not preserved
+
+Types 251 to 255 are QTYPEs (query types): values legal in a question but never the type
+of a stored record (RFC 1035 section 3.2.3).
+
+| Value | Name  | Meaning                                                                                                                          |
+| ----- | ----- | -------------------------------------------------------------------------------------------------------------------------------- |
+| 251   | IXFR  | Incremental zone transfer request ([RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995))                                    |
+| 252   | AXFR  | Full zone transfer request ([RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936))                                           |
+| 253   | MAILB | Mailbox-related records. Obsolete, never used                                                                                    |
+| 254   | MAILA | Mail agent for a domain. Obsolete, never used                                                                                    |
+| 255   | ANY   | Every type held for this name. A server may answer minimally instead ([RFC 8482](https://datatracker.ietf.org/doc/html/rfc8482)) |
+
+`RData::parse` refuses all five with `QuestionOnlyRecordType` rather than keeping them as
+unknown records, because preserving one would let a peer inject something later treated
+as zone or cache data. `UnknownRdata::new` refuses them too.
+
+These are questions, not records, so they are handled here rather than in
+`RecordType` itself: the same values are perfectly valid in a question section.
+
+### Exact fit, not "at least"
+
+The fields must consume the payload exactly. Leftover bytes are an error, not something
+to ignore: they mean the sender's idea of the record's shape differs from ours, so
+whatever we did parse is suspect. `RdataLengthMismatch` reports the declared and used
+lengths.
+
+### Writing
+
+`RData::write` emits every name in full and never compresses, for two reasons.
+Compression needs the table of names already in the message, which belongs to the
+message writer; and per RFC 3597 section 4 only the original RFC 1035 types may carry
+compressed names in RDATA at all, so the writer needs a per-type allowlist rather than a
+blanket rule.
+
+A consequence worth remembering: writing a record whose name arrived compressed produces
+**more** bytes than were read. RDLENGTH must therefore be computed from what was
+written, never carried over from what was parsed.
 
 ## Tasks
 
-- [ ] `RData` enum, parse dispatch, `Unknown` fallback.
-- [ ] Each type: parse + write + at least one real-capture test vector.
-- [ ] Compression-in-RDATA: parse compressed NS/CNAME/SOA/PTR/MX from captures.
-- [ ] Write-side compression allowlist (and SRV explicitly uncompressed).
-- [ ] RDLENGTH exact-fit validation tests.
-- [ ] Round-trip property tests per type.
+- [x] `RData` enum, parse dispatch, `Unknown` fallback.
+- [x] Each type: parse + write + at least one test vector.
+- [x] Compression-in-RDATA: parse a compressed name whose pointer leaves the payload.
+- [x] RDLENGTH exact-fit validation tests.
+- [x] Round-trip tests per type, including the unknown-type path.
+- [ ] Write-side compression allowlist, SRV and newer types excluded (needs the
+      message writer's offset table; see `01-dns-message-format.md`).
+- [ ] Presentation format (`Display`) for zone files, including TXT quoting and the
+      RFC 3597 generic `\# <len> <hex>` form (needed by phase 09, not before).
 
 ## Testing
 
-- Test vectors from `dig +noall +answer` captures of real domains for every type.
-- The `Unknown` path: feed a TYPE64000 record, assert byte-identical re-emission.
-- Property: RDATA parse/write round-trip; parser never reads outside the message.
+- Hand-written payload vectors per type, with the field values asserted individually.
+  Real `dig` captures come with `Message` in file 01: a capture is a whole packet, and
+  there is nothing to feed a bare RDATA parser until the surrounding record exists.
+- Variant assertions per type, not only byte round-trips. A round-trip alone passes even
+  if a typed match arm is deleted, because the payload would travel through `Unknown`
+  unchanged.
+- The `Unknown` path: feed a TYPE64000 record, assert byte-identical re-emission, and
+  assert that bytes which would be a compression pointer in a known type stay as data.
+- Boundary tests: a fixed field stops at the declared end when more bytes follow; a
+  name with a lying length byte fails at the payload boundary rather than reading the
+  next record; leftover bytes produce `RdataLengthMismatch`.
+- Property: parse then write then parse yields an equal value; the parser never panics on
+  arbitrary payloads at arbitrary declared lengths.
 
 ## References
 

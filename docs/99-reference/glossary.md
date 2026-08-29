@@ -11,7 +11,8 @@ abbreviations on first use; this is the quick lookup.
 | ACL | Access Control List |
 | AD | Authenticated Data flag: the resolver validated the answer with DNSSEC |
 | ANAME | Proprietary record type: CNAME-like flattening allowed at a zone apex |
-| AXFR | Full zone transfer ([RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936)) |
+| ANY | Question-only type 255: "every type you hold for this name". A server may answer minimally instead ([RFC 8482](https://datatracker.ietf.org/doc/html/rfc8482)) |
+| AXFR | Full zone transfer ([RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936)), requested with question-only type 252 |
 | CD | Checking Disabled flag: client asks the resolver not to validate |
 | CNAME | Canonical Name record: an alias to another name |
 | DANE | DNS-Based Authentication of Named Entities ([RFC 6698](https://datatracker.ietf.org/doc/html/rfc6698)) |
@@ -29,16 +30,20 @@ abbreviations on first use; this is the quick lookup.
 | FQDN | Fully Qualified Domain Name (ends at the root, for example `www.example.com.`) |
 | Generation | One durable, validated set of config files activated atomically (ADR-013) |
 | Journal | Append-only log of dynamic updates for a zone, checkpointed into the master file |
-| IXFR | Incremental zone transfer ([RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995)) |
+| IXFR | Incremental zone transfer ([RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995)), requested with question-only type 251 |
 | KSK | Key Signing Key: signs the DNSKEY record set |
+| MAILA | Obsolete question-only type 254, "mail agent for this domain" (RFC 1035 section 3.2.3). Never used in practice; we reject it as a record type |
+| MAILB | Obsolete question-only type 253, "mailbox-related records" (RFC 1035 section 3.2.3). Same treatment as MAILA |
 | NSEC/NSEC3 | Records proving a name does not exist (denial of existence) |
 | NXDOMAIN | Response code: the queried name does not exist |
 | NODATA | The name exists but has no records of the queried type |
 | OIDC | OpenID Connect: single sign-on protocol on top of OAuth 2.0 |
 | OTLP | OpenTelemetry Protocol: export format for logs, metrics, traces |
 | PTR | Pointer record: reverse lookup, IP address to name |
+| QCLASS | The class field of a question. A superset of CLASS, adding the query-only value ANY |
 | QNAME | The name being queried |
 | QPS / QPM | Queries per second / per minute |
+| QTYPE | The type field of a question. A superset of record types, adding query-only values that may never appear as a stored record: IXFR 251, AXFR 252, MAILB 253, MAILA 254, ANY 255 (RFC 1035 section 3.2.3) |
 | RBAC | Role-Based Access Control |
 | RCODE | Response code field in the DNS header (NOERROR, NXDOMAIN, SERVFAIL, ...) |
 | RR / RRset | Resource Record / the set of records sharing name, type, and class |
