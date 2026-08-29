@@ -17,10 +17,10 @@ pub struct Header {
     /// story in phase 05.
     pub id: u16,
     pub flags: Flags,
-    qd_count: u16,
-    an_count: u16,
-    ns_count: u16,
-    ar_count: u16,
+    qdcount: u16,
+    ancount: u16,
+    nscount: u16,
+    arcount: u16,
 }
 
 impl Header {
@@ -41,10 +41,10 @@ impl Header {
         Ok(Self {
             id: u16::from_be_bytes([bytes[0], bytes[1]]),
             flags: Flags::from_wire(u16::from_be_bytes([bytes[2], bytes[3]])),
-            qd_count: u16::from_be_bytes([bytes[4], bytes[5]]),
-            an_count: u16::from_be_bytes([bytes[6], bytes[7]]),
-            ns_count: u16::from_be_bytes([bytes[8], bytes[9]]),
-            ar_count: u16::from_be_bytes([bytes[10], bytes[11]]),
+            qdcount: u16::from_be_bytes([bytes[4], bytes[5]]),
+            ancount: u16::from_be_bytes([bytes[6], bytes[7]]),
+            nscount: u16::from_be_bytes([bytes[8], bytes[9]]),
+            arcount: u16::from_be_bytes([bytes[10], bytes[11]]),
         })
     }
 
@@ -52,30 +52,35 @@ impl Header {
     pub fn write(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.id.to_be_bytes());
         out.extend_from_slice(&self.flags.to_wire().to_be_bytes());
-        out.extend_from_slice(&self.qd_count.to_be_bytes());
-        out.extend_from_slice(&self.an_count.to_be_bytes());
-        out.extend_from_slice(&self.ns_count.to_be_bytes());
-        out.extend_from_slice(&self.ar_count.to_be_bytes());
+        out.extend_from_slice(&self.qdcount.to_be_bytes());
+        out.extend_from_slice(&self.ancount.to_be_bytes());
+        out.extend_from_slice(&self.nscount.to_be_bytes());
+        out.extend_from_slice(&self.arcount.to_be_bytes());
     }
 
-    /// Questions promised by the sender. In practice one.
-    pub const fn qd_count(&self) -> u16 {
-        self.qd_count
+    /// QDCOUNT: questions the sender promises. In practice one.
+    pub const fn qdcount(&self) -> u16 {
+        self.qdcount
     }
 
-    /// Answer records promised by the sender.
-    pub const fn an_count(&self) -> u16 {
-        self.an_count
+    /// ANCOUNT: answer records the sender promises.
+    pub const fn ancount(&self) -> u16 {
+        self.ancount
     }
 
-    /// Authority records promised by the sender.
-    pub const fn ns_count(&self) -> u16 {
-        self.ns_count
+    /// NSCOUNT: records in the authority section.
+    ///
+    /// The name says NS, but the section is not limited to NS records: a
+    /// negative answer carries the zone's SOA record here. The field keeps the
+    /// RFC name; this comment carries the warning.
+    pub const fn nscount(&self) -> u16 {
+        self.nscount
     }
 
-    /// Additional records promised by the sender, including the OPT record.
-    pub const fn ar_count(&self) -> u16 {
-        self.ar_count
+    /// ARCOUNT: records in the additional section, including the EDNS OPT
+    /// pseudo-record.
+    pub const fn arcount(&self) -> u16 {
+        self.arcount
     }
 
     /// Overwrite the counts from the sections a message actually holds. Called
@@ -83,10 +88,10 @@ impl Header {
     /// desynchronize the header from its content.
     #[allow(dead_code)]
     pub(crate) fn set_counts(&mut self, qd: u16, an: u16, ns: u16, ar: u16) {
-        self.qd_count = qd;
-        self.an_count = an;
-        self.ns_count = ns;
-        self.ar_count = ar;
+        self.qdcount = qd;
+        self.ancount = an;
+        self.nscount = ns;
+        self.arcount = ar;
     }
 
     /// A header for a new query. The caller must append exactly one question;
@@ -95,10 +100,10 @@ impl Header {
         Self {
             id,
             flags: Flags::query(opcode),
-            qd_count: 1,
-            an_count: 0,
-            ns_count: 0,
-            ar_count: 0,
+            qdcount: 1,
+            ancount: 0,
+            nscount: 0,
+            arcount: 0,
         }
     }
 
@@ -113,10 +118,10 @@ impl Header {
         Self {
             id: query.id,
             flags: Flags::response_to(query.flags),
-            qd_count: 0,
-            an_count: 0,
-            ns_count: 0,
-            ar_count: 0,
+            qdcount: 0,
+            ancount: 0,
+            nscount: 0,
+            arcount: 0,
         }
     }
 
@@ -154,10 +159,10 @@ mod tests {
         assert!(!header.flags.truncated());
         assert!(!header.flags.recursion_available());
         assert!(!header.flags.checking_disabled());
-        assert_eq!(header.qd_count(), 1);
-        assert_eq!(header.an_count(), 0);
-        assert_eq!(header.ns_count(), 0);
-        assert_eq!(header.ar_count(), 1);
+        assert_eq!(header.qdcount(), 1);
+        assert_eq!(header.ancount(), 0);
+        assert_eq!(header.nscount(), 0);
+        assert_eq!(header.arcount(), 1);
     }
 
     #[test]
@@ -196,10 +201,10 @@ mod tests {
         let header = Header {
             id: 0xABCD,
             flags: Flags::from_wire(0x8180),
-            qd_count: 1,
-            an_count: 2,
-            ns_count: 3,
-            ar_count: 4,
+            qdcount: 1,
+            ancount: 2,
+            nscount: 3,
+            arcount: 4,
         };
 
         let mut out = Vec::new();
@@ -230,10 +235,10 @@ mod tests {
         // Every count starts at zero, including questions: the query's counts
         // describe bytes we may not have parsed. `Message` raises them as it
         // adds sections.
-        assert_eq!(response.qd_count(), 0);
-        assert_eq!(response.an_count(), 0);
-        assert_eq!(response.ns_count(), 0);
-        assert_eq!(response.ar_count(), 0);
+        assert_eq!(response.qdcount(), 0);
+        assert_eq!(response.ancount(), 0);
+        assert_eq!(response.nscount(), 0);
+        assert_eq!(response.arcount(), 0);
     }
 
     /// A hostile query claims counts far beyond what its body can hold. The
@@ -241,17 +246,17 @@ mod tests {
     #[test]
     fn response_to_a_lying_query_promises_nothing() {
         let mut buf = QUERY;
-        buf[4] = 0xFF; // qd_count high byte
-        buf[5] = 0xFF; // qd_count low byte
-        buf[6] = 0xFF; // an_count high byte
+        buf[4] = 0xFF; // qdcount high byte
+        buf[5] = 0xFF; // qdcount low byte
+        buf[6] = 0xFF; // ancount high byte
         buf[7] = 0xFF;
 
         let query = Header::parse(&buf).unwrap();
-        assert_eq!(query.qd_count(), 0xFFFF, "the claim is parsed as-is");
+        assert_eq!(query.qdcount(), 0xFFFF, "the claim is parsed as-is");
 
         let response = Header::response_to(&query);
-        assert_eq!(response.qd_count(), 0);
-        assert_eq!(response.an_count(), 0);
+        assert_eq!(response.qdcount(), 0);
+        assert_eq!(response.ancount(), 0);
 
         let mut out = Vec::new();
         response.write(&mut out);
@@ -264,10 +269,10 @@ mod tests {
         header.set_counts(1, 2, 3, 4);
         assert_eq!(
             (
-                header.qd_count(),
-                header.an_count(),
-                header.ns_count(),
-                header.ar_count()
+                header.qdcount(),
+                header.ancount(),
+                header.nscount(),
+                header.arcount()
             ),
             (1, 2, 3, 4)
         );
