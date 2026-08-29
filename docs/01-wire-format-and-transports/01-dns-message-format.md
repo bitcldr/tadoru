@@ -20,17 +20,25 @@ A DNS message has five parts, in this order. All numbers are big-endian.
 
 ```
 +---------------------+
-| Header              |  always present, always 12 bytes
+| Header              |  always present, always 12 bytes.
+|                     |  Contains all four count fields.
 +---------------------+
-| Question            |  QDCOUNT entries (in practice: 1)
+| Question            |  as many entries as the header's QDCOUNT says
 +---------------------+
-| Answer              |  ANCOUNT resource records
+| Answer              |  as many records as the header's ANCOUNT says
 +---------------------+
-| Authority           |  NSCOUNT resource records
+| Authority           |  as many records as the header's NSCOUNT says
 +---------------------+
-| Additional          |  ARCOUNT resource records
+| Additional          |  as many records as the header's ARCOUNT says
 +---------------------+
 ```
+
+The counts live **in the header**, not in the sections they describe. A section is just
+records laid end to end with nothing marking where it stops, so the only way to know how
+many to read is the matching header field. Nothing separates one section from the next
+either: the parser finishes reading ANCOUNT records and whatever comes next is the
+authority section by position alone. That is why a wrong count does not produce a
+missing record, it produces a misparse of everything after it.
 
 ### Header (section 4.1.1)
 
@@ -67,6 +75,18 @@ A DNS message has five parts, in this order. All numbers are big-endian.
   use them in phase 07.
 - **RCODE**: 0 NOERROR, 1 FORMERR, 2 SERVFAIL, 3 NXDOMAIN, 4 NOTIMP, 5 REFUSED.
   Values above 15 exist only via EDNS (see the EDNS file).
+- **QDCOUNT**: how many entries the question section holds. One in practice, and we
+  reject anything else with FORMERR.
+- **ANCOUNT**: how many records the answer section holds.
+- **NSCOUNT**: how many records the authority section holds. The name is historical -
+  the section carries NS records for a delegation, but also the SOA record in a
+  negative answer.
+- **ARCOUNT**: how many records the additional section holds, including the EDNS OPT
+  pseudo-record if there is one.
+
+Each count is a plain 16-bit number in the header. On serialization they are derived
+from the sections actually present, never set by hand, so a header cannot promise
+records the message does not carry (see the Design section).
 
 ### Question (section 4.1.2)
 

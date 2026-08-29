@@ -26,39 +26,138 @@ example.com  ->  \x07example\x03com\x00
 ```
 
 Limits (section 2.3.4):
+
 - A label is 1 to 63 bytes (length byte top two bits must be 00 for a plain label).
 - A full name is at most 255 bytes on the wire, including the final zero byte.
 
 ### Compression (section 4.1.4)
 
-A length byte with top two bits `11` is not a label; it is a 14-bit pointer to an
-earlier byte offset in the message where the rest of the name continues:
+A length byte with top two bits `11` is not a label; it is a pointer to an earlier byte
+offset in the same message, where the rest of the name continues. The pointer is two
+bytes:
 
 ```
-+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
-| 1  1|              OFFSET                     |
-+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+        byte 0                  byte 1
+  ┌───────────────────┐   ┌───────────────────┐
+   1  1  x  x  x  x  x  x   x  x  x  x  x  x  x  x
+  └──┬──┘└──────────────────────┬───────────────────┘
+    tag                 OFFSET: 14 bits
+   2 bits
 ```
 
-So `mail.example.com` after `example.com` at offset 12 encodes as
-`\x04mail\xC0\x0C` - 7 bytes instead of 18.
+Sixteen bits minus the two tag bits leaves fourteen for the offset, so the largest
+reachable offset is 16383. Note where the two limits in this file come from: the same
+two-bit tag costs a one-byte length field a quarter of its range, which is why a label
+is capped at 63 bytes rather than 255.
+
+Only the first byte needs masking. All eight bits of the second byte are offset:
+
+| Byte | Bits  | Meaning                         |
+| ---- | ----- | ------------------------------- |
+| 0    | top 2 | the tag `11`, marking a pointer |
+| 0    | low 6 | offset, high part               |
+| 1    | all 8 | offset, low part                |
+
+#### How an offset is read
+
+Take a pointer whose bytes are `C1 2C`. **These are example bytes, not constants from
+the RFC.** Any two bytes with the tag set are a valid pointer, and the values differ per
+message.
+
+```
+byte 0 = 0xC1 = 1100_0001      tag 11, offset high bits 000001
+byte 1 = 0x2C = 0010_1100      offset low bits
+
+mask off the tag:   0xC1 & 0x3F  = 0x01
+lift into place:    0x01 << 8    = 0x0100     (the high bits mean multiples of 256)
+add the low byte:   0x0100 | 0x2C = 0x012C   = 300
+
+target offset = 300
+```
+
+The shift is what makes the encoding big-endian, matching every other number in a DNS
+message: the first byte holds the more significant half. A pointer is therefore just a
+big-endian sixteen-bit value with the top two bits masked away, and
+`u16::from_be_bytes([b0, b1]) & 0x3FFF` computes the same result.
+
+Building a pointer is the reverse:
+
+```
+byte 0 = 0xC0 | (target >> 8)
+byte 1 = target & 0xFF
+```
+
+#### What the offset counts from
+
+Offsets are measured **from the first byte of the DNS message**, which is the first byte
+of the header. They are not relative to the current name, the current record, or the
+current section. This is why a name cannot be parsed from a slice containing only that
+name: decoding needs the whole message buffer plus a starting position.
+
+Because the header is always exactly twelve bytes, the question section always begins at
+offset 12, and the QNAME is the first thing in it. That makes a pointer to offset 12 -
+the bytes `C0 0C` - the most common pointer in DNS: it means "the name from the
+question". **Offset 12 is a consequence of the fixed header length, not a constant
+defined by the RFC**, and a pointer may target any earlier name in the message.
+
+#### A worked example
+
+A response to a query for `example.com MX`, where the answer names
+`mail.example.com` as the mail exchanger. **Every offset and byte value below is an
+example from this particular message.**
+
+```
+offset  bytes                          what
+──────────────────────────────────────────────────────────────────────────
+ 0..11  ...                            header, 12 bytes, holds the counts
+                                       (QDCOUNT=1, ANCOUNT=1 here)
+12..24  07 example 03 com 00           QNAME "example.com"           ◄──┐
+25..26  00 0F                          QTYPE = MX                       │
+27..28  00 01                          QCLASS = IN                      │
+─── answer section, ANCOUNT records ─────────────────────────────────    │
+29..30  C0 0C                          record NAME, points to 12  ───────┤
+31..32  00 0F                          TYPE = MX                        │
+33..34  00 01                          CLASS = IN                       │
+35..38  00 00 01 2C                    TTL = 300                        │
+39..40  00 09                          RDLENGTH = 9                     │
+41..42  00 0A                          preference = 10                  │
+43..49  04 6D 61 69 6C C0 0C           exchange, points to 12  ─────────┘
+        └── "\x04mail" ──┘└pointer┘
+```
+
+`example.com` is written once, in the question, and referenced twice for two bytes each.
+The exchange field costs 7 bytes instead of the 18 an uncompressed
+`mail.example.com` would need.
+
+Two details this example shows:
+
+- A pointer can appear **inside RDATA**, not only as a record's NAME. The MX exchange
+  here is a name nested in the record's data, and it points outside its own RDATA. Any
+  parser that is handed only "its" RDATA slice cannot resolve it.
+- The bytes `04 6D 61 69 6C C0 0C` are meaningless alone. Reading them produces
+  `mail.example.com` only because byte 12 of the same message is reachable.
+
+#### How the sections relate to the header
+
+Compression depends on the parser knowing exactly where every name starts, and that
+comes from walking the message in order using the header's counts. There is no separator
+between sections: the parser reads QDCOUNT questions, then ANCOUNT records, then
+NSCOUNT, then ARCOUNT, and each section ends where the count says. A wrong count does
+not lose one record, it misplaces every byte after it - and then a pointer computed from
+those offsets lands in the middle of a label. That is the link between the header fields
+and this file.
 
 Rules:
+
 - A pointer ends the label sequence in place; parsing continues at the offset.
 - Pointers may chain (a pointer leads to labels that end in another pointer).
 - Top-bit patterns `01` and `10` are reserved/obsolete: reject with FORMERR.
+- A target must be the first byte of a label or the root byte. The parser cannot check
+  this - it has no map of where names begin - so a target pointing into a label's
+  interior is read as a length byte and produces nonsense. The other defenses below
+  catch the fallout.
 
 ### Attack surface (our rules, stricter than the RFC)
-
-One consequence found while implementing: enforcing backwards-only pointers makes the
-"pointer past the end of the message" check unreachable, because a target below the
-pointer's own position is inside the message by construction. The check stays as
-defence in depth, and a test records the reasoning so a future relaxation has to
-confront it.
-
-A second: a length byte of 64 or above cannot be an oversized label, because those bit
-patterns are reserved label types. `LabelTooLong` is therefore also unreachable today;
-oversized labels surface as `ReservedLabelType`.
 
 1. **Pointers must point backwards only** (offset strictly less than the current
    pointer position). Forward pointers enable loops; no legitimate encoder emits them.
@@ -68,6 +167,17 @@ oversized labels surface as `ReservedLabelType`.
 4. **Case:** names compare case-insensitively for ASCII letters (section 2.3.3).
    Preserve the original bytes (needed for 0x20 randomization checks in phase 05);
    compare and hash case-folded.
+
+Two consequences found while implementing these rules, both worth knowing before
+touching the code:
+
+- Backwards-only makes the "pointer past the end of the message" check **unreachable**,
+  because a target below the pointer's own position is inside the message by
+  construction. The check stays as defence in depth, and a test records the reasoning so
+  a future relaxation of rule 1 has to confront it.
+- A length byte of 64 or above cannot be an oversized label, because those bit patterns
+  are reserved label types. `LabelTooLong` is therefore **also unreachable** today;
+  oversized labels surface as `ReservedLabelType`.
 
 ### When to write compression
 
@@ -96,7 +206,7 @@ impl<'a> Name<'a> {
 }
 ```
 
-- Parsing returns the name plus the position after the name *in the original stream*
+- Parsing returns the name plus the position after the name _in the original stream_
   (after the first pointer, if any) - a classic off-by-one trap worth a named test.
 - A parsed `Name` holds decompressed label bytes. When the name had no pointers it
   borrows the packet slice (`Cow::Borrowed`); with pointers it assembles into a small
