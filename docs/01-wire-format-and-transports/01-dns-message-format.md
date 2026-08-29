@@ -203,17 +203,25 @@ actually holds, through a crate-private `set_counts`.
 - [x] `Opcode` and `Rcode` newtypes with constants and Display.
 - [x] `RecordType` and `Class` newtypes with constants and Display.
 
-The remaining tasks need `Name`, which arrives in `02-name-compression.md`. They are
-listed here because they belong to this feature; do them after that file lands.
+`Name` (`02-name-compression.md`) and `RData` (`03-core-record-types.md`) have both
+landed, so the next three are unblocked and should be done in this order.
 
-- [ ] `Question` parse/write (needs `Name`).
-- [ ] `Record` parse/write with raw RDATA (needs `Name`; typed RDATA comes in
-      `03-core-record-types.md`).
-- [ ] `Message` parse/write; counts validated against actual remaining bytes, and
-      `set_counts` driven from the real sections.
+- [ ] `Question` parse/write: `Name` plus QTYPE and QCLASS.
+- [ ] `Record` parse/write: NAME, TYPE, CLASS, TTL, RDLENGTH, then `RData::parse` over
+      the declared range. RDLENGTH is written as a placeholder and filled in from what
+      the payload actually produced, never copied from the parsed value, because a
+      compressed name expands when written.
+- [ ] `Message` parse/write: walk the four sections in count order, validating against
+      remaining bytes rather than trusting the counts, and drive `set_counts` from the
+      sections actually held.
+- [ ] Round-trip property test: parse(write(m)) == m for arbitrary valid messages
+      (needs `Message`).
+
+Still blocked, and not on `Name`:
+
 - [ ] `Message::rcode` and `Message::set_rcode`: join and split the twelve-bit code
       across header and OPT record; error when an extended code has no OPT record.
-- [ ] Round-trip property test: parse(write(m)) == m for arbitrary valid messages.
+      Needs OPT record handling from `04-edns.md`.
 
 ## Testing
 

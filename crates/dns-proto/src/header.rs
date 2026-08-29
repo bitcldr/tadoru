@@ -29,14 +29,14 @@ impl Header {
 
     /// Read a header from the start of `buf`.
     pub fn parse(buf: &[u8]) -> Result<Self, ProtoError> {
-        let bytes: &[u8; Self::LEN] =
-            buf.get(..Self::LEN)
-                .and_then(|slice| slice.try_into().ok())
-                .ok_or(ProtoError::UnexpectedEnd {
-                    offset: 0,
-                    needed: Self::LEN,
-                    available: buf.len(),
-                })?;
+        let bytes: &[u8; Self::LEN] = buf
+            .get(..Self::LEN)
+            .and_then(|slice| slice.try_into().ok())
+            .ok_or(ProtoError::UnexpectedEnd {
+                offset: 0,
+                needed: Self::LEN,
+                available: buf.len(),
+            })?;
 
         Ok(Self {
             id: u16::from_be_bytes([bytes[0], bytes[1]]),

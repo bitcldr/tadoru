@@ -63,6 +63,25 @@ impl<'a> Name<'a> {
     /// two pointer bytes, not after wherever the pointer led. Getting this wrong
     /// desynchronizes the rest of the message, so it has its own test.
     pub fn parse(message: &'a [u8], start: usize) -> Result<(Self, usize), ProtoError> {
+        Self::parse_within(message, start, message.len())
+    }
+
+    /// Like [`Name::parse`], but the bytes read *in the enclosing stream* may not
+    /// pass `stream_end`.
+    ///
+    /// Only the run of bytes before the first compression pointer is bounded,
+    /// because that is the only part belonging to the enclosing structure. Once a
+    /// pointer is followed the name continues elsewhere in the message by design,
+    /// and the whole message is fair game.
+    ///
+    /// A record's RDATA needs this: without it a name whose length byte lies
+    /// about its size walks into the *next* record and fails with an error
+    /// decided by that record's bytes.
+    pub(crate) fn parse_within(
+        message: &'a [u8],
+        start: usize,
+        stream_end: usize,
+    ) -> Result<(Self, usize), ProtoError> {
         // Bytes of the decompressed name accumulated so far. Stays `None` while
         // the name is contiguous, which lets the common case borrow.
         let mut assembled: Option<Vec<u8>> = None;
@@ -75,15 +94,21 @@ impl<'a> Name<'a> {
         // Length of the decompressed name, checked as we go so a bomb cannot
         // expand before we notice.
         let mut total = 0usize;
+        // How far reading may go. Starts at the caller's limit, widens to the
+        // whole message once a pointer takes us out of the enclosing structure.
+        let mut bound = stream_end.min(message.len());
 
         loop {
-            let byte = *message
-                .get(pos)
-                .ok_or(ProtoError::UnexpectedEnd {
-                    offset: pos,
-                    needed: 1,
-                    available: 0,
-                })?;
+            let byte = match message.get(pos) {
+                Some(byte) if pos < bound => *byte,
+                _ => {
+                    return Err(ProtoError::UnexpectedEnd {
+                        offset: pos,
+                        needed: 1,
+                        available: bound.saturating_sub(pos),
+                    });
+                }
+            };
 
             match byte & label_kind::MASK {
                 label_kind::PLAIN if byte == 0 => {
@@ -111,11 +136,11 @@ impl<'a> Name<'a> {
                     }
 
                     let label_end = pos + 1 + len;
-                    if label_end > message.len() {
+                    if label_end > bound {
                         return Err(ProtoError::UnexpectedEnd {
                             offset: pos,
                             needed: 1 + len,
-                            available: message.len().saturating_sub(pos),
+                            available: bound.saturating_sub(pos),
                         });
                     }
 
@@ -128,11 +153,18 @@ impl<'a> Name<'a> {
                 }
 
                 label_kind::POINTER => {
-                    let low = *message.get(pos + 1).ok_or(ProtoError::UnexpectedEnd {
-                        offset: pos,
-                        needed: 2,
-                        available: message.len().saturating_sub(pos),
-                    })?;
+                    // Both pointer bytes belong to the enclosing structure, so
+                    // both are inside `bound`.
+                    let low = match message.get(pos + 1) {
+                        Some(low) if pos + 1 < bound => *low,
+                        _ => {
+                            return Err(ProtoError::UnexpectedEnd {
+                                offset: pos,
+                                needed: 2,
+                                available: bound.saturating_sub(pos),
+                            });
+                        }
+                    };
                     let target = (((byte & !label_kind::MASK) as usize) << 8) | low as usize;
 
                     // The name ends here as far as the enclosing message is
@@ -144,13 +176,19 @@ impl<'a> Name<'a> {
                     // Backwards only. This is stricter than the RFC and is what
                     // makes loops impossible: every jump lowers `pos`.
                     if target >= pos {
-                        return Err(ProtoError::ForwardPointer { offset: pos, target });
+                        return Err(ProtoError::ForwardPointer {
+                            offset: pos,
+                            target,
+                        });
                     }
                     // Unreachable while the rule above holds: `pos` is a valid
                     // index, so a target below it is inside the message. Kept as
                     // defence in depth if that rule is ever relaxed.
                     if target >= message.len() {
-                        return Err(ProtoError::PointerOutOfRange { offset: pos, target });
+                        return Err(ProtoError::PointerOutOfRange {
+                            offset: pos,
+                            target,
+                        });
                     }
 
                     jumps += 1;
@@ -162,12 +200,14 @@ impl<'a> Name<'a> {
                     }
 
                     // Flush what we walked before the pointer, then continue at
-                    // the target.
+                    // the target. From here the name lives outside the enclosing
+                    // structure, so the caller's limit no longer applies.
                     assembled
                         .get_or_insert_with(Vec::new)
                         .extend_from_slice(&message[segment_start..pos]);
                     pos = target;
                     segment_start = target;
+                    bound = message.len();
                 }
 
                 _ => {
