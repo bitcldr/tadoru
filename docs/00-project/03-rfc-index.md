@@ -8,7 +8,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | RFC                                                                                               | Title                                                  | Phase  | Status  |
 | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ------ | ------- |
 | [1034](https://datatracker.ietf.org/doc/html/rfc1034)                                             | Domain names - concepts and facilities                 | 01, 09 | planned |
-| [1035](https://datatracker.ietf.org/doc/html/rfc1035)                                             | Domain names - implementation and specification        | 01     | planned |
+| [1035](https://datatracker.ietf.org/doc/html/rfc1035)                                             | Domain names - implementation and specification        | 01     | partial |
 | [1183](https://datatracker.ietf.org/doc/html/rfc1183)                                             | New DNS RR Definitions                                 | 09     | planned |
 | [1886](https://datatracker.ietf.org/doc/html/rfc1886)                                             | DNS Extensions to support IPv6 (historic, see 3596)    | 01     | planned |
 | [1982](https://datatracker.ietf.org/doc/html/rfc1982)                                             | Serial Number Arithmetic                               | 10     | planned |
@@ -16,13 +16,13 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [1996](https://datatracker.ietf.org/doc/html/rfc1996)                                             | DNS NOTIFY                                             | 10     | planned |
 | [2136](https://datatracker.ietf.org/doc/html/rfc2136)                                             | Dynamic Updates (DNS UPDATE)                           | 09     | planned |
 | [2308](https://datatracker.ietf.org/doc/html/rfc2308)                                             | Negative Caching (DNS NCACHE)                          | 02     | planned |
-| [2782](https://datatracker.ietf.org/doc/html/rfc2782)                                             | DNS SRV record                                         | 01     | planned |
+| [2782](https://datatracker.ietf.org/doc/html/rfc2782)                                             | DNS SRV record                                         | 01     | partial |
 | [2845](https://datatracker.ietf.org/doc/html/rfc2845)                                             | TSIG (obsoleted by 8945)                               | 10     | planned |
 | [2915](https://datatracker.ietf.org/doc/html/rfc2915)                                             | NAPTR record                                           | 09     | planned |
 | [3123](https://datatracker.ietf.org/doc/html/rfc3123)                                             | APL record                                             | 09     | planned |
 | [3225](https://datatracker.ietf.org/doc/html/rfc3225)                                             | Indicating Resolver Support of DNSSEC (DO bit)         | 05, 07 | planned |
-| [3596](https://datatracker.ietf.org/doc/html/rfc3596)                                             | DNS Extensions to Support IPv6 (AAAA)                  | 01     | planned |
-| [3597](https://datatracker.ietf.org/doc/html/rfc3597)                                             | Handling of Unknown RR Types                           | 01     | planned |
+| [3596](https://datatracker.ietf.org/doc/html/rfc3596)                                             | DNS Extensions to Support IPv6 (AAAA)                  | 01     | partial |
+| [3597](https://datatracker.ietf.org/doc/html/rfc3597)                                             | Handling of Unknown RR Types                           | 01     | partial |
 | [4033](https://datatracker.ietf.org/doc/html/rfc4033)                                             | DNSSEC Introduction and Requirements                   | 07     | planned |
 | [4034](https://datatracker.ietf.org/doc/html/rfc4034)                                             | Resource Records for DNSSEC                            | 07     | planned |
 | [4035](https://datatracker.ietf.org/doc/html/rfc4035)                                             | Protocol Modifications for DNSSEC                      | 07     | planned |

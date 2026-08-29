@@ -11,7 +11,7 @@ exit criteria in its `00-phase.md` are met.
 
 | Phase | Status | Notes |
 |---|---|---|
-| 01 wire format and transports | in progress | Header, flags, codes, and names done; next: record types |
+| 01 wire format and transports | in progress | Header, flags, codes, names, and record payloads done; next: question, record, message |
 | 02 forwarder and cache | not started | |
 | 03 config files, state stores, API | not started | Plan rewritten 2026-08-28 (ADR-012) |
 | 04 blocking, client groups, first deploy | not started | First homelab deployment milestone |

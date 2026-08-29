@@ -8,7 +8,9 @@ use thiserror::Error;
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ProtoError {
     /// The buffer ended before a field was complete.
-    #[error("unexpected end of message at offset {offset}: needed {needed} bytes, {available} available")]
+    #[error(
+        "unexpected end of message at offset {offset}: needed {needed} bytes, {available} available"
+    )]
     UnexpectedEnd {
         offset: usize,
         needed: usize,
@@ -32,7 +34,9 @@ pub enum ProtoError {
     ForwardPointer { offset: usize, target: usize },
 
     /// A compression pointer aimed outside the message.
-    #[error("compression pointer at offset {offset} points to {target}, past the end of the message")]
+    #[error(
+        "compression pointer at offset {offset} points to {target}, past the end of the message"
+    )]
     PointerOutOfRange { offset: usize, target: usize },
 
     /// More pointer jumps than any real message needs. Backwards-only pointers
@@ -44,4 +48,23 @@ pub enum ProtoError {
     /// section 4.1.4 reserves and never defined.
     #[error("reserved label type {byte:#04x} at offset {offset}")]
     ReservedLabelType { offset: usize, byte: u8 },
+
+    /// A record carried a type that may only appear in a question: AXFR, IXFR,
+    /// MAILA, MAILB, or ANY (RFC 1035 section 3.2.3).
+    #[error("type {rtype} at offset {offset} may only appear in a question, not as a record")]
+    QuestionOnlyRecordType {
+        offset: usize,
+        rtype: crate::RecordType,
+    },
+
+    /// The record's fields did not fill its declared RDLENGTH exactly. Trailing
+    /// bytes are as much of a problem as missing ones: they mean we and the
+    /// sender disagree about the record's shape, so anything we parsed from it
+    /// is suspect.
+    #[error("RDATA at offset {offset} declared {declared} bytes but its fields used {used}")]
+    RdataLengthMismatch {
+        offset: usize,
+        declared: usize,
+        used: usize,
+    },
 }
