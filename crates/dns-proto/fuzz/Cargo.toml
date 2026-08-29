@@ -37,3 +37,10 @@ path = "fuzz_targets/header_parse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "record_parse"
+path = "fuzz_targets/record_parse.rs"
+test = false
+doc = false
+bench = false

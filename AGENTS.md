@@ -69,11 +69,11 @@ Verify with all three of `cargo test`, `cargo clippy --all-targets`, and
 Fuzzing needs nightly and runs from `crates/dns-proto/`:
 
 ```bash
-cargo +nightly fuzz run name_parse seeds/name_parse -- -runs=0        # seeds only
-cargo +nightly fuzz run name_parse seeds/name_parse -- -max_total_time=300
+cargo +nightly fuzz run name_parse fuzz/seeds/name_parse -- -runs=0   # seeds only
+cargo +nightly fuzz run name_parse fuzz/seeds/name_parse -- -max_total_time=300
 ```
 
-Targets: `name_parse`, `rdata_parse`, `header_parse`. See
+Targets: `name_parse`, `rdata_parse`, `header_parse`, `record_parse`. See
 `docs/01-wire-format-and-transports/08-fuzzing.md`.
 
 ## Keep docs up to date

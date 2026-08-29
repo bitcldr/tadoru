@@ -50,6 +50,7 @@ whatever caches the value downstream.
 | `name_parse`    | `Name::parse` at **every offset** into the input; asserts the end offset stays in the buffer and that writing then reparsing gives an equal name                | done                    |
 | `rdata_parse`   | `RData::parse` with the record type and declared range taken from the first four input bytes, so type-and-range interactions get fuzzed, not just payload bytes | done                    |
 | `header_parse`  | `Header::parse`, then asserts the written bytes equal the input with only the reserved Z bit cleared - a mistyped flags mask shows up here                      | done                    |
+| `record_parse`  | `Question::parse` and `Record::parse` at every offset, each with a write and reparse                                                                            | done                    |
 | `message_parse` | `Message::parse` on arbitrary bytes                                                                                                                             | waiting on `Message`    |
 | `pipeline`      | `DnsService::handle` - the garbage-in-silence-out policy                                                                                                        | waiting on the pipeline |
 
@@ -70,13 +71,13 @@ Two different things, kept apart:
 Run a target against the seeds only, which is the fast check that they still parse:
 
 ```bash
-cargo +nightly fuzz run name_parse seeds/name_parse -- -runs=0
+cargo +nightly fuzz run name_parse fuzz/seeds/name_parse -- -runs=0
 ```
 
 Fuzz for real, starting from the seeds:
 
 ```bash
-cargo +nightly fuzz run name_parse seeds/name_parse -- -max_total_time=3600
+cargo +nightly fuzz run name_parse fuzz/seeds/name_parse -- -max_total_time=3600
 ```
 
 ### Structure-aware mutation (later, phase 05+)
@@ -99,6 +100,12 @@ can. Planned for the resolver phase where correctness stakes rise.
       trip rather than only absence of crashes.
 - [x] Committed seed corpus under `fuzz/seeds/<target>/`.
 - [x] First run: 45 seconds per target, about 85 million executions total, no crashes.
+- [x] `record_parse` target. It paid for itself on its first run: within a minute it
+      found that `Record` canonicalized the TTL on write rather than on parse, so two
+      records that meant the same thing compared unequal while producing identical
+      bytes, and parse-write-parse was not stable. Fixed by canonicalizing on the way
+      in. This is the calibration evidence the task below asks for, arrived at by
+      accident rather than by design - the deliberate check is still worth doing.
 - [ ] `message_parse` target (needs `Message`).
 - [ ] `pipeline` target (needs the request pipeline, `07-request-pipeline.md`).
 - [ ] CI: short smoke fuzz per target on push; longer scheduled run.

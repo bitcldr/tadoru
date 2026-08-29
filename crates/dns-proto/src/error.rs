@@ -57,6 +57,12 @@ pub enum ProtoError {
         rtype: crate::RecordType,
     },
 
+    /// A record's payload did not fit the 16-bit RDLENGTH field. Only reachable
+    /// for a record built in memory, since a parsed one came from a length that
+    /// already fitted.
+    #[error("RDATA is {len} bytes, which does not fit the 16-bit RDLENGTH field")]
+    RdataTooLong { len: usize },
+
     /// The record's fields did not fill its declared RDLENGTH exactly. Trailing
     /// bytes are as much of a problem as missing ones: they mean we and the
     /// sender disagree about the record's shape, so anything we parsed from it

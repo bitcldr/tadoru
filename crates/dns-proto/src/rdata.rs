@@ -42,6 +42,16 @@ pub enum RData<'a> {
     },
     /// One or more character strings (RFC 1035 section 3.3.14).
     Txt(TxtData<'a>),
+    /// One of the obsolete RFC 1035 mail types carrying a single name: MD, MF,
+    /// MB, MG, or MR.
+    MailName(MailName<'a>),
+    /// Mailbox information: two names (RFC 1035 section 3.3.7).
+    Minfo {
+        /// Mailbox responsible for the mailing list or mailbox.
+        rmailbx: Name<'a>,
+        /// Mailbox receiving error messages.
+        emailbx: Name<'a>,
+    },
     /// Service location (RFC 2782).
     Srv {
         priority: u16,
@@ -90,6 +100,50 @@ impl<'a> UnknownRdata<'a> {
     }
 }
 
+/// An obsolete RFC 1035 mail record whose payload is a single domain name:
+/// MD, MF, MB, MG, or MR.
+///
+/// These are parsed for one reason only. RFC 3597 section 4 requires a receiver
+/// to decompress **well-known** types, meaning the types RFC 1035 defines, and
+/// these qualify. Passing their bytes through as opaque data would carry any
+/// compression pointer inside them to a new offset, where it points at unrelated
+/// bytes and produces a corrupt record.
+///
+/// The fields are private so the type and the payload cannot disagree, the same
+/// reason [`UnknownRdata`] hides its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailName<'a> {
+    rtype: RecordType,
+    name: Name<'a>,
+}
+
+impl<'a> MailName<'a> {
+    /// Returns `None` unless `rtype` is one of MD, MF, MB, MG, or MR.
+    pub fn new(rtype: RecordType, name: Name<'a>) -> Option<Self> {
+        if is_mail_name(rtype) {
+            Some(Self { rtype, name })
+        } else {
+            None
+        }
+    }
+
+    pub fn record_type(&self) -> RecordType {
+        self.rtype
+    }
+
+    pub fn name(&self) -> &Name<'a> {
+        &self.name
+    }
+}
+
+/// The obsolete mail types whose payload is exactly one name.
+const fn is_mail_name(rtype: RecordType) -> bool {
+    matches!(
+        rtype,
+        RecordType::MD | RecordType::MF | RecordType::MB | RecordType::MG | RecordType::MR
+    )
+}
+
 /// True for the types [`RData::parse`] turns into a typed variant. Kept next to
 /// that match so the two cannot drift apart.
 const fn is_typed(rtype: RecordType) -> bool {
@@ -104,7 +158,8 @@ const fn is_typed(rtype: RecordType) -> bool {
             | RecordType::MX
             | RecordType::TXT
             | RecordType::SRV
-    )
+            | RecordType::MINFO
+    ) || is_mail_name(rtype)
 }
 
 /// The fields of a start-of-authority record.
@@ -242,6 +297,14 @@ impl<'a> RData<'a> {
                 exchange: reader.name()?,
             },
             RecordType::TXT => Self::Txt(reader.txt()?),
+            RecordType::MINFO => Self::Minfo {
+                rmailbx: reader.name()?,
+                emailbx: reader.name()?,
+            },
+            legacy if is_mail_name(legacy) => Self::MailName(MailName {
+                rtype: legacy,
+                name: reader.name()?,
+            }),
             RecordType::SRV => Self::Srv {
                 priority: reader.u16()?,
                 weight: reader.u16()?,
@@ -273,6 +336,8 @@ impl<'a> RData<'a> {
             Self::Soa(_) => RecordType::SOA,
             Self::Mx { .. } => RecordType::MX,
             Self::Txt(_) => RecordType::TXT,
+            Self::MailName(mail) => mail.record_type(),
+            Self::Minfo { .. } => RecordType::MINFO,
             Self::Srv { .. } => RecordType::SRV,
             Self::Unknown(unknown) => unknown.record_type(),
         }
@@ -305,6 +370,11 @@ impl<'a> RData<'a> {
                 exchange.write(out);
             }
             Self::Txt(txt) => out.extend_from_slice(txt.as_bytes()),
+            Self::MailName(mail) => mail.name.write(out),
+            Self::Minfo { rmailbx, emailbx } => {
+                rmailbx.write(out);
+                emailbx.write(out);
+            }
             Self::Srv {
                 priority,
                 weight,
@@ -705,6 +775,86 @@ mod tests {
     }
 
     // ---- unknown types (RFC 3597) ----
+
+    /// The reason these obsolete types are parsed at all: their names must be
+    /// decompressed on read, so that relocating the record on write cannot carry
+    /// a stale pointer with it (RFC 3597 section 4).
+    #[test]
+    fn legacy_mail_names_are_decompressed_rather_than_copied() {
+        for rtype in [
+            RecordType::MD,
+            RecordType::MF,
+            RecordType::MB,
+            RecordType::MG,
+            RecordType::MR,
+        ] {
+            let mut message = vec![0u8; 12];
+            message.extend_from_slice(b"\x07example\x03com\x00"); // 12..25
+            let start = message.len();
+            message.extend_from_slice(b"\x04mail\xC0\x0C");
+
+            let rdata = parse_at(&message, rtype, start, 7)
+                .unwrap_or_else(|error| panic!("{rtype} failed: {error}"));
+
+            match &rdata {
+                RData::MailName(mail) => {
+                    assert_eq!(mail.record_type(), rtype);
+                    assert_eq!(mail.name().to_string(), "mail.example.com.");
+                }
+                other => panic!("expected MailName for {rtype}, got {other:?}"),
+            }
+
+            // Writing expands it, so no pointer travels to the new offset.
+            let mut out = Vec::new();
+            rdata.write(&mut out);
+            assert_eq!(out, b"\x04mail\x07example\x03com\x00");
+        }
+    }
+
+    #[test]
+    fn minfo_carries_two_names() {
+        let payload = b"\x05admin\x03com\x00\x06errors\x03com\x00";
+        let rdata = parse(RecordType::MINFO, payload).unwrap();
+
+        match &rdata {
+            RData::Minfo { rmailbx, emailbx } => {
+                assert_eq!(rmailbx.to_string(), "admin.com.");
+                assert_eq!(emailbx.to_string(), "errors.com.");
+            }
+            other => panic!("expected MINFO, got {other:?}"),
+        }
+        assert_eq!(rdata.record_type(), RecordType::MINFO);
+
+        let mut out = Vec::new();
+        rdata.write(&mut out);
+        assert_eq!(out, payload);
+    }
+
+    #[test]
+    fn mail_name_refuses_types_that_are_not_single_name_mail_records() {
+        assert!(MailName::new(RecordType::MD, Name::root()).is_some());
+        assert!(MailName::new(RecordType::MR, Name::root()).is_some());
+        // MINFO has two names, so it is not one of these.
+        assert!(MailName::new(RecordType::MINFO, Name::root()).is_none());
+        assert!(MailName::new(RecordType::A, Name::root()).is_none());
+        assert!(MailName::new(RecordType::new(64000), Name::root()).is_none());
+    }
+
+    /// These types now have typed variants, so they must not be wrappable as
+    /// opaque payloads any more.
+    #[test]
+    fn unknown_refuses_the_legacy_mail_types() {
+        for rtype in [
+            RecordType::MD,
+            RecordType::MF,
+            RecordType::MB,
+            RecordType::MG,
+            RecordType::MR,
+            RecordType::MINFO,
+        ] {
+            assert!(UnknownRdata::new(rtype, b"").is_none(), "{rtype}");
+        }
+    }
 
     #[test]
     fn preserves_an_unknown_type_verbatim() {
