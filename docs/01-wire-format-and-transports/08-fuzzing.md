@@ -26,24 +26,58 @@ Not an RFC feature - engineering practice with concrete deliverables:
 
 Directory: `crates/dns-proto/fuzz/` (cargo-fuzz convention).
 
+### Requirements
+
+`cargo-fuzz` drives libFuzzer, which needs a nightly toolchain:
+
+```bash
+rustup toolchain install nightly --profile minimal
+cargo install cargo-fuzz
+```
+
+The fuzz crate lives at `crates/dns-proto/fuzz` and declares its own empty
+`[workspace]`, keeping nightly and its profile out of the main workspace. Every
+command below runs from `crates/dns-proto`.
+
 ### Targets
 
-| Target | What it does |
-|---|---|
-| `fuzz_message_parse` | `Message::parse(data)` must never panic, never overflow, never loop |
-| `fuzz_name_parse` | `Name::parse(data, offset)` for every offset - the compression engine |
-| `fuzz_roundtrip` | if parse succeeds: write it, parse again, assert equal (semantic identity) |
-| `fuzz_pipeline` | full `DnsService::handle` on arbitrary bytes - the garbage-in-silence-out policy |
+Each target checks a round trip as well as absence of crashes, because a silent
+misparse that produces wrong-but-plausible output is worse than a panic: it poisons
+whatever caches the value downstream.
 
-The round-trip target is the strongest one: it catches not only crashes but silent
-misparses where wrong-but-no-panic output would poison caches downstream.
+| Target          | What it does                                                                                                                                                    | Status                  |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| `name_parse`    | `Name::parse` at **every offset** into the input; asserts the end offset stays in the buffer and that writing then reparsing gives an equal name                | done                    |
+| `rdata_parse`   | `RData::parse` with the record type and declared range taken from the first four input bytes, so type-and-range interactions get fuzzed, not just payload bytes | done                    |
+| `header_parse`  | `Header::parse`, then asserts the written bytes equal the input with only the reserved Z bit cleared - a mistyped flags mask shows up here                      | done                    |
+| `message_parse` | `Message::parse` on arbitrary bytes                                                                                                                             | waiting on `Message`    |
+| `pipeline`      | `DnsService::handle` - the garbage-in-silence-out policy                                                                                                        | waiting on the pipeline |
 
-### Corpus
+Deriving the record type and range from the input, rather than fixing them, is what
+makes `rdata_parse` useful: most RDATA bugs live in the interaction between a declared
+length and the fields that fill it.
 
-- Seed with real captures: `dig` against a public resolver for every record type we
-  support, plus queries from a short `tcpdump port 53` session on the homelab.
-- Store the corpus in the repo (`fuzz/corpus/`, small files) so CI and every machine
-  share it; minimize periodically with `cargo fuzz cmin`.
+### Corpus and seeds
+
+Two different things, kept apart:
+
+- **Seeds** are curated inputs committed to the repo under `fuzz/seeds/<target>/`:
+  a plain name, the root name, a compressed name, a pointer chain, a real `dig` query
+  header, and one payload per interesting record type. Small, reviewable, meaningful.
+- **The corpus** is what libFuzzer grows from those seeds. It is machine-specific and
+  large, so `fuzz/.gitignore` excludes `corpus/`, `artifacts/`, and `target/`.
+
+Run a target against the seeds only, which is the fast check that they still parse:
+
+```bash
+cargo +nightly fuzz run name_parse seeds/name_parse -- -runs=0
+```
+
+Fuzz for real, starting from the seeds:
+
+```bash
+cargo +nightly fuzz run name_parse seeds/name_parse -- -max_total_time=3600
+```
 
 ### Structure-aware mutation (later, phase 05+)
 
@@ -60,11 +94,19 @@ can. Planned for the resolver phase where correctness stakes rise.
 
 ## Tasks
 
-- [ ] `cargo fuzz init`, four targets above.
-- [ ] Seed corpus script (`tools/capture-corpus.sh` using dig).
-- [ ] CI: 60-second smoke fuzz per target on push; 30-minute nightly.
-- [ ] `fuzz/regressions/` - every crash file becomes a unit test via include_bytes.
-- [ ] One-hour clean run on all targets = phase 01 exit criterion.
+- [x] `cargo fuzz init` with its own workspace; nightly and cargo-fuzz installed.
+- [x] `name_parse`, `rdata_parse`, and `header_parse` targets, each asserting a round
+      trip rather than only absence of crashes.
+- [x] Committed seed corpus under `fuzz/seeds/<target>/`.
+- [x] First run: 45 seconds per target, about 85 million executions total, no crashes.
+- [ ] `message_parse` target (needs `Message`).
+- [ ] `pipeline` target (needs the request pipeline, `07-request-pipeline.md`).
+- [ ] CI: short smoke fuzz per target on push; longer scheduled run.
+- [ ] `fuzz/regressions/` - every crash file becomes a unit test via `include_bytes!`.
+- [ ] Calibration: introduce a deliberate off-by-one in the name parser on a throwaway
+      branch and confirm the fuzzer finds it in minutes. Until this is done we do not
+      know the setup can actually fail.
+- [ ] One-hour clean run on all targets, a phase 01 exit criterion.
 
 ## Testing
 

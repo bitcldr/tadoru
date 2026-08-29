@@ -225,19 +225,26 @@ impl<'a> Name<'a> {
 - [x] Case-insensitive equality and hash; `is_subdomain_of`.
 - [x] Uncompressed writer plus round-trip tests for compressed and uncompressed
       encodings.
+- [x] `parse_within`: bound the bytes read in the enclosing structure, so a name inside
+      a record's RDATA cannot walk into the next record. Added for
+      `03-core-record-types.md`; see the "two bounds" section there.
 - [ ] Writer with compression map (needs the message writer, which owns the
       offset table; see `01-dns-message-format.md`).
-- [ ] Fuzz target: `Name::parse` on arbitrary buffers at arbitrary offsets
-      (needs the cargo-fuzz setup in `08-fuzzing.md`). A hand-written
-      never-panics corpus test covers this in the meantime.
+- [x] Fuzz target: `Name::parse` on arbitrary buffers at every offset, asserting the
+      end offset stays in the buffer and that a parsed name survives a write and
+      reparse. See `08-fuzzing.md`; first run was clean over about 2.3 million
+      executions.
 
 ## Testing
 
 - Hand-crafted evil packets: self-pointer, pointer loop A->B->A, forward pointer,
-  pointer past end, 255-byte overflow via chain, label length 64+.
-- Real captures: verify against `dig` output parsed by a reference tool.
+  pointer past end, 255-byte overflow via chain, decompression bomb, reserved label
+  types, truncated label, half-written pointer.
+- Real captures come with `Message` in file 01. A capture is a whole packet, and there
+  is nothing to compare a bare name parser against until the surrounding message exists.
 - Property: for any valid name, write-then-parse is identity; compressed and
-  uncompressed encodings parse equal.
+  uncompressed encodings parse equal; parsing never panics for any offset into any
+  buffer.
 
 ## References
 
