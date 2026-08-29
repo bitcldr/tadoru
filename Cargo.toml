@@ -6,7 +6,7 @@ members = ["crates/*", "ariadne"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/dfisenko/ariadne"
+repository = "https://github.com/bitcldr/ariadne"
 
 [workspace.dependencies]
 # Foundation (ADR-001). Protocol logic is always hand-rolled; these are the
