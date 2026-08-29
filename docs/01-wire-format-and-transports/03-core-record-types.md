@@ -26,7 +26,7 @@ breaking when the world deploys a record type we never heard of.
 | MX    | 15   | u16 preference + one name (compressible)                           | RFC 1035 section 3.3.9                                    |
 | TXT   | 16   | one or more character-strings (1 length byte + bytes each)         | RFC 1035 section 3.3.14                                   |
 | AAAA  | 28   | 16 bytes, IPv6 address                                             | [RFC 3596](https://datatracker.ietf.org/doc/html/rfc3596) |
-| SRV   | 33   | u16 priority + u16 weight + u16 port + one name (NOT compressible) | [RFC 2782](https://datatracker.ietf.org/doc/html/rfc2782) |
+| SRV (service) | 33 | u16 priority + u16 weight + u16 port + one name (NOT compressible on write) | [RFC 2782](https://datatracker.ietf.org/doc/html/rfc2782) |
 | OPT   | 41   | EDNS pseudo-record, own file (04-edns.md)                          | RFC 6891                                                  |
 
 The rest of the catalog (TLSA, CAA, SVCB/HTTPS, NAPTR, SSHFP, URI, APL, DNAME,

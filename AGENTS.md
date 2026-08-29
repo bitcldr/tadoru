@@ -66,7 +66,14 @@ cargo run                # run the server
 Verify with all three of `cargo test`, `cargo clippy --all-targets`, and
 `cargo fmt --all -- --check` before considering a change finished.
 
-Fuzzing (from `crates/dns-proto/`): `cargo fuzz run <target>` — see
+Fuzzing needs nightly and runs from `crates/dns-proto/`:
+
+```bash
+cargo +nightly fuzz run name_parse seeds/name_parse -- -runs=0        # seeds only
+cargo +nightly fuzz run name_parse seeds/name_parse -- -max_total_time=300
+```
+
+Targets: `name_parse`, `rdata_parse`, `header_parse`. See
 `docs/01-wire-format-and-transports/08-fuzzing.md`.
 
 ## Keep docs up to date
