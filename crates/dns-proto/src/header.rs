@@ -94,6 +94,19 @@ impl Header {
         self.arcount = ar;
     }
 
+    /// A header carrying only an identifier and flags, with every count zero.
+    /// `Message` builds one of these and fills the counts from its sections.
+    pub(crate) fn from_parts(id: u16, flags: Flags) -> Self {
+        Self {
+            id,
+            flags,
+            qdcount: 0,
+            ancount: 0,
+            nscount: 0,
+            arcount: 0,
+        }
+    }
+
     /// A header for a new query. The caller must append exactly one question;
     /// `Message` enforces that when it serializes.
     pub fn query(id: u16, opcode: Opcode) -> Self {

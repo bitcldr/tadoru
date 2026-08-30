@@ -51,7 +51,7 @@ whatever caches the value downstream.
 | `rdata_parse`   | `RData::parse` with the record type and declared range taken from the first four input bytes, so type-and-range interactions get fuzzed, not just payload bytes | done                    |
 | `header_parse`  | `Header::parse`, then asserts the written bytes equal the input with only the reserved Z bit cleared - a mistyped flags mask shows up here                      | done                    |
 | `record_parse`  | `Question::parse` and `Record::parse` at every offset, each with a write and reparse                                                                            | done                    |
-| `message_parse` | `Message::parse` on arbitrary bytes                                                                                                                             | waiting on `Message`    |
+| `message_parse` | `Message::parse` on arbitrary bytes, then write, reparse, and write again: the round trip must preserve the value and the second write must be byte-identical | done |
 | `pipeline`      | `DnsService::handle` - the garbage-in-silence-out policy                                                                                                        | waiting on the pipeline |
 
 Deriving the record type and range from the input, rather than fixing them, is what
@@ -68,16 +68,23 @@ Two different things, kept apart:
 - **The corpus** is what libFuzzer grows from those seeds. It is machine-specific and
   large, so `fuzz/.gitignore` excludes `corpus/`, `artifacts/`, and `target/`.
 
-Run a target against the seeds only, which is the fast check that they still parse:
+**Pass the corpus directory first and the seeds second.** libFuzzer writes newly
+discovered inputs into the *first* directory it is given and treats the rest as
+read-only. Naming only the seed directory makes it write there, which quietly buries the
+curated seeds under hundreds of hash-named files - it happened here, and the
+`message_parse` seed directory had grown to 428 files before it was noticed.
+
+Run a target against the seeds only, the fast check that they still parse:
 
 ```bash
 cargo +nightly fuzz run name_parse fuzz/seeds/name_parse -- -runs=0
 ```
 
-Fuzz for real, starting from the seeds:
+Fuzz for real, growing the corpus while leaving the seeds alone:
 
 ```bash
-cargo +nightly fuzz run name_parse fuzz/seeds/name_parse -- -max_total_time=3600
+cargo +nightly fuzz run name_parse fuzz/corpus/name_parse fuzz/seeds/name_parse \
+  -- -max_total_time=3600
 ```
 
 ### Structure-aware mutation (later, phase 05+)
@@ -106,7 +113,9 @@ can. Planned for the resolver phase where correctness stakes rise.
       bytes, and parse-write-parse was not stable. Fixed by canonicalizing on the way
       in. This is the calibration evidence the task below asks for, arrived at by
       accident rather than by design - the deliberate check is still worth doing.
-- [ ] `message_parse` target (needs `Message`).
+- [x] `message_parse` target. The outermost entry point, and the exact call the
+      transports will make on bytes off the network. First run: 10.7 million executions,
+      no crashes.
 - [ ] `pipeline` target (needs the request pipeline, `07-request-pipeline.md`).
 - [ ] CI: short smoke fuzz per target on push; longer scheduled run.
 - [ ] `fuzz/regressions/` - every crash file becomes a unit test via `include_bytes!`.

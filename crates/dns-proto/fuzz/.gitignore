@@ -2,3 +2,10 @@ target
 corpus
 artifacts
 coverage
+
+# libFuzzer names every input it discovers with a 40-character hex digest, and
+# writes them into whichever corpus directory it is given first. Curated seeds
+# have readable names, so anything hash-named under seeds/ got there by a command
+# that named the seed directory instead of the corpus directory. Ignoring the
+# shape stops 1200 files sliding into a commit again; see 08-fuzzing.md.
+seeds/*/????????????????????????????????????????
