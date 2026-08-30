@@ -70,10 +70,14 @@ Fuzzing needs nightly and runs from `crates/dns-proto/`:
 
 ```bash
 cargo +nightly fuzz run name_parse fuzz/seeds/name_parse -- -runs=0   # seeds only
-cargo +nightly fuzz run name_parse fuzz/seeds/name_parse -- -max_total_time=300
+# Fuzz for real. Corpus directory FIRST: libFuzzer writes to it and treats the
+# rest as read-only, so naming only seeds/ buries the curated seeds.
+cargo +nightly fuzz run name_parse fuzz/corpus/name_parse fuzz/seeds/name_parse \
+  -- -max_total_time=300
 ```
 
-Targets: `name_parse`, `rdata_parse`, `header_parse`, `record_parse`. See
+Targets: `name_parse`, `rdata_parse`, `header_parse`, `record_parse`,
+`message_parse`. See
 `docs/01-wire-format-and-transports/08-fuzzing.md`.
 
 ## Keep docs up to date
