@@ -77,12 +77,13 @@ everything after it.
   now, use them in phase 07.
 - **RCODE**: 0 NOERROR, 1 FORMERR, 2 SERVFAIL, 3 NXDOMAIN, 4 NOTIMP, 5 REFUSED.
   Values above 15 exist only via EDNS (see the EDNS file).
-- **QDCOUNT**: how many entries the question section holds. One in practice. The rule
-  that anything else gets FORMERR is a **server policy, not a wire rule**: `Message`
-  parses whatever count the bytes support, because QDCOUNT is structurally a count, and
-  the request pipeline (`07-request-pipeline.md`) rejects what it will not serve. A
-  permissive parser with an explicit policy lets a zone transfer tool or a test harness
-  build messages the server itself would refuse.
+- **QDCOUNT**: how many entries the question section holds. One in practice. The
+  rule that anything else gets FORMERR is a **server policy, not a wire rule**:
+  `Message` parses whatever count the bytes support, because QDCOUNT is
+  structurally a count, and the request pipeline (`07-request-pipeline.md`)
+  rejects what it will not serve. A permissive parser with an explicit policy
+  lets a zone transfer tool or a test harness build messages the server itself
+  would refuse.
 - **ANCOUNT**: how many records the answer section holds.
 - **NSCOUNT**: how many records the authority section holds. The name is
   historical - the section carries NS records for a delegation, but also the SOA
@@ -140,7 +141,7 @@ because storing them would allow two sources of truth for the same fact:
 | Wire field           | Rust                                                 | Why                                                                                                       |
 | -------------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | ID, flags            | `Header::id`, `Header::flags`                        | stored as-is                                                                                              |
-| QDCOUNT and friends  | **absent from `Message`** - derived by `Message::header()` | a count is the length of a section, so storing one duplicates `questions.len()` and lets the two disagree |
+| QDCOUNT and friends  | **absent from `Message`** - derived when writing     | a count is the length of a section, so storing one duplicates `questions.len()` and lets the two disagree |
 | QNAME, QTYPE, QCLASS | `Question::name`, `qtype`, `qclass`                  | stored as-is; QTYPE and QCLASS are supersets, so question-only values are legal here                      |
 | NAME, CLASS          | `Record::name`, `Record::class`                      | stored as-is                                                                                              |
 | TYPE                 | **absent** - derived from `Record::record_type()`    | the type is a property of the payload; a stored copy could claim A over a payload holding a name          |
@@ -151,6 +152,39 @@ because storing them would allow two sources of truth for the same fact:
 The absences are the interesting part. `Record` cannot describe a record whose
 declared type disagrees with its payload, or whose declared length disagrees
 with its bytes, because there is nowhere to put the disagreement.
+
+### Why `Message` has no header field
+
+`Message` holds `id` and `flags` rather than a `Header`, which surprises anyone
+who knows the wire format, so the reasoning is worth stating.
+
+The wire header has six fields but only two are data. The identifier and the
+flags are chosen; the four counts _are_ the section lengths, written down.
+Keeping a `Header` inside `Message` would store the same fact twice, and the
+second copy goes stale the moment anything changes:
+
+```rust
+let mut response = Message::response_to(&query);
+response.answers.push(record);
+
+response.header.ancount()   // 0, while an answer sits in the vector
+```
+
+That is not a corner case. Building a response means constructing one and
+pushing answers onto it, so the desynchronizing path is the ordinary path. The
+bytes would still be right, because writing derives the counts either way; what
+breaks is every in-memory read and every equality comparison, which is how the
+round-trip test found it.
+
+The alternative considered was a private `Header` field with accessors that
+recompute counts on read. It keeps the familiar "message is a header plus four
+sections" shape, at the cost of more code and of `Header` carrying four fields
+that mean nothing in that context. Rejected as more machinery for the same
+guarantee.
+
+A header is still assembled, crate-privately, when a message is serialized. It
+is not public API: callers want the identifier, the flags, or a section length,
+and all three are directly available.
 
 ### Rules that matter to us
 
@@ -217,15 +251,15 @@ the extended code reached 128 and take the version and flags with it.
 `Record::ttl()` returns an `Option<Ttl>` and answers `None` for OPT, so a cache
 cannot store EDNS metadata as a duration by accident.
 
-**This shape is interim.** Storing `Option<Ttl>` on the struct instead would discard the
-OPT metadata rather than reinterpret it, and adding a second field or a
-`Ttl | OptMetadata` enum would put the discriminant in two places at once - the same
-contradiction that removing the type field eliminated, since `rdata` already says
-whether this is OPT. The real fix is that OPT should not be a `Record` at all: it is a
-pseudo-record, and `04-edns.md` already plans for `Message` to lift it into an `Edns`
-struct and keep it out of ordinary record processing. When that lands, `Record` gains a
-plain `ttl: Ttl` with no option and no raw word. Until `Message` exists there is nowhere
-to lift it to.
+**This shape is interim.** Storing `Option<Ttl>` on the struct instead would
+discard the OPT metadata rather than reinterpret it, and adding a second field
+or a `Ttl | OptMetadata` enum would put the discriminant in two places at once -
+the same contradiction that removing the type field eliminated, since `rdata`
+already says whether this is OPT. The real fix is that OPT should not be a
+`Record` at all: it is a pseudo-record, and `04-edns.md` already plans for
+`Message` to lift it into an `Edns` struct and keep it out of ordinary record
+processing. When that lands, `Record` gains a plain `ttl: Ttl` with no option
+and no raw word. Until `Message` exists there is nowhere to lift it to.
 
 ### TTL: canonical on the way in
 
