@@ -63,6 +63,31 @@ pub enum ProtoError {
     #[error("RDATA is {len} bytes, which does not fit the 16-bit RDLENGTH field")]
     RdataTooLong { len: usize },
 
+    /// A section held more entries than the 16-bit count field can express. Only
+    /// reachable for a message built in memory, since a parsed one came from a
+    /// count that already fitted.
+    #[error("{section} section holds {len} entries, which does not fit its 16-bit count field")]
+    SectionTooLong { section: Section, len: usize },
+
+    /// Bytes remained after the last counted section. UDP and TCP both deliver an
+    /// exact message boundary, so a trailing tail means the sender and we disagree
+    /// about the message's shape. Accepting it silently is how two implementations
+    /// come to read the same bytes differently.
+    #[error("{len} bytes remain after the last section, starting at offset {offset}")]
+    TrailingBytes { offset: usize, len: usize },
+
+    /// The four section counts promise more entries than the message could hold
+    /// even if every one were minimal. Checked before parsing anything, so a
+    /// packet cannot make us do work proportional to a claim it cannot back.
+    #[error("counts promise at least {needed} bytes of sections but only {available} remain")]
+    ImpossibleCounts { needed: usize, available: usize },
+
+    /// A serialized message exceeded the 65535 bytes a DNS message can occupy.
+    /// Reachable because decompressing names on write makes a message longer than
+    /// it arrived.
+    #[error("serialized message is {len} bytes, over the 65535 byte limit")]
+    MessageTooLong { len: usize },
+
     /// The record's fields did not fill its declared RDLENGTH exactly. Trailing
     /// bytes are as much of a problem as missing ones: they mean we and the
     /// sender disagree about the record's shape, so anything we parsed from it
@@ -73,4 +98,24 @@ pub enum ProtoError {
         declared: usize,
         used: usize,
     },
+}
+
+/// Which of a message's four sections an error refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Question,
+    Answer,
+    Authority,
+    Additional,
+}
+
+impl core::fmt::Display for Section {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Question => "question",
+            Self::Answer => "answer",
+            Self::Authority => "authority",
+            Self::Additional => "additional",
+        })
+    }
 }
