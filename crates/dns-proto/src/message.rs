@@ -112,7 +112,13 @@ impl<'a> Message<'a> {
 
     /// The header for this message, with every count derived from the sections
     /// actually held.
-    pub fn header(&self) -> Result<Header, ProtoError> {
+    ///
+    /// Crate-private: it exists to serialize, and it returns a `Result` only
+    /// because a section could in principle hold more than 65535 entries. Making
+    /// every caller handle an error that cannot arise in practice is not worth
+    /// the convenience, and the things callers actually want - the identifier,
+    /// the flags, a section's length - are all directly available.
+    pub(crate) fn header(&self) -> Result<Header, ProtoError> {
         let mut header = Header::from_parts(self.id, self.flags);
         header.set_counts(
             section_len(Section::Question, self.questions.len())?,
