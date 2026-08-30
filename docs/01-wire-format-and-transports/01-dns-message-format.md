@@ -77,8 +77,12 @@ everything after it.
   now, use them in phase 07.
 - **RCODE**: 0 NOERROR, 1 FORMERR, 2 SERVFAIL, 3 NXDOMAIN, 4 NOTIMP, 5 REFUSED.
   Values above 15 exist only via EDNS (see the EDNS file).
-- **QDCOUNT**: how many entries the question section holds. One in practice, and
-  we reject anything else with FORMERR.
+- **QDCOUNT**: how many entries the question section holds. One in practice. The rule
+  that anything else gets FORMERR is a **server policy, not a wire rule**: `Message`
+  parses whatever count the bytes support, because QDCOUNT is structurally a count, and
+  the request pipeline (`07-request-pipeline.md`) rejects what it will not serve. A
+  permissive parser with an explicit policy lets a zone transfer tool or a test harness
+  build messages the server itself would refuse.
 - **ANCOUNT**: how many records the answer section holds.
 - **NSCOUNT**: how many records the authority section holds. The name is
   historical - the section carries NS records for a delegation, but also the SOA
@@ -136,7 +140,7 @@ because storing them would allow two sources of truth for the same fact:
 | Wire field           | Rust                                                 | Why                                                                                                       |
 | -------------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | ID, flags            | `Header::id`, `Header::flags`                        | stored as-is                                                                                              |
-| QDCOUNT and friends  | `Header` private fields, read through accessors      | a count is a claim about bytes; `Message` sets them from the sections it actually holds                   |
+| QDCOUNT and friends  | **absent from `Message`** - derived by `Message::header()` | a count is the length of a section, so storing one duplicates `questions.len()` and lets the two disagree |
 | QNAME, QTYPE, QCLASS | `Question::name`, `qtype`, `qclass`                  | stored as-is; QTYPE and QCLASS are supersets, so question-only values are legal here                      |
 | NAME, CLASS          | `Record::name`, `Record::class`                      | stored as-is                                                                                              |
 | TYPE                 | **absent** - derived from `Record::record_type()`    | the type is a property of the payload; a stored copy could claim A over a payload holding a name          |
@@ -305,7 +309,7 @@ both landed, so the next three are unblocked and should be done in this order.
       written.
 - [x] `Ttl` newtype applying the RFC 2181 section 8 rule: a set top bit reads as
       zero.
-- [ ] `Message` parse/write: walk the four sections in count order, validating
+- [x] `Message` parse/write: walk the four sections in count order, validating
       against remaining bytes rather than trusting the counts, and drive
       `set_counts` from the sections actually held.
 - [ ] Round-trip property test: parse(write(m)) == m for arbitrary valid
