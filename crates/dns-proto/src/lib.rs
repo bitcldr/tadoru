@@ -28,7 +28,7 @@ pub use edns::{Edns, EdnsOptions};
 pub use error::{ProtoError, Section};
 pub use flags::{Flags, MessageKind};
 pub use header::Header;
-pub use message::Message;
+pub use message::{MAX_MESSAGE_LEN, Message};
 pub use name::{Labels, Name};
 pub use opcode::Opcode;
 pub use question::Question;

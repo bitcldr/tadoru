@@ -65,6 +65,14 @@ impl DnsService {
 - The phase 01 `answer` stage: a compiled-in test zone (one A record for
   `example.test`) so the exit criterion works end to end - replaced by real routing
   in phase 02/04.
+- `DnsService` holds settings only, so it derives `Clone` and `Copy` rather than
+  wrapping an `Arc`. The `Arc` arrives with the first real state, such as a cache
+  handle or a configuration snapshot. Adding it now would wrap nothing.
+- The deadline wraps the routing stage, not the whole call. Serialization happens
+  after the timeout resolves, so a cancelled query cannot leave a partial message
+  in the transport's buffer.
+- A name that exists without a record of the asked type answers NOERROR with no
+  answers, never NXDOMAIN. Conflating the two breaks negative caching in phase 02.
 - `DnsService` is cheap to clone (`Arc` inside); one instance shared by all
   transports and workers.
 - The config snapshot (`arc_swap` read) is loaded once per query at entry into a
@@ -72,12 +80,18 @@ impl DnsService {
 
 ## Tasks
 
-- [ ] `QueryContext`, `Transport`, `DnsService::handle` skeleton.
-- [ ] Header discipline + FORMERR/NOTIMP/QDCOUNT rules with tests.
-- [ ] Size-budgeted serialize + TC logic (shared with 04-edns.md tasks).
-- [ ] Per-query deadline plumbing (tokio timeout at the handle boundary).
-- [ ] Compiled-in test zone answer.
+- [x] `QueryContext`, `Transport`, `DnsService::handle`.
+- [x] Header discipline plus the FORMERR, NOTIMP, and question-count rules, with
+      tests. A response arriving as a query is dropped, because answering one
+      starts a loop between two servers.
+- [x] Size-budgeted serialize: UDP uses the EDNS effective size, a stream
+      transport uses `MAX_MESSAGE_LEN`. `Message::write_within` sets TC.
+- [x] Per-query deadline. The timeout wraps the routing stage rather than the
+      whole call, so a cancelled query cannot leave half a message in the buffer.
+- [x] Compiled-in test zone: one A record for `example.test`.
 - [ ] Golden tests: byte-exact expected responses for a matrix of queries.
+- [ ] Build a `Name` from text. The test zone parses its own wire bytes because
+      no other way exists yet. Phase 09 needs this for zone files.
 - [ ] Decide whether response assembly wants a `Message` builder (ADR-017). This is
       the first caller that sets many optional fields at once - answers, the AA bit,
       a response code, an echoed EDNS payload size, truncation - so judge it against
