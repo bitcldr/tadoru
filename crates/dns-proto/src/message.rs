@@ -1,6 +1,8 @@
 //! A whole DNS message: header plus four sections (RFC 1035 section 4.1).
 
-use crate::{Flags, Header, Opcode, ProtoError, Question, Record, Section};
+use crate::{
+    Edns, Flags, Header, Name, Opcode, ProtoError, Question, Rcode, Record, RecordType, Section,
+};
 
 /// The largest a DNS message may be. TCP frames it with a two-byte length
 /// prefix, so nothing longer can be sent at all.
@@ -33,6 +35,31 @@ pub struct Message<'a> {
     pub answers: Vec<Record<'a>>,
     pub authorities: Vec<Record<'a>>,
     pub additionals: Vec<Record<'a>>,
+    /// EDNS state, carried on the wire by an OPT pseudo-record in the additional
+    /// section.
+    ///
+    /// Kept beside the sections rather than inside them because OPT is not a
+    /// resource record: it is message metadata wearing a record's shape. Unlike
+    /// the section counts, it is not derivable from anything else, so it is a
+    /// field rather than a computed view. At most one may exist, which this
+    /// makes structural.
+    pub edns: Option<Edns<'a>>,
+    /// The full twelve-bit response code, stored whole (ADR-016).
+    ///
+    /// The wire splits it: four bits in the header, eight more in the OPT record.
+    /// Storing either half alone means dropping the EDNS state silently rewrites
+    /// the code - BADVERS becoming NOERROR, because its low nibble is zero. Here
+    /// the value is canonical and [`Message::write`] derives both halves, failing
+    /// when an extended code has no OPT record to carry its upper bits.
+    rcode: Rcode,
+    /// How many ordinary additional records preceded the OPT record on the wire.
+    ///
+    /// OPT is lifted out of the section on parse, so without this its position is
+    /// lost and writing would append it last. That is not cosmetic: RFC 8945
+    /// section 5.2 requires a TSIG record to be the last record in the additional
+    /// section, so moving OPT behind one turns a valid signed message into an
+    /// invalid one. `None` for a message we built ourselves, which puts OPT last.
+    opt_position: Option<usize>,
 }
 
 impl<'a> Message<'a> {
@@ -61,7 +88,10 @@ impl<'a> Message<'a> {
         let questions = parse_section(message, &mut pos, header.qdcount(), Question::parse)?;
         let answers = parse_section(message, &mut pos, header.ancount(), Record::parse)?;
         let authorities = parse_section(message, &mut pos, header.nscount(), Record::parse)?;
-        let additionals = parse_section(message, &mut pos, header.arcount(), Record::parse)?;
+        // Only the additional section may hold an OPT record. Elsewhere
+        // `Record::parse` refuses it, so the other sections need no check here.
+        let (additionals, edns, extended_rcode, opt_position) =
+            parse_additional(message, &mut pos, header.arcount())?;
 
         if pos != message.len() {
             return Err(ProtoError::TrailingBytes {
@@ -77,6 +107,9 @@ impl<'a> Message<'a> {
             answers,
             authorities,
             additionals,
+            edns,
+            rcode: Rcode::from_parts(header.flags.rcode_low4(), extended_rcode),
+            opt_position,
         })
     }
 
@@ -89,6 +122,9 @@ impl<'a> Message<'a> {
             answers: Vec::new(),
             authorities: Vec::new(),
             additionals: Vec::new(),
+            edns: None,
+            rcode: Rcode::NOERROR,
+            opt_position: None,
         }
     }
 
@@ -99,15 +135,92 @@ impl<'a> Message<'a> {
     /// them is possible and is the better shape once the request pipeline exists
     /// and we know whether it still needs the query afterwards, for logging.
     /// Choosing now would be guessing.
-    pub fn response_to(query: &Message<'a>) -> Self {
-        Self {
+    pub fn response_to(query: &Message<'a>, payload_size: u16) -> Self {
+        let mut response = Self {
             id: query.id,
             flags: Flags::response_to(query.flags),
             questions: query.questions.clone(),
             answers: Vec::new(),
             authorities: Vec::new(),
             additionals: Vec::new(),
+            // RFC 6891 section 6.1.1: a response carries an OPT record if and
+            // only if the query did. The payload size we advertise is ours, not
+            // the peer's, but the DO bit is copied: RFC 3225 section 3 requires
+            // a response to echo it, and clearing it tells a validating resolver
+            // we are not DNSSEC aware.
+            edns: query.edns.as_ref().map(|query_edns| {
+                let mut edns = Edns::new(payload_size);
+                edns.dnssec_ok = query_edns.dnssec_ok;
+                edns
+            }),
+            rcode: Rcode::NOERROR,
+            // OPT goes last in a response we compose: there is no earlier record
+            // whose position we are preserving.
+            opt_position: None,
+        };
+
+        // RFC 6891 section 6.1.3: a version we do not implement is answered with
+        // BADVERS, advertising the highest version we do support - which the
+        // freshly built OPT record above already carries. Doing this here rather
+        // than leaving it to every caller means the default response to an
+        // unsupported version is the correct one.
+        if let Some(query_edns) = &query.edns
+            && query_edns.version > Edns::SUPPORTED_VERSION
+        {
+            response.rcode = Rcode::BADVERS;
         }
+
+        response
+    }
+
+    /// The largest response this message's sender will accept over UDP, bounded
+    /// by what we are willing to send.
+    ///
+    /// A message with no OPT record is limited to 512 bytes: that is the original
+    /// RFC 1035 section 4.2.1 limit, and a peer that did not ask for EDNS has not
+    /// told us it can take more. `Edns::effective_payload_size` handles the case
+    /// where it did; this exists so the no-EDNS answer has somewhere to live
+    /// rather than being every caller's job to remember.
+    pub fn effective_payload_size(&self, server_limit: u16) -> u16 {
+        match &self.edns {
+            Some(edns) => edns.effective_payload_size(server_limit),
+            None => Edns::MIN_PAYLOAD_SIZE,
+        }
+    }
+
+    /// The full twelve-bit response code (RFC 6891 section 6.1.3).
+    ///
+    /// Stored whole rather than read back from the two wire halves, so it cannot
+    /// change underneath a caller who edits something else.
+    pub fn rcode(&self) -> Rcode {
+        self.rcode
+    }
+
+    /// Set the full twelve-bit response code.
+    ///
+    /// Infallible, because whether the code is expressible depends on state that
+    /// may still change: attaching EDNS afterwards makes an extended code
+    /// writable, and removing it makes one unwritable. The check therefore
+    /// belongs to [`Message::write`], which is the moment the answer is fixed.
+    pub fn set_rcode(&mut self, rcode: Rcode) {
+        self.rcode = rcode;
+    }
+
+    /// Split the response code across the header and the OPT record for writing.
+    ///
+    /// Fails when an extended code has no OPT record to carry its upper bits,
+    /// rather than writing the low nibble alone and silently turning, say,
+    /// BADVERS into NOERROR.
+    fn wire_flags_and_extension(&self) -> Result<(Flags, u8), ProtoError> {
+        if self.rcode.needs_opt() && self.edns.is_none() {
+            return Err(ProtoError::ExtendedRcodeWithoutOpt {
+                rcode: self.rcode.value(),
+            });
+        }
+        Ok((
+            self.flags.with_rcode_low4(self.rcode.low4()),
+            self.rcode.high8(),
+        ))
     }
 
     /// The header for this message, with every count derived from the sections
@@ -119,12 +232,18 @@ impl<'a> Message<'a> {
     /// the convenience, and the things callers actually want - the identifier,
     /// the flags, a section's length - are all directly available.
     pub(crate) fn header(&self) -> Result<Header, ProtoError> {
-        let mut header = Header::from_parts(self.id, self.flags);
+        let (flags, _) = self.wire_flags_and_extension()?;
+        let mut header = Header::from_parts(self.id, flags);
         header.set_counts(
             section_len(Section::Question, self.questions.len())?,
             section_len(Section::Answer, self.answers.len())?,
             section_len(Section::Authority, self.authorities.len())?,
-            section_len(Section::Additional, self.additionals.len())?,
+            // The OPT record occupies a slot in the additional section even
+            // though it is not stored there.
+            section_len(
+                Section::Additional,
+                self.additionals.len() + usize::from(self.edns.is_some()),
+            )?,
         );
         Ok(header)
     }
@@ -145,16 +264,45 @@ impl<'a> Message<'a> {
         }
     }
 
+    /// Write the OPT record, carrying the upper eight bits of the response code.
+    fn write_edns(&self, out: &mut Vec<u8>) -> Result<(), ProtoError> {
+        let (_, extended_rcode) = self.wire_flags_and_extension()?;
+        match &self.edns {
+            Some(edns) => edns.write_with_extended_rcode(out, extended_rcode),
+            None => Ok(()),
+        }
+    }
+
     fn write_inner(&self, out: &mut Vec<u8>, start: usize) -> Result<(), ProtoError> {
         self.header()?.write(out);
 
         for question in &self.questions {
             question.write(out);
         }
-        for section in [&self.answers, &self.authorities, &self.additionals] {
+        for section in [&self.answers, &self.authorities] {
             for record in section {
                 record.write(out)?;
             }
+        }
+
+        // OPT goes back where it was found. Appending it last would move it
+        // behind a trailing TSIG record, which RFC 8945 section 5.2 forbids.
+        // A message we built ourselves has no remembered position, so OPT lands
+        // last; a parsed one that gained or lost records has its position
+        // clamped to what the section can still hold.
+        let opt_at = self.edns.as_ref().map(|_| {
+            self.opt_position
+                .unwrap_or(self.additionals.len())
+                .min(self.additionals.len())
+        });
+        for (index, record) in self.additionals.iter().enumerate() {
+            if opt_at == Some(index) {
+                self.write_edns(out)?;
+            }
+            record.write(out)?;
+        }
+        if opt_at == Some(self.additionals.len()) {
+            self.write_edns(out)?;
         }
 
         // Names expand when written, so a message that arrived inside the limit
@@ -165,6 +313,63 @@ impl<'a> Message<'a> {
         }
         Ok(())
     }
+}
+
+/// What the additional section yields: its ordinary records, the EDNS state
+/// lifted out of it, the upper eight bits of the response code that rode in the
+/// OPT record, and how many ordinary records preceded OPT.
+type ParsedAdditional<'a> = (Vec<Record<'a>>, Option<Edns<'a>>, u8, Option<usize>);
+
+/// Read the additional section, routing the one OPT record it may contain to
+/// `Edns` instead of collecting it as a resource record.
+fn parse_additional<'a>(
+    message: &'a [u8],
+    pos: &mut usize,
+    count: u16,
+) -> Result<ParsedAdditional<'a>, ProtoError> {
+    let mut records = Vec::new();
+    let mut edns = None;
+    let mut extended_rcode = 0;
+    // How many ordinary records preceded OPT, so writing can put it back there
+    // instead of appending it behind a trailing TSIG record.
+    let mut opt_position = None;
+
+    for _ in 0..count {
+        let start = *pos;
+        if peek_record_type(message, start)? == RecordType::OPT {
+            if edns.is_some() {
+                return Err(ProtoError::MultipleOptRecords { offset: start });
+            }
+            let (parsed, parsed_rcode, next) = Edns::parse(message, start)?;
+            edns = Some(parsed);
+            extended_rcode = parsed_rcode;
+            opt_position = Some(records.len());
+            *pos = next;
+        } else {
+            let (record, next) = Record::parse(message, start)?;
+            records.push(record);
+            *pos = next;
+        }
+    }
+
+    Ok((records, edns, extended_rcode, opt_position))
+}
+
+/// The TYPE of the record starting at `start`, read without parsing the rest.
+///
+/// The owner name is walked twice for an OPT record, once here and once in
+/// `Edns::parse`. That costs a byte's worth of work: an OPT record's name is
+/// always the root, and there is at most one per message.
+fn peek_record_type(message: &[u8], start: usize) -> Result<RecordType, ProtoError> {
+    let (_, after_name) = Name::parse(message, start)?;
+    let bytes = message
+        .get(after_name..after_name + 2)
+        .ok_or(ProtoError::UnexpectedEnd {
+            offset: after_name,
+            needed: 2,
+            available: message.len().saturating_sub(after_name),
+        })?;
+    Ok(RecordType::new(u16::from_be_bytes([bytes[0], bytes[1]])))
 }
 
 /// Reads one item of a section, returning it and the offset just past it. Both
@@ -250,7 +455,7 @@ mod tests {
             message.answers[0].rdata,
             RData::A(Ipv4Addr::new(93, 184, 216, 34))
         );
-        assert_eq!(message.answers[0].ttl(), Ttl::new(300));
+        assert_eq!(message.answers[0].ttl, Ttl::new(300).unwrap());
 
         assert!(message.authorities.is_empty());
         assert!(message.additionals.is_empty());
@@ -277,7 +482,7 @@ mod tests {
     fn a_constructed_response_survives_a_round_trip() {
         let bytes = response();
         let query = Message::parse(&bytes).unwrap();
-        let response = Message::response_to(&query);
+        let response = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
 
         let mut out = Vec::new();
         response.write(&mut out).unwrap();
@@ -460,6 +665,361 @@ mod tests {
         let mut out = b"untouched".to_vec();
         assert!(message.write(&mut out).is_err());
         assert_eq!(out, b"untouched", "a failed write must roll back entirely");
+    }
+
+    /// A message with EDNS: the OPT record is lifted out of the additional
+    /// section, and put back when writing.
+    #[test]
+    fn lifts_opt_out_of_the_additional_section() {
+        let mut bytes = response();
+        bytes[11] = 0x01; // arcount 1
+        bytes.extend_from_slice(&[0x00]); // root owner name
+        bytes.extend_from_slice(&[0x00, 0x29]); // TYPE 41
+        bytes.extend_from_slice(&[0x04, 0xD0]); // payload size 1232
+        bytes.extend_from_slice(&[0x00, 0x00, 0x80, 0x00]); // DO set
+        bytes.extend_from_slice(&[0x00, 0x00]); // RDLENGTH 0
+
+        let message = Message::parse(&bytes).unwrap();
+
+        let edns = message.edns.as_ref().expect("OPT record lifted out");
+        assert_eq!(edns.payload_size, 1232);
+        assert!(edns.dnssec_ok);
+        assert!(
+            message.additionals.is_empty(),
+            "OPT is not a resource record"
+        );
+
+        // Written back into the additional section, and ARCOUNT counts it.
+        let mut out = Vec::new();
+        message.write(&mut out).unwrap();
+        assert_eq!(Header::parse(&out).unwrap().arcount(), 1);
+        assert_eq!(Message::parse(&out).unwrap(), message);
+    }
+
+    #[test]
+    fn rejects_a_second_opt_record() {
+        let mut bytes = response();
+        bytes[11] = 0x02; // arcount 2
+        for _ in 0..2 {
+            bytes.extend_from_slice(&[0x00, 0x00, 0x29, 0x04, 0xD0, 0x00, 0x00, 0x00, 0x00]);
+            bytes.extend_from_slice(&[0x00, 0x00]);
+        }
+
+        assert!(matches!(
+            Message::parse(&bytes).unwrap_err(),
+            ProtoError::MultipleOptRecords { .. }
+        ));
+    }
+
+    /// OPT belongs only in the additional section. One in the answer section is
+    /// refused by `Record::parse`, so no separate check is needed.
+    #[test]
+    fn rejects_an_opt_record_in_the_answer_section() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&[0x12, 0x34, 0x81, 0x80]);
+        bytes.extend_from_slice(&[0x00, 0x00]); // no questions
+        bytes.extend_from_slice(&[0x00, 0x01]); // one answer
+        bytes.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+        bytes.extend_from_slice(&[0x00, 0x00, 0x29, 0x04, 0xD0, 0x00, 0x00, 0x00, 0x00]);
+        bytes.extend_from_slice(&[0x00, 0x00]);
+
+        assert!(matches!(
+            Message::parse(&bytes).unwrap_err(),
+            ProtoError::MisplacedOptRecord { .. }
+        ));
+    }
+
+    /// The response code spans the header and the OPT record. Values above 15
+    /// need the OPT record, and writing one without it would silently become a
+    /// different, valid-looking code.
+    #[test]
+    fn the_response_code_spans_the_header_and_the_opt_record() {
+        let bytes = response();
+        let mut message = Message::parse(&bytes).unwrap();
+
+        // No OPT record: a small code writes, an extended one is refused at the
+        // moment the answer is fixed rather than when it is set, because
+        // attaching EDNS afterwards would make it writable.
+        assert!(message.edns.is_none());
+        message.set_rcode(Rcode::NXDOMAIN);
+        assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+
+        message.set_rcode(Rcode::BADVERS);
+        assert_eq!(
+            message.rcode(),
+            Rcode::BADVERS,
+            "the value is kept whole, not narrowed to what the wire can hold"
+        );
+        assert_eq!(
+            message.write(&mut Vec::new()).unwrap_err(),
+            ProtoError::ExtendedRcodeWithoutOpt { rcode: 16 },
+            "writing it would silently emit NOERROR, so it fails instead"
+        );
+
+        // With an OPT record the upper bits have somewhere to live.
+        message.edns = Some(Edns::new(Edns::DEFAULT_PAYLOAD_SIZE));
+        message.set_rcode(Rcode::BADVERS);
+        assert_eq!(message.rcode(), Rcode::BADVERS);
+
+        // And the split survives the wire: low nibble in the header, upper eight
+        // in the OPT record.
+        let mut out = Vec::new();
+        message.write(&mut out).unwrap();
+        assert_eq!(out[3] & 0x0F, 0x00, "BADVERS is 16: nothing in the nibble");
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::BADVERS);
+    }
+
+    /// RFC 6891 section 6.1.1: a response carries an OPT record if and only if
+    /// the query did.
+    #[test]
+    fn a_response_carries_opt_only_when_the_query_did() {
+        let bytes = response();
+        let without = Message::parse(&bytes).unwrap();
+        assert!(
+            Message::response_to(&without, Edns::DEFAULT_PAYLOAD_SIZE)
+                .edns
+                .is_none()
+        );
+
+        let mut with_opt = without.clone();
+        with_opt.edns = Some(Edns::new(4096));
+        let response = Message::response_to(&with_opt, Edns::DEFAULT_PAYLOAD_SIZE);
+        let edns = response.edns.expect("query had OPT, so the response does");
+        assert_eq!(
+            edns.payload_size,
+            Edns::DEFAULT_PAYLOAD_SIZE,
+            "we advertise our own size, not the peer's"
+        );
+    }
+
+    /// RFC 3225 section 3: the DO bit is copied from the query. Clearing it
+    /// tells a validating resolver we are not DNSSEC aware, so it must be set
+    /// in the query for this test to mean anything - the earlier version of this
+    /// test built the query with DO already clear and could not fail.
+    #[test]
+    fn a_response_copies_the_dnssec_ok_bit() {
+        let bytes = response();
+        let base = Message::parse(&bytes).unwrap();
+
+        for wanted in [true, false] {
+            let mut query = base.clone();
+            let mut edns = Edns::new(4096);
+            edns.dnssec_ok = wanted;
+            query.edns = Some(edns);
+
+            let response = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
+            assert_eq!(
+                response.edns.expect("OPT present").dnssec_ok,
+                wanted,
+                "DO must be echoed, not invented"
+            );
+        }
+    }
+
+    /// RFC 6891 section 6.1.3: a version we do not implement is answered with
+    /// BADVERS, and the response advertises the highest version we support.
+    #[test]
+    fn an_unsupported_edns_version_is_answered_with_badvers() {
+        let bytes = response();
+        let base = Message::parse(&bytes).unwrap();
+
+        let mut query = base.clone();
+        let mut edns = Edns::new(4096);
+        edns.version = 1;
+        query.edns = Some(edns);
+
+        let response = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
+        assert_eq!(response.rcode(), Rcode::BADVERS);
+        assert_eq!(
+            response.edns.as_ref().expect("OPT present").version,
+            Edns::SUPPORTED_VERSION,
+            "the response advertises the version we do support"
+        );
+
+        // And it survives the wire: BADVERS is 16, so the header nibble is zero
+        // and the whole code lives in the OPT record.
+        let mut out = Vec::new();
+        response.write(&mut out).unwrap();
+        assert_eq!(out[3] & 0x0F, 0x00);
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::BADVERS);
+
+        // A version we do support is answered normally.
+        let mut supported = base.clone();
+        supported.edns = Some(Edns::new(4096));
+        assert_eq!(
+            Message::response_to(&supported, Edns::DEFAULT_PAYLOAD_SIZE).rcode(),
+            Rcode::NOERROR
+        );
+    }
+
+    /// The response code is stored whole, so dropping the EDNS state cannot
+    /// quietly rewrite it. Before ADR-016 this narrowed 0x123 to NXDOMAIN and,
+    /// worse, turned BADVERS into NOERROR - the exact substitution `set_rcode`
+    /// existed to prevent, reachable by ordinary field assignment.
+    #[test]
+    fn removing_edns_cannot_rewrite_the_response_code() {
+        let bytes = response();
+        let mut message = Message::parse(&bytes).unwrap();
+        message.edns = Some(Edns::new(Edns::DEFAULT_PAYLOAD_SIZE));
+
+        let extended = Rcode::new(0x123).expect("inside twelve bits");
+        message.set_rcode(extended);
+        assert_eq!(message.rcode(), extended);
+
+        message.edns = None;
+        assert_eq!(
+            message.rcode(),
+            extended,
+            "the value is unchanged; only its writability changed"
+        );
+        assert_eq!(
+            message.write(&mut Vec::new()).unwrap_err(),
+            ProtoError::ExtendedRcodeWithoutOpt { rcode: 0x123 }
+        );
+
+        // BADVERS is the dangerous case: its low nibble is zero, so a narrowing
+        // write would emit NOERROR and look entirely valid.
+        message.set_rcode(Rcode::BADVERS);
+        assert_eq!(
+            message.write(&mut Vec::new()).unwrap_err(),
+            ProtoError::ExtendedRcodeWithoutOpt { rcode: 16 }
+        );
+
+        // Attaching EDNS again makes it writable, with no re-set required.
+        message.edns = Some(Edns::new(Edns::DEFAULT_PAYLOAD_SIZE));
+        let mut out = Vec::new();
+        message.write(&mut out).unwrap();
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::BADVERS);
+    }
+
+    /// OPT must go back where it was found. Appending it last moves it behind a
+    /// trailing TSIG record, and RFC 8945 section 5.2 requires TSIG to be last -
+    /// so a rewrite would turn a valid signed message into one every peer
+    /// rejects before it even checks the signature.
+    ///
+    /// TSIG is type 250, which parses today through the unknown-RDATA path, so
+    /// this is reachable now rather than only once TSIG is implemented.
+    #[test]
+    fn opt_keeps_its_place_among_the_additional_records() {
+        const TSIG: u16 = 250;
+
+        // Header, one question, then additionals: OPT first, then a TSIG.
+        let mut bytes = vec![0x12, 0x34, 0x81, 0x80];
+        bytes.extend_from_slice(&1u16.to_be_bytes()); // qdcount
+        bytes.extend_from_slice(&0u16.to_be_bytes()); // ancount
+        bytes.extend_from_slice(&0u16.to_be_bytes()); // nscount
+        bytes.extend_from_slice(&2u16.to_be_bytes()); // arcount: OPT + TSIG
+        bytes.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01");
+
+        let opt_at = bytes.len();
+        bytes.extend_from_slice(&[0, 0, 41, 0x04, 0xD0, 0, 0, 0, 0, 0, 0]);
+
+        bytes.extend_from_slice(b"\x03key\x00");
+        bytes.extend_from_slice(&TSIG.to_be_bytes());
+        bytes.extend_from_slice(&Class::ANY.value().to_be_bytes());
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(&2u16.to_be_bytes());
+        bytes.extend_from_slice(&[0xAA, 0xBB]);
+
+        let message = Message::parse(&bytes).unwrap();
+        assert_eq!(
+            message.additionals.len(),
+            1,
+            "TSIG only; OPT was lifted out"
+        );
+        assert!(message.edns.is_some());
+
+        let mut out = Vec::new();
+        message.write(&mut out).unwrap();
+        assert_eq!(out, bytes, "the rewrite must reproduce the original order");
+        assert_eq!(
+            out[opt_at], 0,
+            "OPT still precedes TSIG rather than being appended after it"
+        );
+    }
+
+    /// ARCOUNT counts the OPT record even though it is not stored in the
+    /// section. With ordinary records on both sides of it, a count that forgot
+    /// to add one, or added one twice, cannot hide.
+    #[test]
+    fn arcount_counts_opt_alongside_ordinary_records() {
+        let mut bytes = vec![0x12, 0x34, 0x81, 0x80];
+        bytes.extend_from_slice(&1u16.to_be_bytes());
+        bytes.extend_from_slice(&0u16.to_be_bytes());
+        bytes.extend_from_slice(&0u16.to_be_bytes());
+        bytes.extend_from_slice(&3u16.to_be_bytes()); // A, OPT, A
+        bytes.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01");
+
+        let address = |last: u8, out: &mut Vec<u8>| {
+            out.extend_from_slice(b"\x03www\x00");
+            out.extend_from_slice(&RecordType::A.value().to_be_bytes());
+            out.extend_from_slice(&Class::IN.value().to_be_bytes());
+            out.extend_from_slice(&300u32.to_be_bytes());
+            out.extend_from_slice(&4u16.to_be_bytes());
+            out.extend_from_slice(&[10, 0, 0, last]);
+        };
+        address(1, &mut bytes);
+        bytes.extend_from_slice(&[0, 0, 41, 0x04, 0xD0, 0, 0, 0, 0, 0, 0]);
+        address(2, &mut bytes);
+
+        let message = Message::parse(&bytes).unwrap();
+        assert_eq!(message.additionals.len(), 2);
+        assert_eq!(
+            message.header().unwrap().arcount(),
+            3,
+            "two ordinary records plus the OPT record"
+        );
+
+        let mut out = Vec::new();
+        message.write(&mut out).unwrap();
+        assert_eq!(out, bytes, "OPT goes back between the two A records");
+    }
+
+    /// The style guide asks for exhaustive coverage of a small domain and for
+    /// setter locality. Twelve bits is 4096 values, so test all of them, and
+    /// check that nothing else about the message moves.
+    #[test]
+    fn every_response_code_round_trips_without_disturbing_anything_else() {
+        let bytes = response();
+        let base = Message::parse(&bytes).unwrap();
+
+        for raw in 0..=Rcode::MAX {
+            let rcode = Rcode::new(raw).expect("inside twelve bits");
+
+            let mut message = base.clone();
+            message.edns = Some(Edns::new(4096));
+            message.edns.as_mut().unwrap().dnssec_ok = true;
+            message.set_rcode(rcode);
+
+            let mut out = Vec::new();
+            message.write(&mut out).unwrap();
+            let reparsed = Message::parse(&out).unwrap();
+
+            assert_eq!(reparsed.rcode(), rcode, "raw {raw:#05x}");
+
+            let edns = reparsed.edns.expect("OPT record survives");
+            assert_eq!(edns.payload_size, 4096, "raw {raw:#05x}");
+            assert!(edns.dnssec_ok, "raw {raw:#05x}");
+            assert_eq!(edns.version, 0, "raw {raw:#05x}");
+            assert_eq!(reparsed.id, base.id, "raw {raw:#05x}");
+            assert_eq!(reparsed.questions, base.questions, "raw {raw:#05x}");
+        }
+    }
+
+    /// Setting a basic code after an extended one must clear the upper byte,
+    /// not leave it behind in the OPT record.
+    #[test]
+    fn narrowing_the_response_code_clears_the_upper_byte() {
+        let bytes = response();
+        let mut message = Message::parse(&bytes).unwrap();
+        message.edns = Some(Edns::new(Edns::DEFAULT_PAYLOAD_SIZE));
+
+        message.set_rcode(Rcode::new(0xABC).expect("inside twelve bits"));
+        message.set_rcode(Rcode::NXDOMAIN);
+
+        let mut out = Vec::new();
+        message.write(&mut out).unwrap();
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NXDOMAIN);
     }
 
     #[test]

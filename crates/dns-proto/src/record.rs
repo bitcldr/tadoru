@@ -12,16 +12,12 @@ use crate::{Class, Name, ProtoError, RData, RecordType, Ttl};
 pub struct Record<'a> {
     pub name: Name<'a>,
     pub class: Class,
-    /// The 32-bit field that sits where a TTL sits, already canonical.
+    /// How long this record may be cached, already canonical.
     ///
-    /// Private because it is not always a TTL. For the EDNS OPT pseudo-record it
-    /// carries the extended response code, the EDNS version, and the DO flag
-    /// ([RFC 6891 section 6.1.3](https://datatracker.ietf.org/doc/html/rfc6891#section-6.1.3)).
-    /// Applying the RFC 2181 rule to that word would zero the whole thing
-    /// whenever the extended response code reached 128, silently destroying the
-    /// version and flags with it. Read it through [`Record::ttl`], which refuses
-    /// to answer for OPT.
-    ttl_field: u32,
+    /// Unconditionally a lifetime: the one type whose word in this position
+    /// means something else is OPT, and a `Record` can never be an OPT record
+    /// (see [`Record::parse`]).
+    pub ttl: Ttl,
     pub rdata: RData<'a>,
 }
 
@@ -47,18 +43,25 @@ impl<'a> Record<'a> {
             })?;
 
         let rtype = RecordType::new(u16::from_be_bytes([fields[0], fields[1]]));
+
+        // OPT is not a resource record. Its word in the TTL position is EDNS
+        // metadata, and reading it as a lifetime would zero the whole thing once
+        // the extended response code reached 128. Refusing here means a `Record`
+        // always holds a real TTL, and it gives the answer and authority
+        // sections their OPT check for free: `Message` routes the one legal OPT,
+        // in the additional section, to `Edns` before this is ever called.
+        if rtype.is_pseudo() {
+            return Err(ProtoError::MisplacedOptRecord { offset: start });
+        }
+
         let class = Class::new(u16::from_be_bytes([fields[2], fields[3]]));
         // Canonicalized here, once, so the stored value is always what we would
-        // write. Leaving it raw and normalizing on write instead made two
-        // records that mean the same thing compare unequal while producing
-        // identical bytes - a fuzz finding. OPT keeps its raw word because that
-        // field is EDNS metadata, not a lifetime.
-        let raw_ttl = u32::from_be_bytes([fields[4], fields[5], fields[6], fields[7]]);
-        let ttl_field = if rtype.is_pseudo() {
-            raw_ttl
-        } else {
-            Ttl::from_wire(raw_ttl).seconds()
-        };
+        // write. Leaving it raw and normalizing on write instead made two records
+        // that mean the same thing compare unequal while producing identical
+        // bytes - a fuzz finding.
+        let ttl = Ttl::from_wire(u32::from_be_bytes([
+            fields[4], fields[5], fields[6], fields[7],
+        ]));
         let rdlength = u16::from_be_bytes([fields[8], fields[9]]) as usize;
 
         let rdata_start = after_name + Self::FIXED_LEN;
@@ -77,21 +80,19 @@ impl<'a> Record<'a> {
             Self {
                 name,
                 class,
-                ttl_field,
+                ttl,
                 rdata,
             },
             rdata_end,
         ))
     }
 
-    /// Build an ordinary record. OPT is not constructible this way, because its
-    /// field is EDNS metadata rather than a lifetime; the EDNS layer builds
-    /// those.
+    /// Build a record.
     pub fn new(name: Name<'a>, class: Class, ttl: Ttl, rdata: RData<'a>) -> Self {
         Self {
             name,
             class,
-            ttl_field: ttl.seconds(),
+            ttl,
             rdata,
         }
     }
@@ -99,29 +100,6 @@ impl<'a> Record<'a> {
     /// The record's type, taken from its payload.
     pub fn record_type(&self) -> RecordType {
         self.rdata.record_type()
-    }
-
-    /// How long this record may be cached, with the RFC 2181 section 8 rule
-    /// applied.
-    ///
-    /// `None` for the OPT pseudo-record, whose field is not a lifetime at all.
-    /// Returning an option rather than a wrong number means a cache cannot store
-    /// EDNS metadata as a duration by accident.
-    pub fn ttl(&self) -> Option<Ttl> {
-        if self.record_type().is_pseudo() {
-            return None;
-        }
-        // Already canonical: `parse` and `new` are the only ways in, and both
-        // apply the rule.
-        Some(Ttl::from_wire(self.ttl_field))
-    }
-
-    /// The raw 32-bit field, for the EDNS layer to decode when this is an OPT
-    /// record.
-    // Used by the EDNS layer once it lands (04-edns.md).
-    #[allow(dead_code)]
-    pub(crate) fn ttl_field(&self) -> u32 {
-        self.ttl_field
     }
 
     /// Append the record, with every name written out in full.
@@ -134,7 +112,7 @@ impl<'a> Record<'a> {
         self.name.write(out);
         out.extend_from_slice(&self.record_type().value().to_be_bytes());
         out.extend_from_slice(&self.class.value().to_be_bytes());
-        out.extend_from_slice(&self.ttl_field.to_be_bytes());
+        out.extend_from_slice(&self.ttl.seconds().to_be_bytes());
 
         let rdlength_at = out.len();
         out.extend_from_slice(&[0, 0]);
@@ -185,7 +163,7 @@ mod tests {
         assert_eq!(record.name.to_string(), "example.com.");
         assert_eq!(record.record_type(), RecordType::A);
         assert_eq!(record.class, Class::IN);
-        assert_eq!(record.ttl(), Ttl::new(300));
+        assert_eq!(record.ttl, Ttl::new(300).unwrap());
         assert_eq!(record.rdata, RData::A(Ipv4Addr::new(93, 184, 216, 34)));
         assert_eq!(end, message.len());
     }
@@ -279,7 +257,7 @@ mod tests {
         message.extend_from_slice(&[1, 2, 3, 4]);
 
         let (record, _) = Record::parse(&message, 0).unwrap();
-        assert_eq!(record.ttl(), Some(Ttl::ZERO));
+        assert_eq!(record.ttl, Ttl::ZERO);
 
         let mut out = Vec::new();
         record.write(&mut out).unwrap();
@@ -359,32 +337,23 @@ mod tests {
         assert_eq!(out, original);
     }
 
-    /// An OPT pseudo-record reuses the TTL field for the extended response
-    /// code, the EDNS version, and the DO flag. Reading it as a TTL and applying
-    /// the RFC 2181 rule would zero the whole word once the extended code
-    /// reached 128, taking version and flags with it.
+    /// OPT is not a resource record, so parsing one as a record is refused.
+    /// That is what lets `Record::ttl` be a plain `Ttl` rather than a raw word
+    /// with two possible meanings, and it also rejects an OPT record smuggled
+    /// into the answer or authority section, where none may appear.
     #[test]
-    fn opt_metadata_is_not_treated_as_a_ttl() {
-        // Extended RCODE 0x80, version 0, DO set: the top bit is set, so the
-        // RFC 2181 rule would destroy this if it were applied.
-        const METADATA: u32 = 0x8000_8000;
-
+    fn refuses_an_opt_pseudo_record() {
         let mut message = Vec::new();
-        message.push(0); // OPT owner name is always root
-        message.extend_from_slice(&RecordType::OPT.value().to_be_bytes());
-        message.extend_from_slice(&1232u16.to_be_bytes()); // CLASS is the payload size
-        message.extend_from_slice(&METADATA.to_be_bytes());
-        message.extend_from_slice(&0u16.to_be_bytes());
+        message.push(0x00); // root owner name
+        message.extend_from_slice(&[0x00, 0x29]); // TYPE 41
+        message.extend_from_slice(&[0x10, 0x00]); // payload size
+        message.extend_from_slice(&[0x80, 0x00, 0x80, 0x00]); // metadata
+        message.extend_from_slice(&[0x00, 0x00]); // RDLENGTH
 
-        let (record, _) = Record::parse(&message, 0).unwrap();
-
-        assert_eq!(record.record_type(), RecordType::OPT);
-        assert_eq!(record.ttl(), None, "OPT has no cache lifetime to report");
-        assert_eq!(record.ttl_field(), METADATA, "the metadata survives intact");
-
-        let mut out = Vec::new();
-        record.write(&mut out).unwrap();
-        assert_eq!(out, message, "and is written back byte for byte");
+        assert_eq!(
+            Record::parse(&message, 0).unwrap_err(),
+            ProtoError::MisplacedOptRecord { offset: 0 }
+        );
     }
 
     /// Records are appended, so writing into a buffer that already holds a

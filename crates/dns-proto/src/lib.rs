@@ -9,6 +9,7 @@
 //! Implementation follows docs/01-wire-format-and-transports/ in file order.
 
 mod class;
+mod edns;
 mod error;
 mod flags;
 mod header;
@@ -23,6 +24,7 @@ mod record_type;
 mod ttl;
 
 pub use class::Class;
+pub use edns::{Edns, EdnsOptions};
 pub use error::{ProtoError, Section};
 pub use flags::{Flags, MessageKind};
 pub use header::Header;
