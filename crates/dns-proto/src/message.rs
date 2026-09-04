@@ -4,9 +4,13 @@ use crate::{
     Edns, Flags, Header, Name, Opcode, ProtoError, Question, Rcode, Record, RecordType, Section,
 };
 
-/// The largest a DNS message may be. TCP frames it with a two-byte length
-/// prefix, so nothing longer can be sent at all.
-const MAX_MESSAGE_LEN: usize = u16::MAX as usize;
+/// The largest a DNS message can be, because every length that describes one is
+/// sixteen bits. TCP frames a message with a two-byte length prefix, so nothing
+/// longer can be sent at all.
+///
+/// A stream transport uses this as its budget. A datagram transport uses the
+/// EDNS payload size instead.
+pub const MAX_MESSAGE_LEN: usize = u16::MAX as usize;
 
 /// Smallest question on the wire: root name, QTYPE, QCLASS.
 const MIN_QUESTION_LEN: usize = 1 + 4;
@@ -17,13 +21,13 @@ const MIN_RECORD_LEN: usize = 1 + 10;
 
 /// A parsed DNS message.
 ///
-/// The sections have no separators and no terminators. Each ends where the
-/// matching header count says, which is why a wrong count does not lose a single
-/// record but misplaces every byte after it.
+/// The sections have no separators and no terminators. Each one ends where the
+/// matching header count says. A wrong count does not lose one record. It
+/// misplaces every byte after it.
 ///
-/// **There are no count fields here.** A count is not data, it is the length of a
-/// section, so storing one would duplicate what `questions.len()` already knows
-/// and let the two disagree - the same reason [`Record`] has no type field.
+/// **There are no count fields here.** A count is not data. It is the length of a
+/// section, so a stored count duplicates what `questions.len()` already knows and
+/// lets the two disagree. [`Record`] has no type field for the same reason.
 /// [`Message::header`] derives a header with correct counts on demand, and
 /// writing always emits derived counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +45,7 @@ pub struct Message<'a> {
     /// Kept beside the sections rather than inside them because OPT is not a
     /// resource record: it is message metadata wearing a record's shape. Unlike
     /// the section counts, it is not derivable from anything else, so it is a
-    /// field rather than a computed view. At most one may exist, which this
+    /// field rather than a computed view. At most one can exist, which this
     /// makes structural.
     pub edns: Option<Edns<'a>>,
     /// The full twelve-bit response code, stored whole (ADR-016).
@@ -54,11 +58,14 @@ pub struct Message<'a> {
     rcode: Rcode,
     /// How many ordinary additional records preceded the OPT record on the wire.
     ///
-    /// OPT is lifted out of the section on parse, so without this its position is
-    /// lost and writing would append it last. That is not cosmetic: RFC 8945
-    /// section 5.2 requires a TSIG record to be the last record in the additional
-    /// section, so moving OPT behind one turns a valid signed message into an
-    /// invalid one. `None` for a message we built ourselves, which puts OPT last.
+    /// OPT is lifted out of the section on parse. Without this field its position
+    /// is lost, and writing appends it last.
+    ///
+    /// That is not cosmetic. RFC 8945 section 5.2 requires a TSIG record to be the
+    /// last record in the additional section. Moving OPT behind one turns a valid
+    /// signed message into an invalid one.
+    ///
+    /// A message we built ourselves has no position here, so OPT lands last.
     opt_position: Option<usize>,
 }
 
@@ -71,9 +78,9 @@ impl<'a> Message<'a> {
         let header = Header::parse(message)?;
         let mut pos = Header::LEN;
 
-        // Before parsing anything, check the counts could be honoured at all.
-        // Without this a twelve-byte header claiming 65535 records of each kind
-        // would parse until the bytes ran out, doing work proportional to a
+        // Before parsing anything, check the counts can be honoured at all.
+        // Without this check, a twelve-byte header claiming 65535 records of each
+        // kind parses until the bytes run out. The work is proportional to a
         // promise the message cannot keep.
         let needed = MIN_QUESTION_LEN * header.qdcount() as usize
             + MIN_RECORD_LEN
@@ -88,7 +95,7 @@ impl<'a> Message<'a> {
         let questions = parse_section(message, &mut pos, header.qdcount(), Question::parse)?;
         let answers = parse_section(message, &mut pos, header.ancount(), Record::parse)?;
         let authorities = parse_section(message, &mut pos, header.nscount(), Record::parse)?;
-        // Only the additional section may hold an OPT record. Elsewhere
+        // Only the additional section can hold an OPT record. Elsewhere
         // `Record::parse` refuses it, so the other sections need no check here.
         let (additionals, edns, extended_rcode, opt_position) =
             parse_additional(message, &mut pos, header.arcount())?;
@@ -131,10 +138,10 @@ impl<'a> Message<'a> {
     /// A response to `query`: same identifier, sanitized flags, and the question
     /// echoed back.
     ///
-    /// This clones the questions. A zero-allocation `into_response` that moves
-    /// them is possible and is the better shape once the request pipeline exists
-    /// and we know whether it still needs the query afterwards, for logging.
-    /// Choosing now would be guessing.
+    /// This clones the questions. An `into_response` that moves them instead is
+    /// possible, and it is the better shape once the request pipeline exists.
+    /// Only then do we know whether the pipeline still needs the query
+    /// afterwards, for logging. A choice now is a guess.
     pub fn response_to(query: &Message<'a>, payload_size: u16) -> Self {
         let mut response = Self {
             id: query.id,
@@ -145,9 +152,9 @@ impl<'a> Message<'a> {
             additionals: Vec::new(),
             // RFC 6891 section 6.1.1: a response carries an OPT record if and
             // only if the query did. The payload size we advertise is ours, not
-            // the peer's, but the DO bit is copied: RFC 3225 section 3 requires
-            // a response to echo it, and clearing it tells a validating resolver
-            // we are not DNSSEC aware.
+            // the peer's. The DO bit is copied, because RFC 3225 section 3
+            // requires a response to echo it. A cleared bit tells a validating
+            // resolver that we are not DNSSEC aware.
             edns: query.edns.as_ref().map(|query_edns| {
                 let mut edns = Edns::new(payload_size);
                 edns.dnssec_ok = query_edns.dnssec_ok;
@@ -160,10 +167,10 @@ impl<'a> Message<'a> {
         };
 
         // RFC 6891 section 6.1.3: a version we do not implement is answered with
-        // BADVERS, advertising the highest version we do support - which the
-        // freshly built OPT record above already carries. Doing this here rather
-        // than leaving it to every caller means the default response to an
-        // unsupported version is the correct one.
+        // BADVERS. The response advertises the highest version we do support,
+        // which the OPT record built above already carries. This code sets it so
+        // that the default response to an unsupported version is correct, rather
+        // than depending on every caller.
         if let Some(query_edns) = &query.edns
             && query_edns.version > Edns::SUPPORTED_VERSION
         {
@@ -176,11 +183,12 @@ impl<'a> Message<'a> {
     /// The largest response this message's sender will accept over UDP, bounded
     /// by what we are willing to send.
     ///
-    /// A message with no OPT record is limited to 512 bytes: that is the original
-    /// RFC 1035 section 4.2.1 limit, and a peer that did not ask for EDNS has not
-    /// told us it can take more. `Edns::effective_payload_size` handles the case
-    /// where it did; this exists so the no-EDNS answer has somewhere to live
-    /// rather than being every caller's job to remember.
+    /// A message with no OPT record is limited to 512 bytes. That is the original
+    /// limit from RFC 1035 section 4.2.1. A peer that did not ask for EDNS has not
+    /// told us it can take more.
+    ///
+    /// `Edns::effective_payload_size` answers for a peer that did ask. This method
+    /// gives the other case a home, so no caller has to remember it.
     pub fn effective_payload_size(&self, server_limit: u16) -> u16 {
         match &self.edns {
             Some(edns) => edns.effective_payload_size(server_limit),
@@ -198,19 +206,19 @@ impl<'a> Message<'a> {
 
     /// Set the full twelve-bit response code.
     ///
-    /// Infallible, because whether the code is expressible depends on state that
-    /// may still change: attaching EDNS afterwards makes an extended code
-    /// writable, and removing it makes one unwritable. The check therefore
-    /// belongs to [`Message::write`], which is the moment the answer is fixed.
+    /// Infallible, because state that can still change decides whether the code
+    /// is expressible. Attaching EDNS afterwards makes an extended code writable.
+    /// Removing it makes one unwritable. The check belongs to [`Message::write`],
+    /// which is the moment the answer is fixed.
     pub fn set_rcode(&mut self, rcode: Rcode) {
         self.rcode = rcode;
     }
 
     /// Split the response code across the header and the OPT record for writing.
     ///
-    /// Fails when an extended code has no OPT record to carry its upper bits,
-    /// rather than writing the low nibble alone and silently turning, say,
-    /// BADVERS into NOERROR.
+    /// Fails when an extended code has no OPT record to carry its upper bits. The
+    /// alternative is to write the low nibble alone, which turns BADVERS into
+    /// NOERROR without a word.
     fn wire_flags_and_extension(&self) -> Result<(Flags, u8), ProtoError> {
         if self.rcode.needs_opt() && self.edns.is_none() {
             return Err(ProtoError::ExtendedRcodeWithoutOpt {
@@ -226,11 +234,12 @@ impl<'a> Message<'a> {
     /// The header for this message, with every count derived from the sections
     /// actually held.
     ///
-    /// Crate-private: it exists to serialize, and it returns a `Result` only
-    /// because a section could in principle hold more than 65535 entries. Making
-    /// every caller handle an error that cannot arise in practice is not worth
-    /// the convenience, and the things callers actually want - the identifier,
-    /// the flags, a section's length - are all directly available.
+    /// Crate-private. It exists to serialize, and it returns a `Result` only
+    /// because a section can in principle hold more than 65535 entries. Every
+    /// caller otherwise handles an error that cannot arise in practice.
+    ///
+    /// What callers actually want is already public: the identifier, the flags,
+    /// and the length of a section.
     pub(crate) fn header(&self) -> Result<Header, ProtoError> {
         let (flags, _) = self.wire_flags_and_extension()?;
         let mut header = Header::from_parts(self.id, flags);
@@ -252,7 +261,7 @@ impl<'a> Message<'a> {
     ///
     /// Either the complete message is appended or `out` is left exactly as it was
     /// found. A half-written message whose header promises records that were
-    /// never written is worse than no message: the caller might still send it.
+    /// never written is worse than no message: the caller can still send it.
     pub fn write(&self, out: &mut Vec<u8>) -> Result<(), ProtoError> {
         let start = out.len();
         match self.write_inner(out, start) {
@@ -275,20 +284,19 @@ impl<'a> Message<'a> {
 
     /// Write the message, dropping records from the end until it fits `limit`.
     ///
-    /// Returns `true` when something was dropped, in which case the written
-    /// header carries the TC bit and the peer must retry over TCP
-    /// (RFC 1035 section 4.1.1).
+    /// Returns `true` when something was dropped. The written header then carries
+    /// the TC bit, and the peer must retry over TCP (RFC 1035 section 4.1.1).
     ///
     /// What the writer will not do:
     ///
-    /// - Drop the question. A response echoes the question it answers, so if the
-    ///   header and the question alone exceed the limit the write fails instead.
+    /// - Drop the question. A response echoes the question it answers. If the
+    ///   header and the question alone exceed the limit, the write fails.
     /// - Drop the OPT record. It carries the payload size and the DO bit, which
     ///   the peer needs to understand the truncated answer. Its space is reserved
     ///   before anything else is written.
-    /// - Split a record set. RFC 2181 section 9 forbids a partial set, so when a
-    ///   record does not fit, the writer removes the records already written that
-    ///   share its name, type, and class.
+    /// - Split a record set. RFC 2181 section 9 forbids a partial set. When a
+    ///   record does not fit, the writer removes every record already written
+    ///   that shares its name, type, and class.
     ///
     /// Records are dropped from the end: additional first, then authority, then
     /// answer. Nothing is reordered.
@@ -394,10 +402,11 @@ impl<'a> Message<'a> {
             }
         }
 
-        // OPT goes back where it was found. Appending it last would move it
-        // behind a trailing TSIG record, which RFC 8945 section 5.2 forbids.
+        // OPT goes back where it was found. Appended last, it lands behind a
+        // trailing TSIG record, which RFC 8945 section 5.2 forbids.
+        //
         // A message we built ourselves has no remembered position, so OPT lands
-        // last; a parsed one that gained or lost records has its position
+        // last. A parsed one that gained or lost records has its position
         // clamped to what the section can still hold.
         let opt_at = self.edns.as_ref().map(|_| {
             self.opt_position
@@ -424,12 +433,17 @@ impl<'a> Message<'a> {
     }
 }
 
-/// What the additional section yields: its ordinary records, the EDNS state
-/// lifted out of it, the upper eight bits of the response code that rode in the
-/// OPT record, and how many ordinary records preceded OPT.
+/// What the additional section yields.
+///
+/// It holds four things:
+///
+/// - The ordinary records.
+/// - The EDNS state, lifted out of the section.
+/// - The upper eight bits of the response code, which rode in the OPT record.
+/// - How many ordinary records preceded OPT.
 type ParsedAdditional<'a> = (Vec<Record<'a>>, Option<Edns<'a>>, u8, Option<usize>);
 
-/// Read the additional section, routing the one OPT record it may contain to
+/// Read the additional section, routing the one OPT record it can contain to
 /// `Edns` instead of collecting it as a resource record.
 fn parse_additional<'a>(
     message: &'a [u8],
@@ -488,10 +502,10 @@ type ParseOne<'a, T> = fn(&'a [u8], usize) -> Result<(T, usize), ProtoError>;
 
 /// Read `count` items with `parse_one`, advancing `pos`.
 ///
-/// One function for all four sections so the rule below lives in one place
-/// rather than four: the count is a claim by the sender, used only as a loop
-/// bound and never to reserve memory. Pre-allocating for a claimed count is how
-/// a parser turns a small packet into a large allocation.
+/// One function serves all four sections, so the rule below lives in one place
+/// and not in four. The count is a claim by the sender. It is used as a loop
+/// bound and never to reserve memory. A parser that pre-allocates for a claimed
+/// count turns a small packet into a large allocation.
 fn parse_section<'a, T>(
     message: &'a [u8],
     pos: &mut usize,
@@ -585,8 +599,8 @@ mod tests {
     }
 
     /// A message carries no counts, so a constructed one is stable under write
-    /// and parse. Storing them would make this fail: `Header::response_to` zeroes
-    /// every count, and the message holds a question.
+    /// and parse. Stored counts break this test, because `Header::response_to`
+    /// zeroes every count while the message still holds a question.
     #[test]
     fn a_constructed_response_survives_a_round_trip() {
         let bytes = response();
@@ -615,7 +629,7 @@ mod tests {
         assert_eq!(written.qdcount(), 1);
     }
 
-    /// Counts that no message of this size could honour are refused before any
+    /// Counts that no message of this size can honour are refused before any
     /// section is parsed.
     #[test]
     fn rejects_counts_the_message_cannot_hold() {
@@ -633,8 +647,8 @@ mod tests {
         }
     }
 
-    /// A count that is merely wrong, rather than impossible, still fails - just
-    /// later, on the missing bytes.
+    /// A count that is merely wrong, rather than impossible, still fails. It
+    /// fails later, on the missing bytes.
     #[test]
     fn rejects_a_count_that_outruns_the_bytes() {
         let mut bytes = response();
@@ -838,17 +852,17 @@ mod tests {
         ));
     }
 
-    /// The response code spans the header and the OPT record. Values above 15
-    /// need the OPT record, and writing one without it would silently become a
-    /// different, valid-looking code.
+    /// The response code spans the header and the OPT record. A value above 15
+    /// needs the OPT record. Written without one, it becomes a different code
+    /// that looks entirely valid.
     #[test]
     fn the_response_code_spans_the_header_and_the_opt_record() {
         let bytes = response();
         let mut message = Message::parse(&bytes).unwrap();
 
-        // No OPT record: a small code writes, an extended one is refused at the
-        // moment the answer is fixed rather than when it is set, because
-        // attaching EDNS afterwards would make it writable.
+        // No OPT record. A small code writes. An extended one is refused at the
+        // moment the answer is fixed, not when it is set, because attaching EDNS
+        // afterwards makes it writable.
         assert!(message.edns.is_none());
         message.set_rcode(Rcode::NXDOMAIN);
         assert_eq!(message.rcode(), Rcode::NXDOMAIN);
@@ -901,10 +915,11 @@ mod tests {
         );
     }
 
-    /// RFC 3225 section 3: the DO bit is copied from the query. Clearing it
-    /// tells a validating resolver we are not DNSSEC aware, so it must be set
-    /// in the query for this test to mean anything - the earlier version of this
-    /// test built the query with DO already clear and could not fail.
+    /// RFC 3225 section 3: the DO bit is copied from the query. A cleared bit
+    /// tells a validating resolver that we are not DNSSEC aware.
+    ///
+    /// The bit must be set in the query for this test to mean anything. An
+    /// earlier version built the query with DO already clear, and cannot fail.
     #[test]
     fn a_response_copies_the_dnssec_ok_bit() {
         let bytes = response();
@@ -962,9 +977,11 @@ mod tests {
     }
 
     /// The response code is stored whole, so dropping the EDNS state cannot
-    /// quietly rewrite it. Before ADR-016 this narrowed 0x123 to NXDOMAIN and,
-    /// worse, turned BADVERS into NOERROR - the exact substitution `set_rcode`
-    /// existed to prevent, reachable by ordinary field assignment.
+    /// quietly rewrite it.
+    ///
+    /// Before ADR-016 this narrowed 0x123 to NXDOMAIN. Worse, it turned BADVERS
+    /// into NOERROR. That is the exact substitution `set_rcode` existed to
+    /// prevent, and ordinary field assignment reached it.
     #[test]
     fn removing_edns_cannot_rewrite_the_response_code() {
         let bytes = response();
@@ -986,8 +1003,8 @@ mod tests {
             ProtoError::ExtendedRcodeWithoutOpt { rcode: 0x123 }
         );
 
-        // BADVERS is the dangerous case: its low nibble is zero, so a narrowing
-        // write would emit NOERROR and look entirely valid.
+        // BADVERS is the dangerous case. Its low nibble is zero, so a narrowing
+        // write emits NOERROR and looks entirely valid.
         message.set_rcode(Rcode::BADVERS);
         assert_eq!(
             message.write(&mut Vec::new()).unwrap_err(),
@@ -1001,10 +1018,10 @@ mod tests {
         assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::BADVERS);
     }
 
-    /// OPT must go back where it was found. Appending it last moves it behind a
-    /// trailing TSIG record, and RFC 8945 section 5.2 requires TSIG to be last -
-    /// so a rewrite would turn a valid signed message into one every peer
-    /// rejects before it even checks the signature.
+    /// OPT must go back where it was found. Appended last, it lands behind a
+    /// trailing TSIG record, and RFC 8945 section 5.2 requires TSIG to be last.
+    /// A rewrite turns a valid signed message into one that every peer
+    /// rejects before it checks the signature.
     ///
     /// TSIG is type 250, which parses today through the unknown-RDATA path, so
     /// this is reachable now rather than only once TSIG is implemented.
@@ -1168,8 +1185,8 @@ mod tests {
         assert!(!Message::parse(&out).unwrap().flags.truncated());
     }
 
-    /// The TC bit tells the peer to retry over TCP, so it must be set exactly
-    /// when records were dropped, and the counts must describe what was written.
+    /// The TC bit tells the peer to retry over TCP. It must be set exactly when
+    /// records were dropped, and the counts must describe what was written.
     #[test]
     fn a_message_over_the_limit_drops_records_and_sets_tc() {
         let bytes = response_with_answers(10);
@@ -1247,9 +1264,9 @@ mod tests {
         assert_eq!(edns.payload_size, 1232);
     }
 
-    /// A response echoes its question, so a limit that cannot hold the header,
-    /// the question, and the OPT record fails rather than writing a message the
-    /// peer cannot match to its query.
+    /// A response echoes its question. A limit too small for the header, the
+    /// question, and the OPT record fails. The alternative is a message the peer
+    /// cannot match to its query.
     #[test]
     fn a_limit_below_the_question_is_an_error() {
         let bytes = response_with_answers(1);
