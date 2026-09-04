@@ -240,3 +240,74 @@ external model review (Codex) of the proposed reversal.
 - **Consequences:** Phase 04 grows a data model it did not have. Blocking decisions
   become explainable (which group, which list, which rule), which the future
   dashboard needs.
+
+## ADR-016: Message guards its invariants by encapsulation, not by a builder
+
+Decided 2026-09-03, after a review found two ways to put a `Message` into a state
+the API was written to prevent.
+
+- **Context:** `Message` accumulated fields that are not plain data. The section
+  counts are derived, so `header` is crate-private. The OPT pseudo-record is
+  message metadata rather than a resource record, so `edns` is lifted out of the
+  additional section into its own field. Two findings then showed invariants
+  leaking: a caller could `set_rcode(BADVERS)` and afterwards assign
+  `edns = None`, and the message would silently serialize as NOERROR; and
+  serialization reordered OPT relative to other additional records.
+
+  The obvious reaction was a builder: construct a `Message` through
+  `MessageBuilder`, validating on `build()`. That reaction is worth recording
+  because it is wrong for these defects.
+
+- **Decision:** Guard the invariants where they can actually be broken, rather
+  than at construction time.
+  1. `Message` stores the full twelve-bit `rcode` canonically. Serialization
+     derives both wire halves from it and fails when an extended code has no OPT
+     record to carry its upper bits. The bad state stops being representable
+     instead of being checked for at one doorway.
+  2. `rcode` is private with `rcode()` and `set_rcode()`, because the header's
+     nibble is derived from it and the two must not drift apart. `edns` stays a
+     public field: once the code is stored whole, replacing or clearing the EDNS
+     state cannot corrupt anything, it only changes whether an extended code is
+     writable - and `write` reports that. Privacy there would be ceremony rather
+     than safety. Plain data such as the section vectors stays public.
+  3. `Edns` no longer keeps its own copy of the extended response code. Two
+     places to store one value is two places for it to disagree; `Edns::parse`
+     hands the bits to `Message` and `write` takes them back as an argument.
+  4. No builder for now. See ADR-017 for when to revisit.
+
+- **Consequences:**
+  - The two defects become impossible rather than merely discouraged, which is
+    what ADR-011 asks for.
+  - A test that asserted "removing the EDNS state narrows the response code" is
+    deleted rather than kept. It documented the hole as though it were a feature.
+  - Construction ergonomics get slightly worse for callers that set many fields.
+    That cost is accepted until the request pipeline shows what those callers
+    actually need.
+
+- **Why not a builder:** a builder validates one moment, `build()`. Both defects
+  occur after that moment - one inside `write`, one in ordinary field assignment
+  on an already-built value. A builder would have added a second way to make a
+  `Message` and left both bugs in place. The precedent in this crate points the
+  same way: the two invariants that already hold, derived section counts and at
+  most one OPT, hold because the bad state cannot be expressed, not because
+  something checks for it.
+
+## ADR-017: Revisit a message builder when the request pipeline exists
+
+- **Context:** ADR-016 rejected a builder as the fix for two specific defects.
+  That is not an argument that builders are wrong here in general. Builders are
+  idiomatic Rust - `std::process::Command`, `std::fs::OpenOptions`,
+  `std::thread::Builder` - and the Rust API Guidelines recommend one where
+  construction has many optional parameters or multi-step setup.
+- **Decision:** Defer the decision rather than settle it. Revisit when the
+  request pipeline (`docs/01-wire-format-and-transports/07-request-pipeline.md`)
+  assembles real responses, because that is the first caller that sets many
+  optional fields at once: answers, the AA bit, a response code, an echoed EDNS
+  payload size, and truncation. Judge it then against what that code actually
+  needs, not against what we imagine it will need (ADR-006).
+- **Shape if adopted:** a builder for the construction path only. `parse` keeps
+  returning a `Message` directly, because a parsed message is not built, it is
+  read. Two vocabularies for making a `Message` is the cost to weigh.
+- **Consequences:** `Message::response_to` plus field assignment stays the
+  construction path until then. If that proves awkward in the pipeline, this ADR
+  is the trigger to act rather than to rediscover the question.

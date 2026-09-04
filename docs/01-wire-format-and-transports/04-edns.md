@@ -78,9 +78,8 @@ pub struct Edns<'a> {
 - `Message::edns()` finds and interprets the OPT record; the record list itself
   keeps OPT out of normal answer processing (it is metadata, not data).
 - Lifting OPT out of the record list is what lets `Record` hold a plain `ttl: Ttl`.
-  While OPT is still an ordinary `Record`, the 32-bit word in the TTL position has two
-  possible meanings, so `Record` keeps it raw and `Record::ttl()` returns an
-  `Option<Ttl>`. Removing that option is part of this file's work, not a leftover.
+  `Record::parse` refuses an OPT record outright, so the field is unconditionally a
+  lifetime and the answer and authority sections get their OPT check for free.
 - The pipeline (file 07) owns the truncation decision: serialize, compare
   against the effective limit, trim and set TC. The writer supports "serialize
   up to N bytes, report what fit" so we do not serialize twice.
@@ -95,19 +94,60 @@ pub struct Edns<'a> {
   came from an external review and is the reason `Flags` has no public rcode
   setter.
 
+### Known constraint: OPT position versus TSIG
+
+Lifting OPT out of the additional section loses where it sat, and writing puts it last.
+Lifting it out loses its position, and position matters. TSIG
+([RFC 8945](https://datatracker.ietf.org/doc/html/rfc8945) section 5.2) and SIG(0) must be
+the final record in the additional section, so a message arriving as `OPT, TSIG` and
+rewritten as `TSIG, OPT` is invalid - every peer rejects it before checking the signature.
+
+An earlier version of this file claimed nothing broke yet because TSIG is not implemented.
+That was wrong, and a review caught it: TSIG is type 250, which parses today through the
+unknown-RDATA path, so the malformed output was already constructible. The defect was in
+the code the moment OPT was lifted out, not deferred to phase 10.
+
+`Message` therefore remembers how many ordinary additional records preceded OPT and puts
+it back there when writing. A message we compose ourselves has no remembered position and
+puts OPT last; a parsed one that gained or lost records has its position clamped to what
+the section can still hold. Phase 10 may still want signing to own message assembly, since
+it signs the bytes including OPT, but the wire format no longer depends on that happening.
+
 ## Tasks
 
-- [ ] OPT parse/write, TTL field bit unpacking, option TLV iterator.
-- [ ] 12-bit `Rcode` combining header + OPT bits.
-- [ ] Effective payload size computation.
-- [ ] BADVERS response for version > 0.
+- [x] OPT parse/write, metadata word bit unpacking, option TLV iterator.
+- [x] `Message` lifts OPT out of the additional section into `Edns`, refuses a second
+      one, and puts it back when writing. `Record::parse` refuses OPT outright, which
+      gives the answer and authority sections their check for free and lets `Record`
+      hold a plain `Ttl`.
+- [x] 12-bit `Rcode`: `Message` stores it whole and derives both wire halves when
+      writing, failing when an extended code has no OPT record to carry its upper bits
+      (ADR-016). `set_rcode` is infallible because whether a code is expressible depends
+      on state that may still change.
+- [x] Effective payload size: `min(peer advertised, server limit)`, never below the
+      512-byte floor. Takes the server's limit as an argument because the configured
+      ceiling lives in phase 03, not in the wire crate. `Message::effective_payload_size`
+      covers the no-OPT case, which is 512 - a peer that did not ask for EDNS has not
+      told us it can take more.
+- [x] BADVERS for a version we do not implement, advertising the version we do.
+      Applied in `Message::response_to`, so the default response to an unsupported
+      version is correct rather than depending on every caller remembering a policy.
 - [ ] Truncation support in the message writer (budgeted serialization).
-- [ ] Echo-OPT-only-if-present behavior in the pipeline.
+- [x] A response carries OPT if and only if the query did, with the DO bit copied
+      (RFC 3225 section 3) and the payload size ours rather than the peer's.
+- [x] OPT keeps its position among the additional records, so a rewrite cannot move it
+      behind a terminal TSIG or SIG(0).
+- [ ] Verify against a real signed message once TSIG lands in phase 10. The ordering is
+      right by construction now, but nothing has checked it against a signature.
 
 ## Testing
 
 - `dig +bufsize=1232 +dnssec` capture: verify size, DO bit, version parse.
 - Query without OPT: response must not carry one; effective limit 512 enforced.
+- Ordering: a parsed `OPT, TSIG` message must rewrite byte-identically, and an
+  `ordinary, OPT, ordinary` message must keep OPT between the two and report ARCOUNT 3.
+- Response codes: all 4096 values round-trip through `Message` without disturbing the
+  payload size, version, DO bit, identifier, or questions.
 - Oversized answer test: assert TC=1 and a well-formed (not mid-record cut)
   message.
 - Fuzz: OPT with garbage options TLVs must parse (ignored), never panic.

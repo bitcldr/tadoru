@@ -88,6 +88,30 @@ pub enum ProtoError {
     #[error("serialized message is {len} bytes, over the 65535 byte limit")]
     MessageTooLong { len: usize },
 
+    /// An OPT pseudo-record turned up where a resource record belongs. EDNS is
+    /// message metadata, so it may appear only once, only in the additional
+    /// section, and `Message` lifts it out rather than storing it as a record.
+    #[error("OPT pseudo-record at offset {offset} is not a resource record")]
+    MisplacedOptRecord { offset: usize },
+
+    /// More than one OPT record. RFC 6891 section 6.1.1 allows exactly one.
+    #[error("second OPT record at offset {offset}; a message may carry only one")]
+    MultipleOptRecords { offset: usize },
+
+    /// An OPT record's owner name was not the root (RFC 6891 section 6.1.2).
+    #[error("OPT record at offset {offset} has an owner name other than the root")]
+    OptOwnerNameNotRoot { offset: usize },
+
+    /// An EDNS option's length ran past the end of the OPT record's data.
+    #[error("malformed EDNS option at offset {offset}")]
+    MalformedEdnsOption { offset: usize },
+
+    /// A response code above 15 needs an OPT record to carry its upper bits.
+    /// Writing one without an OPT record would truncate it into a different,
+    /// valid-looking code, so it is refused instead.
+    #[error("response code {rcode} needs an OPT record to carry its upper bits")]
+    ExtendedRcodeWithoutOpt { rcode: u16 },
+
     /// The record's fields did not fill its declared RDLENGTH exactly. Trailing
     /// bytes are as much of a problem as missing ones: they mean we and the
     /// sender disagree about the record's shape, so anything we parsed from it

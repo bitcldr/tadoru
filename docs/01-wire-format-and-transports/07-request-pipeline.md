@@ -78,6 +78,10 @@ impl DnsService {
 - [ ] Per-query deadline plumbing (tokio timeout at the handle boundary).
 - [ ] Compiled-in test zone answer.
 - [ ] Golden tests: byte-exact expected responses for a matrix of queries.
+- [ ] Decide whether response assembly wants a `Message` builder (ADR-017). This is
+      the first caller that sets many optional fields at once - answers, the AA bit,
+      a response code, an echoed EDNS payload size, truncation - so judge it against
+      this code rather than in the abstract.
 
 ## Testing
 
