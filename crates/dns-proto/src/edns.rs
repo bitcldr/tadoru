@@ -126,6 +126,16 @@ impl<'a> Edns<'a> {
     }
 
     /// Append this as an OPT record.
+    /// Bytes this record occupies on the wire.
+    ///
+    /// The writer reserves this before it drops anything, because an OPT record
+    /// is never dropped: it carries the payload size and the DO bit, which the
+    /// peer needs to read a truncated answer and to retry.
+    pub(crate) fn wire_len(&self) -> usize {
+        // Root owner name, TYPE, CLASS, the metadata word, RDLENGTH, options.
+        1 + 2 + 2 + 4 + 2 + self.options.len()
+    }
+
     /// Write the OPT record, carrying `extended_rcode` in the metadata word.
     ///
     /// The bits are a parameter rather than a field because the response code is
