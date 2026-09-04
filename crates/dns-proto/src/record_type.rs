@@ -4,13 +4,13 @@ use core::fmt;
 
 /// The type of a resource record, or the type asked for in a question.
 ///
-/// A newtype over the wire value rather than an enum, for the reason given in
-/// [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597): a type we do not
-/// recognize must round-trip unchanged. An enum would force every match to
-/// funnel unknown values into a lossy bucket.
+/// A newtype over the wire value rather than an enum, for the reason
+/// [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597) gives: a type we do
+/// not recognize must round-trip unchanged. An enum forces every match to funnel
+/// unknown values into a lossy bucket.
 ///
-/// Values above 255 exist (for example SVCB and HTTPS), so this wraps a `u16`
-/// and the whole space is valid.
+/// Values above 255 exist, for example SVCB and HTTPS. This wraps a `u16`, and
+/// the whole space is valid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordType(u16);
 
@@ -52,7 +52,7 @@ impl RecordType {
     /// EDNS pseudo-record (RFC 6891). Never stored in a zone.
     pub const OPT: Self = Self(41);
 
-    // Query-only types (QTYPE values, RFC 1035 section 3.2.3). They may appear
+    // Query-only types (QTYPE values, RFC 1035 section 3.2.3). They can appear
     // in a question but never as the type of a stored record.
 
     /// Zone transfer (RFC 5936). Phase 10.
@@ -72,7 +72,7 @@ impl RecordType {
         self.0
     }
 
-    /// True for types that may only appear in a question, never as a stored
+    /// True for types that can only appear in a question, never as a stored
     /// record. Used when validating zone data and dynamic updates.
     pub const fn is_query_only(self) -> bool {
         matches!(self.0, 251..=255)
