@@ -2,13 +2,15 @@
 
 use core::fmt;
 
-/// How long a record may be cached, in seconds.
+/// How long a record can be cached, in seconds.
 ///
-/// The wire field is 32 bits but only 31 are usable:
+/// The wire field is 32 bits, but only 31 are usable.
 /// [RFC 2181 section 8](https://datatracker.ietf.org/doc/html/rfc2181#section-8)
 /// reserves the top bit and says a receiver must treat any value with that bit
-/// set as zero. Putting that rule in the type means no caller can hold a TTL
-/// that a peer would interpret differently.
+/// set as zero.
+///
+/// That rule lives in the type, so no caller holds a TTL that a peer reads
+/// differently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ttl(u32);
 
@@ -21,8 +23,8 @@ impl Ttl {
 
     /// Build a lifetime.
     ///
-    /// Returns `None` above [`Ttl::MAX`], because such a value cannot be sent:
-    /// every receiver would read it as zero.
+    /// Returns `None` above [`Ttl::MAX`]. Such a value cannot be sent, because
+    /// every receiver reads it as zero.
     pub const fn new(seconds: u32) -> Option<Self> {
         if seconds <= Self::MAX {
             Some(Self(seconds))

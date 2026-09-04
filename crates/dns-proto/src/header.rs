@@ -122,11 +122,13 @@ impl Header {
 
     /// A response header for `query`: same identifier and sanitized flags.
     ///
-    /// **All section counts start at zero, including the question count.** The
-    /// query's count is a claim about bytes we may have failed to parse, so
-    /// copying it could produce a response promising questions it does not
-    /// carry - exactly what happens on a malformed query answered with FORMERR.
-    /// `Message` raises the count when it actually echoes a parsed question.
+    /// **All section counts start at zero, including the question count.**
+    ///
+    /// The query's count is a claim about bytes this parser can have failed to
+    /// read. A copied count promises questions the response does not carry. That
+    /// is what happens on a malformed query answered with FORMERR.
+    ///
+    /// `Message` raises the count when it echoes a parsed question.
     pub fn response_to(query: &Self) -> Self {
         Self {
             id: query.id,
@@ -246,7 +248,7 @@ mod tests {
         assert!(response.is_response());
 
         // Every count starts at zero, including questions: the query's counts
-        // describe bytes we may not have parsed. `Message` raises them as it
+        // describe bytes we cannot have parsed. `Message` raises them as it
         // adds sections.
         assert_eq!(response.qdcount(), 0);
         assert_eq!(response.ancount(), 0);

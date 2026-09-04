@@ -6,8 +6,8 @@ use crate::{Class, Name, ProtoError, RecordType};
 ///
 /// The type and class fields are QTYPE and QCLASS, which are **supersets** of
 /// the record TYPE and CLASS. Values such as AXFR and ANY are legal here and
-/// nowhere else, which is why nothing in this type rejects them - the
-/// restriction belongs to records, and `RData::parse` enforces it there.
+/// nowhere else. Nothing in this type rejects them, because the restriction
+/// belongs to records, and `RData::parse` enforces it there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question<'a> {
     pub name: Name<'a>,
@@ -61,8 +61,8 @@ impl<'a> Question<'a> {
 mod tests {
     use super::*;
 
-    /// The question from a real `dig example.com A`, as it sits at offset 12 of
-    /// a message, plus a trailing byte that must be left alone.
+    /// The question from a real `dig example.com A`, as it sits at offset 12 of a
+    /// message. The trailing byte must be left alone.
     const QUESTION: &[u8] = b"\x07example\x03com\x00\x00\x01\x00\x01!";
 
     #[test]
@@ -84,9 +84,9 @@ mod tests {
         assert_eq!(out, &QUESTION[..end]);
     }
 
-    /// The fixture above uses A and IN, which are both numerically 1, so it
-    /// would pass even if the two fields were written in the wrong order. This
-    /// pins each field to its own offset with distinct values.
+    /// The fixture above uses A and IN, which are both 1, so it passes even when
+    /// the two fields are written in the wrong order. This test pins each field
+    /// to its own offset with distinct values.
     #[test]
     fn type_and_class_occupy_their_own_positions() {
         let mut message = b"\x03com\x00".to_vec();
@@ -103,9 +103,9 @@ mod tests {
         assert_eq!(&out[7..9], &[0x00, 0x03], "class comes second");
     }
 
-    /// A question's name may be compressed in theory, and the returned offset
-    /// must still be the position after the pointer rather than after the name
-    /// it points at.
+    /// A question's name can be compressed in theory. The returned offset must
+    /// still be the position after the pointer, not after the name it points
+    /// at.
     #[test]
     fn follows_a_compressed_name() {
         let mut message = vec![0u8; 12];

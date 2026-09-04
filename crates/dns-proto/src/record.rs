@@ -2,21 +2,21 @@
 
 use crate::{Class, Name, ProtoError, RData, RecordType, Ttl};
 
-/// One resource record: a name, how long it may be cached, and a payload.
+/// One resource record: a name, how long it can be cached, and a payload.
 ///
 /// There is deliberately no `record_type` field. The type is a property of the
-/// payload, and storing it separately would let the two disagree - a header
-/// claiming A over a payload holding a name. [`Record::record_type`] derives it
+/// payload. A separate field lets the two disagree, so that a header claims A
+/// over a payload that holds a name. [`Record::record_type`] derives the type
 /// from the payload instead (ADR-011).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record<'a> {
     pub name: Name<'a>,
     pub class: Class,
-    /// How long this record may be cached, already canonical.
+    /// How long this record can be cached, already canonical.
     ///
-    /// Unconditionally a lifetime: the one type whose word in this position
-    /// means something else is OPT, and a `Record` can never be an OPT record
-    /// (see [`Record::parse`]).
+    /// Always a lifetime. OPT is the one type whose word in this position means
+    /// something else, and a `Record` can never be an OPT record. See
+    /// [`Record::parse`].
     pub ttl: Ttl,
     pub rdata: RData<'a>,
 }
@@ -45,20 +45,21 @@ impl<'a> Record<'a> {
         let rtype = RecordType::new(u16::from_be_bytes([fields[0], fields[1]]));
 
         // OPT is not a resource record. Its word in the TTL position is EDNS
-        // metadata, and reading it as a lifetime would zero the whole thing once
-        // the extended response code reached 128. Refusing here means a `Record`
-        // always holds a real TTL, and it gives the answer and authority
-        // sections their OPT check for free: `Message` routes the one legal OPT,
-        // in the additional section, to `Edns` before this is ever called.
+        // metadata. Read as a lifetime, that word becomes zero as soon as the
+        // extended response code reaches 128.
+        //
+        // This refusal means a `Record` always holds a real TTL. It also gives
+        // the answer and authority sections their OPT check at no cost.
+        // `Message` routes the one legal OPT to `Edns` before this runs.
         if rtype.is_pseudo() {
             return Err(ProtoError::MisplacedOptRecord { offset: start });
         }
 
         let class = Class::new(u16::from_be_bytes([fields[2], fields[3]]));
-        // Canonicalized here, once, so the stored value is always what we would
-        // write. Leaving it raw and normalizing on write instead made two records
-        // that mean the same thing compare unequal while producing identical
-        // bytes - a fuzz finding.
+        // Canonicalized here, once, so the stored value is always what we write.
+        // A raw value normalized at write time made two records that mean the
+        // same thing compare unequal while producing identical bytes. A fuzz run
+        // found that.
         let ttl = Ttl::from_wire(u32::from_be_bytes([
             fields[4], fields[5], fields[6], fields[7],
         ]));
@@ -104,10 +105,9 @@ impl<'a> Record<'a> {
 
     /// Append the record, with every name written out in full.
     ///
-    /// RDLENGTH is reserved and then backfilled from what the payload actually
-    /// produced. It is never carried over from a parsed value, because a name
-    /// that arrived compressed expands when written and the old length would be
-    /// too small.
+    /// RDLENGTH is reserved and then backfilled from what the payload produced.
+    /// It is never carried over from a parsed value. A name that arrived
+    /// compressed expands when written, which makes the old length too small.
     pub fn write(&self, out: &mut Vec<u8>) -> Result<(), ProtoError> {
         self.name.write(out);
         out.extend_from_slice(&self.record_type().value().to_be_bytes());
@@ -123,7 +123,7 @@ impl<'a> Record<'a> {
 
         let Ok(rdlength) = u16::try_from(rdlength) else {
             // Undo the partial record so the caller is not left with a mangled
-            // buffer it might still send.
+            // buffer it can still send.
             out.truncate(rdlength_at - Self::RDLENGTH_OFFSET - self.name.wire_len());
             return Err(ProtoError::RdataTooLong { len: rdlength });
         };
@@ -140,8 +140,8 @@ mod tests {
     use crate::TxtData;
     use std::net::Ipv4Addr;
 
-    /// An answer record as it appears in a real response: the name compressed to
-    /// the question at offset 12, then A / IN / 300 / 4 bytes of address.
+    /// An answer record as it appears in a real response. The name is compressed
+    /// to the question at offset 12, then A / IN / 300 / 4 bytes of address.
     fn response_with_answer() -> (Vec<u8>, usize) {
         let mut message = vec![0u8; 12];
         message.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01"); // question
@@ -168,9 +168,9 @@ mod tests {
         assert_eq!(end, message.len());
     }
 
-    /// The type is not stored, so what gets written must come from the payload.
-    /// Comparing `record_type()` with `rdata.record_type()` would only restate
-    /// the implementation; this checks the bytes on the wire instead.
+    /// The type is not stored, so the written type must come from the payload.
+    /// A comparison of `record_type()` with `rdata.record_type()` only restates
+    /// the implementation. This test reads the bytes on the wire instead.
     #[test]
     fn the_written_type_comes_from_the_payload() {
         let record = Record::new(
@@ -195,9 +195,9 @@ mod tests {
         assert_eq!(record.record_type(), RecordType::MX);
     }
 
-    /// The case RDLENGTH backfilling exists for: the parsed record declares 4
-    /// bytes of payload and a 2-byte compressed name, but writing expands the
-    /// name, so the written record is longer than the one read.
+    /// The case RDLENGTH backfilling exists for. The parsed record declares 4
+    /// bytes of payload and a 2-byte compressed name. Writing expands the name,
+    /// so the written record is longer than the one read.
     #[test]
     fn writing_expands_a_compressed_name_and_fixes_rdlength() {
         let mut message = vec![0u8; 12];
@@ -337,10 +337,10 @@ mod tests {
         assert_eq!(out, original);
     }
 
-    /// OPT is not a resource record, so parsing one as a record is refused.
-    /// That is what lets `Record::ttl` be a plain `Ttl` rather than a raw word
-    /// with two possible meanings, and it also rejects an OPT record smuggled
-    /// into the answer or authority section, where none may appear.
+    /// OPT is not a resource record, so parsing one as a record is refused. That
+    /// refusal lets `Record::ttl` be a plain `Ttl` instead of a raw word with two
+    /// meanings. It also rejects an OPT record placed in the answer or authority
+    /// section, where none can appear.
     #[test]
     fn refuses_an_opt_pseudo_record() {
         let mut message = Vec::new();
@@ -356,9 +356,9 @@ mod tests {
         );
     }
 
-    /// Records are appended, so writing into a buffer that already holds a
-    /// header and a question must not disturb what is there or miscompute where
-    /// RDLENGTH goes.
+    /// Records are appended. A write into a buffer that already holds a header
+    /// and a question must not disturb them. It must also put RDLENGTH in the
+    /// right place.
     #[test]
     fn writes_into_a_non_empty_buffer() {
         let (message, answer_at) = response_with_answer();
@@ -374,8 +374,9 @@ mod tests {
         assert_eq!(end, out.len() - prefix_len);
     }
 
-    /// A payload too large for the 16-bit RDLENGTH field must fail rather than
-    /// write a truncated length, and must leave the buffer as it found it.
+    /// A payload too large for the 16-bit RDLENGTH field must fail instead of
+    /// writing a truncated length. It must also leave the buffer as it found
+    /// it.
     #[test]
     fn refuses_a_payload_that_does_not_fit_rdlength() {
         // 258 strings of 255 bytes each: 66048 bytes, just over the 65535 limit.

@@ -34,13 +34,13 @@ mod label_kind {
 
 /// A domain name, stored decompressed in wire form.
 ///
-/// The bytes are a sequence of length-prefixed labels ending with a zero byte,
-/// exactly as they appear on the wire with every compression pointer resolved.
-/// DNS names are always absolute, so the trailing root byte is always present.
+/// The bytes are a sequence of length-prefixed labels that ends with a zero
+/// byte, as they appear on the wire with every compression pointer resolved. DNS
+/// names are always absolute, so the trailing root byte is always present.
 ///
-/// A name that arrived without pointers borrows the packet buffer. Only a name
-/// that had to be reassembled allocates, which is the uncommon case on the hot
-/// path: the question section of a query is never compressed.
+/// A name that arrived without pointers borrows the packet buffer. Only a
+/// reassembled name allocates, and that is the uncommon case on the hot path.
+/// The question section of a query is never compressed.
 #[derive(Debug, Clone)]
 pub struct Name<'a> {
     /// Validated: every label within limits, total length within limits,
@@ -58,25 +58,25 @@ impl<'a> Name<'a> {
 
     /// Read a name starting at `start` in `message`.
     ///
-    /// Returns the name and the offset just past it **in the original stream**:
-    /// if the name ended in a compression pointer, that is the offset after the
-    /// two pointer bytes, not after wherever the pointer led. Getting this wrong
+    /// Returns the name and the offset just past it **in the original stream**.
+    /// For a name that ended in a compression pointer, that is the offset after
+    /// the two pointer bytes, not after wherever the pointer led. A mistake here
     /// desynchronizes the rest of the message, so it has its own test.
     pub fn parse(message: &'a [u8], start: usize) -> Result<(Self, usize), ProtoError> {
         Self::parse_within(message, start, message.len())
     }
 
-    /// Like [`Name::parse`], but the bytes read *in the enclosing stream* may not
+    /// Like [`Name::parse`], but the bytes read *in the enclosing stream* cannot
     /// pass `stream_end`.
     ///
     /// Only the run of bytes before the first compression pointer is bounded,
-    /// because that is the only part belonging to the enclosing structure. Once a
-    /// pointer is followed the name continues elsewhere in the message by design,
-    /// and the whole message is fair game.
+    /// because that is the only part that belongs to the enclosing structure.
+    /// After a pointer the name continues elsewhere in the message by design, and
+    /// the whole message is fair game.
     ///
-    /// A record's RDATA needs this: without it a name whose length byte lies
-    /// about its size walks into the *next* record and fails with an error
-    /// decided by that record's bytes.
+    /// A record's RDATA needs this. Without it, a name whose length byte lies
+    /// about its size walks into the *next* record. The error then comes from
+    /// that record's bytes.
     pub(crate) fn parse_within(
         message: &'a [u8],
         start: usize,
@@ -94,7 +94,7 @@ impl<'a> Name<'a> {
         // Length of the decompressed name, checked as we go so a bomb cannot
         // expand before we notice.
         let mut total = 0usize;
-        // How far reading may go. Starts at the caller's limit, widens to the
+        // How far reading can go. Starts at the caller's limit, widens to the
         // whole message once a pointer takes us out of the enclosing structure.
         let mut bound = stream_end.min(message.len());
 
@@ -168,7 +168,7 @@ impl<'a> Name<'a> {
                     let target = (((byte & !label_kind::MASK) as usize) << 8) | low as usize;
 
                     // The name ends here as far as the enclosing message is
-                    // concerned, however far the pointer chain runs.
+                    // concerned, no matter how far the pointer chain runs.
                     if end_in_stream.is_none() {
                         end_in_stream = Some(pos + 2);
                     }
@@ -475,10 +475,11 @@ mod tests {
         );
     }
 
-    /// The backwards-only rule makes the range check redundant: a target below
+    /// The backwards-only rule makes the range check redundant. A target below
     /// the pointer's own position is below the message length by construction.
-    /// The check stays as defence in depth, and this test records why it never
-    /// fires today, so a future relaxation of the rule has to confront it.
+    ///
+    /// The check stays as defence in depth. This test records why it never fires
+    /// today, so a future relaxation of the rule has to confront it.
     #[test]
     fn a_backwards_pointer_is_always_in_range() {
         // A pointer near the end of a long message, aiming backwards at a root
@@ -495,8 +496,8 @@ mod tests {
     #[test]
     fn rejects_an_oversized_label() {
         // 0x40 has the reserved 01 bit pattern, so a 64-byte label cannot even be
-        // expressed. A length byte of 64 is therefore a reserved type, not an
-        // oversized label - worth knowing when reading the error.
+        // expressed. A length byte of 64 is a reserved type, not an oversized
+        // label. That is worth knowing when you read the error.
         let error = Name::parse(b"\x40aaaa", 0).unwrap_err();
         assert_eq!(
             error,
@@ -549,17 +550,16 @@ mod tests {
     /// limit. The length check must fire while following pointers, not after.
     #[test]
     fn rejects_a_decompression_bomb() {
-        // Each entry appends a 10-byte label and points at the previous entry,
-        // so the decompressed length grows by 10 per link while the packet grows
-        // by 13.
+        // Each entry appends a 10-byte label and points at the previous entry.
+        // The decompressed length grows by 10 per link. The packet grows by 13.
         let mut message = b"\x0Aaaaaaaaaaa\x00".to_vec();
         let mut previous = 0usize;
         for _ in 0..40 {
             let here = message.len();
             message.extend_from_slice(b"\x0Aaaaaaaaaaa");
-            // A pointer is fourteen bits across two bytes. Writing only the low
-            // byte works until the target passes 255, then silently aims into
-            // the middle of a label - which is how this test was wrong first.
+            // A pointer is fourteen bits across two bytes. Only the low byte
+            // works until the target passes 255. Past that it aims into the
+            // middle of a label, which is how this test was wrong at first.
             assert!(previous <= 0x3FFF, "offset must fit a pointer");
             message.push(0xC0 | (previous >> 8) as u8);
             message.push((previous & 0xFF) as u8);
@@ -655,8 +655,8 @@ mod tests {
 
     #[test]
     fn storage_preserves_the_original_case() {
-        // Needed for the 0x20 randomization check in phase 05: we must be able
-        // to see the case the peer sent back, even though comparison folds it.
+        // Needed for the 0x20 randomization check in phase 05. We must see the
+        // case the peer sent back, even though comparison folds it.
         let (name, _) = Name::parse(b"\x07ExAmPlE\x03com\x00", 0).unwrap();
         assert_eq!(name.labels().next().unwrap(), b"ExAmPlE");
         assert_eq!(name.to_string(), "ExAmPlE.com.");

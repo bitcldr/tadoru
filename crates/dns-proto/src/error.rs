@@ -49,7 +49,7 @@ pub enum ProtoError {
     #[error("reserved label type {byte:#04x} at offset {offset}")]
     ReservedLabelType { offset: usize, byte: u8 },
 
-    /// A record carried a type that may only appear in a question: AXFR, IXFR,
+    /// A record carried a type that can only appear in a question: AXFR, IXFR,
     /// MAILA, MAILB, or ANY (RFC 1035 section 3.2.3).
     #[error("type {rtype} at offset {offset} may only appear in a question, not as a record")]
     QuestionOnlyRecordType {
@@ -76,7 +76,7 @@ pub enum ProtoError {
     #[error("{len} bytes remain after the last section, starting at offset {offset}")]
     TrailingBytes { offset: usize, len: usize },
 
-    /// The four section counts promise more entries than the message could hold
+    /// The four section counts promise more entries than the message can hold
     /// even if every one were minimal. Checked before parsing anything, so a
     /// packet cannot make us do work proportional to a claim it cannot back.
     #[error("counts promise at least {needed} bytes of sections but only {available} remain")]
@@ -89,8 +89,8 @@ pub enum ProtoError {
     MessageTooLong { len: usize },
 
     /// An OPT pseudo-record turned up where a resource record belongs. EDNS is
-    /// message metadata, so it may appear only once, only in the additional
-    /// section, and `Message` lifts it out rather than storing it as a record.
+    /// message metadata. It appears once, in the additional section only, and
+    /// `Message` lifts it out instead of storing it as a record.
     #[error("OPT pseudo-record at offset {offset} is not a resource record")]
     MisplacedOptRecord { offset: usize },
 
@@ -107,15 +107,15 @@ pub enum ProtoError {
     MalformedEdnsOption { offset: usize },
 
     /// A response code above 15 needs an OPT record to carry its upper bits.
-    /// Writing one without an OPT record would truncate it into a different,
-    /// valid-looking code, so it is refused instead.
+    /// Written without one, it truncates into a different code that looks valid.
+    /// It is refused instead.
     #[error("response code {rcode} needs an OPT record to carry its upper bits")]
     ExtendedRcodeWithoutOpt { rcode: u16 },
 
     /// The record's fields did not fill its declared RDLENGTH exactly. Trailing
-    /// bytes are as much of a problem as missing ones: they mean we and the
-    /// sender disagree about the record's shape, so anything we parsed from it
-    /// is suspect.
+    /// bytes are as much of a problem as missing ones. They mean the sender and
+    /// this parser disagree about the record's shape, which makes everything
+    /// parsed from it suspect.
     #[error("RDATA at offset {offset} declared {declared} bytes but its fields used {used}")]
     RdataLengthMismatch {
         offset: usize,
