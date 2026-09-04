@@ -145,7 +145,7 @@ because storing them would allow two sources of truth for the same fact:
 | QNAME, QTYPE, QCLASS | `Question::name`, `qtype`, `qclass`                  | stored as-is; QTYPE and QCLASS are supersets, so question-only values are legal here                      |
 | NAME, CLASS          | `Record::name`, `Record::class`                      | stored as-is                                                                                              |
 | TYPE                 | **absent** - derived from `Record::record_type()`    | the type is a property of the payload; a stored copy could claim A over a payload holding a name          |
-| TTL                  | `Record` private field, read through `Record::ttl()` | not always a lifetime: OPT reuses the word for EDNS metadata, so the accessor returns `Option<Ttl>`       |
+| TTL                  | `Record::ttl`, a plain `Ttl`                         | unconditionally a lifetime: OPT is the one type whose word means something else, and a `Record` can never be an OPT record |
 | RDLENGTH             | **absent** - recomputed when writing                 | a name that arrived compressed expands on write, so the length that was read is the wrong length to write |
 | RDATA                | `Record::rdata`, an `RData` enum                     | typed per known type, opaque and lossless for the rest (RFC 3597)                                         |
 
@@ -222,7 +222,7 @@ pub struct Question<'a> {
 pub struct Record<'a> {
     pub name: Name<'a>,
     pub class: Class,
-    ttl_field: u32,          // not always a TTL; see below
+    pub ttl: Ttl,            // always a lifetime: a Record is never OPT
     pub rdata: RData<'a>,    // parsed known types + opaque fallback
 }
 
@@ -243,23 +243,24 @@ storing it separately would let the two disagree - a record claiming A over a
 payload holding a name. `Record::record_type()` derives it from the payload, and
 the written TYPE comes from there too.
 
-**`Record` has no `ttl` field either.** The 32-bit word in that position is only
-a lifetime for ordinary records. The OPT pseudo-record reuses it for the
-extended response code, the EDNS version, and the DO flag (RFC 6891 section
-6.1.3), where applying the RFC 2181 rule below would zero the whole word once
-the extended code reached 128 and take the version and flags with it.
-`Record::ttl()` returns an `Option<Ttl>` and answers `None` for OPT, so a cache
-cannot store EDNS metadata as a duration by accident.
+**`Record` holds a plain `Ttl`, and cannot be an OPT record.** The 32-bit word in that
+position is a lifetime for every resource record, but the OPT pseudo-record reuses it for
+the extended response code, the EDNS version, and the DO flag (RFC 6891 section 6.1.3).
+Reading that as a lifetime and applying the RFC 2181 rule below would zero the whole word
+once the extended code reached 128, taking the version and flags with it.
 
-**This shape is interim.** Storing `Option<Ttl>` on the struct instead would
-discard the OPT metadata rather than reinterpret it, and adding a second field
-or a `Ttl | OptMetadata` enum would put the discriminant in two places at once -
-the same contradiction that removing the type field eliminated, since `rdata`
-already says whether this is OPT. The real fix is that OPT should not be a
-`Record` at all: it is a pseudo-record, and `04-edns.md` already plans for
-`Message` to lift it into an `Edns` struct and keep it out of ordinary record
-processing. When that lands, `Record` gains a plain `ttl: Ttl` with no option
-and no raw word. Until `Message` exists there is nowhere to lift it to.
+Rather than give `Record` a field with two possible meanings, `Record::parse` refuses OPT
+outright and `Message` routes it to `Edns` instead. Two things follow. The field is
+unconditionally a lifetime, so no accessor has to return an option or a raw word. And the
+answer and authority sections get their OPT check for free, since neither may contain one
+and `Record::parse` is the only way in.
+
+An earlier version did give `Record` a raw `u32` with an `Option<Ttl>` accessor, as
+scaffolding until `Message` existed to lift OPT out. It is gone. Worth recording why the
+obvious alternatives were not taken: storing `Option<Ttl>` would discard the OPT metadata
+rather than reinterpret it, and a second field or a `Ttl | OptMetadata` enum would put
+the discriminant in two places at once, the same contradiction removing the type field
+eliminated.
 
 ### TTL: canonical on the way in
 
@@ -346,14 +347,12 @@ both landed, so the next three are unblocked and should be done in this order.
 - [x] `Message` parse/write: walk the four sections in count order, validating
       against remaining bytes rather than trusting the counts, and drive
       `set_counts` from the sections actually held.
-- [ ] Round-trip property test: parse(write(m)) == m for arbitrary valid
-      messages (needs `Message`).
+- [x] Round-trip property test: parse(write(m)) == m, plus write idempotence, in the
+      `message_parse` fuzz target.
 
-Still blocked, and not on `Name`:
-
-- [ ] `Message::rcode` and `Message::set_rcode`: join and split the twelve-bit
-      code across header and OPT record; error when an extended code has no OPT
-      record. Needs OPT record handling from `04-edns.md`.
+- [x] `Message::rcode` and `Message::set_rcode`: join and split the twelve-bit code
+      across header and OPT record; refuse an extended code when there is no OPT record,
+      rather than truncating it into a different valid-looking code.
 
 ## Testing
 

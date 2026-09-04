@@ -59,8 +59,9 @@ pub enum RData<'a> {
         port: u16,
         target: Name<'a>,
     },
-    /// Any type we do not parse, including the EDNS OPT pseudo-record, whose
-    /// options the EDNS layer interprets separately.
+    /// Any type we do not parse. OPT is *not* among them: it is refused at every
+    /// construction point, because it is message metadata rather than record
+    /// data, and `Message` routes it to `Edns` instead.
     Unknown(UnknownRdata<'a>),
 }
 
@@ -83,9 +84,10 @@ impl<'a> UnknownRdata<'a> {
     /// Wrap an opaque payload.
     ///
     /// Returns `None` when `rtype` is one this crate parses into a typed variant,
-    /// or a question-only type, which cannot appear as a record at all.
+    /// a question-only type, or the OPT pseudo-record. None of those may appear
+    /// as an opaque resource record payload.
     pub fn new(rtype: RecordType, data: &'a [u8]) -> Option<Self> {
-        if is_typed(rtype) || rtype.is_query_only() {
+        if is_typed(rtype) || rtype.is_query_only() || rtype.is_pseudo() {
             return None;
         }
         Some(Self { rtype, data })
@@ -272,6 +274,16 @@ impl<'a> RData<'a> {
             return Err(ProtoError::QuestionOnlyRecordType {
                 offset: rdata.start,
                 rtype,
+            });
+        }
+
+        // OPT's payload is a list of EDNS options, not record data, and `Edns`
+        // owns it. Refusing here is what makes "a Record is never an OPT record"
+        // true for constructed values as well as parsed ones: without it a caller
+        // could build an Unknown(OPT) payload and write it into any section.
+        if rtype.is_pseudo() {
+            return Err(ProtoError::MisplacedOptRecord {
+                offset: rdata.start,
             });
         }
 
@@ -901,8 +913,6 @@ mod tests {
             );
         }
 
-        // OPT has no typed variant here, so it is allowed.
-        assert!(UnknownRdata::new(RecordType::OPT, b"").is_some());
         assert!(UnknownRdata::new(RecordType::new(64000), b"").is_some());
     }
 
@@ -952,18 +962,16 @@ mod tests {
         }
     }
 
+    /// OPT is not record data. Its payload is a list of EDNS options that
+    /// `Edns` owns, so it can be neither parsed nor constructed here.
     #[test]
-    fn treats_opt_as_an_unparsed_payload() {
-        // The EDNS layer interprets OPT options; at this level it is raw bytes.
+    fn refuses_the_opt_pseudo_record() {
         let payload = b"\x00\x0A\x00\x08\x01\x02\x03\x04\x05\x06\x07\x08";
-        let rdata = parse(RecordType::OPT, payload).unwrap();
-        match rdata {
-            RData::Unknown(unknown) => {
-                assert_eq!(unknown.record_type(), RecordType::OPT);
-                assert_eq!(unknown.data(), payload);
-            }
-            other => panic!("expected Unknown, got {other:?}"),
-        }
+        assert_eq!(
+            parse(RecordType::OPT, payload).unwrap_err(),
+            ProtoError::MisplacedOptRecord { offset: 0 }
+        );
+        assert!(UnknownRdata::new(RecordType::OPT, payload).is_none());
     }
 
     #[test]
@@ -1017,7 +1025,6 @@ mod tests {
                 b"\x00\x01\x00\x02\x00\x03\x03sip\x03com\x00".to_vec(),
                 false,
             ),
-            (RecordType::OPT, vec![0x00, 0x0C, 0x00, 0x00], true),
             (RecordType::new(64000), vec![0xAA, 0xBB], true),
         ];
 
