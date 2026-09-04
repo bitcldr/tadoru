@@ -52,6 +52,24 @@ Current phase: **01 (wire format and transports)**.
 - Expand every abbreviation on first use with a link.
 - New feature docs follow the template in the style guide.
 
+## How to write
+
+Use the `simple-english` skill for replies to the user and for prose in `docs/`.
+It applies ASD-STE100 (the controlled English that aerospace uses), which keeps
+sentences short and removes the marks of machine writing.
+
+The rules that matter most here:
+
+- Lead with the answer. State the result in the first sentence.
+- One idea per sentence. Maximum 20 words in an instruction, 25 in an explanation.
+- Active voice. Name the actor.
+- Use `can` and `must`. Do not use `should`, `may`, `might`, or `could`.
+- One name per thing. Do not write `config` here and `settings` there.
+- Say what is true, not how important it is.
+
+Code, identifiers, commands, file paths, and quoted errors stay exact. The rules
+change the prose around them, never the technical text itself.
+
 ## Commands
 
 ```bash
