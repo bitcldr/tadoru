@@ -4,62 +4,62 @@ Directory names sort in work order. Start at `00-project/00-vision.md`.
 
 ## Status
 
-One row per phase. Status values: `not started`, `docs written`, `in progress`, `done`.
-Update this table when a phase changes state (see the doc-maintenance rules in
-`AGENTS.md`). "Docs written" means the feature files exist; "done" means the phase's
-exit criteria in its `00-phase.md` are met.
+One row per phase. Status values: `not started`, `docs written`, `in progress`,
+`done`. Update this table when a phase changes state (see the doc-maintenance
+rules in `AGENTS.md`). "Docs written" means the feature files exist; "done"
+means the phase's exit criteria in its `00-phase.md` are met.
 
-| Phase | Status | Notes |
-|---|---|---|
-| 01 wire format and transports | in progress | Wire format and EDNS done; truncation and OPT-vs-TSIG ordering open; next: transports |
-| 02 forwarder and cache | not started | |
-| 03 config files, state stores, API | not started | Plan rewritten 2026-08-28 (ADR-012) |
-| 04 blocking, client groups, first deploy | not started | First homelab deployment milestone |
-| 05 recursive resolver | not started | |
-| 06 advanced cache | not started | |
-| 07 DNSSEC validation | not started | |
-| 08 encrypted transports | not started | |
-| 09 authoritative zones | not started | |
-| 10 zone replication | not started | |
-| 11 DNSSEC signing | not started | |
-| 12 clustering | not started | |
-| 13 DHCP | not started | |
-| 14 authentication and authorization | not started | |
-| 15 WASM plugins | not started | Narrowed by ADR-015 |
-| 16 ops polish and stretch goals | not started | |
+| Phase                                    | Status      | Notes                                                                |
+| ---------------------------------------- | ----------- | -------------------------------------------------------------------- |
+| 01 wire format and transports            | in progress | Wire format, EDNS, and truncation done; next: UDP and TCP transports |
+| 02 forwarder and cache                   | not started |                                                                      |
+| 03 config files, state stores, API       | not started | Plan rewritten 2026-08-28 (ADR-012)                                  |
+| 04 blocking, client groups, first deploy | not started | First homelab deployment milestone                                   |
+| 05 recursive resolver                    | not started |                                                                      |
+| 06 advanced cache                        | not started |                                                                      |
+| 07 DNSSEC validation                     | not started |                                                                      |
+| 08 encrypted transports                  | not started |                                                                      |
+| 09 authoritative zones                   | not started |                                                                      |
+| 10 zone replication                      | not started |                                                                      |
+| 11 DNSSEC signing                        | not started |                                                                      |
+| 12 clustering                            | not started |                                                                      |
+| 13 DHCP                                  | not started |                                                                      |
+| 14 authentication and authorization      | not started |                                                                      |
+| 15 WASM plugins                          | not started | Narrowed by ADR-015                                                  |
+| 16 ops polish and stretch goals          | not started |                                                                      |
 
 ## Map
 
-| Directory | Contents |
-|---|---|
-| `00-project/` | Vision, architecture, decision log (ADRs), RFC index, doc style guide, storage layout, Rust style |
-| `01-wire-format-and-transports/` | Phase 01: DNS wire format, UDP + TCP, EDNS, fuzzing |
-| `02-forwarder-and-cache/` | Phase 02: upstream forwarding, bounded L1 cache, negative caching |
-| `03-config-store-and-api/` | Phase 03: TOML config files, generations, SQLite state stores, HTTP API, query log |
-| `04-blocking-and-first-deploy/` | Phase 04: blocklists, client groups, local zone lite, packaging, benchmarks - first homelab deploy |
-| `05-recursive-resolver/` | Phase 05: iterative resolution, QNAME minimization, ACLs, rate limiting |
-| `06-advanced-cache/` | Phase 06: serve stale, prefetch, persistent cache |
-| `07-dnssec-validation/` | Phase 07: chain of trust, NSEC/NSEC3, trust anchors |
-| `08-encrypted-transports/` | Phase 08: DoT, DoH, DoQ, ACME, PROXY protocol |
-| `09-authoritative-zones/` | Phase 09: full zone engine, record catalog, dynamic updates |
-| `10-zone-replication/` | Phase 10: AXFR/IXFR, NOTIFY, TSIG, XoT, catalog zones |
-| `11-dnssec-signing/` | Phase 11: signed zones, key management, rollovers |
-| `12-clustering/` | Phase 12: config replication, write proxying, gossip purges |
-| `13-dhcp/` | Phase 13: DHCP server, scopes, leases, DNS integration |
-| `14-authn-authz/` | Phase 14: RBAC, 2FA, OIDC, audit log |
-| `15-plugins/` | Phase 15: WASM plugin system |
-| `16-ops-polish/` | Phase 16: packaging polish, benchmarks, Raft experiment |
-| `99-reference/` | Glossary, benchmark methodology and results |
+| Directory                        | Contents                                                                                           |
+| -------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `00-project/`                    | Vision, architecture, decision log (ADRs), RFC index, doc style guide, storage layout, Rust style  |
+| `01-wire-format-and-transports/` | Phase 01: DNS wire format, UDP + TCP, EDNS, fuzzing                                                |
+| `02-forwarder-and-cache/`        | Phase 02: upstream forwarding, bounded L1 cache, negative caching                                  |
+| `03-config-store-and-api/`       | Phase 03: TOML config files, generations, SQLite state stores, HTTP API, query log                 |
+| `04-blocking-and-first-deploy/`  | Phase 04: blocklists, client groups, local zone lite, packaging, benchmarks - first homelab deploy |
+| `05-recursive-resolver/`         | Phase 05: iterative resolution, QNAME minimization, ACLs, rate limiting                            |
+| `06-advanced-cache/`             | Phase 06: serve stale, prefetch, persistent cache                                                  |
+| `07-dnssec-validation/`          | Phase 07: chain of trust, NSEC/NSEC3, trust anchors                                                |
+| `08-encrypted-transports/`       | Phase 08: DoT, DoH, DoQ, ACME, PROXY protocol                                                      |
+| `09-authoritative-zones/`        | Phase 09: full zone engine, record catalog, dynamic updates                                        |
+| `10-zone-replication/`           | Phase 10: AXFR/IXFR, NOTIFY, TSIG, XoT, catalog zones                                              |
+| `11-dnssec-signing/`             | Phase 11: signed zones, key management, rollovers                                                  |
+| `12-clustering/`                 | Phase 12: config replication, write proxying, gossip purges                                        |
+| `13-dhcp/`                       | Phase 13: DHCP server, scopes, leases, DNS integration                                             |
+| `14-authn-authz/`                | Phase 14: RBAC, 2FA, OIDC, audit log                                                               |
+| `15-plugins/`                    | Phase 15: WASM plugin system                                                                       |
+| `16-ops-polish/`                 | Phase 16: packaging polish, benchmarks, Raft experiment                                            |
+| `99-reference/`                  | Glossary, benchmark methodology and results                                                        |
 
 ## How the levels fit together
 
-| Level | Answers | Written |
-|---|---|---|
-| This file | Where am I, what is the work order | Kept current |
-| `NN-*/00-phase.md` | What are the steps of this phase, in order, and when is it done | Up front, all 16 exist |
-| `NN-*/NN-feature.md` | What exactly do I build, which spec rules apply, what is the Rust design | At phase start |
+| Level                | Answers                                                                  | Written                |
+| -------------------- | ------------------------------------------------------------------------ | ---------------------- |
+| This file            | Where am I, what is the work order                                       | Kept current           |
+| `NN-*/00-phase.md`   | What are the steps of this phase, in order, and when is it done          | Up front, all 16 exist |
+| `NN-*/NN-feature.md` | What exactly do I build, which spec rules apply, what is the Rust design | At phase start         |
 
 Feature files are written when the phase starts, using the template in
-`00-project/04-doc-style.md`. They are deliberately not written in advance: decisions
-made in earlier phases change later designs, and pre-written detail goes stale before
-anyone reads it.
+`00-project/04-doc-style.md`. They are deliberately not written in advance:
+decisions made in earlier phases change later designs, and pre-written detail
+goes stale before anyone reads it.

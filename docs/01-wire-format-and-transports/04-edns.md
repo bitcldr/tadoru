@@ -132,7 +132,10 @@ it signs the bytes including OPT, but the wire format no longer depends on that 
 - [x] BADVERS for a version we do not implement, advertising the version we do.
       Applied in `Message::response_to`, so the default response to an unsupported
       version is correct rather than depending on every caller remembering a policy.
-- [ ] Truncation support in the message writer (budgeted serialization).
+- [x] Truncation: `Message::write_within` drops records until the message fits the
+      budget and sets TC. It drops from the end (additional, then authority, then
+      answer), keeps the question and the OPT record, and removes a record set whole
+      rather than leaving it partial (RFC 2181 section 9).
 - [x] A response carries OPT if and only if the query did, with the DO bit copied
       (RFC 3225 section 3) and the payload size ours rather than the peer's.
 - [x] OPT keeps its position among the additional records, so a rewrite cannot move it
@@ -148,8 +151,10 @@ it signs the bytes including OPT, but the wire format no longer depends on that 
   `ordinary, OPT, ordinary` message must keep OPT between the two and report ARCOUNT 3.
 - Response codes: all 4096 values round-trip through `Message` without disturbing the
   payload size, version, DO bit, identifier, or questions.
-- Oversized answer test: assert TC=1 and a well-formed (not mid-record cut)
-  message.
+- Oversized answer test: assert TC=1 and a well-formed message, never cut mid-record.
+- Truncation: a message that fits is untouched; a record set that does not fit whole is
+  dropped whole; the OPT record survives; a budget below the question is an error; a
+  40-record answer to a peer without EDNS truncates at the 512-byte floor.
 - Fuzz: OPT with garbage options TLVs must parse (ignored), never panic.
 
 ## References
