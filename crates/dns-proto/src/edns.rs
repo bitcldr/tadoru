@@ -1,9 +1,9 @@
 //! EDNS: Extension Mechanisms for DNS
 //! ([RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)).
 //!
-//! EDNS is carried by a single OPT pseudo-record in the additional section. It is
-//! a record only in the sense that it occupies a record's shape on the wire;
-//! every field means something else:
+//! EDNS is carried by a single OPT pseudo-record in the additional section. It
+//! is a record only in the sense that it occupies a record's shape on the wire.
+//! Every field means something else.
 //!
 //! | Record field | What OPT puts there |
 //! |---|---|
@@ -13,9 +13,9 @@
 //! | TTL | extended response code, EDNS version, and the DO flag |
 //! | RDATA | a sequence of options, each a code, a length, and bytes |
 //!
-//! Because none of that is a resource record, [`Edns`] is lifted out of the
-//! additional section by [`crate::Message`] and kept beside it rather than
-//! inside it. That is what lets [`crate::Record`] hold a plain `Ttl`.
+//! None of that is a resource record. [`crate::Message`] lifts
+//! [`Edns`] out of the additional section and keeps it beside the sections.
+//! That is what lets [`crate::Record`] hold a plain `Ttl`.
 
 use crate::{ProtoError, RecordType, Section};
 
@@ -50,12 +50,12 @@ pub struct Edns<'a> {
 impl<'a> Edns<'a> {
     /// The payload size to advertise unless told otherwise.
     ///
-    /// 1232 is the [DNS Flag Day 2020](http://www.dnsflagday.net/2020/) value:
-    /// large enough for most DNSSEC answers, small enough to avoid IP
+    /// 1232 is the [DNS Flag Day 2020](http://www.dnsflagday.net/2020/) value.
+    /// It is large enough for most DNSSEC answers, and small enough to avoid IP
     /// fragmentation on a path with a 1280-byte minimum MTU.
     pub const DEFAULT_PAYLOAD_SIZE: u16 = 1232;
 
-    /// Smallest payload size a requester may advertise (RFC 6891 section 6.2.3).
+    /// Smallest payload size a requester can advertise (RFC 6891 section 6.2.3).
     pub const MIN_PAYLOAD_SIZE: u16 = 512;
 
     /// The highest EDNS version this implementation understands. Zero is the
@@ -82,9 +82,9 @@ impl<'a> Edns<'a> {
     /// belong to `Message`, not here), and the offset just past the record.
     pub(crate) fn parse(message: &'a [u8], start: usize) -> Result<(Self, u8, usize), ProtoError> {
         // RFC 6891 section 6.1.2: NAME MUST be 0, the root as a single byte.
-        // Checking the byte rather than the parsed name matters: a compression
-        // pointer that resolves to some earlier root byte is semantically the
-        // root but is not the encoding the spec allows.
+        // The byte matters, not the parsed name. A compression pointer that
+        // resolves to an earlier root byte is the root by meaning, but it is not
+        // the encoding the standard allows.
         if message.get(start) != Some(&0) {
             return Err(ProtoError::OptOwnerNameNotRoot { offset: start });
         }
@@ -128,9 +128,9 @@ impl<'a> Edns<'a> {
     /// Append this as an OPT record.
     /// Bytes this record occupies on the wire.
     ///
-    /// The writer reserves this before it drops anything, because an OPT record
-    /// is never dropped: it carries the payload size and the DO bit, which the
-    /// peer needs to read a truncated answer and to retry.
+    /// The writer reserves this space before it drops anything, because an OPT
+    /// record is never dropped. It carries the payload size and the DO bit, which
+    /// the peer needs to read a truncated answer and to retry.
     pub(crate) fn wire_len(&self) -> usize {
         // Root owner name, TYPE, CLASS, the metadata word, RDLENGTH, options.
         1 + 2 + 2 + 4 + 2 + self.options.len()
@@ -138,9 +138,9 @@ impl<'a> Edns<'a> {
 
     /// Write the OPT record, carrying `extended_rcode` in the metadata word.
     ///
-    /// The bits are a parameter rather than a field because the response code is
-    /// one twelve-bit value owned by `Message` (ADR-016); keeping a copy here
-    /// would be a second place for it to disagree with itself.
+    /// The bits are a parameter and not a field, because the response code is one
+    /// twelve-bit value that `Message` owns (ADR-016). A copy here is a second
+    /// place for that value to disagree with itself.
     pub(crate) fn write_with_extended_rcode(
         &self,
         out: &mut Vec<u8>,
@@ -169,17 +169,19 @@ impl<'a> Edns<'a> {
             | if self.dnssec_ok { wire::DNSSEC_OK } else { 0 }
     }
 
-    /// Upper eight bits of the response code. Crate-private: `Message` owns the
-    /// whole value.
-    /// The largest UDP response we may actually send this peer: the smaller of
-    /// what it advertised and what we are configured to send, never below the
-    /// floor RFC 6891 sets.
+    /// The largest UDP response we can send this peer.
     ///
-    /// Both bounds are needed. A peer advertising less than 512 is raised to 512
-    /// rather than rejected, because refusing would break a resolver over a
-    /// detail that costs nothing to tolerate. A peer advertising 65535 is capped
-    /// by `server_limit`, because its willingness to receive a large datagram
-    /// says nothing about whether the path will carry one without fragmenting.
+    /// It is the smaller of what the peer advertised and what we are configured
+    /// to send, and never below the floor RFC 6891 sets.
+    ///
+    /// Both bounds are needed.
+    ///
+    /// A peer that advertises less than 512 is raised to 512, not rejected. A
+    /// refusal breaks a resolver over a detail that costs nothing to tolerate.
+    ///
+    /// A peer that advertises 65535 is capped by `server_limit`. Its willingness
+    /// to receive a large datagram says nothing about whether the path carries
+    /// one without fragmenting.
     pub fn effective_payload_size(&self, server_limit: u16) -> u16 {
         self.payload_size
             .min(server_limit)
@@ -414,10 +416,8 @@ mod tests {
         assert_eq!(edns.options().count(), 0);
     }
 
-    /// A peer advertising less than the floor is treated as advertising the
-    /// floor. Refusing would break resolution over a harmless detail.
-    /// The size we may send is bounded on both sides: never below the RFC floor,
-    /// never above what we are configured to emit.
+    /// The size we can send is bounded on both sides. It is never below the floor
+    /// the RFC sets, and never above what we are configured to emit.
     #[test]
     fn the_effective_size_is_bounded_at_both_ends() {
         const LIMIT: u16 = 1232;
@@ -445,8 +445,8 @@ mod tests {
     /// `is_root()` accepted it. The byte itself is what the spec constrains.
     #[test]
     fn rejects_a_compressed_owner_name_even_when_it_resolves_to_the_root() {
-        // A root byte at offset 0 for the pointer to aim at, then an OPT record
-        // whose owner name is that pointer rather than a literal zero.
+        // A root byte at offset 0 gives the pointer something to aim at. The OPT
+        // record then uses that pointer as its owner name, not a literal zero.
         let mut bytes = vec![0x00];
         let opt_at = bytes.len();
         bytes.extend_from_slice(&[0xC0, 0x00]); // pointer to offset 0

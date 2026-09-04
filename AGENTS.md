@@ -54,7 +54,8 @@ Current phase: **01 (wire format and transports)**.
 
 ## How to write
 
-Use the `simple-english` skill for replies to the user and for prose in `docs/`.
+Use the `simple-english` skill for replies to the user, for prose in `docs/`, and
+for code comments, including doc comments.
 It applies ASD-STE100 (the controlled English that aerospace uses), which keeps
 sentences short and removes the marks of machine writing.
 
@@ -68,7 +69,8 @@ The rules that matter most here:
 - Say what is true, not how important it is.
 
 Code, identifiers, commands, file paths, and quoted errors stay exact. The rules
-change the prose around them, never the technical text itself.
+change the prose around them, never the technical text itself. A comment that
+names a type or a function keeps that name as it is written in the code.
 
 ## Commands
 

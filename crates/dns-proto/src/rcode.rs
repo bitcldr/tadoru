@@ -4,21 +4,23 @@ use core::fmt;
 
 /// A response code.
 ///
-/// The wire format splits this value: the low four bits live in the header
+/// The wire format splits this value. The low four bits live in the header
 /// (RFC 1035 section 4.1.1) and the upper eight in the EDNS OPT record
-/// (RFC 6891 section 6.1.3). This type always holds the whole twelve-bit
-/// value, so no caller has to think about the halves. `Message` owns the
-/// splitting and joining; the per-half accessors are crate-private.
+/// (RFC 6891 section 6.1.3).
 ///
-/// Invariant: the value always fits twelve bits. The field is private and
-/// every constructor enforces the range, so `high8` cannot truncate.
+/// This type always holds the whole twelve-bit value, so no caller has to think
+/// about the halves. `Message` owns the splitting and joining. The per-half
+/// accessors are crate-private.
+///
+/// Invariant: the value always fits twelve bits. The field is private and every
+/// constructor enforces the range, so `high8` cannot truncate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rcode(u16);
 
 impl Rcode {
     /// No error.
     pub const NOERROR: Self = Self(0);
-    /// The query could not be interpreted.
+    /// The query cannot be interpreted.
     pub const FORMERR: Self = Self(1);
     /// The server failed to answer.
     pub const SERVFAIL: Self = Self(2);
@@ -53,9 +55,9 @@ impl Rcode {
         self.0
     }
 
-    // The three accessors below are used by `Message` once it lands
-    // (docs/01-wire-format-and-transports/04-edns.md); the tests exercise them
-    // now because the split is easy to get wrong and expensive to get wrong.
+    // `Message` uses the three accessors below. The tests exercise them here
+    // because the split is easy to get wrong and expensive to get wrong. See
+    // docs/01-wire-format-and-transports/04-edns.md.
 
     /// The four bits carried by the header.
     #[allow(dead_code)]
@@ -116,8 +118,8 @@ mod tests {
         assert_eq!(Rcode::BADVERS.value(), 16);
     }
 
-    /// Anchored by hand so a symmetric split/join mistake cannot pass: an
-    /// inverse test alone would accept swapped halves.
+    /// Anchored by hand so a symmetric split and join mistake cannot pass. An
+    /// inverse test alone accepts swapped halves.
     #[test]
     fn split_places_each_half_where_the_wire_expects_it() {
         let rcode = Rcode::new(0xABC).expect("inside twelve bits");

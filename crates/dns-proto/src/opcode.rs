@@ -4,13 +4,13 @@ use core::fmt;
 
 /// The kind of operation a message requests.
 ///
-/// A newtype over the wire value rather than an enum: unassigned opcodes must
-/// round-trip unchanged so the server can answer NOTIMP without the parser
+/// A newtype over the wire value rather than an enum. An unassigned opcode must
+/// round-trip unchanged, so the server can answer NOTIMP without the parser
 /// rejecting the message first.
 ///
 /// Invariant: the value always fits the four-bit wire field. The field is
-/// private and every constructor enforces the range, so no code path can
-/// produce an opcode that would be silently truncated on write.
+/// private and every constructor enforces the range, so no code path produces an
+/// opcode that write truncates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Opcode(u8);
 
