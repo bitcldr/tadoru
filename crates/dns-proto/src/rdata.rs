@@ -4,14 +4,14 @@
 //!
 //! First, **a type we do not recognize must survive unchanged**
 //! ([RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597)). That is why
-//! [`RData`] has an [`RData::Unknown`] variant holding raw bytes rather than
-//! rejecting the record, and why [`crate::RecordType`] is a newtype rather than
-//! an enum.
+//! [`RData`] has an [`RData::Unknown`] variant that holds raw bytes instead of
+//! rejecting the record. It is also why [`crate::RecordType`] is a newtype and
+//! not an enum.
 //!
-//! Second, **RDATA is not self-contained**. A compressed name inside a record's
-//! payload points somewhere else in the message, usually into the question
-//! section, so parsing needs the whole message buffer and not just the record's
-//! own bytes. See `docs/01-wire-format-and-transports/03-core-record-types.md`.
+//! Second, **RDATA is not self-contained**. A compressed name inside a payload
+//! points somewhere else in the message, usually into the question section.
+//! Parsing needs the whole message buffer, not the record's own bytes.
+//! See `docs/01-wire-format-and-transports/03-core-record-types.md`.
 
 use core::ops::Range;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -59,9 +59,9 @@ pub enum RData<'a> {
         port: u16,
         target: Name<'a>,
     },
-    /// Any type we do not parse. OPT is *not* among them: it is refused at every
-    /// construction point, because it is message metadata rather than record
-    /// data, and `Message` routes it to `Edns` instead.
+    /// Any type we do not parse. OPT is *not* among them. It is refused at every
+    /// construction point, because it is message metadata and not record data.
+    /// `Message` routes it to `Edns` instead.
     Unknown(UnknownRdata<'a>),
 }
 
@@ -71,9 +71,9 @@ pub enum RData<'a> {
 /// we cannot know whether an unrecognized payload contains names
 /// (RFC 3597 section 4).
 ///
-/// The fields are private and [`UnknownRdata::new`] refuses a type that has a
-/// typed variant, so `Unknown` cannot be used to smuggle a malformed A record
-/// past the parser and out through [`RData::write`].
+/// The fields are private, and [`UnknownRdata::new`] refuses a type that has a
+/// typed variant. `Unknown` cannot carry a malformed A record past the
+/// parser and out through [`RData::write`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownRdata<'a> {
     rtype: RecordType,
@@ -84,7 +84,7 @@ impl<'a> UnknownRdata<'a> {
     /// Wrap an opaque payload.
     ///
     /// Returns `None` when `rtype` is one this crate parses into a typed variant,
-    /// a question-only type, or the OPT pseudo-record. None of those may appear
+    /// a question-only type, or the OPT pseudo-record. None of those can appear
     /// as an opaque resource record payload.
     pub fn new(rtype: RecordType, data: &'a [u8]) -> Option<Self> {
         if is_typed(rtype) || rtype.is_query_only() || rtype.is_pseudo() {
@@ -105,14 +105,15 @@ impl<'a> UnknownRdata<'a> {
 /// An obsolete RFC 1035 mail record whose payload is a single domain name:
 /// MD, MF, MB, MG, or MR.
 ///
-/// These are parsed for one reason only. RFC 3597 section 4 requires a receiver
-/// to decompress **well-known** types, meaning the types RFC 1035 defines, and
-/// these qualify. Passing their bytes through as opaque data would carry any
-/// compression pointer inside them to a new offset, where it points at unrelated
-/// bytes and produces a corrupt record.
+/// These are parsed for one reason. RFC 3597 section 4 requires a receiver to
+/// decompress **well-known** types, which means the types RFC 1035 defines.
+/// These qualify.
 ///
-/// The fields are private so the type and the payload cannot disagree, the same
-/// reason [`UnknownRdata`] hides its own.
+/// Opaque bytes carry any compression pointer inside them to a new offset. There
+/// the pointer aims at unrelated bytes and produces a corrupt record.
+///
+/// The fields are private so the type and the payload cannot disagree.
+/// [`UnknownRdata`] hides its own for the same reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailName<'a> {
     rtype: RecordType,
@@ -174,11 +175,11 @@ pub struct Soa<'a> {
     /// Version of the zone. Secondaries compare this to decide whether to
     /// transfer (RFC 1982 defines how to compare it, which phase 10 needs).
     pub serial: u32,
-    /// How often a secondary should check for a new serial, in seconds.
+    /// How often a secondary checks for a new serial, in seconds.
     pub refresh: u32,
     /// How long a secondary waits after a failed check, in seconds.
     pub retry: u32,
-    /// How long a secondary may keep serving without a successful check.
+    /// How long a secondary can keep serving without a successful check.
     pub expire: u32,
     /// Negative-caching TTL for names in this zone (RFC 2308), despite the name
     /// suggesting a minimum TTL.
@@ -199,9 +200,11 @@ impl<'a> TxtData<'a> {
     /// Wrap already-encoded TXT bytes: a sequence of length-prefixed strings.
     ///
     /// Returns `None` unless the lengths tile the input exactly and at least one
-    /// string is present, which is what lets [`TxtData::strings`] iterate without
-    /// re-checking. RFC 1035 section 3.3.14 requires one or more strings, so a
-    /// single zero byte (one empty string) is valid and no bytes at all is not.
+    /// string is present. That guarantee lets [`TxtData::strings`] iterate
+    /// without a second check.
+    ///
+    /// RFC 1035 section 3.3.14 requires one or more strings. A single zero byte
+    /// is one empty string and is valid. No bytes at all is not.
     pub fn new(bytes: &'a [u8]) -> Option<Self> {
         if bytes.is_empty() {
             return None;
@@ -222,7 +225,7 @@ impl<'a> TxtData<'a> {
         self.bytes
     }
 
-    /// The strings, in order. Each may be empty and may hold arbitrary bytes,
+    /// The strings, in order. Each can be empty and can hold arbitrary bytes,
     /// so this yields slices rather than `str`.
     pub fn strings(&self) -> TxtStrings<'a> {
         TxtStrings {
@@ -266,10 +269,10 @@ impl<'a> RData<'a> {
         rtype: RecordType,
         rdata: Range<usize>,
     ) -> Result<Self, ProtoError> {
-        // AXFR, IXFR, MAILA, MAILB, and ANY are QTYPEs: legal in a question,
-        // never the type of a stored record (RFC 1035 section 3.2.3). Preserving
-        // one as an unknown record would let a peer inject something we would
-        // later treat as zone or cache data.
+        // AXFR, IXFR, MAILA, MAILB, and ANY are QTYPEs. They are legal in a
+        // question and never the type of a stored record (RFC 1035 section
+        // 3.2.3). An unknown record that preserved one lets a peer inject data
+        // that we later treat as zone or cache content.
         if rtype.is_query_only() {
             return Err(ProtoError::QuestionOnlyRecordType {
                 offset: rdata.start,
@@ -278,9 +281,9 @@ impl<'a> RData<'a> {
         }
 
         // OPT's payload is a list of EDNS options, not record data, and `Edns`
-        // owns it. Refusing here is what makes "a Record is never an OPT record"
-        // true for constructed values as well as parsed ones: without it a caller
-        // could build an Unknown(OPT) payload and write it into any section.
+        // owns it. This refusal makes "a Record is never an OPT record" true for
+        // constructed values as well as parsed ones. Without it a caller builds
+        // an Unknown(OPT) payload and writes it into any section.
         if rtype.is_pseudo() {
             return Err(ProtoError::MisplacedOptRecord {
                 offset: rdata.start,
@@ -324,9 +327,9 @@ impl<'a> RData<'a> {
                 target: reader.name()?,
             },
             // Everything else, preserved byte for byte. Constructed directly
-            // rather than through `UnknownRdata::new`, because reaching this arm
-            // already proves the type has no typed variant and the check above
-            // ruled out question-only types.
+            // rather than through `UnknownRdata::new`. Reaching this arm already
+            // proves the type has no typed variant, and the check above ruled
+            // out question-only types.
             other => Self::Unknown(UnknownRdata {
                 rtype: other,
                 data: reader.rest(),
@@ -357,11 +360,12 @@ impl<'a> RData<'a> {
 
     /// Append the payload with every name written out in full.
     ///
-    /// The caller writes RDLENGTH, because the length is only known once this
-    /// has run. Compression is deliberately absent: it needs the table of names
-    /// already in the message, which belongs to the message writer, and per
-    /// RFC 3597 section 4 only the original RFC 1035 types may compress names in
-    /// RDATA at all.
+    /// The caller writes RDLENGTH, because the length is known only once this has
+    /// run.
+    ///
+    /// Compression is deliberately absent. It needs the table of names already in
+    /// the message, which belongs to the message writer. RFC 3597 section 4 also
+    /// permits only the original RFC 1035 types to compress names in RDATA.
     pub fn write(&self, out: &mut Vec<u8>) {
         match self {
             Self::A(address) => out.extend_from_slice(&address.octets()),
@@ -407,11 +411,11 @@ impl<'a> RData<'a> {
 ///
 /// Two different bounds apply, which is the whole reason this exists:
 ///
-/// - Fixed-size fields may only read inside the RDATA range. Reading past it
-///   would consume the next record's bytes.
-/// - Names are read from the whole message, because a compression pointer aims
-///   outside the range, but the bytes they occupy *in the stream* must still end
-///   inside it.
+/// - Fixed-size fields read only inside the RDATA range. A read past it takes
+///   the next record's bytes.
+/// - Names read from the whole message, because a compression pointer aims
+///   outside the range. The bytes a name occupies *in the stream* must still end
+///   inside the range.
 struct Reader<'a> {
     message: &'a [u8],
     pos: usize,
@@ -466,7 +470,7 @@ impl<'a> Reader<'a> {
         Ok(u32::from_be_bytes(self.array::<4>()?))
     }
 
-    /// A name, which may be compressed and so may reach outside the payload.
+    /// A name, which can be compressed and so can reach outside the payload.
     ///
     /// `parse_within` bounds the bytes read *before* any compression pointer to
     /// the payload, so a lying length byte cannot walk into the next record.
@@ -632,9 +636,8 @@ mod tests {
     }
 
     /// A lying length byte must not consume the following record's bytes. Here
-    /// the next record begins with a reserved label type: if the name parser
-    /// read past the payload, the error would come from those bytes instead of
-    /// from the boundary.
+    /// the next record begins with a reserved label type. A name parser that read
+    /// past the payload lets those bytes decide the error, not the boundary.
     #[test]
     fn a_name_cannot_read_into_the_next_record() {
         let mut message = Vec::new();
@@ -788,9 +791,9 @@ mod tests {
 
     // ---- unknown types (RFC 3597) ----
 
-    /// The reason these obsolete types are parsed at all: their names must be
-    /// decompressed on read, so that relocating the record on write cannot carry
-    /// a stale pointer with it (RFC 3597 section 4).
+    /// The reason these obsolete types are parsed at all. Their names must be
+    /// decompressed on read, so that moving the record on write cannot carry a
+    /// stale pointer with it (RFC 3597 section 4).
     #[test]
     fn legacy_mail_names_are_decompressed_rather_than_copied() {
         for rtype in [
@@ -891,9 +894,9 @@ mod tests {
         );
     }
 
-    /// `Unknown` must not be usable to carry a payload for a type we parse. Left
-    /// constructible, it would let outside code build an `Unknown` claiming to be
-    /// an A record with one byte of data, which `write` would then emit.
+    /// `Unknown` must not carry a payload for a type we parse. Left constructible,
+    /// it lets outside code build an `Unknown` that claims to be an A record with
+    /// one byte of data, and `write` emits it.
     #[test]
     fn unknown_refuses_types_that_have_a_typed_variant() {
         for rtype in [
@@ -926,9 +929,9 @@ mod tests {
         }
     }
 
-    /// A question-only type as a record's type is malformed, not merely unknown:
-    /// preserving it would let a peer inject something later treated as zone or
-    /// cache data.
+    /// A question-only type as a record's type is malformed, not merely unknown.
+    /// Preserving it lets a peer inject data that we later treat as zone or cache
+    /// content.
     #[test]
     fn rejects_question_only_types_as_records() {
         for rtype in [
@@ -948,7 +951,7 @@ mod tests {
 
     #[test]
     fn does_not_decompress_inside_an_unknown_payload() {
-        // These bytes would be a compression pointer in a known type. In an
+        // These bytes are a compression pointer in a known type. In an
         // unrecognized one we cannot know that, so they stay as data.
         let mut message = vec![0u8; 12];
         message.extend_from_slice(b"\x07example\x03com\x00");
@@ -1005,8 +1008,8 @@ mod tests {
         };
 
         // The third element says whether the type must land in `Unknown`. Without
-        // it this test would still pass if a typed match arm were deleted: the
-        // bytes would round-trip through `Unknown` unchanged.
+        // it, a deleted match arm still passes this test, because the bytes
+        // round-trip through `Unknown` unchanged.
         let cases: Vec<(RecordType, Vec<u8>, bool)> = vec![
             (RecordType::A, vec![1, 2, 3, 4], false),
             (RecordType::AAAA, vec![0x20; 16], false),
@@ -1049,9 +1052,9 @@ mod tests {
         }
     }
 
-    /// Every type with a typed variant must produce that variant, asserted one by
-    /// one so a deleted match arm fails loudly rather than falling through to
-    /// `Unknown`.
+    /// Every type with a typed variant must produce that variant. Each one is
+    /// asserted separately, so a deleted match arm fails loudly instead of
+    /// falling through to `Unknown`.
     #[test]
     fn each_known_type_produces_its_own_variant() {
         assert!(matches!(
@@ -1095,10 +1098,10 @@ mod tests {
         ));
     }
 
-    /// RFC 2782 says an SRV target must not be compressed, but a receiver that
-    /// refuses one breaks resolution against senders that do it anyway, and
-    /// RFC 3597 section 4 expects well-known types to be decompressed on read.
-    /// So we accept it deliberately, and only refuse to *write* compression.
+    /// RFC 2782 says an SRV target must not be compressed. A receiver that
+    /// refuses one breaks resolution against senders that compress it anyway.
+    /// RFC 3597 section 4 also expects well-known types to be decompressed on
+    /// read. We accept it deliberately, and refuse only to *write* compression.
     #[test]
     fn accepts_a_compressed_srv_target_although_the_rfc_forbids_writing_one() {
         let mut message = vec![0u8; 12];

@@ -2,13 +2,15 @@
 
 use crate::Opcode;
 
-/// The wire layout of the flags word: where each field lives. Every position is
-/// named exactly once here, and the tests assert these against hand-written
-/// literals so a wrong constant cannot hide behind a symmetric round trip.
+/// The wire layout of the flags word: where each field lives.
 ///
-/// These are private implementation details, not values of `Flags`, which is why
-/// they are a module of integers rather than associated constants
-/// (docs/00-project/06-rust-style.md).
+/// Every position is named once here. The tests assert these against
+/// hand-written literals, so a wrong constant cannot hide behind a symmetric
+/// round trip.
+///
+/// These are private implementation details, not values of `Flags`. That is why
+/// they are a module of integers and not associated constants. See
+/// `docs/00-project/06-rust-style.md`.
 mod wire {
     /// Query or response.
     pub const QR: u16 = 0b1000_0000_0000_0000;
@@ -37,7 +39,7 @@ mod wire {
     pub const OPCODE_SHIFT: u32 = 11;
 }
 
-/// The fields a response may inherit from its query: the operation being
+/// The fields a response can inherit from its query: the operation being
 /// answered, and the two bits the client legitimately controls.
 ///
 /// Everything else (AA, TC, RA, AD, and the response code) must be set
@@ -189,8 +191,8 @@ mod tests {
     use super::*;
 
     /// Hand-written from RFC 1035 section 4.1.1 and RFC 4035. Deliberately not
-    /// derived from `wire`, so this catches a mistyped constant that a
-    /// round-trip test would miss.
+    /// derived from `wire`, so this catches a mistyped constant that a round-trip
+    /// test misses.
     #[test]
     fn masks_match_the_rfc() {
         assert_eq!(wire::QR, 0x8000);
@@ -314,8 +316,8 @@ mod tests {
     #[test]
     fn response_template_does_not_reflect_client_bits() {
         // A client sets flags it has no business setting: AA, TC, RA, AD, and a
-        // nonzero response code. The nonzero code matters: with RCODE 0 this
-        // test would still pass if `response_to` copied the query's code.
+        // nonzero response code. The nonzero code matters. With RCODE 0 this test
+        // passes even if `response_to` copies the query's code.
         let query = Flags::from_wire(0x07B9);
         assert!(query.authoritative() && query.truncated());
         assert!(query.recursion_available() && query.authentic_data());
@@ -369,8 +371,8 @@ mod tests {
         }
     }
 
-    /// `with_opcode` owns bits 11 to 14 only. Starting from every state, not
-    /// just zero, so clearing an unrelated bit would be caught.
+    /// `with_opcode` owns bits 11 to 14 only. The test starts from every state,
+    /// not just zero, so a cleared unrelated bit is caught.
     #[test]
     fn with_opcode_is_local() {
         for raw in 0..=u16::MAX {
