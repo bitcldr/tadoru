@@ -273,6 +273,115 @@ impl<'a> Message<'a> {
         }
     }
 
+    /// Write the message, dropping records from the end until it fits `limit`.
+    ///
+    /// Returns `true` when something was dropped, in which case the written
+    /// header carries the TC bit and the peer must retry over TCP
+    /// (RFC 1035 section 4.1.1).
+    ///
+    /// What the writer will not do:
+    ///
+    /// - Drop the question. A response echoes the question it answers, so if the
+    ///   header and the question alone exceed the limit the write fails instead.
+    /// - Drop the OPT record. It carries the payload size and the DO bit, which
+    ///   the peer needs to understand the truncated answer. Its space is reserved
+    ///   before anything else is written.
+    /// - Split a record set. RFC 2181 section 9 forbids a partial set, so when a
+    ///   record does not fit, the writer removes the records already written that
+    ///   share its name, type, and class.
+    ///
+    /// Records are dropped from the end: additional first, then authority, then
+    /// answer. Nothing is reordered.
+    pub fn write_within(&self, out: &mut Vec<u8>, limit: usize) -> Result<bool, ProtoError> {
+        let start = out.len();
+        match self.write_within_inner(out, start, limit) {
+            Ok(truncated) => Ok(truncated),
+            Err(error) => {
+                out.truncate(start);
+                Err(error)
+            }
+        }
+    }
+
+    fn write_within_inner(
+        &self,
+        out: &mut Vec<u8>,
+        start: usize,
+        limit: usize,
+    ) -> Result<bool, ProtoError> {
+        let (flags, extended_rcode) = self.wire_flags_and_extension()?;
+        let opt_reserve = self.edns.as_ref().map_or(0, Edns::wire_len);
+
+        // The header and the question are not droppable, so they decide whether a
+        // truncated answer is possible at all.
+        out.extend_from_slice(&[0u8; Header::LEN]);
+        for question in &self.questions {
+            question.write(out);
+        }
+        if out.len() - start + opt_reserve > limit {
+            return Err(ProtoError::MessageTooLong {
+                len: out.len() - start + opt_reserve,
+            });
+        }
+
+        let mut counts = [0u16; 3];
+        let mut truncated = false;
+
+        for (index, section) in [&self.answers, &self.authorities, &self.additionals]
+            .into_iter()
+            .enumerate()
+        {
+            // Start of the current record set, so a set that does not fit can be
+            // removed whole rather than left partial.
+            let mut set_start = out.len();
+            let mut set_count = 0u16;
+            let mut set_key = None;
+
+            for record in section {
+                if truncated {
+                    break;
+                }
+
+                let key = (&record.name, record.record_type(), record.class);
+                if set_key.as_ref() != Some(&key) {
+                    set_start = out.len();
+                    set_count = 0;
+                    set_key = Some(key);
+                }
+
+                let before = out.len();
+                record.write(out)?;
+                if out.len() - start + opt_reserve > limit {
+                    // Remove this record and the rest of its set.
+                    out.truncate(set_start.min(before));
+                    counts[index] -= set_count;
+                    truncated = true;
+                    break;
+                }
+                counts[index] += 1;
+                set_count += 1;
+            }
+        }
+
+        // The OPT record occupies the space reserved for it, so it always fits.
+        if let Some(edns) = &self.edns {
+            edns.write_with_extended_rcode(out, extended_rcode)?;
+        }
+
+        let mut header = Header::from_parts(self.id, flags.with_truncated(truncated));
+        header.set_counts(
+            section_len(Section::Question, self.questions.len())?,
+            counts[0],
+            counts[1],
+            counts[2] + u16::from(self.edns.is_some()),
+        );
+        let mut header_bytes = Vec::with_capacity(Header::LEN);
+        header.write(&mut header_bytes);
+        out[start..start + Header::LEN].copy_from_slice(&header_bytes);
+
+        Ok(truncated)
+    }
+
     fn write_inner(&self, out: &mut Vec<u8>, start: usize) -> Result<(), ProtoError> {
         self.header()?.write(out);
 
@@ -1020,6 +1129,158 @@ mod tests {
         let mut out = Vec::new();
         message.write(&mut out).unwrap();
         assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NXDOMAIN);
+    }
+
+    /// Build a response with `count` answer records, each a distinct name so no
+    /// two share a record set.
+    fn response_with_answers(count: usize) -> Vec<u8> {
+        let mut bytes = vec![0x12, 0x34, 0x81, 0x80];
+        bytes.extend_from_slice(&1u16.to_be_bytes());
+        bytes.extend_from_slice(&(count as u16).to_be_bytes());
+        bytes.extend_from_slice(&0u16.to_be_bytes());
+        bytes.extend_from_slice(&0u16.to_be_bytes());
+        bytes.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01");
+
+        for index in 0..count {
+            let label = format!("h{index}");
+            bytes.push(label.len() as u8);
+            bytes.extend_from_slice(label.as_bytes());
+            bytes.push(0);
+            bytes.extend_from_slice(&RecordType::A.value().to_be_bytes());
+            bytes.extend_from_slice(&Class::IN.value().to_be_bytes());
+            bytes.extend_from_slice(&300u32.to_be_bytes());
+            bytes.extend_from_slice(&4u16.to_be_bytes());
+            bytes.extend_from_slice(&[10, 0, 0, index as u8]);
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_message_that_fits_is_not_truncated() {
+        let bytes = response_with_answers(3);
+        let message = Message::parse(&bytes).unwrap();
+
+        let mut out = Vec::new();
+        let truncated = message.write_within(&mut out, 512).unwrap();
+
+        assert!(!truncated);
+        assert_eq!(out, bytes);
+        assert!(!Message::parse(&out).unwrap().flags.truncated());
+    }
+
+    /// The TC bit tells the peer to retry over TCP, so it must be set exactly
+    /// when records were dropped, and the counts must describe what was written.
+    #[test]
+    fn a_message_over_the_limit_drops_records_and_sets_tc() {
+        let bytes = response_with_answers(10);
+        let message = Message::parse(&bytes).unwrap();
+
+        let mut out = Vec::new();
+        let truncated = message.write_within(&mut out, 80).unwrap();
+
+        assert!(truncated);
+        assert!(out.len() <= 80, "wrote {} bytes", out.len());
+
+        let parsed = Message::parse(&out).unwrap();
+        assert!(parsed.flags.truncated());
+        assert_eq!(parsed.questions, message.questions, "the question survives");
+        assert!(!parsed.answers.is_empty(), "some answers still fit");
+        assert!(parsed.answers.len() < 10, "and some were dropped");
+        assert_eq!(
+            parsed.answers.len(),
+            parsed.header().unwrap().ancount() as usize,
+            "the count describes what was written, not what was asked for"
+        );
+    }
+
+    /// RFC 2181 section 9: a record set is all or nothing. Four records share one
+    /// name, type, and class, so a limit that fits three must drop all four.
+    #[test]
+    fn a_record_set_is_never_split() {
+        let mut bytes = vec![0x12, 0x34, 0x81, 0x80];
+        bytes.extend_from_slice(&1u16.to_be_bytes());
+        bytes.extend_from_slice(&4u16.to_be_bytes());
+        bytes.extend_from_slice(&0u16.to_be_bytes());
+        bytes.extend_from_slice(&0u16.to_be_bytes());
+        bytes.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01");
+        for last in 1..=4u8 {
+            bytes.extend_from_slice(b"\x03www\x00");
+            bytes.extend_from_slice(&RecordType::A.value().to_be_bytes());
+            bytes.extend_from_slice(&Class::IN.value().to_be_bytes());
+            bytes.extend_from_slice(&300u32.to_be_bytes());
+            bytes.extend_from_slice(&4u16.to_be_bytes());
+            bytes.extend_from_slice(&[10, 0, 0, last]);
+        }
+
+        let message = Message::parse(&bytes).unwrap();
+        let full = bytes.len();
+
+        // One record short of the whole set.
+        let mut out = Vec::new();
+        let truncated = message.write_within(&mut out, full - 1).unwrap();
+
+        assert!(truncated);
+        let parsed = Message::parse(&out).unwrap();
+        assert_eq!(
+            parsed.answers.len(),
+            0,
+            "the set does not fit whole, so none of it is written"
+        );
+    }
+
+    /// The OPT record carries the payload size and the DO bit, so a truncated
+    /// answer keeps it. Its space is reserved before any record is written.
+    #[test]
+    fn truncation_keeps_the_opt_record() {
+        let bytes = response_with_answers(10);
+        let mut message = Message::parse(&bytes).unwrap();
+        message.edns = Some(Edns::new(1232));
+
+        let mut out = Vec::new();
+        let truncated = message.write_within(&mut out, 90).unwrap();
+
+        assert!(truncated);
+        assert!(out.len() <= 90);
+        let parsed = Message::parse(&out).unwrap();
+        assert!(parsed.flags.truncated());
+        let edns = parsed.edns.expect("OPT survives truncation");
+        assert_eq!(edns.payload_size, 1232);
+    }
+
+    /// A response echoes its question, so a limit that cannot hold the header,
+    /// the question, and the OPT record fails rather than writing a message the
+    /// peer cannot match to its query.
+    #[test]
+    fn a_limit_below_the_question_is_an_error() {
+        let bytes = response_with_answers(1);
+        let message = Message::parse(&bytes).unwrap();
+
+        let mut out = b"untouched".to_vec();
+        let error = message.write_within(&mut out, 20).unwrap_err();
+
+        assert!(matches!(error, ProtoError::MessageTooLong { .. }));
+        assert_eq!(out, b"untouched", "a failed write rolls back");
+    }
+
+    /// The 512-byte floor for a peer without EDNS is the case that matters in
+    /// practice: it is what makes a large answer retry over TCP.
+    #[test]
+    fn the_no_edns_budget_truncates_a_large_answer() {
+        let bytes = response_with_answers(40);
+        let message = Message::parse(&bytes).unwrap();
+        assert!(message.edns.is_none());
+
+        let limit = message.effective_payload_size(4096) as usize;
+        assert_eq!(
+            limit, 512,
+            "no OPT record means the original 512-byte limit"
+        );
+
+        let mut out = Vec::new();
+        let truncated = message.write_within(&mut out, limit).unwrap();
+        assert!(truncated);
+        assert!(out.len() <= 512);
+        assert!(Message::parse(&out).unwrap().flags.truncated());
     }
 
     #[test]
