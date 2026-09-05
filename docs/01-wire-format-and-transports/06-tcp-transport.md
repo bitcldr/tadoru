@@ -53,8 +53,9 @@ Crate: `server`.
   **spawn the query** into the pipeline with a clone of a per-connection response
   sender (mpsc channel). This is what makes out-of-order natural: whoever finishes
   first sends first.
-- Write half: one task draining the mpsc channel to the socket - single writer, no
-  interleaved partial writes (the 2-byte prefix and body write as one vectored write).
+- Write half: one task draining the mpsc channel to the socket. One writer means
+  no two answers interleave their bytes. The prefix and the body are two writes
+  under one deadline, not one vectored write.
 - Backpressure: the mpsc channel is bounded; a connection with too many in-flight
   queries stops being read until responses drain (natural TCP backpressure).
 - Connection budget: a semaphore around accept; over budget, accept-then-close
@@ -65,12 +66,32 @@ Crate: `server`.
 
 ## Tasks
 
-- [ ] Framed read/write codec over the 2-byte prefix.
-- [ ] Connection task pair (reader + writer + bounded channel).
-- [ ] Out-of-order completion via spawned pipeline calls.
-- [ ] Idle/read/send timeouts; connection and in-flight caps.
-- [ ] Generic over the stream type (prep for TLS).
-- [ ] Metrics: open connections, queries per transport, timeouts, rejects.
+- [x] Framing over the two-byte length prefix. `read_message` and `write_message`
+      serve the tests. The connection loop frames its own messages, because it
+      reads the prefix and the body under separate timeouts and writes from one
+      half of a split stream.
+- [x] A reader task and a writer task joined by a bounded channel. One writer owns
+      the socket, so no two answers interleave their bytes.
+- [x] Out-of-order answers. Each query is spawned, and whichever finishes first
+      sends first.
+- [ ] Prove it. The test pipelines twenty queries and checks that every
+      identifier returns exactly once, which a strictly ordered server also
+      passes. Every query takes the same time here, so no answer has the chance
+      to overtake another. This needs a pipeline that can be slow, which arrives
+      with upstream queries in phase 02.
+- [x] Idle, read, and write timeouts, a connection cap, and an in-flight cap. The
+      reader reserves a channel slot before it reads the body, so a peer cannot
+      hold one buffer per outstanding query, and TCP stops it sending.
+- [x] A peer that stops reading is disconnected. Without the write timeout the
+      writer waits for ever, the channel fills, the reader stops, and the
+      connection holds its slot until the process ends.
+- [x] Query work cannot outlive its connection. The queries run in a set that is
+      cancelled when the connection ends, so abandoned work cannot build up
+      outside the connection cap.
+- [x] Generic over the stream, so phase 08 passes a TLS stream to the same code.
+      The tests already use an in-memory stream rather than a socket.
+- [ ] Metrics: open connections, queries per transport, timeouts, rejects. Needs
+      the metrics registry from `09-observability-skeleton.md`.
 
 ## Testing
 

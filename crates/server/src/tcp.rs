@@ -1,0 +1,402 @@
+//! The TCP transport.
+//!
+//! TCP is not a fallback. RFC 7766 section 5 requires it, DNS over TLS builds on
+//! it in phase 08, and zone transfers need it in phase 10. A client also arrives
+//! here whenever a UDP answer came back truncated.
+//!
+//! Each message is framed by a two-byte length prefix (RFC 1035 section 4.2.2).
+//! One connection carries many queries, and answers leave in whatever order they
+//! finish (RFC 7766 section 7), so one slow query does not hold up the rest.
+//!
+//! See `docs/01-wire-format-and-transports/06-tcp-transport.md`.
+
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use pipeline::{DnsService, QueryContext, Response, Transport};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::{Semaphore, mpsc};
+use tracing::{debug, warn};
+
+/// How long a connection can sit between queries before we close it
+/// (RFC 7766 section 6.2.3).
+const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long we wait for the rest of a message once its length prefix arrived.
+///
+/// This is what closes a connection that sends one byte per second to hold a
+/// slot open.
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long one answer can take to reach the peer.
+///
+/// A peer that sends queries and then stops reading fills its socket buffer.
+/// Without this timeout the writer waits there for ever, the channel fills, the
+/// reader stops, and the connection holds its permit until the process ends.
+/// One thousand such peers close the door on everyone else.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How many connections we serve at once.
+const MAX_CONNECTIONS: usize = 1000;
+
+/// How many queries one connection can have in flight.
+///
+/// The response channel holds this many slots. A reader that cannot reserve one
+/// stops reading, and TCP then stops the peer from sending. That is the
+/// backpressure: no queue grows without bound.
+const MAX_IN_FLIGHT: usize = 100;
+
+/// Run the TCP listener until the task is cancelled.
+pub async fn serve(
+    address: SocketAddr,
+    service: DnsService,
+    max_udp_payload: u16,
+) -> io::Result<()> {
+    let listener = TcpListener::bind(address).await?;
+    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    debug!(%address, "TCP listener started");
+
+    loop {
+        let (stream, client) = listener.accept().await?;
+
+        // Over budget, the connection is closed at once. Dropping the permit
+        // guard here is cheaper than leaving the peer waiting in the backlog,
+        // and it is visible rather than silent.
+        let Ok(permit) = Arc::clone(&connections).try_acquire_owned() else {
+            debug!(%client, "refused a TCP connection: at the connection limit");
+            continue;
+        };
+
+        tokio::spawn(async move {
+            if let Err(error) = serve_connection(stream, client, service, max_udp_payload).await {
+                debug!(%client, %error, "TCP connection ended");
+            }
+            drop(permit);
+        });
+    }
+}
+
+/// Serve one connection.
+///
+/// The reader and the writer are separate tasks joined by a channel. That is
+/// what lets answers leave out of order: whichever query finishes first sends
+/// first. One writer owns the socket, so no two answers interleave their bytes.
+///
+/// The writer sends the length prefix and the body as two writes under one
+/// deadline. They are not one vectored write, which the socket does not need
+/// here because only this task writes.
+///
+/// The stream is generic so phase 08 can pass a TLS stream to the same code.
+async fn serve_connection<S>(
+    stream: S,
+    client: SocketAddr,
+    service: DnsService,
+    max_udp_payload: u16,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (responses, mut pending) = mpsc::channel::<Vec<u8>>(MAX_IN_FLIGHT);
+
+    // Every query for this connection runs inside this set. Dropping the set
+    // cancels them, so work cannot outlive the connection that asked for it and
+    // escape the connection limit.
+    let mut queries = tokio::task::JoinSet::new();
+
+    let write_side = tokio::spawn(async move {
+        while let Some(answer) = pending.recv().await {
+            let Ok(len) = u16::try_from(answer.len()) else {
+                // The pipeline keeps every message inside the wire limit, so
+                // this cannot happen. Closing is still safer than sending a
+                // length that means something else.
+                warn!(%client, len = answer.len(), "response too long to frame");
+                return;
+            };
+            // The length prefix and the body go out under one deadline, so a
+            // peer cannot hold the connection by reading half an answer.
+            let sent = tokio::time::timeout(WRITE_TIMEOUT, async {
+                writer.write_all(&len.to_be_bytes()).await?;
+                writer.write_all(&answer).await
+            })
+            .await;
+            match sent {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return,
+                Err(_) => {
+                    debug!(%client, "closing a connection that stopped reading");
+                    return;
+                }
+            }
+        }
+        let _ = writer.shutdown().await;
+    });
+
+    loop {
+        // A connection with nothing to say is closed rather than held open.
+        let mut length = [0u8; 2];
+        match tokio::time::timeout(IDLE_TIMEOUT, reader.read_exact(&mut length)).await {
+            Ok(Ok(_)) => {}
+            // A closed connection and an idle one both end the loop. Neither is
+            // an error worth reporting.
+            Ok(Err(_)) | Err(_) => break,
+        }
+
+        // The slot is reserved before the body is read, so the peer cannot make
+        // this connection hold a 64 KiB buffer for every query it has in flight.
+        // When the peer has MAX_IN_FLIGHT queries outstanding, this waits, the
+        // socket is not read, and the peer's own send buffer fills. That is the
+        // backpressure.
+        let Ok(slot) = responses.clone().reserve_owned().await else {
+            break;
+        };
+
+        let mut query = vec![0u8; usize::from(u16::from_be_bytes(length))];
+        match tokio::time::timeout(READ_TIMEOUT, reader.read_exact(&mut query)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) | Err(_) => break,
+        }
+
+        queries.spawn(async move {
+            let context = QueryContext {
+                client,
+                transport: Transport::Tcp,
+                max_udp_payload,
+                received_at: std::time::Instant::now(),
+            };
+
+            let mut answer = Vec::new();
+            if service.handle(&query, context, &mut answer).await == Response::Answered {
+                slot.send(answer);
+            }
+            // A dropped slot on `Response::Drop` frees the capacity without
+            // sending anything, which is what silence means here.
+        });
+
+        // Reap finished queries so the set does not grow for a long-lived
+        // connection.
+        while queries.try_join_next().is_some() {}
+    }
+
+    // Cancel anything still running, then let the writer drain what was already
+    // answered and close the socket.
+    queries.shutdown().await;
+    drop(responses);
+    let _ = write_side.await;
+    Ok(())
+}
+
+/// Serve one connection over any stream. Used by the tests, and by phase 08 for
+/// DNS over TLS.
+pub async fn serve_stream<S>(
+    stream: S,
+    client: SocketAddr,
+    service: DnsService,
+    max_udp_payload: u16,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    serve_connection(stream, client, service, max_udp_payload).await
+}
+
+/// Read one length-prefixed message from a stream.
+///
+/// Used by the tests. The connection loop reads the prefix and the body under
+/// separate timeouts, so it cannot use this.
+pub async fn read_message<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Vec<u8>> {
+    let mut length = [0u8; 2];
+    stream.read_exact(&mut length).await?;
+    let mut message = vec![0u8; usize::from(u16::from_be_bytes(length))];
+    stream.read_exact(&mut message).await?;
+    Ok(message)
+}
+
+/// Write one length-prefixed message to a stream.
+///
+/// Used by the tests. The writer task frames its own answers, because it holds
+/// one half of a split stream.
+pub async fn write_message<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    message: &[u8],
+) -> io::Result<()> {
+    let len = u16::try_from(message.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "message too long to frame"))?;
+    stream.write_all(&len.to_be_bytes()).await?;
+    stream.write_all(message).await
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use dns_proto::{Class, Message, Rcode, RecordType};
+    use tokio::io::DuplexStream;
+
+    fn query_bytes(id: u16, name: &[u8]) -> Vec<u8> {
+        let mut bytes = id.to_be_bytes().to_vec();
+        bytes.extend_from_slice(&[0x01, 0x00]);
+        bytes.extend_from_slice(&1u16.to_be_bytes());
+        bytes.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(&RecordType::A.value().to_be_bytes());
+        bytes.extend_from_slice(&Class::IN.value().to_be_bytes());
+        bytes
+    }
+
+    /// Serve one connection over an in-memory stream, which needs no socket and
+    /// no port. The same code serves a TLS stream in phase 08.
+    fn connected() -> (DuplexStream, tokio::task::JoinHandle<()>) {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = serve_connection(server, address, DnsService::new(), 1232).await;
+        });
+        (client, task)
+    }
+
+    #[tokio::test]
+    async fn answers_a_framed_query() {
+        let (mut client, _task) = connected();
+        write_message(
+            &mut client,
+            &query_bytes(0x1234, b"\x07example\x04test\x00"),
+        )
+        .await
+        .unwrap();
+
+        let answer = tokio::time::timeout(Duration::from_secs(2), read_message(&mut client))
+            .await
+            .expect("answered in time")
+            .unwrap();
+
+        let message = Message::parse(&answer).unwrap();
+        assert_eq!(message.id, 0x1234);
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(message.answers.len(), 1);
+    }
+
+    /// One connection carries many queries (RFC 7766 section 6.2.1). The
+    /// connection stays open between them.
+    #[tokio::test]
+    async fn serves_several_queries_on_one_connection() {
+        let (mut client, _task) = connected();
+
+        for id in 1..=5u16 {
+            write_message(&mut client, &query_bytes(id, b"\x07example\x04test\x00"))
+                .await
+                .unwrap();
+            let answer = tokio::time::timeout(Duration::from_secs(2), read_message(&mut client))
+                .await
+                .expect("answered in time")
+                .unwrap();
+            assert_eq!(Message::parse(&answer).unwrap().id, id);
+        }
+    }
+
+    /// Every identifier comes back exactly once, which is what a client uses to
+    /// match an answer to its question.
+    ///
+    /// This does not prove answers can arrive out of order. Sorting the
+    /// identifiers hides the order, and every query here takes the same time, so
+    /// no answer has the chance to overtake another. The mechanism is in place:
+    /// each query is spawned and sends when it finishes. Proving it needs a
+    /// pipeline that can be slow, which arrives with upstream queries in
+    /// phase 02.
+    #[tokio::test]
+    async fn every_pipelined_query_is_answered_once() {
+        let (mut client, _task) = connected();
+        let count = 20u16;
+
+        for id in 1..=count {
+            write_message(&mut client, &query_bytes(id, b"\x07example\x04test\x00"))
+                .await
+                .unwrap();
+        }
+
+        let mut seen = Vec::new();
+        for _ in 1..=count {
+            let answer = tokio::time::timeout(Duration::from_secs(2), read_message(&mut client))
+                .await
+                .expect("answered in time")
+                .unwrap();
+            seen.push(Message::parse(&answer).unwrap().id);
+        }
+
+        seen.sort_unstable();
+        assert_eq!(seen, (1..=count).collect::<Vec<_>>());
+    }
+
+    /// A query we cannot read gets no answer, and the connection carries on.
+    #[tokio::test]
+    async fn a_bad_query_gets_silence_without_closing_the_connection() {
+        let (mut client, _task) = connected();
+        write_message(&mut client, b"not a dns message")
+            .await
+            .unwrap();
+        write_message(&mut client, &query_bytes(7, b"\x07example\x04test\x00"))
+            .await
+            .unwrap();
+
+        let answer = tokio::time::timeout(Duration::from_secs(2), read_message(&mut client))
+            .await
+            .expect("the good query still answers")
+            .unwrap();
+        assert_eq!(
+            Message::parse(&answer).unwrap().id,
+            7,
+            "the only answer belongs to the readable query"
+        );
+    }
+
+    /// A length prefix that promises more than the peer sends must not hold the
+    /// connection open forever.
+    /// A length prefix that promises more than the peer sends must end the
+    /// connection. The earlier version of this test asserted nothing, so it
+    /// passed even when the server waited for ever.
+    #[tokio::test]
+    async fn a_truncated_message_ends_the_connection() {
+        let (mut client, task) = connected();
+        client.write_all(&100u16.to_be_bytes()).await.unwrap();
+        client.write_all(b"only a few bytes").await.unwrap();
+        drop(client);
+
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("the connection task ended")
+            .expect("and did not panic");
+    }
+
+    /// A peer that stops reading must not hold the connection open. Without a
+    /// write timeout the writer waits for ever, the channel fills, the reader
+    /// stops, and the connection keeps its permit until the process ends.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_stops_reading_is_disconnected() {
+        // A small pipe fills quickly, which is what a peer that never reads
+        // looks like from this side.
+        let (mut client, server) = tokio::io::duplex(64);
+        let address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = serve_connection(server, address, DnsService::new(), 1232).await;
+        });
+
+        for id in 1..=MAX_IN_FLIGHT as u16 + 10 {
+            if write_message(&mut client, &query_bytes(id, b"\x07example\x04test\x00"))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+
+        // The client never reads. Time moves on, the write timeout fires, and
+        // the connection ends instead of waiting for ever.
+        tokio::time::timeout(Duration::from_secs(120), task)
+            .await
+            .expect("the connection task ended")
+            .expect("and did not panic");
+    }
+}

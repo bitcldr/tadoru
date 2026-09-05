@@ -12,5 +12,9 @@ socket2.workspace = true
 tracing.workspace = true
 metrics.workspace = true
 
+[dev-dependencies]
+dns-proto.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "io-util", "test-util"] }
+
 [lints]
 workspace = true
