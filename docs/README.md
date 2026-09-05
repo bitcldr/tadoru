@@ -11,7 +11,7 @@ means the phase's exit criteria in its `00-phase.md` are met.
 
 | Phase                                    | Status      | Notes                                                                |
 | ---------------------------------------- | ----------- | -------------------------------------------------------------------- |
-| 01 wire format and transports            | in progress | Wire format, EDNS, truncation, and the request pipeline done; next: UDP and TCP transports |
+| 01 wire format and transports            | in progress | Wire format, EDNS, truncation, pipeline, and both transports answer dig; next: observability |
 | 02 forwarder and cache                   | not started |                                                                      |
 | 03 config files, state stores, API       | not started | Plan rewritten 2026-08-28 (ADR-012)                                  |
 | 04 blocking, client groups, first deploy | not started | First homelab deployment milestone                                   |

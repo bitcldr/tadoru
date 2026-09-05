@@ -51,9 +51,31 @@ Crate: `server` (adapter only; all logic lives in `pipeline`).
 
 ### Buffers
 
-- Per-worker buffer pool: fixed-size receive buffers (advertised EDNS size, 1232
-  default, one memory page in practice) reused across queries. Zero allocation on the
-  cached-answer path is the goal; verify with heaptrack/dhat in the benchmark phase.
+- Per-worker buffers: one receive buffer and one send buffer, reused for every
+  query, so the transport allocates nothing per query. The pipeline still
+  allocates for the answer it builds, so this is not yet a zero-allocation path.
+  The benchmark phase measures the rest with heaptrack or dhat.
+
+`SO_REUSEPORT` also lets another process on the same host, running as the same
+user, join the group and receive some of our traffic. No socket option prevents
+it.
+
+Two things limit the exposure. The option is asked for only when more than one
+worker needs it, so a single-worker deployment carries none of the risk. Beyond
+that the protection is at the host: give the server its own user and run nothing
+else as that user. Phase 04 packaging owns that part.
+
+### Wildcard addresses are refused
+
+A wildcard bind takes every address on the host. When the answer goes out, the
+kernel picks its source address by route, and on a host with several addresses
+that can differ from the address the query arrived at. The client checks the
+source and drops the answer, so queries fail and nothing reports an error.
+
+`udp::serve` therefore refuses a wildcard address and says what to do instead.
+The refusal lifts once the destination address is read with `IP_PKTINFO`. TCP
+needs none of this, because an accepted connection already carries the right
+local address.
 - Response serialization writes into a pooled `Vec<u8>` cleared between uses.
 
 ### Config and lifecycle
@@ -68,13 +90,41 @@ Crate: `server` (adapter only; all logic lives in `pipeline`).
 
 ## Tasks
 
-- [ ] Single-socket echo server answering a hardcoded A record (first dig moment).
-- [ ] SO_REUSEPORT worker-per-core setup (socket2 crate for options).
-- [ ] Buffer pool; wire parse/serialize to pooled buffers.
-- [ ] Reply-from-correct-local-address handling (IP_PKTINFO / recvmsg) for
-      multi-homed hosts.
-- [ ] Garbage-in-silence-out policy; FORMERR only for parseable-ID malformed queries.
-- [ ] Metrics: queries received, responses sent, drops, malformed count, per-worker.
+- [x] A listener that answers a real `dig` query. `dig @127.0.0.1 -p 5300
+      example.test A` returns the compiled-in record.
+- [x] One socket per worker on the same address, using `SO_REUSEPORT` through the
+      socket2 crate. A test binds two sockets to one address to prove it works.
+- [x] Reused buffers. Each worker keeps one receive buffer and one send buffer for
+      the life of the process, so the transport allocates nothing per query. The
+      pipeline still allocates for the answer it builds.
+- [x] An oversized datagram is dropped, not answered. The kernel cuts what does
+      not fit, so the first bytes can parse as a whole message that the peer never
+      sent.
+- [x] A receive error that describes an earlier datagram does not remove the
+      worker. Linux reports `ECONNREFUSED` on an unconnected socket when an
+      answer bounced off a closed port.
+- [x] A send that cannot complete is abandoned after two seconds, so a full local
+      send buffer does not stop the worker serving everyone else.
+- [x] Silence for a packet we cannot read, and a worker that keeps serving after
+      one. Both have tests.
+- [x] A wildcard address is refused, with an error that says why and what to do.
+      A silent wrong-source failure becomes a startup message.
+- [x] Address sharing is asked for only when more than one worker needs it, so a
+      single-worker deployment cannot be joined by another process.
+- [ ] Reply from the address the query arrived at (IP_PKTINFO and recvmsg). This
+      is what lifts the wildcard refusal above. It needs a dependency, because
+      tokio exposes neither call, the option name differs between Linux and
+      macOS, and this workspace denies unsafe code.
+- [ ] Prove the kernel spreads datagrams across the workers. The test shows only
+      that the sockets bind. Distribution differs between Linux and macOS and
+      belongs with the benchmark work in phase 04.
+- [ ] Move the slow path off the worker. A query is answered inline, so a
+      pipeline that waits blocks that worker. Nothing waits in this phase; phase
+      02 adds upstream queries and needs this.
+- [ ] Metrics: queries received, responses sent, drops, malformed count, per
+      worker. Needs the metrics registry from `09-observability-skeleton.md`.
+- [ ] Socket buffer sizes (`SO_RCVBUF` and `SO_SNDBUF`) from configuration.
+      Needs phase 03.
 
 ## Testing
 
