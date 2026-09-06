@@ -14,8 +14,10 @@
 //! See `docs/01-wire-format-and-transports/03-core-record-types.md`.
 
 use core::ops::Range;
+use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use crate::compress::NameOffsets;
 use crate::{Name, ProtoError, RecordType};
 
 /// A resource record's payload, parsed for the types we know and preserved
@@ -67,9 +69,13 @@ pub enum RData<'a> {
 
 /// An opaque payload for a type this crate does not interpret.
 ///
-/// The bytes are kept exactly as received. Nothing here is decompressed, because
-/// we cannot know whether an unrecognized payload contains names
-/// (RFC 3597 section 4).
+/// The bytes are kept as received, with one exception. RFC 3597 section 4 lists
+/// legacy types whose payload holds a domain name, and a receiver has to
+/// decompress those. A payload that carried a compression pointer is rebuilt
+/// with the name in full, so the record still means the same thing when it is
+/// written into a message with different offsets. One of those payloads that
+/// does not match its layout is refused rather than kept. Everything else
+/// borrows the packet unchanged. See [`legacy_layout`].
 ///
 /// The fields are private, and [`UnknownRdata::new`] refuses a type that has a
 /// typed variant. `Unknown` cannot carry a malformed A record past the
@@ -77,7 +83,7 @@ pub enum RData<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownRdata<'a> {
     rtype: RecordType,
-    data: &'a [u8],
+    data: Cow<'a, [u8]>,
 }
 
 impl<'a> UnknownRdata<'a> {
@@ -86,19 +92,33 @@ impl<'a> UnknownRdata<'a> {
     /// Returns `None` when `rtype` is one this crate parses into a typed variant,
     /// a question-only type, or the OPT pseudo-record. None of those can appear
     /// as an opaque resource record payload.
+    ///
+    /// A type [`legacy_layout`] knows must also match its layout and carry its
+    /// names in full. A payload built here has no message around it, so a
+    /// pointer in it points at nothing. Accepting one would let outside code
+    /// build a record that means one thing here and another after a write and a
+    /// parse, which is the state the parser refuses.
     pub fn new(rtype: RecordType, data: &'a [u8]) -> Option<Self> {
         if is_typed(rtype) || rtype.is_query_only() || rtype.is_pseudo() {
             return None;
         }
-        Some(Self { rtype, data })
+        // `Ok(None)` means the payload matched its layout with nothing to
+        // rebuild, or that the type has no layout at all.
+        if !matches!(decompress_legacy(rtype, data, &(0..data.len())), Ok(None)) {
+            return None;
+        }
+        Some(Self {
+            rtype,
+            data: Cow::Borrowed(data),
+        })
     }
 
     pub fn record_type(&self) -> RecordType {
         self.rtype
     }
 
-    pub fn data(&self) -> &'a [u8] {
-        self.data
+    pub fn data(&self) -> &[u8] {
+        &self.data
     }
 }
 
@@ -332,7 +352,13 @@ impl<'a> RData<'a> {
             // out question-only types.
             other => Self::Unknown(UnknownRdata {
                 rtype: other,
-                data: reader.rest(),
+                data: match decompress_legacy(other, message, &rdata)? {
+                    Some(rebuilt) => {
+                        reader.rest();
+                        Cow::Owned(rebuilt)
+                    }
+                    None => Cow::Borrowed(reader.rest()),
+                },
             }),
         };
 
@@ -362,18 +388,29 @@ impl<'a> RData<'a> {
     ///
     /// The caller writes RDLENGTH, because the length is known only once this has
     /// run.
-    ///
-    /// Compression is deliberately absent. It needs the table of names already in
-    /// the message, which belongs to the message writer. RFC 3597 section 4 also
-    /// permits only the original RFC 1035 types to compress names in RDATA.
     pub fn write(&self, out: &mut Vec<u8>) {
+        self.write_compressed(out, &mut NameOffsets::disabled());
+    }
+
+    /// Append the payload, compressing the names the wire format allows.
+    ///
+    /// Only the types RFC 1035 defines can hold a compressed name in their
+    /// payload. A receiver knows their layout, so it knows a pointer is a name
+    /// and not data. For every later type, RFC 3597 section 4 forbids
+    /// compression on write, because a receiver that does not know the type
+    /// copies the payload byte for byte and a pointer inside it then aims at the
+    /// wrong place. SRV is the type that makes this concrete here, and RFC 2782
+    /// says the same about its target.
+    pub(crate) fn write_compressed(&self, out: &mut Vec<u8>, offsets: &mut NameOffsets) {
         match self {
             Self::A(address) => out.extend_from_slice(&address.octets()),
             Self::Aaaa(address) => out.extend_from_slice(&address.octets()),
-            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) => name.write(out),
+            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) => {
+                name.write_compressed(out, offsets)
+            }
             Self::Soa(soa) => {
-                soa.mname.write(out);
-                soa.rname.write(out);
+                soa.mname.write_compressed(out, offsets);
+                soa.rname.write_compressed(out, offsets);
                 for field in [soa.serial, soa.refresh, soa.retry, soa.expire, soa.minimum] {
                     out.extend_from_slice(&field.to_be_bytes());
                 }
@@ -383,13 +420,13 @@ impl<'a> RData<'a> {
                 exchange,
             } => {
                 out.extend_from_slice(&preference.to_be_bytes());
-                exchange.write(out);
+                exchange.write_compressed(out, offsets);
             }
             Self::Txt(txt) => out.extend_from_slice(txt.as_bytes()),
-            Self::MailName(mail) => mail.name.write(out),
+            Self::MailName(mail) => mail.name.write_compressed(out, offsets),
             Self::Minfo { rmailbx, emailbx } => {
-                rmailbx.write(out);
-                emailbx.write(out);
+                rmailbx.write_compressed(out, offsets);
+                emailbx.write_compressed(out, offsets);
             }
             Self::Srv {
                 priority,
@@ -400,11 +437,126 @@ impl<'a> RData<'a> {
                 out.extend_from_slice(&priority.to_be_bytes());
                 out.extend_from_slice(&weight.to_be_bytes());
                 out.extend_from_slice(&port.to_be_bytes());
-                target.write(out);
+                // Written in full, but still recorded: a later name that is
+                // allowed a pointer can aim at it.
+                target.write_uncompressed(out, offsets);
             }
             Self::Unknown(unknown) => out.extend_from_slice(unknown.data()),
         }
     }
+}
+
+/// Where the domain names sit inside the payload of a legacy type.
+///
+/// [RFC 3597 section 4](https://datatracker.ietf.org/doc/html/rfc3597#section-4)
+/// asks a receiver to decompress RP, AFSDB, RT, SIG, PX, NXT, and NAPTR even
+/// when it does not otherwise interpret them. SRV is on that list too, and this
+/// crate parses SRV into a typed variant instead.
+///
+/// KX is not on the list, and this crate reads it anyway. Its payload is a
+/// preference and one name ([RFC 2230 section 3.1](https://datatracker.ietf.org/doc/html/rfc2230#section-3.1)),
+/// so there is no doubt about where the name sits, and reading it is better than
+/// carrying a stale pointer. RFC 2230 section 3 forbids compressing a KX name,
+/// so a KX record that needs this is already non-conformant.
+///
+/// The layout is only enough to find the names. Nothing else in the payload is
+/// examined.
+enum Legacy {
+    /// `prefix` fixed bytes, then `names` names, then nothing.
+    Fixed { prefix: usize, names: usize },
+    /// NAPTR: order and preference, three character strings, then one name.
+    Naptr,
+    /// SIG: eighteen fixed bytes, the signer's name, then the signature.
+    Sig,
+    /// NXT: the next name, then a type bitmap.
+    Nxt,
+}
+
+/// The layout of a legacy type, or `None` for a type we leave alone.
+///
+/// The list is exactly the one RFC 3597 section 4 gives, less SRV, which this
+/// crate parses into a typed variant.
+fn legacy_layout(rtype: RecordType) -> Option<Legacy> {
+    match rtype.value() {
+        17 => Some(Legacy::Fixed {
+            prefix: 0,
+            names: 2,
+        }), // RP: mailbox and text names
+        18 | 21 | 36 => Some(Legacy::Fixed {
+            prefix: 2,
+            names: 1,
+        }), // AFSDB, RT, KX: a number, then a host
+        26 => Some(Legacy::Fixed {
+            prefix: 2,
+            names: 2,
+        }), // PX: preference, then two names
+        24 => Some(Legacy::Sig),
+        30 => Some(Legacy::Nxt),
+        35 => Some(Legacy::Naptr),
+        _ => None,
+    }
+}
+
+/// Rebuild the payload of a legacy type with its names written in full.
+///
+/// A compressed name inside an opaque payload keeps the offset it had in the
+/// packet that arrived. In the packet we write, that offset means something
+/// else, so the record resolves to the wrong name. Writing the name in full
+/// removes the dependence on the offset.
+///
+/// Returns `Ok(None)` when the type has no known layout, and when the payload
+/// matches its layout but held no pointer. The caller then borrows the bytes as
+/// they arrived.
+///
+/// **A payload that does not match its layout is an error, not a fallback.**
+/// Keeping bytes we could not read is not the safe answer here: an unresolved
+/// pointer among them still means one thing in the packet that arrived and
+/// another in the packet we write, so the record would change meaning as it
+/// passed through. RFC 3597 section 4 puts these types in reach of a receiver,
+/// so a payload we cannot read is malformed rather than opaque.
+fn decompress_legacy(
+    rtype: RecordType,
+    message: &[u8],
+    rdata: &Range<usize>,
+) -> Result<Option<Vec<u8>>, ProtoError> {
+    let Some(layout) = legacy_layout(rtype) else {
+        return Ok(None);
+    };
+    let mut reader = Reader::new(message, rdata.clone())?;
+    let mut out = Vec::with_capacity(rdata.len());
+
+    match layout {
+        Legacy::Fixed { prefix, names } => {
+            out.extend_from_slice(reader.take(prefix)?);
+            for _ in 0..names {
+                reader.name()?.write(&mut out);
+            }
+        }
+        Legacy::Naptr => {
+            out.extend_from_slice(reader.take(4)?);
+            for _ in 0..3 {
+                let len = usize::from(reader.take(1)?[0]);
+                out.push(len as u8);
+                out.extend_from_slice(reader.take(len)?);
+            }
+            reader.name()?.write(&mut out);
+        }
+        Legacy::Sig => {
+            out.extend_from_slice(reader.take(18)?);
+            reader.name()?.write(&mut out);
+            out.extend_from_slice(reader.rest());
+        }
+        Legacy::Nxt => {
+            reader.name()?.write(&mut out);
+            out.extend_from_slice(reader.rest());
+        }
+    }
+    // The layout has to account for the payload exactly.
+    reader.finish(rdata.start)?;
+
+    // Identical bytes mean nothing was compressed, so the caller can borrow.
+    let original = message.get(rdata.clone()).unwrap_or_default();
+    Ok((out != original).then_some(out))
 }
 
 /// Reads fields out of one record's RDATA.
@@ -946,6 +1098,110 @@ mod tests {
                 ProtoError::QuestionOnlyRecordType { offset: 0, rtype },
                 "{rtype} must be rejected"
             );
+        }
+    }
+
+    /// A payload with no pointer is left exactly as it arrived.
+    #[test]
+    fn a_legacy_payload_without_pointers_is_left_alone() {
+        const RT: u16 = 21;
+        let payload = b"\x00\x0a\x04host\x03com\x00";
+        let mut message = vec![0u8; 4];
+        message.extend_from_slice(payload);
+
+        let rdata = RData::parse(&message, RecordType::new(RT), 4..message.len())
+            .expect("a valid RT payload");
+        match rdata {
+            RData::Unknown(unknown) => assert_eq!(unknown.data(), payload),
+            other => panic!("expected Unknown, got {other:?}"),
+        }
+    }
+
+    /// The public constructor holds the same line as the parser. A payload built
+    /// here has no message around it, so a pointer in it points at nothing.
+    #[test]
+    fn the_constructor_refuses_a_legacy_payload_it_cannot_read() {
+        const RP: u16 = 17;
+        let rp = RecordType::new(RP);
+
+        assert!(
+            UnknownRdata::new(rp, b"\x00\x00").is_some(),
+            "two root names are a valid RP payload"
+        );
+        assert!(
+            UnknownRdata::new(rp, b"").is_none(),
+            "an RP payload needs two names"
+        );
+        assert!(
+            UnknownRdata::new(rp, b"\x00\xc0\x00").is_none(),
+            "a pointer here points at nothing"
+        );
+        assert!(
+            UnknownRdata::new(rp, b"\x00\x00\xff").is_none(),
+            "bytes left over mean we read it wrong"
+        );
+
+        // A type with no layout keeps taking anything.
+        assert!(UnknownRdata::new(RecordType::new(64000), b"\xc0\x00").is_some());
+    }
+
+    /// A payload that does not match its layout is malformed, not opaque.
+    /// Keeping bytes we could not read would keep any pointer among them, and
+    /// that pointer means one thing here and something else in the message we
+    /// write.
+    #[test]
+    fn a_legacy_payload_that_does_not_match_its_layout_is_refused() {
+        const RT: u16 = 21;
+        // RT is a preference and one name. This has bytes left over after the
+        // name, so the layout does not hold.
+        let payload = b"\x00\x0a\x04host\x03com\x00\xff\xff";
+        let mut message = vec![0u8; 4];
+        message.extend_from_slice(payload);
+
+        assert!(RData::parse(&message, RecordType::new(RT), 4..message.len()).is_err());
+    }
+
+    /// A type outside the RFC 3597 section 4 list keeps its bytes whatever they
+    /// hold. We cannot know where a name sits in it, so there is nothing to
+    /// read wrongly.
+    #[test]
+    fn an_unlisted_type_is_still_opaque() {
+        let payload = b"\xc0\x00\xff\xff";
+        let mut message = vec![0u8; 4];
+        message.extend_from_slice(payload);
+
+        let rdata = RData::parse(&message, RecordType::new(64000), 4..message.len())
+            .expect("an opaque payload is always valid");
+        match rdata {
+            RData::Unknown(unknown) => assert_eq!(unknown.data(), payload),
+            other => panic!("expected Unknown, got {other:?}"),
+        }
+    }
+
+    /// NAPTR puts three character strings between its numbers and its name, so
+    /// the name is not at a fixed offset.
+    #[test]
+    fn a_naptr_replacement_is_decompressed() {
+        const NAPTR: u16 = 35;
+        let mut message = b"\x00\x00\x03sip\x07example\x03com\x00".to_vec();
+        let name_at = 2u8;
+
+        let rdata_at = message.len();
+        message.extend_from_slice(&[0, 10, 0, 20]); // order, preference
+        message.extend_from_slice(b"\x01u\x07E2U+sip\x00"); // flags, services, regexp
+        message.extend_from_slice(&[0xC0, name_at]);
+        let end = message.len();
+
+        let rdata = RData::parse(&message, RecordType::new(NAPTR), rdata_at..end)
+            .expect("a valid NAPTR payload");
+        match rdata {
+            RData::Unknown(unknown) => {
+                let mut expected = vec![0, 10, 0, 20];
+                expected.extend_from_slice(b"\x01u\x07E2U+sip\x00");
+                expected.extend_from_slice(b"\x03sip\x07example\x03com\x00");
+                assert_eq!(unknown.data(), expected);
+            }
+            other => panic!("expected Unknown, got {other:?}"),
         }
     }
 
