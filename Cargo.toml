@@ -15,7 +15,11 @@ tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 metrics = "0.24"
-metrics-exporter-prometheus = { version = "0.17", default-features = false }
+# `http-listener` serves /metrics. The rest of the default features pull in a
+# push gateway and TLS that this server does not use.
+metrics-exporter-prometheus = { version = "0.17", default-features = false, features = [
+  "http-listener",
+] }
 arc-swap = "1"
 socket2 = { version = "0.6", features = ["all"] }
 thiserror = "2"

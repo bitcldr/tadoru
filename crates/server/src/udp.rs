@@ -13,7 +13,7 @@ use std::time::Duration;
 use pipeline::{DnsService, QueryContext, Response, Transport};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
-use tracing::{debug, warn};
+use tracing::{Instrument, debug, trace_span, warn};
 
 /// Largest datagram we accept.
 ///
@@ -193,7 +193,15 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
         };
 
         answer.clear();
-        let outcome = service.handle(&query[..len], context, &mut answer).await;
+
+        // A span, not a log line. One line per query is a denial of service this
+        // server performs on itself, so the detail sits at trace level and the
+        // numbers live in metrics. The span follows the query across every await
+        // point inside the pipeline.
+        let outcome = service
+            .handle(&query[..len], context, &mut answer)
+            .instrument(trace_span!("query", %client, transport = "udp"))
+            .await;
 
         // Silence is the whole response to a packet we cannot read. A reply to a
         // forged source address turns this server into an amplifier.
