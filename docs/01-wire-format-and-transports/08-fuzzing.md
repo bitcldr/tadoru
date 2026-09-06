@@ -118,6 +118,59 @@ Parse the same input with `dns-proto` and with hickory-proto; flag disagreements
 (one accepts, other rejects). Finds spec-interpretation bugs no single-parser
 fuzz can. Planned for the resolver phase where correctness stakes rise.
 
+## What calibration found
+
+The question was simple: can this setup fail on demand? Fuzzing had found three
+real things by then, all by accident, and an accident is not evidence that the
+next bug will be caught.
+
+The answer is yes, in three seconds. Getting there took four planted bugs,
+because the first three measured nothing, and what they measured instead is
+worth more than the answer.
+
+| Planted in `Name::parse` | Unit tests | Fuzzer | Why |
+| ------------------------ | ---------- | ------ | --- |
+| `label_end > bound` widened by one | pass | not found in 21.4M runs | inert |
+| `segment_end = pos + 1` becomes `pos + 2` | **80 fail** | not run | too loud to measure |
+| Label limit 63 raised to 64 | pass | not found in 9.0M runs | unreachable |
+| Total name limit 255 raised to 256 | pass | **found in 3 seconds** | reachable and asserted |
+
+**The first was inert.** The bound is checked twice: once when the label's
+extent is computed, and again by `pos < bound` at the top of the next loop pass.
+Widening one check changes nothing, because the other stops the read. The fuzzer
+found nothing because there was nothing to find.
+
+**The third was unreachable.** A length byte above 63 has bit 6 or bit 7 set, so
+the label-type mask rejects it as a reserved type before the length check ever
+runs. `len > limit::LABEL` is dead code. It is harmless and it documents intent,
+but no input reaches it.
+
+Both are the same shape: the parser guards its bounds twice, so a single
+off-by-one in one guard is invisible. That is a good property. It also means an
+off-by-one is a poor probe for this parser.
+
+**The fourth exposed a real gap in the target, not in the parser.** A name of 256
+bytes passed every assertion `name_parse` had. Parse accepted it, writing
+produced 256 bytes, and reparsing accepted it again, because the parse and the
+reparse run the same relaxed code. A round trip is self-consistent under any
+parser, so it cannot see a limit that moved.
+
+The fix was to assert the numbers rather than the behavior:
+
+```rust
+assert!(name.wire_len() <= 255, ...);
+for label in name.labels() {
+    assert!(!label.is_empty() && label.len() <= 63, ...);
+}
+```
+
+With those two lines the same planted bug fails in three seconds. Without them it
+survived 9 million executions. **A round-trip assertion catches a parser that
+computes the wrong value, and never catches a parser that accepts the wrong
+input.** Any target asserting only a round trip has this hole.
+
+The unit tests have the same hole: all 210 passed with a 256-byte name accepted.
+
 ## Tasks
 
 - [x] `cargo fuzz init` with its own workspace; nightly and cargo-fuzz
@@ -162,9 +215,8 @@ fuzz can. Planned for the resolver phase where correctness stakes rise.
 - [ ] CI: short smoke fuzz per target on push; longer scheduled run.
 - [ ] `fuzz/regressions/` - every crash file becomes a unit test via
       `include_bytes!`.
-- [ ] Calibration: introduce a deliberate off-by-one in the name parser on a
-      throwaway branch and confirm the fuzzer finds it in minutes. Until this is
-      done we do not know the setup can actually fail.
+- [x] Calibration. Done, and it took four attempts to plant a bug worth
+      measuring. See "What calibration found" below.
 - [x] One-hour clean run on all targets, a phase 01 exit criterion. Run on
       2026-09-06 at commit `2c431b0`, all six in parallel on a ten-core machine,
       one hour each:
