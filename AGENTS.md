@@ -86,7 +86,9 @@ cargo run                # run the server
 Verify with all three of `cargo test`, `cargo clippy --all-targets`, and
 `cargo fmt --all -- --check` before considering a change finished.
 
-Fuzzing needs nightly and runs from `crates/dns-proto/`:
+Fuzzing needs nightly and runs from the crate that owns the target:
+`crates/dns-proto/` for the wire format, `crates/pipeline/` for the request
+pipeline. Each has its own `fuzz/` cargo workspace.
 
 ```bash
 cargo +nightly fuzz run name_parse fuzz/seeds/name_parse -- -runs=0   # seeds only
@@ -96,8 +98,8 @@ cargo +nightly fuzz run name_parse fuzz/corpus/name_parse fuzz/seeds/name_parse 
   -- -max_total_time=300
 ```
 
-Targets: `name_parse`, `rdata_parse`, `header_parse`, `record_parse`,
-`message_parse`, `write_within`. See
+Targets in `dns-proto`: `name_parse`, `rdata_parse`, `header_parse`,
+`record_parse`, `message_parse`, `write_within`. In `pipeline`: `pipeline`. See
 `docs/01-wire-format-and-transports/08-fuzzing.md`.
 
 ## Keep docs up to date
