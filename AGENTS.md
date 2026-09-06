@@ -84,7 +84,9 @@ cargo run                # run the server
 ```
 
 Verify with all three of `cargo test`, `cargo clippy --all-targets`, and
-`cargo fmt --all -- --check` before considering a change finished.
+`cargo fmt --all -- --check` before considering a change finished. CI runs the
+same three on every push, plus a one-minute smoke fuzz per target; a longer run
+per target is scheduled nightly (`.github/workflows/`).
 
 Fuzzing needs nightly and runs from the crate that owns the target:
 `crates/dns-proto/` for the wire format, `crates/pipeline/` for the request
