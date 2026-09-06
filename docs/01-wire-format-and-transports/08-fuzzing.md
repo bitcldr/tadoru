@@ -53,7 +53,12 @@ poisons whatever caches the value downstream.
 | `record_parse`  | `Question::parse` and `Record::parse` at every offset, each with a write and reparse                                                                            | done           |
 | `message_parse` | `Message::parse` on arbitrary bytes, then write, reparse, and write again: the round trip must preserve the value and the second write must be byte-identical   | done           |
 | `write_within`  | `Message::write_within` with the limit taken from the first two input bytes: the answer must fit the limit, parse, split no record set, and reorder nothing     | done           |
-| `pipeline`      | `DnsService::handle` - the garbage-in-silence-out policy                                                                                                        | ready to write |
+| `pipeline`      | `DnsService::handle` with the transport and the server's UDP limit taken from the input: a dropped query writes nothing, an answer parses, echoes the id and the question, and fits the budget | done |
+
+The targets live with the crate they fuzz: `crates/dns-proto/fuzz/` for the first
+six, `crates/pipeline/fuzz/` for the last. Each is its own cargo workspace. They
+are split because the crate map forbids `dns-proto` from depending on `pipeline`,
+and a fuzz crate that reached across would invert that.
 
 `write_within` is the only target that fuzzes a writer rather than a parser, and
 it is there because the truncating writer is what the UDP path calls on every
@@ -147,17 +152,19 @@ fuzz can. Planned for the resolver phase where correctness stakes rise.
       assertion stays behind `#[cfg(fuzzing)]`, so every run tests the claim
       again. It also covers the writer the UDP path calls on every answer, which
       nothing fuzzed before.
-- [ ] `pipeline` target. The pipeline now exists, so this is unblocked. It is
-      the code that faces attacker bytes with the fewest checks in front of it,
-      so it is the most valuable target still missing.
+- [x] `pipeline` target, in `crates/pipeline/fuzz/`. It paid for itself in
+      seconds: a query with nine questions produced a 586 byte answer against a
+      budget of 512. The SERVFAIL path wrote its response unbounded, and that
+      response echoes the question section, so a client could make this server
+      send a datagram larger than it asked for and amplify by the size of the
+      questions it sent. The failure now goes through the same budget as any
+      other answer, and is dropped when even that does not fit.
 - [ ] CI: short smoke fuzz per target on push; longer scheduled run.
 - [ ] `fuzz/regressions/` - every crash file becomes a unit test via
       `include_bytes!`.
 - [ ] Calibration: introduce a deliberate off-by-one in the name parser on a
       throwaway branch and confirm the fuzzer finds it in minutes. Until this is
-      done we do not know the setup can actually fail. Two accidental findings
-      and one answered design question are evidence that it can, but none of
-      them was the controlled experiment this task asks for.
+      done we do not know the setup can actually fail.
 - [x] One-hour clean run on all targets, a phase 01 exit criterion. Run on
       2026-09-06 at commit `2c431b0`, all six in parallel on a ten-core machine,
       one hour each:

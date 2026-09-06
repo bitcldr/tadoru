@@ -94,6 +94,13 @@ impl DnsService {
 - [x] Show a truncated answer on the wire, a phase exit criterion. The server
       sets TC, `dig` reacts to it by asking again over TCP, and gets the whole
       set. See the run below.
+- [x] Keep the failure answer inside the budget. A SERVFAIL echoes the question
+      section, and a query with many questions has one that does not fit, so
+      writing the failure unbounded put a datagram on the wire larger than the
+      client asked for. The `pipeline` fuzz target found it in seconds: nine
+      questions in 345 bytes came back as 586 against a budget of 512, an
+      amplification of 1.7 for a spoofed source address. When even the failure
+      does not fit, the query gets silence.
 - [ ] Golden tests: byte-exact expected responses for a matrix of queries.
 - [ ] Build a `Name` from text. The test zone parses its own wire bytes because
       no other way exists yet. Phase 09 needs this for zone files.
