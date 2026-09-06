@@ -95,8 +95,15 @@ cargo +nightly fuzz run name_parse fuzz/seeds/name_parse -- -runs=0   # seeds on
 # Fuzz for real. Corpus directory FIRST: libFuzzer writes to it and treats the
 # rest as read-only, so naming only seeds/ buries the curated seeds.
 cargo +nightly fuzz run name_parse fuzz/corpus/name_parse fuzz/seeds/name_parse \
-  -- -max_total_time=300
+  fuzz/regressions/name_parse -- -max_total_time=300
 ```
+
+`regressions/` holds every input that ever crashed a target. Those inputs also
+run under `cargo test` (`crates/*/tests/regressions.rs`), so a fixed bug cannot
+come back quietly between fuzz runs. A new crash file becomes a test by being
+copied into `fuzz/regressions/<target>/`; add a named test saying what that
+input must now do, because the generic replay skips an input that no longer
+parses.
 
 Targets in `dns-proto`: `name_parse`, `rdata_parse`, `header_parse`,
 `record_parse`, `message_parse`, `write_within`. In `pipeline`: `pipeline`. See

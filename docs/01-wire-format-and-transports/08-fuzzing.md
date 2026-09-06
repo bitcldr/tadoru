@@ -195,7 +195,7 @@ The unit tests have the same hole: all 210 passed with a 256-byte name accepted.
       did not parse fell back to the raw bytes, and a pointer among those bytes
       resolved differently once the payload was written on its own. The record
       parsed to one value and reparsed to another. Fixed by refusing such a
-      payload instead. Both crash inputs are now seeds. This is the second time
+      payload instead. Both crash inputs are now regressions. This is the second time
       a target has paid for itself, and the second time by accident rather than
       by the calibration below.
 - [x] `write_within` target, the first one aimed at a writer. It was built to
@@ -213,8 +213,24 @@ The unit tests have the same hole: all 210 passed with a 256-byte name accepted.
       questions it sent. The failure now goes through the same budget as any
       other answer, and is dropped when even that does not fit.
 - [ ] CI: short smoke fuzz per target on push; longer scheduled run.
-- [ ] `fuzz/regressions/` - every crash file becomes a unit test via
-      `include_bytes!`.
+- [x] `fuzz/regressions/<target>/` holds every input that ever crashed a
+      target, and `tests/regressions.rs` in each crate replays them under
+      `cargo test`. Five inputs so far, in two layers. A named test per input
+      states what that input must now do, because a generic round trip stays
+      green when a parser starts rejecting everything: a rejected input is
+      skipped, not checked. A replay of the whole directory then mirrors what
+      the matching fuzz target asserts, so a new crash file joins by being
+      copied in, and a directory with no replay fails the suite rather than
+      sitting there untested.
+
+      Read at run time from `CARGO_MANIFEST_DIR` rather than through
+      `include_bytes!` as the task first said. Copying a file in is then the
+      whole job, which matters because the copying happens while somebody is
+      busy chasing a bug and a second step is what gets skipped. What
+      `include_bytes!` would have given is a build failure when a file is
+      deleted; the loader replaces that by failing on a directory it cannot
+      read, a file it cannot read, an empty file, and reading nothing at all.
+      The named tests cover the deletion case: they name their file.
 - [x] Calibration. Done, and it took four attempts to plant a bug worth
       measuring. See "What calibration found" below.
 - [x] One-hour clean run on all targets, a phase 01 exit criterion. Run on
