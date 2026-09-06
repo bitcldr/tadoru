@@ -2,16 +2,16 @@
 
 ## What
 
-Continuous automated testing of the parsers with random and mutated inputs, using
-cargo-fuzz (libFuzzer). Set up in phase 01 and kept running for the life of the
-project.
+Continuous automated testing of the parsers with random and mutated inputs,
+using cargo-fuzz (libFuzzer). Set up in phase 01 and kept running for the life
+of the project.
 
 ## Why
 
-`dns-proto` reads attacker-controlled bytes at line rate. Hand-written tests cover
-the mistakes we can imagine; fuzzing covers the ones we cannot. Every serious DNS
-implementation has shipped parser CVEs (see RFC 9267 for a catalog); a from-scratch
-parser without a fuzzer is negligence.
+`dns-proto` reads attacker-controlled bytes at line rate. Hand-written tests
+cover the mistakes we can imagine; fuzzing covers the ones we cannot. Every
+serious DNS implementation has shipped parser CVEs (see RFC 9267 for a catalog);
+a from-scratch parser without a fuzzer is negligence.
 
 ## Spec
 
@@ -42,47 +42,50 @@ command below runs from `crates/dns-proto`.
 ### Targets
 
 Each target checks a round trip as well as absence of crashes, because a silent
-misparse that produces wrong-but-plausible output is worse than a panic: it poisons
-whatever caches the value downstream.
+misparse that produces wrong-but-plausible output is worse than a panic: it
+poisons whatever caches the value downstream.
 
-| Target          | What it does                                                                                                                                                    | Status                  |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
-| `name_parse`    | `Name::parse` at **every offset** into the input; asserts the end offset stays in the buffer and that writing then reparsing gives an equal name                | done                    |
-| `rdata_parse`   | `RData::parse` with the record type and declared range taken from the first four input bytes, so type-and-range interactions get fuzzed, not just payload bytes | done                    |
-| `header_parse`  | `Header::parse`, then asserts the written bytes equal the input with only the reserved Z bit cleared - a mistyped flags mask shows up here                      | done                    |
-| `record_parse`  | `Question::parse` and `Record::parse` at every offset, each with a write and reparse                                                                            | done                    |
-| `message_parse` | `Message::parse` on arbitrary bytes, then write, reparse, and write again: the round trip must preserve the value and the second write must be byte-identical | done |
-| `write_within`  | `Message::write_within` with the limit taken from the first two input bytes: the answer must fit the limit, parse, split no record set, and reorder nothing     | done                    |
-| `pipeline`      | `DnsService::handle` - the garbage-in-silence-out policy                                                                                                        | ready to write          |
+| Target          | What it does                                                                                                                                                    | Status         |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `name_parse`    | `Name::parse` at **every offset** into the input; asserts the end offset stays in the buffer and that writing then reparsing gives an equal name                | done           |
+| `rdata_parse`   | `RData::parse` with the record type and declared range taken from the first four input bytes, so type-and-range interactions get fuzzed, not just payload bytes | done           |
+| `header_parse`  | `Header::parse`, then asserts the written bytes equal the input with only the reserved Z bit cleared - a mistyped flags mask shows up here                      | done           |
+| `record_parse`  | `Question::parse` and `Record::parse` at every offset, each with a write and reparse                                                                            | done           |
+| `message_parse` | `Message::parse` on arbitrary bytes, then write, reparse, and write again: the round trip must preserve the value and the second write must be byte-identical   | done           |
+| `write_within`  | `Message::write_within` with the limit taken from the first two input bytes: the answer must fit the limit, parse, split no record set, and reorder nothing     | done           |
+| `pipeline`      | `DnsService::handle` - the garbage-in-silence-out policy                                                                                                        | ready to write |
 
-`write_within` is the only target that fuzzes a writer rather than a parser, and it
-is there because the truncating writer is what the UDP path calls on every answer
-(`crates/pipeline/src/lib.rs`). Its rules are invisible in its output, so the
-target states them: the message fits, it parses, no record set is written in
+`write_within` is the only target that fuzzes a writer rather than a parser, and
+it is there because the truncating writer is what the UDP path calls on every
+answer (`crates/pipeline/src/lib.rs`). Its rules are invisible in its output, so
+the target states them: the message fits, it parses, no record set is written in
 part, and what survives is a subsequence of what went in. The limit comes from
 the input for the same reason the record type does in `rdata_parse` - the bugs
 live at the boundary, where a limit lands one byte inside a record or exactly on
 the edge of a set.
 
-Deriving the record type and range from the input, rather than fixing them, is what
-makes `rdata_parse` useful: most RDATA bugs live in the interaction between a declared
-length and the fields that fill it.
+Deriving the record type and range from the input, rather than fixing them, is
+what makes `rdata_parse` useful: most RDATA bugs live in the interaction between
+a declared length and the fields that fill it.
 
 ### Corpus and seeds
 
 Two different things, kept apart:
 
-- **Seeds** are curated inputs committed to the repo under `fuzz/seeds/<target>/`:
-  a plain name, the root name, a compressed name, a pointer chain, a real `dig` query
-  header, and one payload per interesting record type. Small, reviewable, meaningful.
-- **The corpus** is what libFuzzer grows from those seeds. It is machine-specific and
-  large, so `fuzz/.gitignore` excludes `corpus/`, `artifacts/`, and `target/`.
+- **Seeds** are curated inputs committed to the repo under
+  `fuzz/seeds/<target>/`: a plain name, the root name, a compressed name, a
+  pointer chain, a real `dig` query header, and one payload per interesting
+  record type. Small, reviewable, meaningful.
+- **The corpus** is what libFuzzer grows from those seeds. It is
+  machine-specific and large, so `fuzz/.gitignore` excludes `corpus/`,
+  `artifacts/`, and `target/`.
 
 **Pass the corpus directory first and the seeds second.** libFuzzer writes newly
-discovered inputs into the *first* directory it is given and treats the rest as
-read-only. Naming only the seed directory makes it write there, which quietly buries the
-curated seeds under hundreds of hash-named files - it happened here, and the
-`message_parse` seed directory had grown to 428 files before it was noticed.
+discovered inputs into the _first_ directory it is given and treats the rest as
+read-only. Naming only the seed directory makes it write there, which quietly
+buries the curated seeds under hundreds of hash-named files - it happened here,
+and the `message_parse` seed directory had grown to 428 files before it was
+noticed.
 
 Run a target against the seeds only, the fast check that they still parse:
 
@@ -107,33 +110,36 @@ first pass.
 ### Differential fuzzing (phase 05+, noted now)
 
 Parse the same input with `dns-proto` and with hickory-proto; flag disagreements
-(one accepts, other rejects). Finds spec-interpretation bugs no single-parser fuzz
-can. Planned for the resolver phase where correctness stakes rise.
+(one accepts, other rejects). Finds spec-interpretation bugs no single-parser
+fuzz can. Planned for the resolver phase where correctness stakes rise.
 
 ## Tasks
 
-- [x] `cargo fuzz init` with its own workspace; nightly and cargo-fuzz installed.
-- [x] `name_parse`, `rdata_parse`, and `header_parse` targets, each asserting a round
-      trip rather than only absence of crashes.
+- [x] `cargo fuzz init` with its own workspace; nightly and cargo-fuzz
+      installed.
+- [x] `name_parse`, `rdata_parse`, and `header_parse` targets, each asserting a
+      round trip rather than only absence of crashes.
 - [x] Committed seed corpus under `fuzz/seeds/<target>/`.
-- [x] First run: 45 seconds per target, about 85 million executions total, no crashes.
-- [x] `record_parse` target. It paid for itself on its first run: within a minute it
-      found that `Record` canonicalized the TTL on write rather than on parse, so two
-      records that meant the same thing compared unequal while producing identical
-      bytes, and parse-write-parse was not stable. Fixed by canonicalizing on the way
-      in. This is the calibration evidence the task below asks for, arrived at by
-      accident rather than by design - the deliberate check is still worth doing.
+- [x] First run: 45 seconds per target, about 85 million executions total, no
+      crashes.
+- [x] `record_parse` target. It paid for itself on its first run: within a
+      minute it found that `Record` canonicalized the TTL on write rather than
+      on parse, so two records that meant the same thing compared unequal while
+      producing identical bytes, and parse-write-parse was not stable. Fixed by
+      canonicalizing on the way in. This is the calibration evidence the task
+      below asks for, arrived at by accident rather than by design - the
+      deliberate check is still worth doing.
 - [x] `message_parse` target. The outermost entry point, and the exact call the
-      transports will make on bytes off the network. First run: 10.7 million executions,
-      no crashes.
+      transports will make on bytes off the network. First run: 10.7 million
+      executions, no crashes.
 - [x] Second finding, in the legacy RFC 3597 types. `rdata_parse` and
       `message_parse` both found it within four minutes: a payload whose layout
       did not parse fell back to the raw bytes, and a pointer among those bytes
       resolved differently once the payload was written on its own. The record
       parsed to one value and reparsed to another. Fixed by refusing such a
-      payload instead. Both crash inputs are now seeds. This is the second time a
-      target has paid for itself, and the second time by accident rather than by
-      the calibration below.
+      payload instead. Both crash inputs are now seeds. This is the second time
+      a target has paid for itself, and the second time by accident rather than
+      by the calibration below.
 - [x] `write_within` target, the first one aimed at a writer. It was built to
       answer a design question - does the truncating writer ever need a third
       measuring pass - and it answered it: 188 million messages in 55 minutes
@@ -141,26 +147,45 @@ can. Planned for the resolver phase where correctness stakes rise.
       assertion stays behind `#[cfg(fuzzing)]`, so every run tests the claim
       again. It also covers the writer the UDP path calls on every answer, which
       nothing fuzzed before.
-- [ ] `pipeline` target. The pipeline now exists, so this is unblocked. It is the
-      code that faces attacker bytes with the fewest checks in front of it, so it
-      is the most valuable target still missing.
+- [ ] `pipeline` target. The pipeline now exists, so this is unblocked. It is
+      the code that faces attacker bytes with the fewest checks in front of it,
+      so it is the most valuable target still missing.
 - [ ] CI: short smoke fuzz per target on push; longer scheduled run.
-- [ ] `fuzz/regressions/` - every crash file becomes a unit test via `include_bytes!`.
-- [ ] Calibration: introduce a deliberate off-by-one in the name parser on a throwaway
-      branch and confirm the fuzzer finds it in minutes. Until this is done we do not
-      know the setup can actually fail. Two accidental findings and one answered
-      design question are evidence that it can, but none of them was the
-      controlled experiment this task asks for.
-- [ ] One-hour clean run on all targets, a phase 01 exit criterion.
+- [ ] `fuzz/regressions/` - every crash file becomes a unit test via
+      `include_bytes!`.
+- [ ] Calibration: introduce a deliberate off-by-one in the name parser on a
+      throwaway branch and confirm the fuzzer finds it in minutes. Until this is
+      done we do not know the setup can actually fail. Two accidental findings
+      and one answered design question are evidence that it can, but none of
+      them was the controlled experiment this task asks for.
+- [x] One-hour clean run on all targets, a phase 01 exit criterion. Run on
+      2026-09-06 at commit `2c431b0`, all six in parallel on a ten-core machine,
+      one hour each:
+
+      | Target | Executions |
+          | -------------- | ---------: |
+          | `header_parse` | 1,867,263,215 |
+          | `rdata_parse` | 1,651,271,997 |
+          | `message_parse` | 569,477,967 |
+          | `write_within` | 166,241,444 |
+          | `name_parse` | 105,706,766 |
+          | `record_parse` | 18,306,807 |
+
+          4.38 billion executions, no crashes, no artifacts. The spread is worth
+          reading: `record_parse` and `name_parse` do the most work per input, so
+          they run thousands of times slower than `header_parse`, which parses
+          twelve bytes. Execution count alone does not say which target searched
+          hardest.
 
 ## Testing
 
-This file is the testing. Meta-check: introduce a deliberate off-by-one in the name
-parser on a branch and confirm the fuzzer finds it within minutes (calibrates trust
-in the setup).
+This file is the testing. Meta-check: introduce a deliberate off-by-one in the
+name parser on a branch and confirm the fuzzer finds it within minutes
+(calibrates trust in the setup).
 
 ## References
 
 - [cargo-fuzz book](https://rust-fuzz.github.io/book/cargo-fuzz.html)
-- [RFC 9267](https://datatracker.ietf.org/doc/html/rfc9267) - DNS parser vulnerability catalog
+- [RFC 9267](https://datatracker.ietf.org/doc/html/rfc9267) - DNS parser
+  vulnerability catalog
 - [Arbitrary crate](https://docs.rs/arbitrary) - structure-aware fuzzing
