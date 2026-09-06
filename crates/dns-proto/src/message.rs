@@ -1,5 +1,6 @@
 //! A whole DNS message: header plus four sections (RFC 1035 section 4.1).
 
+use crate::compress::NameOffsets;
 use crate::{
     Edns, Flags, Header, Name, Opcode, ProtoError, Question, Rcode, Record, RecordType, Section,
 };
@@ -11,6 +12,59 @@ use crate::{
 /// A stream transport uses this as its budget. A datagram transport uses the
 /// EDNS payload size instead.
 pub const MAX_MESSAGE_LEN: usize = u16::MAX as usize;
+
+/// Record sections in a message: answer, authority, and additional.
+const SECTIONS: usize = 3;
+
+/// Index of the additional section among those three.
+const ADDITIONAL: usize = 2;
+
+/// How many times the truncating writer measures the message.
+///
+/// The first attempt writes everything. The second drops the set that did not
+/// fit and everything after it. The third keeps nothing at all from the section
+/// that overflowed, and cannot overflow in turn: the header, the question, the
+/// OPT record, and the sections before that one all fit on the first attempt.
+///
+/// A second attempt is needed because dropping a set can take away the pointer
+/// target of a record that stays, which then writes its name in full and grows.
+/// A third has never been observed. `write_within` fuzzed for 55 minutes and
+/// 188 million messages with an assertion that fails on a third attempt, and
+/// found none. That assertion is still there in a fuzz build
+/// ([`Message::write_within_inner`]), so every run tests the claim again.
+///
+/// The step is kept because evidence is not proof, and because it costs one
+/// branch. The reasoning for why it is probably unreachable, and what that
+/// reasoning does not cover, is in `01-dns-message-format.md`.
+const MAX_ATTEMPTS: usize = 3;
+
+/// What one attempt at writing the sections produced.
+enum Body {
+    /// Everything the plan asked for fit. One count per section.
+    Fits([u16; 3]),
+    /// The record at `index` of `section` did not fit.
+    Overflowed { section: usize, index: usize },
+}
+
+/// The plan for the attempt after the record at `index` of `section` did not
+/// fit.
+///
+/// Every attempt but the last keeps the records before the one that overflowed.
+/// The last gives up the section instead of measuring it again, which always
+/// fits and ends the work.
+fn next_plan(attempt: usize, section: usize, index: usize) -> (usize, usize) {
+    let last = attempt + 1 == MAX_ATTEMPTS;
+    (section, if last { 0 } else { index })
+}
+
+/// Do two records belong to one set?
+///
+/// A set is the records that share a name, a type, and a class (RFC 2181
+/// section 5). The cheap comparisons come first, because most pairs differ in
+/// type.
+fn same_set(a: &Record<'_>, b: &Record<'_>) -> bool {
+    a.record_type() == b.record_type() && a.class == b.class && a.name == b.name
+}
 
 /// Smallest question on the wire: root name, QTYPE, QCLASS.
 const MIN_QUESTION_LEN: usize = 1 + 4;
@@ -282,21 +336,27 @@ impl<'a> Message<'a> {
         }
     }
 
-    /// Write the message, dropping records from the end until it fits `limit`.
+    /// Write the message, dropping records until it fits `limit`.
     ///
-    /// Returns `true` when something was dropped. The written header then carries
-    /// the TC bit, and the peer must retry over TCP (RFC 1035 section 4.1.1).
+    /// Returns `true` when this call dropped something. The written header then
+    /// carries the TC bit, and the peer must ask again over TCP (RFC 1035
+    /// section 4.1.1). A message that already carried TC keeps it, so a
+    /// truncated answer we forward never advertises itself as complete.
     ///
     /// What the writer will not do:
     ///
     /// - Drop the question. A response echoes the question it answers. If the
     ///   header and the question alone exceed the limit, the write fails.
     /// - Drop the OPT record. It carries the payload size and the DO bit, which
-    ///   the peer needs to understand the truncated answer. Its space is reserved
-    ///   before anything else is written.
-    /// - Split a record set. RFC 2181 section 9 forbids a partial set. When a
-    ///   record does not fit, the writer removes every record already written
-    ///   that shares its name, type, and class.
+    ///   the peer needs to understand the truncated answer. Its space is
+    ///   reserved before anything else is written, and it goes back where it was
+    ///   found, so a trailing TSIG record stays last (RFC 8945 section 5.2).
+    /// - Split a record set. RFC 2181 section 9 permits a partial set when TC is
+    ///   set, on the understanding that the client asks again over TCP. Our
+    ///   policy is stricter, because a client that uses the partial answer
+    ///   instead of asking again gets a set with records missing. A set that
+    ///   reaches past the cut is dropped whole, wherever its records sit in the
+    ///   section.
     ///
     /// Records are dropped from the end: additional first, then authority, then
     /// answer. Nothing is reordered.
@@ -317,66 +377,69 @@ impl<'a> Message<'a> {
         start: usize,
         limit: usize,
     ) -> Result<bool, ProtoError> {
-        let (flags, extended_rcode) = self.wire_flags_and_extension()?;
-        let opt_reserve = self.edns.as_ref().map_or(0, Edns::wire_len);
+        let (flags, _) = self.wire_flags_and_extension()?;
 
-        // The header and the question are not droppable, so they decide whether a
-        // truncated answer is possible at all.
-        out.extend_from_slice(&[0u8; Header::LEN]);
-        for question in &self.questions {
-            question.write(out);
-        }
-        if out.len() - start + opt_reserve > limit {
-            return Err(ProtoError::MessageTooLong {
-                len: out.len() - start + opt_reserve,
-            });
-        }
+        // How much of the message this attempt writes. Sections before `stop`
+        // go in whole, section `stop` keeps its first `cut` records, and the
+        // sections after it are dropped.
+        //
+        // Compression is what makes one attempt too few. Dropping a set can
+        // take away the pointer target of a record that stays, which then grows
+        // and can itself run past the limit. So the writer tries again with a
+        // smaller plan.
+        //
+        // Each attempt asks for less than the one before: an overflow reports a
+        // section at or before `stop`, so `stop` never rises, and when it is the
+        // same section the overflowing record sits inside the current cut, so
+        // `cut` falls.
+        //
+        // The number of attempts is bounded rather than open, so a message
+        // cannot make the writer measure it many times over. See
+        // [`MAX_ATTEMPTS`].
+        let mut stop = SECTIONS;
+        let mut cut = 0;
+        let mut written = None;
 
-        let mut counts = [0u16; 3];
-        let mut truncated = false;
+        for attempt in 1..=MAX_ATTEMPTS {
+            // In a fuzz build only, a third attempt is a finding. It keeps the
+            // claim behind `MAX_ATTEMPTS` under test instead of leaving it as a
+            // one-time measurement. cargo-fuzz sets this flag; a real build
+            // never has it, so this cannot panic on network input.
+            #[cfg(fuzzing)]
+            assert!(
+                attempt < MAX_ATTEMPTS,
+                "the truncating writer needed {attempt} attempts"
+            );
 
-        for (index, section) in [&self.answers, &self.authorities, &self.additionals]
-            .into_iter()
-            .enumerate()
-        {
-            // Start of the current record set, so a set that does not fit can be
-            // removed whole rather than left partial.
-            let mut set_start = out.len();
-            let mut set_count = 0u16;
-            let mut set_key = None;
-
-            for record in section {
-                if truncated {
+            out.truncate(start);
+            match self.write_body(out, start, limit, stop, cut)? {
+                Body::Fits(counts) => {
+                    written = Some(counts);
                     break;
                 }
-
-                let key = (&record.name, record.record_type(), record.class);
-                if set_key.as_ref() != Some(&key) {
-                    set_start = out.len();
-                    set_count = 0;
-                    set_key = Some(key);
+                Body::Overflowed { section, index } => {
+                    (stop, cut) = next_plan(attempt, section, index);
                 }
-
-                let before = out.len();
-                record.write(out)?;
-                if out.len() - start + opt_reserve > limit {
-                    // Remove this record and the rest of its set.
-                    out.truncate(set_start.min(before));
-                    counts[index] -= set_count;
-                    truncated = true;
-                    break;
-                }
-                counts[index] += 1;
-                set_count += 1;
             }
         }
 
-        // The OPT record occupies the space reserved for it, so it always fits.
-        if let Some(edns) = &self.edns {
-            edns.write_with_extended_rcode(out, extended_rcode)?;
-        }
+        let Some(counts) = written else {
+            // The last attempt keeps nothing from the section that overflowed,
+            // so reaching here means the bytes before that section stopped
+            // fitting, which they cannot. Reported rather than asserted: this
+            // crate does not panic on network input.
+            return Err(ProtoError::MessageTooLong {
+                len: out.len() - start,
+            });
+        };
+        let truncated = stop < SECTIONS;
 
-        let mut header = Header::from_parts(self.id, flags.with_truncated(truncated));
+        let mut header = Header::from_parts(
+            self.id,
+            // A message that arrived truncated stays truncated, whether or not
+            // this writer dropped anything of its own.
+            flags.with_truncated(truncated || flags.truncated()),
+        );
         header.set_counts(
             section_len(Section::Question, self.questions.len())?,
             counts[0],
@@ -390,34 +453,123 @@ impl<'a> Message<'a> {
         Ok(truncated)
     }
 
+    /// Write one attempt at the header, the question, and the sections the plan
+    /// allows.
+    ///
+    /// `stop` and `cut` are the plan: sections before `stop` go in whole,
+    /// section `stop` keeps its first `cut` records, and the rest are dropped.
+    fn write_body(
+        &self,
+        out: &mut Vec<u8>,
+        start: usize,
+        limit: usize,
+        stop: usize,
+        cut: usize,
+    ) -> Result<Body, ProtoError> {
+        let mut offsets = NameOffsets::new(start);
+        // Space held back for the OPT record until it is written. It is the one
+        // record the writer will not drop.
+        let mut opt_reserve = self.edns.as_ref().map_or(0, Edns::wire_len);
+
+        // The header and the question are not droppable, so they decide whether
+        // a truncated answer is possible at all.
+        out.extend_from_slice(&[0u8; Header::LEN]);
+        for question in &self.questions {
+            question.write_compressed(out, &mut offsets);
+        }
+        if out.len() - start + opt_reserve > limit {
+            return Err(ProtoError::MessageTooLong {
+                len: out.len() - start + opt_reserve,
+            });
+        }
+
+        let opt_at = self.opt_index();
+        let mut counts = [0u16; 3];
+
+        for (section_index, section) in [&self.answers, &self.authorities, &self.additionals]
+            .into_iter()
+            .enumerate()
+        {
+            if section_index > stop {
+                break;
+            }
+            let keep = if section_index == stop {
+                cut
+            } else {
+                section.len()
+            };
+
+            for (index, record) in section.iter().enumerate().take(keep) {
+                // A set is written whole or not at all. A record whose set
+                // reaches past the cut is left out, even though it sits inside
+                // it.
+                if section[keep..].iter().any(|later| same_set(later, record)) {
+                    continue;
+                }
+
+                // OPT goes back where it was found, so a trailing TSIG record
+                // stays last. Its space is already reserved, so it always fits.
+                if section_index == ADDITIONAL && opt_at == Some(index) {
+                    self.write_edns(out)?;
+                    opt_reserve = 0;
+                }
+
+                record.write_compressed(out, &mut offsets)?;
+                if out.len() - start + opt_reserve > limit {
+                    // The caller empties the buffer before the next attempt, so
+                    // there is nothing to undo here.
+                    return Ok(Body::Overflowed {
+                        section: section_index,
+                        index,
+                    });
+                }
+                counts[section_index] += 1;
+            }
+        }
+
+        // Anything the plan dropped took OPT's remembered position with it, so
+        // it lands last instead.
+        if opt_reserve > 0 {
+            self.write_edns(out)?;
+        }
+
+        Ok(Body::Fits(counts))
+    }
+
+    /// Where the OPT record sits among the additional records.
+    ///
+    /// A message we built ourselves has no remembered position, so OPT lands
+    /// last. A parsed one that gained or lost records has its position clamped
+    /// to what the section can still hold.
+    fn opt_index(&self) -> Option<usize> {
+        self.edns.as_ref().map(|_| {
+            self.opt_position
+                .unwrap_or(self.additionals.len())
+                .min(self.additionals.len())
+        })
+    }
+
     fn write_inner(&self, out: &mut Vec<u8>, start: usize) -> Result<(), ProtoError> {
+        let mut offsets = NameOffsets::new(start);
         self.header()?.write(out);
 
         for question in &self.questions {
-            question.write(out);
+            question.write_compressed(out, &mut offsets);
         }
         for section in [&self.answers, &self.authorities] {
             for record in section {
-                record.write(out)?;
+                record.write_compressed(out, &mut offsets)?;
             }
         }
 
         // OPT goes back where it was found. Appended last, it lands behind a
         // trailing TSIG record, which RFC 8945 section 5.2 forbids.
-        //
-        // A message we built ourselves has no remembered position, so OPT lands
-        // last. A parsed one that gained or lost records has its position
-        // clamped to what the section can still hold.
-        let opt_at = self.edns.as_ref().map(|_| {
-            self.opt_position
-                .unwrap_or(self.additionals.len())
-                .min(self.additionals.len())
-        });
+        let opt_at = self.opt_index();
         for (index, record) in self.additionals.iter().enumerate() {
             if opt_at == Some(index) {
                 self.write_edns(out)?;
             }
-            record.write(out)?;
+            record.write_compressed(out, &mut offsets)?;
         }
         if opt_at == Some(self.additionals.len()) {
             self.write_edns(out)?;
@@ -530,7 +682,7 @@ fn section_len(section: Section, len: usize) -> Result<u16, ProtoError> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::{Class, MessageKind, Name, RData, RecordType, Ttl};
+    use crate::{Class, MessageKind, Name, Opcode, RData, Record, RecordType, Ttl};
     use std::net::Ipv4Addr;
 
     /// A complete response to `example.com A`: header, question, one answer whose
@@ -584,8 +736,8 @@ mod tests {
         assert!(message.additionals.is_empty());
     }
 
-    /// Writing expands the compressed answer name, so the output is longer than
-    /// the input while meaning the same thing.
+    /// A parse and a write give back the same message. The bytes can differ,
+    /// because the writer decides for itself where a pointer saves space.
     #[test]
     fn round_trips_through_write_and_parse() {
         let bytes = response();
@@ -593,9 +745,10 @@ mod tests {
 
         let mut out = Vec::new();
         message.write(&mut out).unwrap();
-        assert!(out.len() > bytes.len(), "the compressed name expands");
-
         assert_eq!(Message::parse(&out).unwrap(), message);
+
+        // The answer repeats the question name, so the writer points at it.
+        assert_eq!(out.len(), bytes.len());
     }
 
     /// A message carries no counts, so a constructed one is stable under write
@@ -759,9 +912,29 @@ mod tests {
         assert_eq!(message.authorities[0].record_type(), RecordType::NS);
         assert_eq!(message.additionals[2].name.to_string(), "ar3.");
 
+        // The two NS records share the payload `ns.`, so the second one points
+        // at the first. Everything else is written in full, because nothing
+        // else repeats.
         let mut out = Vec::new();
         message.write(&mut out).unwrap();
-        assert_eq!(out, bytes, "no compression means byte-identical output");
+
+        // Header 12, then `an` A 18 bytes, then `ns1` NS 19 bytes. The payload
+        // of `ns1` therefore starts at 45, and the payload of `ns2` at 64.
+        let first_payload = 45;
+        let second_rdlength = 62;
+        assert_eq!(&bytes[first_payload..first_payload + 4], b"\x02ns\x00");
+        assert_eq!(
+            &bytes[second_rdlength + 2..second_rdlength + 6],
+            b"\x02ns\x00"
+        );
+
+        let mut expected = bytes[..second_rdlength].to_vec();
+        expected.extend_from_slice(&2u16.to_be_bytes()); // RDLENGTH is now a pointer
+        expected.extend_from_slice(&NameOffsets::pointer(first_payload as u16));
+        expected.extend_from_slice(&bytes[second_rdlength + 6..]);
+        assert_eq!(out, expected);
+
+        assert_eq!(Message::parse(&out).unwrap(), message);
     }
 
     /// A failed write must leave the buffer exactly as it was found, not a
@@ -1096,9 +1269,659 @@ mod tests {
             "two ordinary records plus the OPT record"
         );
 
+        // The second A record repeats `www.`, so it is written as a pointer to
+        // the first. The OPT record between them does not move.
+        let www_at = 29;
+        assert_eq!(&bytes[www_at..www_at + 5], b"\x03www\x00");
+        // The last record is 19 bytes: a five-byte name and fourteen fixed
+        // bytes. Only the name changes, into a two-byte pointer.
+        let last = bytes.len() - 19;
+        let mut expected = bytes[..last].to_vec();
+        expected.extend_from_slice(&NameOffsets::pointer(www_at as u16));
+        expected.extend_from_slice(&bytes[last + 5..]);
+
         let mut out = Vec::new();
         message.write(&mut out).unwrap();
-        assert_eq!(out, bytes, "OPT goes back between the two A records");
+        assert_eq!(out, expected, "OPT goes back between the two A records");
+        assert_eq!(Message::parse(&out).unwrap(), message);
+    }
+
+    /// A wire-format name, kept alive so a `Name` can borrow it.
+    fn wire_name(labels: &[&str]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for label in labels {
+            bytes.push(label.len() as u8);
+            bytes.extend_from_slice(label.as_bytes());
+        }
+        bytes.push(0);
+        bytes
+    }
+
+    fn question_for<'a>(name: Name<'a>, qtype: RecordType) -> Question<'a> {
+        Question {
+            name,
+            qtype,
+            qclass: Class::IN,
+        }
+    }
+
+    /// The whole point of compression: a response that repeats one name pays for
+    /// it once.
+    #[test]
+    fn repeated_names_cost_two_bytes_after_the_first() {
+        let wire = wire_name(&["host", "example", "com"]);
+        let name = Name::parse(&wire, 0).unwrap().0;
+
+        let query = Message::query(
+            0x1234,
+            Opcode::QUERY,
+            question_for(name.clone(), RecordType::A),
+        );
+        let mut message = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
+        for last in 1..=4u8 {
+            message.answers.push(Record::new(
+                name.clone(),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::A(Ipv4Addr::new(10, 0, 0, last)),
+            ));
+        }
+
+        let mut out = Vec::new();
+        message.write(&mut out).unwrap();
+
+        // Header 12, question 18 + 4, then four records of 2 + 14 bytes. The
+        // query carried no OPT record, so the response has none either.
+        assert!(message.edns.is_none());
+        assert_eq!(wire.len(), 18);
+        assert_eq!(out.len(), 12 + 22 + 4 * 16);
+        assert_eq!(Message::parse(&out).unwrap(), message);
+    }
+
+    /// A pointer must not aim into bytes that truncation removed. Nothing is
+    /// written after a truncation today, so this test states the rule rather
+    /// than catching a live bug: whatever survives must still parse, and every
+    /// name in it must still resolve.
+    #[test]
+    fn a_truncated_message_holds_no_pointer_into_dropped_bytes() {
+        let apex_wire = wire_name(&["example", "com"]);
+        let host_wires: Vec<Vec<u8>> = (1..=20u8)
+            .map(|last| wire_name(&[&format!("host{last}"), "example", "com"]))
+            .collect();
+
+        let apex = Name::parse(&apex_wire, 0).unwrap().0;
+        let query = Message::query(
+            0x1234,
+            Opcode::QUERY,
+            question_for(apex.clone(), RecordType::A),
+        );
+        let mut message = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
+        for (index, wire) in host_wires.iter().enumerate() {
+            message.answers.push(Record::new(
+                Name::parse(wire, 0).unwrap().0,
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::A(Ipv4Addr::new(10, 0, 0, index as u8 + 1)),
+            ));
+        }
+
+        let mut full = Vec::new();
+        message.write(&mut full).unwrap();
+
+        // Every limit that drops something must still give a message that
+        // parses, keeps its question, and holds a prefix of the answers.
+        for limit in 40..full.len() {
+            let mut out = Vec::new();
+            let truncated = message.write_within(&mut out, limit).unwrap();
+
+            assert!(truncated, "limit {limit} is below the whole message");
+            assert!(out.len() <= limit, "limit {limit}");
+
+            let parsed = Message::parse(&out).unwrap();
+            assert!(parsed.flags.truncated(), "limit {limit}");
+            assert_eq!(parsed.questions[0].name, apex, "limit {limit}");
+            for (index, answer) in parsed.answers.iter().enumerate() {
+                assert_eq!(answer, &message.answers[index], "limit {limit}");
+            }
+        }
+    }
+
+    /// A legacy type whose payload holds a compressed name must be rewritten
+    /// with the name in full. The pointer keeps the offset it had in the packet
+    /// that arrived, and in the packet we write that offset means something
+    /// else, so the record would resolve to the wrong name.
+    ///
+    /// RP is type 17, one of the types RFC 3597 section 4 lists. It parses today
+    /// through the unknown-RDATA path, so this is reachable now.
+    #[test]
+    fn a_legacy_payload_keeps_its_names_when_offsets_move() {
+        const RP: u16 = 17;
+
+        let mut bytes = vec![0x12, 0x34, 0x81, 0x80];
+        bytes.extend_from_slice(&1u16.to_be_bytes()); // qdcount
+        bytes.extend_from_slice(&1u16.to_be_bytes()); // ancount
+        bytes.extend_from_slice(&0u16.to_be_bytes()); // nscount
+        bytes.extend_from_slice(&1u16.to_be_bytes()); // arcount
+        bytes.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01");
+
+        // An NS record whose target is `ns.example.com`, written as one label
+        // and a pointer to the question.
+        bytes.extend_from_slice(&NameOffsets::pointer(12));
+        bytes.extend_from_slice(&2u16.to_be_bytes()); // NS
+        bytes.extend_from_slice(&Class::IN.value().to_be_bytes());
+        bytes.extend_from_slice(&300u32.to_be_bytes());
+        bytes.extend_from_slice(&5u16.to_be_bytes());
+        let target_at = bytes.len();
+        bytes.extend_from_slice(b"\x02ns");
+        bytes.extend_from_slice(&NameOffsets::pointer(12));
+
+        // An RP record whose two names both point at that target.
+        bytes.extend_from_slice(&NameOffsets::pointer(12));
+        bytes.extend_from_slice(&RP.to_be_bytes());
+        bytes.extend_from_slice(&Class::IN.value().to_be_bytes());
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(&4u16.to_be_bytes());
+        bytes.extend_from_slice(&NameOffsets::pointer(target_at as u16));
+        bytes.extend_from_slice(&NameOffsets::pointer(target_at as u16));
+
+        let message = Message::parse(&bytes).unwrap();
+        let full = b"\x02ns\x07example\x03com\x00".repeat(2);
+        match &message.additionals[0].rdata {
+            RData::Unknown(unknown) => assert_eq!(
+                unknown.data(),
+                full,
+                "the payload still holds pointers into the packet it came from"
+            ),
+            other => panic!("expected Unknown, got {other:?}"),
+        }
+
+        // The written message must carry the same two names, whatever offsets
+        // its own compression chose.
+        let mut out = Vec::new();
+        message.write(&mut out).unwrap();
+        let reparsed = Message::parse(&out).unwrap();
+        assert_eq!(reparsed, message);
+        match &reparsed.additionals[0].rdata {
+            RData::Unknown(unknown) => assert_eq!(unknown.data(), full),
+            other => panic!("expected Unknown, got {other:?}"),
+        }
+    }
+
+    /// A message that arrived truncated must stay truncated. Rewriting it
+    /// inside a limit it already fits would otherwise clear TC, and the client
+    /// would take an incomplete answer for a complete one.
+    #[test]
+    fn a_message_that_arrived_truncated_keeps_its_tc_bit() {
+        let wire = wire_name(&["example", "com"]);
+        let query = Message::query(
+            0x1234,
+            Opcode::QUERY,
+            question_for(Name::parse(&wire, 0).unwrap().0, RecordType::A),
+        );
+        let mut message = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
+        message.flags = message.flags.with_truncated(true);
+        message.answers.push(Record::new(
+            Name::parse(&wire, 0).unwrap().0,
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::A(Ipv4Addr::new(10, 0, 0, 1)),
+        ));
+
+        let mut out = Vec::new();
+        let dropped = message.write_within(&mut out, 512).unwrap();
+
+        assert!(!dropped, "everything fit, so this call dropped nothing");
+        assert!(
+            Message::parse(&out).unwrap().flags.truncated(),
+            "the TC bit the message arrived with is gone"
+        );
+    }
+
+    /// A set can be scattered through a section. Dropping only the records at
+    /// the end would leave the earlier members of a split set behind.
+    #[test]
+    fn an_interleaved_set_is_dropped_whole() {
+        let one = wire_name(&["one", "example", "com"]);
+        let two = wire_name(&["two", "example", "com"]);
+        let apex = wire_name(&["example", "com"]);
+
+        let query = Message::query(
+            0x1234,
+            Opcode::QUERY,
+            question_for(Name::parse(&apex, 0).unwrap().0, RecordType::A),
+        );
+        let mut message = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
+
+        // Two sets, interleaved: one, two, one. A limit that fits the first two
+        // records must drop both records of set `one`, not just the last.
+        for wire in [&one, &two, &one] {
+            message.answers.push(Record::new(
+                Name::parse(wire, 0).unwrap().0,
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::A(Ipv4Addr::new(10, 0, 0, 1)),
+            ));
+        }
+
+        let mut full = Vec::new();
+        message.write(&mut full).unwrap();
+
+        let mut out = Vec::new();
+        let dropped = message.write_within(&mut out, full.len() - 1).unwrap();
+
+        assert!(dropped);
+        let parsed = Message::parse(&out).unwrap();
+        assert_eq!(parsed.answers.len(), 1, "only the complete set survives");
+        assert_eq!(parsed.answers[0].name.to_string(), "two.example.com.");
+    }
+
+    /// Every limit must give a message that fits, parses, and splits no set.
+    ///
+    /// This sweeps the retry loop rather than aiming at one case. The records
+    /// share a long suffix and their sets are interleaved, so dropping a set
+    /// takes a pointer target away from records that stay, and the writer has to
+    /// measure again.
+    #[test]
+    fn no_limit_produces_an_oversized_or_split_message() {
+        let long = "l".repeat(60);
+        let apex = wire_name(&[&long, "example", "com"]);
+        // Interleaved: the two `host` records sit either side of the others.
+        let names: Vec<Vec<u8>> = ["host", "one", "two", "three", "host", "four"]
+            .iter()
+            .map(|label| wire_name(&[label, &long, "example", "com"]))
+            .collect();
+
+        let query = Message::query(
+            0x1234,
+            Opcode::QUERY,
+            question_for(Name::parse(&apex, 0).unwrap().0, RecordType::A),
+        );
+        let mut message = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
+        for (index, wire) in names.iter().enumerate() {
+            message.answers.push(Record::new(
+                Name::parse(wire, 0).unwrap().0,
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::A(Ipv4Addr::new(10, 0, 0, index as u8)),
+            ));
+        }
+
+        let mut full = Vec::new();
+        message.write(&mut full).unwrap();
+
+        for limit in 90..full.len() + 20 {
+            let mut out = Vec::new();
+            let truncated = message.write_within(&mut out, limit).unwrap();
+
+            assert!(
+                out.len() <= limit,
+                "limit {limit} produced {} bytes",
+                out.len()
+            );
+            let parsed = Message::parse(&out).unwrap();
+            assert_eq!(parsed.flags.truncated(), truncated, "limit {limit}");
+
+            // Every set that appears must appear whole.
+            for original in &message.answers {
+                let kept = parsed
+                    .answers
+                    .iter()
+                    .filter(|written| same_set(written, original))
+                    .count();
+                let total = message
+                    .answers
+                    .iter()
+                    .filter(|other| same_set(other, original))
+                    .count();
+                assert!(kept == 0 || kept == total, "limit {limit} split a set");
+            }
+        }
+    }
+
+    /// The last attempt keeps nothing from the section that overflowed, and the
+    /// writer relies on that attempt fitting whenever a larger plan was tried.
+    /// No message reaches that branch, so the premise is checked directly: a
+    /// plan that keeps nothing from a section writes no more than a plan that
+    /// keeps part of it.
+    #[test]
+    fn giving_up_a_section_never_writes_more_than_keeping_part_of_it() {
+        let apex = wire_name(&["example", "com"]);
+        let wires: Vec<Vec<u8>> = (0..6u8)
+            .map(|n| wire_name(&[&format!("h{n}"), "example", "com"]))
+            .collect();
+
+        let query = Message::query(
+            0x1234,
+            Opcode::QUERY,
+            question_for(Name::parse(&apex, 0).unwrap().0, RecordType::A),
+        );
+        let mut message = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
+        for (index, wire) in wires.iter().enumerate() {
+            let record = Record::new(
+                Name::parse(wire, 0).unwrap().0,
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::A(Ipv4Addr::new(10, 0, 0, index as u8)),
+            );
+            match index % 3 {
+                0 => message.answers.push(record),
+                1 => message.authorities.push(record),
+                _ => message.additionals.push(record),
+            }
+        }
+
+        let sections = [&message.answers, &message.authorities, &message.additionals];
+        let generous = usize::from(u16::MAX);
+
+        for (section, records) in sections.iter().enumerate() {
+            assert!(
+                !records.is_empty(),
+                "the test needs records in every section"
+            );
+
+            let mut given_up = Vec::new();
+            let Ok(Body::Fits(counts)) = message.write_body(&mut given_up, 0, generous, section, 0)
+            else {
+                panic!("a plan that keeps nothing from section {section} must fit");
+            };
+            for (index, count) in counts.iter().enumerate().skip(section) {
+                assert_eq!(*count, 0, "section {index} was written under a cut of 0");
+            }
+
+            for cut in 1..=records.len() {
+                let mut partial = Vec::new();
+                let Ok(Body::Fits(_)) = message.write_body(&mut partial, 0, generous, section, cut)
+                else {
+                    panic!("a generous limit fits any plan");
+                };
+                assert!(
+                    given_up.len() < partial.len(),
+                    "section {section}, cut {cut}: giving up did not write less"
+                );
+            }
+        }
+    }
+
+    /// The last attempt gives up the section instead of measuring it again.
+    /// Nothing reaches that branch through a message, so the rule is checked on
+    /// its own.
+    #[test]
+    fn the_last_attempt_gives_up_the_section() {
+        assert_eq!(
+            next_plan(1, 2, 7),
+            (2, 7),
+            "an early attempt keeps the prefix"
+        );
+        assert_eq!(
+            next_plan(MAX_ATTEMPTS - 1, 2, 7),
+            (2, 0),
+            "the last attempt gives up the section"
+        );
+    }
+
+    /// Truncation and the OPT record together. The OPT record keeps its place
+    /// among the additional records even when the records after it are dropped.
+    #[test]
+    fn a_truncated_additional_section_still_places_opt() {
+        const TSIG: u16 = 250;
+
+        let mut bytes = vec![0x12, 0x34, 0x81, 0x80];
+        bytes.extend_from_slice(&1u16.to_be_bytes()); // qdcount
+        bytes.extend_from_slice(&0u16.to_be_bytes()); // ancount
+        bytes.extend_from_slice(&0u16.to_be_bytes()); // nscount
+        bytes.extend_from_slice(&3u16.to_be_bytes()); // A, OPT, TSIG
+        bytes.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01");
+
+        bytes.extend_from_slice(b"\x03www\x00");
+        bytes.extend_from_slice(&RecordType::A.value().to_be_bytes());
+        bytes.extend_from_slice(&Class::IN.value().to_be_bytes());
+        bytes.extend_from_slice(&300u32.to_be_bytes());
+        bytes.extend_from_slice(&4u16.to_be_bytes());
+        bytes.extend_from_slice(&[10, 0, 0, 1]);
+
+        bytes.extend_from_slice(&[0, 0, 41, 0x04, 0xD0, 0, 0, 0, 0, 0, 0]); // OPT
+
+        bytes.extend_from_slice(b"\x03key\x00");
+        bytes.extend_from_slice(&TSIG.to_be_bytes());
+        bytes.extend_from_slice(&Class::ANY.value().to_be_bytes());
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(&2u16.to_be_bytes());
+        bytes.extend_from_slice(&[0xAA, 0xBB]);
+
+        let message = Message::parse(&bytes).unwrap();
+        assert_eq!(message.additionals.len(), 2, "the A record and the TSIG");
+
+        let mut full = Vec::new();
+        message.write(&mut full).unwrap();
+
+        // One byte short of the whole message drops the TSIG record.
+        let mut out = Vec::new();
+        let truncated = message.write_within(&mut out, full.len() - 1).unwrap();
+
+        assert!(truncated);
+        let parsed = Message::parse(&out).unwrap();
+        assert!(parsed.edns.is_some(), "the OPT record is never dropped");
+        assert_eq!(parsed.additionals.len(), 1, "the TSIG record went");
+        assert_eq!(parsed.additionals[0].record_type(), RecordType::A);
+        assert!(parsed.flags.truncated());
+    }
+
+    /// RFC 8945 section 5.2 requires TSIG last. A truncating write that appends
+    /// OPT after everything else puts it behind TSIG.
+    #[test]
+    fn a_truncating_write_keeps_opt_ahead_of_tsig() {
+        // TSIG is type 250, which parses today through the unknown-RDATA path.
+        const TSIG: u16 = 250;
+
+        let mut bytes = vec![0x12, 0x34, 0x81, 0x80];
+        bytes.extend_from_slice(&1u16.to_be_bytes()); // qdcount
+        bytes.extend_from_slice(&0u16.to_be_bytes()); // ancount
+        bytes.extend_from_slice(&0u16.to_be_bytes()); // nscount
+        bytes.extend_from_slice(&2u16.to_be_bytes()); // arcount: OPT + TSIG
+        bytes.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01");
+
+        let opt_at = bytes.len();
+        bytes.extend_from_slice(&[0, 0, 41, 0x04, 0xD0, 0, 0, 0, 0, 0, 0]);
+
+        bytes.extend_from_slice(b"\x03key\x00");
+        bytes.extend_from_slice(&TSIG.to_be_bytes());
+        bytes.extend_from_slice(&Class::ANY.value().to_be_bytes());
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(&2u16.to_be_bytes());
+        bytes.extend_from_slice(&[0xAA, 0xBB]);
+
+        let message = Message::parse(&bytes).unwrap();
+        assert!(message.edns.is_some());
+        assert_eq!(
+            message.additionals.len(),
+            1,
+            "TSIG only; OPT was lifted out"
+        );
+
+        let mut out = Vec::new();
+        let dropped = message.write_within(&mut out, 512).unwrap();
+
+        assert!(!dropped, "everything fit");
+        assert_eq!(out, bytes, "OPT must stay ahead of TSIG");
+        assert_eq!(
+            out[opt_at], 0,
+            "OPT still precedes TSIG rather than being appended after it"
+        );
+    }
+
+    /// A pointer can aim at a name that itself ends in a pointer, so a careless
+    /// writer builds a chain. Every reader limits how far it follows one, ours
+    /// at 64 jumps, so the writer must limit the chain it builds. Without that
+    /// limit these records give a message our own parser rejects.
+    #[test]
+    fn a_deep_name_never_builds_a_chain_the_parser_rejects() {
+        // `a.`, `a.a.`, `a.a.a.`, up to 66 labels. Each name ends in the one
+        // before it, which is the shape that chains.
+        let wires: Vec<Vec<u8>> = (1..=66)
+            .map(|labels| {
+                let mut wire = b"\x01a".repeat(labels);
+                wire.push(0);
+                wire
+            })
+            .collect();
+
+        let query = Message::query(
+            0x1234,
+            Opcode::QUERY,
+            question_for(Name::root(), RecordType::A),
+        );
+        let mut message = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
+        for wire in &wires {
+            message.answers.push(Record::new(
+                Name::parse(wire, 0).unwrap().0,
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::A(Ipv4Addr::new(10, 0, 0, 1)),
+            ));
+        }
+
+        let mut out = Vec::new();
+        message.write(&mut out).unwrap();
+        assert_eq!(
+            Message::parse(&out).unwrap(),
+            message,
+            "the writer built a chain the parser will not follow"
+        );
+
+        // The parser's budget is 64 jumps, so parsing alone would still pass
+        // with a much deeper chain. Count what the writer actually built.
+        // Header 12, then the root question: one byte of name plus four of type
+        // and class.
+        let mut at = Header::LEN + 5;
+        let mut deepest = 0;
+        for _ in 0..message.answers.len() {
+            let (jumps, end) = count_jumps(&out, at);
+            deepest = deepest.max(jumps);
+            at = end + 14; // type, class, TTL, RDLENGTH, and four bytes of A
+        }
+        assert!(deepest > 0, "the writer compressed nothing");
+        assert!(deepest <= 8, "the chain reached {deepest} jumps");
+    }
+
+    /// How many pointers a reader follows to read the name at `start`, and
+    /// where the name ends in the enclosing record.
+    fn count_jumps(message: &[u8], start: usize) -> (usize, usize) {
+        let mut at = start;
+        let mut jumps = 0;
+        let mut end = None;
+        loop {
+            let byte = message[at];
+            if byte & 0xC0 == 0xC0 {
+                // The name ends at the first pointer. Everything after it lives
+                // somewhere else in the message.
+                end.get_or_insert(at + 2);
+                at = usize::from(u16::from_be_bytes([byte & 0x3F, message[at + 1]]));
+                jumps += 1;
+                continue;
+            }
+            if byte == 0 {
+                return (jumps, end.unwrap_or(at + 1));
+            }
+            at += 1 + usize::from(byte);
+        }
+    }
+
+    /// RFC 3597 section 4 forbids a pointer inside the payload of a type the
+    /// receiver can not be assumed to know. RFC 2782 says the same about the SRV
+    /// target.
+    #[test]
+    fn an_srv_target_is_never_compressed() {
+        let wire = wire_name(&["service", "example", "com"]);
+        let target_wire = wire_name(&["host", "example", "com"]);
+        let name = Name::parse(&wire, 0).unwrap().0;
+        let target = Name::parse(&target_wire, 0).unwrap().0;
+
+        let query = Message::query(
+            0x1234,
+            Opcode::QUERY,
+            question_for(name.clone(), RecordType::SRV),
+        );
+        let mut message = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
+        message.answers.push(Record::new(
+            name.clone(),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Srv {
+                priority: 0,
+                weight: 0,
+                port: 443,
+                target: target.clone(),
+            },
+        ));
+        // The address of the target, which is what a client asks for next.
+        message.additionals.push(Record::new(
+            target,
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::A(Ipv4Addr::new(10, 0, 0, 1)),
+        ));
+
+        let mut out = Vec::new();
+        message.write(&mut out).unwrap();
+
+        // The target inside the payload is written in full, because a receiver
+        // that does not know SRV would copy a pointer without resolving it.
+        let target_at = out
+            .windows(target_wire.len())
+            .position(|w| w == target_wire)
+            .expect("the SRV target, written in full");
+        assert_eq!(
+            out.windows(target_wire.len())
+                .filter(|w| *w == target_wire)
+                .count(),
+            1,
+            "written once, then pointed at"
+        );
+
+        // The target is the last field of the SRV payload, so the additional
+        // record starts right after it. Its owner is the same name, and a
+        // record's own name may be a pointer wherever the name lives.
+        let owner_at = target_at + target_wire.len();
+        assert_eq!(
+            &out[owner_at..owner_at + 2],
+            &NameOffsets::pointer(target_at as u16),
+            "the address record points into the SRV payload"
+        );
+        assert_eq!(Message::parse(&out).unwrap(), message);
+    }
+
+    /// A name inside an MX payload can be a pointer, because MX is an RFC 1035
+    /// type and every receiver knows its layout.
+    #[test]
+    fn an_mx_exchange_is_compressed() {
+        let apex_wire = wire_name(&["example", "com"]);
+        let mail_wire = wire_name(&["mail", "example", "com"]);
+
+        let query = Message::query(
+            0x1234,
+            Opcode::QUERY,
+            question_for(Name::parse(&mail_wire, 0).unwrap().0, RecordType::MX),
+        );
+        let mut message = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
+        message.answers.push(Record::new(
+            Name::parse(&apex_wire, 0).unwrap().0,
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Mx {
+                preference: 10,
+                exchange: Name::parse(&mail_wire, 0).unwrap().0,
+            },
+        ));
+
+        let mut out = Vec::new();
+        message.write(&mut out).unwrap();
+
+        let copies = out
+            .windows(mail_wire.len())
+            .filter(|w| *w == mail_wire)
+            .count();
+        assert_eq!(copies, 1, "the question name, pointed at by the payload");
+        assert_eq!(Message::parse(&out).unwrap(), message);
     }
 
     /// The style guide asks for exhaustive coverage of a small domain and for
@@ -1210,8 +2033,9 @@ mod tests {
         );
     }
 
-    /// RFC 2181 section 9: a record set is all or nothing. Four records share one
-    /// name, type, and class, so a limit that fits three must drop all four.
+    /// Our policy, stricter than RFC 2181 section 9: a set is all or nothing.
+    /// Four records share one name, type, and class, so a limit that fits three
+    /// must drop all four.
     #[test]
     fn a_record_set_is_never_split() {
         let mut bytes = vec![0x12, 0x34, 0x81, 0x80];
@@ -1230,11 +2054,15 @@ mod tests {
         }
 
         let message = Message::parse(&bytes).unwrap();
-        let full = bytes.len();
 
-        // One record short of the whole set.
+        // The limit comes from what the writer produces, not from the input.
+        // The four records repeat one name, so the written message is shorter.
+        let mut full = Vec::new();
+        message.write(&mut full).unwrap();
+
+        // One byte short of the whole set.
         let mut out = Vec::new();
-        let truncated = message.write_within(&mut out, full - 1).unwrap();
+        let truncated = message.write_within(&mut out, full.len() - 1).unwrap();
 
         assert!(truncated);
         let parsed = Message::parse(&out).unwrap();

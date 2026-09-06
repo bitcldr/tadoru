@@ -15,14 +15,24 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
 
-    // A message we parsed must be writable, with one legitimate exception:
-    // names expand when written, so a message that arrived inside the 65535 byte
-    // limit can leave it. Accepting any error here would hide a real regression,
-    // so the exception is named rather than waved through.
+    // A message we parsed must be writable, with two legitimate exceptions.
+    // Both come from the same fact: the writer emits some names in full that the
+    // sender compressed, so a record can be larger going out than coming in.
+    //
+    // - `MessageTooLong`: the whole message leaves the 65535 byte limit. A
+    //   pointer inside an SRV payload is the clear case, because we must write
+    //   that name in full.
+    // - `RdataTooLong`: one payload leaves the 65535 byte RDLENGTH field. A SIG
+    //   record whose signer name arrived compressed can do this, because we
+    //   write that name in full and the signature already fills the record.
+    //
+    // Accepting any error here would hide a real regression, so both exceptions
+    // are named rather than waved through.
     let mut written = Vec::new();
     match message.write(&mut written) {
         Ok(()) => {}
         Err(dns_proto::ProtoError::MessageTooLong { .. }) => return,
+        Err(dns_proto::ProtoError::RdataTooLong { .. }) => return,
         Err(other) => panic!("a parsed message must be writable, got {other:?}"),
     }
 

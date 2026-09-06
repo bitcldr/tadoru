@@ -213,8 +213,65 @@ impl<'a> Name<'a> {
   owned buffer (`Cow::Owned`). Most hot-path names (the question) are pointer-free.
 - Hashing/equality case-folds ASCII only; bytes 0x80+ pass through untouched (IDNA,
   phase 16, works on the presentation layer, never the wire).
-- The writer keeps a `HashMap<u64, u16>` of name-hash to offset for compression
-  targets while building a message.
+- The writer keeps a `NameOffsets` table of the names already in the message
+  (`compress.rs`). It stores offsets only, not name bytes, so it allocates
+  nothing per name: a lookup compares the candidate against the bytes already in
+  the output buffer, following a pointer when it meets one.
+
+The plan said a `HashMap<u64, u16>` of name-hash to offset. The built table is a
+vector of `(offset, chain depth)` scanned in order. Two reasons:
+
+- Comparing against the buffer keeps the comparison exact. A hash of the name
+  cannot say whether two spellings that differ only in case are the same bytes,
+  and the 0x20 defense in phase 05 depends on the case the sender chose
+  surviving. A byte-keyed map can do this too, so this is a reason to compare
+  bytes, not a reason against a map.
+- A message holds tens of distinct names. A vector of offsets holds no name
+  bytes at all, because the bytes are already in the output buffer.
+
+This is a judgement, not a measurement. There is no benchmark comparing it with
+a map, and the cases that would decide it are misses that share a prefix, deep
+chains, and a full table. `docs/99-reference/benchmarks.md` is where such a
+result goes.
+
+**The table has a size limit.** A lookup is a linear scan, so an unbounded table
+makes a large message cost quadratic time to write. The table stops at 256
+entries. The count is of suffixes, not of names: a name of `n` labels adds up to
+`n` entries, so a few names with very many labels fill it on their own. A full
+table still matches, so compression continues against everything already in it;
+what stops is learning new targets. In the worst case a name that first appears
+after the table filled is written in full every time it repeats.
+
+**The table has a chain limit.** A pointer can aim at a name that itself ends in
+a pointer, which builds a chain. Every reader limits how far it follows one, ours
+at 64 jumps, so a writer that ignores the depth produces a message its own parser
+rejects. Sixty-six records named `a.`, `a.a.`, up to 66 labels do exactly that in
+about 1200 bytes. Each entry therefore carries the depth of the name written
+there, and a name already at the limit is not offered as a target. The limit is
+8, far inside every reader's budget.
+
+`NameOffsets` also holds where the message starts inside the output buffer,
+because a pointer names an offset from the start of the message and TCP puts a
+two-byte length in front of it.
+
+Every writer has three forms:
+
+- `write` is public and writes names in full, with no table.
+- `write_compressed` is crate-private, takes the table, and can emit a pointer.
+- `write_uncompressed` is crate-private, takes the table, and never emits a
+  pointer. It still records where the name landed, so a later name that is
+  allowed a pointer can aim at it. The SRV target uses this: a pointer inside an
+  SRV payload is forbidden, a pointer that aims at one is not.
+
+`write` calls `write_compressed` with a disabled table, so there is one
+implementation and not two.
+
+When a record does not fit and the writer removes it, the table forgets the names
+in the removed bytes (`NameOffsets::forget_after`). Nothing is written after a
+truncation today, so in that path this guards the invariant rather than fixing a
+live bug. In `Record::write_compressed` it is load-bearing: a record whose
+payload overflows RDLENGTH is rolled back, and the next record must not point at
+the name the failed one recorded.
 
 ## Tasks
 
@@ -228,8 +285,15 @@ impl<'a> Name<'a> {
 - [x] `parse_within`: bound the bytes read in the enclosing structure, so a name inside
       a record's RDATA cannot walk into the next record. Added for
       `03-core-record-types.md`; see the "two bounds" section there.
-- [ ] Writer with compression map (needs the message writer, which owns the
-      offset table; see `01-dns-message-format.md`).
+- [x] Write a name as a pointer when the message already holds it. `Message`
+      owns the table of names written so far (`compress.rs`). Every suffix of a
+      name is a compression target, so `a.example.com` written after
+      `example.com` costs one label plus a pointer.
+- [x] Bound the chain of pointers the writer builds, so it cannot produce a
+      message its own parser rejects with `TooManyPointerJumps`.
+- [ ] Benchmark the offsets table against a byte-keyed map, on misses that share
+      a prefix and on a full table. The current choice is reasoned, not
+      measured (see the Design section).
 - [x] Fuzz target: `Name::parse` on arbitrary buffers at every offset, asserting the
       end offset stays in the buffer and that a parsed name survives a write and
       reparse. See `08-fuzzing.md`; first run was clean over about 2.3 million
