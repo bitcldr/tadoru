@@ -212,7 +212,14 @@ The unit tests have the same hole: all 210 passed with a 256-byte name accepted.
       send a datagram larger than it asked for and amplify by the size of the
       questions it sent. The failure now goes through the same budget as any
       other answer, and is dropped when even that does not fit.
-- [ ] CI: short smoke fuzz per target on push; longer scheduled run.
+- [x] CI (`.github/workflows/`). `ci.yml` runs fmt, clippy and the full test
+      suite on a push to `main` and on every pull request, and independently a
+      one-minute fuzz per target. A minute is not a
+      search: it checks the target still builds and that the committed seeds and
+      regressions still pass. `fuzz-scheduled.yml` does the searching, an hour
+      per target each night, with the corpus cached between runs so a night
+      starts where the last one stopped. Either way a crash is uploaded as an
+      artifact, because a crash you cannot reproduce is not a finding.
 - [x] `fuzz/regressions/<target>/` holds every input that ever crashed a
       target, and `tests/regressions.rs` in each crate replays them under
       `cargo test`. Five inputs so far, in two layers. A named test per input

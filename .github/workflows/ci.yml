@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+# A push that supersedes an earlier one should not leave the earlier one
+# burning runner minutes, and the fuzz matrix is seven jobs at a time.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: test, clippy, fmt
+    runs-on: ubuntu-latest
+    env:
+      # A warning that only shows up on a developer's machine is a warning
+      # nobody fixes. Scoped to this job: the fuzz build pulls in code we do
+      # not control.
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: rustup component add clippy rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Formatting first, because it is the fastest way to fail and an
+      # unformatted diff makes every other failure harder to read.
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets
+
+      # Includes the regression tests, which replay every input the fuzzer has
+      # ever crashed on.
+      - name: cargo test
+        run: cargo test --all
+
+  smoke-fuzz:
+    name: smoke fuzz ${{ matrix.crate }}/${{ matrix.target }}
+    runs-on: ubuntu-latest
+    # `-max_total_time` bounds the search, not a single input. One input that
+    # hangs would otherwise sit there until libFuzzer's own 1200 second limit.
+    timeout-minutes: 20
+    strategy:
+      # One target failing is worth knowing about on its own, so let the rest
+      # finish.
+      fail-fast: false
+      matrix:
+        include:
+          - { crate: dns-proto, target: name_parse }
+          - { crate: dns-proto, target: rdata_parse }
+          - { crate: dns-proto, target: header_parse }
+          - { crate: dns-proto, target: record_parse }
+          - { crate: dns-proto, target: message_parse }
+          - { crate: dns-proto, target: write_within }
+          - { crate: pipeline, target: pipeline }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install nightly
+        run: rustup toolchain install nightly
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/${{ matrix.crate }}/fuzz
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      # Sixty seconds is not a search. It checks that the target still builds,
+      # that the committed seeds and regressions still pass, and that nothing
+      # obvious broke. The search is the scheduled run in `fuzz-scheduled.yml`.
+      - name: Fuzz for a minute
+        working-directory: crates/${{ matrix.crate }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          # The corpus directory comes first: libFuzzer writes to whichever it
+          # is given first and treats the rest as read-only. It is gitignored,
+          # so a fresh checkout has to create it.
+          mkdir -p "fuzz/corpus/$TARGET"
+          # An array, not a string: a string would rely on word splitting,
+          # which is the kind of thing that works until a path has a space in it.
+          dirs=("fuzz/corpus/$TARGET" "fuzz/seeds/$TARGET")
+          # Not every target has crashed yet, so not every one has regressions.
+          if [ -d "fuzz/regressions/$TARGET" ]; then
+            dirs+=("fuzz/regressions/$TARGET")
+          fi
+          # `-timeout` is per input. Without it a single slow input can run
+          # for libFuzzer's default of 1200 seconds inside a 60 second budget.
+          cargo +nightly fuzz run "$TARGET" "${dirs[@]}" -- \
+            -max_total_time=60 -timeout=25
+
+      - name: Keep whatever crashed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crash-${{ matrix.crate }}-${{ matrix.target }}
+          path: crates/${{ matrix.crate }}/fuzz/artifacts/
+          # `warn`, not `ignore`: a job can fail before it ever fuzzes, and a
+          # silent upload of nothing looks the same as a broken path.
+          if-no-files-found: warn
