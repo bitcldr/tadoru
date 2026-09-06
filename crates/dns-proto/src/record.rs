@@ -1,5 +1,6 @@
 //! Resource records (RFC 1035 section 4.1.3).
 
+use crate::compress::NameOffsets;
 use crate::{Class, Name, ProtoError, RData, RecordType, Ttl};
 
 /// One resource record: a name, how long it can be cached, and a payload.
@@ -24,9 +25,6 @@ pub struct Record<'a> {
 impl<'a> Record<'a> {
     /// Bytes between the name and the payload: TYPE, CLASS, TTL, RDLENGTH.
     const FIXED_LEN: usize = 10;
-
-    /// Where RDLENGTH sits inside that block, used when backfilling it.
-    const RDLENGTH_OFFSET: usize = 8;
 
     /// Read a record starting at `start` in `message`.
     ///
@@ -109,7 +107,21 @@ impl<'a> Record<'a> {
     /// It is never carried over from a parsed value. A name that arrived
     /// compressed expands when written, which makes the old length too small.
     pub fn write(&self, out: &mut Vec<u8>) -> Result<(), ProtoError> {
-        self.name.write(out);
+        self.write_compressed(out, &mut NameOffsets::disabled())
+    }
+
+    /// Append the record, compressing names against `offsets`.
+    ///
+    /// On failure the record is removed again, from both the buffer and the
+    /// table. A pointer to a name inside a record that is no longer there aims
+    /// at whatever takes its place.
+    pub(crate) fn write_compressed(
+        &self,
+        out: &mut Vec<u8>,
+        offsets: &mut NameOffsets,
+    ) -> Result<(), ProtoError> {
+        let start = out.len();
+        self.name.write_compressed(out, offsets);
         out.extend_from_slice(&self.record_type().value().to_be_bytes());
         out.extend_from_slice(&self.class.value().to_be_bytes());
         out.extend_from_slice(&self.ttl.seconds().to_be_bytes());
@@ -118,13 +130,14 @@ impl<'a> Record<'a> {
         out.extend_from_slice(&[0, 0]);
 
         let rdata_at = out.len();
-        self.rdata.write(out);
+        self.rdata.write_compressed(out, offsets);
         let rdlength = out.len() - rdata_at;
 
         let Ok(rdlength) = u16::try_from(rdlength) else {
             // Undo the partial record so the caller is not left with a mangled
             // buffer it can still send.
-            out.truncate(rdlength_at - Self::RDLENGTH_OFFSET - self.name.wire_len());
+            out.truncate(start);
+            offsets.forget_after(start);
             return Err(ProtoError::RdataTooLong { len: rdlength });
         };
 
@@ -399,6 +412,69 @@ mod tests {
 
         assert_eq!(error, ProtoError::RdataTooLong { len: encoded.len() });
         assert_eq!(out, b"untouched", "a failed write must roll back");
+    }
+
+    /// A failed record must leave neither bytes nor offsets behind. A stale
+    /// offset would let the next record point into space the failed one no
+    /// longer occupies.
+    #[test]
+    fn a_failed_record_leaves_no_offset_behind() {
+        let mut encoded = Vec::new();
+        for _ in 0..258 {
+            encoded.push(255u8);
+            encoded.extend(std::iter::repeat_n(b'x', 255));
+        }
+
+        let wire = b"\x07example\x03com\x00";
+        let name = Name::parse(wire, 0).expect("a valid name").0;
+
+        // A different name, so the failed record has an offset of its own to
+        // leave behind. The same name would be written as a pointer and record
+        // nothing.
+        let other = Name::parse(b"\x05other\x07example\x03com\x00", 0)
+            .expect("a valid name")
+            .0;
+        let oversized = Record::new(
+            other,
+            Class::IN,
+            Ttl::new(300).expect("inside the limit"),
+            RData::Txt(TxtData::new(&encoded).expect("valid encoding")),
+        );
+        let ordinary = Record::new(
+            name,
+            Class::IN,
+            Ttl::new(300).expect("inside the limit"),
+            RData::A(std::net::Ipv4Addr::new(10, 0, 0, 1)),
+        );
+
+        // An earlier record, so the test can tell a rollback that removes too
+        // much from one that removes the right amount.
+        let mut out = Vec::new();
+        let mut offsets = NameOffsets::new(0);
+        ordinary
+            .write_compressed(&mut out, &mut offsets)
+            .expect("an ordinary record fits");
+        let kept = offsets.len();
+        assert!(kept > 0, "the first record recorded its name");
+        let after_first = out.len();
+
+        assert!(oversized.write_compressed(&mut out, &mut offsets).is_err());
+        assert_eq!(out.len(), after_first, "the failed record is gone");
+        assert_eq!(
+            offsets.len(),
+            kept,
+            "the failed record left an offset behind"
+        );
+
+        // The first record is still a target, so the third points at it.
+        ordinary
+            .write_compressed(&mut out, &mut offsets)
+            .expect("an ordinary record fits");
+        assert_eq!(
+            &out[after_first..after_first + 2],
+            &NameOffsets::pointer(0),
+            "the surviving name is still a target"
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@
 //! Implementation follows docs/01-wire-format-and-transports/ in file order.
 
 mod class;
+mod compress;
 mod edns;
 mod error;
 mod flags;

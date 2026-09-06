@@ -52,7 +52,17 @@ whatever caches the value downstream.
 | `header_parse`  | `Header::parse`, then asserts the written bytes equal the input with only the reserved Z bit cleared - a mistyped flags mask shows up here                      | done                    |
 | `record_parse`  | `Question::parse` and `Record::parse` at every offset, each with a write and reparse                                                                            | done                    |
 | `message_parse` | `Message::parse` on arbitrary bytes, then write, reparse, and write again: the round trip must preserve the value and the second write must be byte-identical | done |
-| `pipeline`      | `DnsService::handle` - the garbage-in-silence-out policy                                                                                                        | waiting on the pipeline |
+| `write_within`  | `Message::write_within` with the limit taken from the first two input bytes: the answer must fit the limit, parse, split no record set, and reorder nothing     | done                    |
+| `pipeline`      | `DnsService::handle` - the garbage-in-silence-out policy                                                                                                        | ready to write          |
+
+`write_within` is the only target that fuzzes a writer rather than a parser, and it
+is there because the truncating writer is what the UDP path calls on every answer
+(`crates/pipeline/src/lib.rs`). Its rules are invisible in its output, so the
+target states them: the message fits, it parses, no record set is written in
+part, and what survives is a subsequence of what went in. The limit comes from
+the input for the same reason the record type does in `rdata_parse` - the bugs
+live at the boundary, where a limit lands one byte inside a record or exactly on
+the edge of a set.
 
 Deriving the record type and range from the input, rather than fixing them, is what
 makes `rdata_parse` useful: most RDATA bugs live in the interaction between a declared
@@ -116,12 +126,31 @@ can. Planned for the resolver phase where correctness stakes rise.
 - [x] `message_parse` target. The outermost entry point, and the exact call the
       transports will make on bytes off the network. First run: 10.7 million executions,
       no crashes.
-- [ ] `pipeline` target (needs the request pipeline, `07-request-pipeline.md`).
+- [x] Second finding, in the legacy RFC 3597 types. `rdata_parse` and
+      `message_parse` both found it within four minutes: a payload whose layout
+      did not parse fell back to the raw bytes, and a pointer among those bytes
+      resolved differently once the payload was written on its own. The record
+      parsed to one value and reparsed to another. Fixed by refusing such a
+      payload instead. Both crash inputs are now seeds. This is the second time a
+      target has paid for itself, and the second time by accident rather than by
+      the calibration below.
+- [x] `write_within` target, the first one aimed at a writer. It was built to
+      answer a design question - does the truncating writer ever need a third
+      measuring pass - and it answered it: 188 million messages in 55 minutes
+      with an assertion that fails on a third pass, and none found. The
+      assertion stays behind `#[cfg(fuzzing)]`, so every run tests the claim
+      again. It also covers the writer the UDP path calls on every answer, which
+      nothing fuzzed before.
+- [ ] `pipeline` target. The pipeline now exists, so this is unblocked. It is the
+      code that faces attacker bytes with the fewest checks in front of it, so it
+      is the most valuable target still missing.
 - [ ] CI: short smoke fuzz per target on push; longer scheduled run.
 - [ ] `fuzz/regressions/` - every crash file becomes a unit test via `include_bytes!`.
 - [ ] Calibration: introduce a deliberate off-by-one in the name parser on a throwaway
       branch and confirm the fuzzer finds it in minutes. Until this is done we do not
-      know the setup can actually fail.
+      know the setup can actually fail. Two accidental findings and one answered
+      design question are evidence that it can, but none of them was the
+      controlled experiment this task asks for.
 - [ ] One-hour clean run on all targets, a phase 01 exit criterion.
 
 ## Testing

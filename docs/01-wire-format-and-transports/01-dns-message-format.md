@@ -146,7 +146,7 @@ because storing them would allow two sources of truth for the same fact:
 | NAME, CLASS          | `Record::name`, `Record::class`                      | stored as-is                                                                                              |
 | TYPE                 | **absent** - derived from `Record::record_type()`    | the type is a property of the payload; a stored copy could claim A over a payload holding a name          |
 | TTL                  | `Record::ttl`, a plain `Ttl`                         | unconditionally a lifetime: OPT is the one type whose word means something else, and a `Record` can never be an OPT record |
-| RDLENGTH             | **absent** - recomputed when writing                 | a name that arrived compressed expands on write, so the length that was read is the wrong length to write |
+| RDLENGTH             | **absent** - recomputed when writing                 | the writer decides for itself where a pointer goes, so the length that was read is the wrong length to write |
 | RDATA                | `Record::rdata`, an `RData` enum                     | typed per known type, opaque and lossless for the rest (RFC 3597)                                         |
 
 The absences are the interesting part. `Record` cannot describe a record whose
@@ -340,8 +340,8 @@ both landed, so the next three are unblocked and should be done in this order.
 - [x] `Record` parse/write: NAME, TYPE, CLASS, TTL, RDLENGTH, then
       `RData::parse` over the declared range. RDLENGTH is written as a
       placeholder and filled in from what the payload actually produced, never
-      copied from the parsed value, because a compressed name expands when
-      written.
+      copied from the parsed value. The writer decides for itself where a
+      pointer goes, so the length that was read is the wrong length to write.
 - [x] `Ttl` newtype applying the RFC 2181 section 8 rule: a set top bit reads as
       zero.
 - [x] `Message` parse/write: walk the four sections in count order, validating
@@ -349,6 +349,37 @@ both landed, so the next three are unblocked and should be done in this order.
       `set_counts` from the sections actually held.
 - [x] Round-trip property test: parse(write(m)) == m, plus write idempotence, in the
       `message_parse` fuzz target.
+- [x] `write_within` drops a whole set, wherever its records sit in the section.
+      A record whose set reaches past the cut is left out even though it sits
+      inside it. Compression makes one pass too few, because dropping a set can
+      take away the pointer target of a record that stays, so the writer tries
+      again with a smaller plan until it fits.
+- [x] Bound how many times the truncating writer measures the message. It was an
+      open loop, which a large message could make run once per record. It is now
+      three attempts: everything, then the plan, then giving up the section that
+      overflowed. The third cannot overflow in turn, and
+      `giving_up_a_section_never_writes_more_than_keeping_part_of_it` checks that
+      premise directly, because no message reaches the branch.
+- [ ] Settle whether a third attempt is reachable at all. A second is needed:
+      dropping a set can take away the pointer target of a record that stays.
+      A third has never been seen. `write_within` fuzzed for 55 minutes and 188
+      million messages with an assertion that fails on a third attempt, and found
+      none, and that assertion stays in every fuzz build. The reasoning says it
+      cannot happen - dropping a set frees at least the bytes of the name it took
+      away, so the records that stay cannot grow past what was freed - except
+      that it does not cover the size limit on the offsets table, where writing a
+      name in full adds entries and can push a later name off the end of it.
+      Evidence, not proof, so the step stays.
+- [x] `write_within` puts the OPT record back where it was found, so a trailing
+      TSIG record stays last (RFC 8945 section 5.2). `write` already did this.
+- [x] `write_within` keeps the TC bit a message arrived with. It used to write
+      `flags.with_truncated(truncated)` over whatever the message carried, so a
+      truncated answer we forwarded advertised itself as complete.
+- [x] Name compression on write. `Message::write` and `Message::write_within`
+      own the table of names already written, because they are the only writers
+      that see the whole message. Every other writer takes that table and
+      consults it. The table is described in `02-name-compression.md`, and the
+      rule about which payloads can hold a pointer in `03-core-record-types.md`.
 
 - [x] `Message::rcode` and `Message::set_rcode`: join and split the twelve-bit code
       across header and OPT record; refuse an extended code when there is no OPT record,

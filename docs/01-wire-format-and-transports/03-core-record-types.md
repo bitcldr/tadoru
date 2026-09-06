@@ -111,6 +111,22 @@ unrepresentable (ADR-011).
 
 - Parse dispatch is a match on `RecordType`; anything unmatched lands in
   `Unknown` losslessly. This single arm is the RFC 3597 compliance.
+- `Unknown` holds a `Cow`, not a borrowed slice. The bytes are borrowed from the
+  packet in almost every case. The exception is a legacy type that RFC 3597
+  section 4 says a receiver must decompress: RP, AFSDB, RT, PX, NAPTR, SIG, NXT,
+  and KX. A payload of one of those that carried a compression pointer is rebuilt
+  with the name written in full, because the pointer keeps the offset it had in
+  the packet that arrived, and that offset means something else in the packet we
+  write. A small layout table (`legacy_layout`) says where the names sit; it does
+  not interpret the rest of the payload.
+- A payload of one of those types that does not match its layout is **refused**,
+  not kept. Keeping bytes we could not read looks like the careful choice and is
+  not: an unresolved pointer among them still means one thing in the packet that
+  arrived and another in the packet we write, so the record would change meaning
+  as it passed through. The fuzzer found this. The first version fell back to the
+  raw bytes, and `message_parse` produced a payload that parsed to one value and
+  reparsed to another. A type outside the list stays opaque, because there is no
+  layout to read wrongly.
 - A/AAAA convert to `std::net::Ipv4Addr`/`Ipv6Addr` - free, copy-sized, and
   gives Display for logs.
 - `SOA` gets its own struct because it has seven fields. `TXT` gets one because
@@ -192,8 +208,20 @@ what was written, never carried over from what was parsed.
       payload.
 - [x] RDLENGTH exact-fit validation tests.
 - [x] Round-trip tests per type, including the unknown-type path.
-- [ ] Write-side compression allowlist, SRV and newer types excluded (needs the
-      message writer's offset table; see `01-dns-message-format.md`).
+- [x] Compress a name inside RDATA only for the types RFC 3597 section 4 permits,
+      which are the ones RFC 1035 defines: NS, CNAME, PTR, SOA, MX, MINFO, and
+      the legacy mail names. SRV and everything newer is written in full. The
+      name is still recorded as a target, because the rule forbids a pointer
+      inside such a payload, not a pointer that aims at one. The address record
+      for an SRV target therefore costs two bytes.
+- [x] Decompress the name fields of the legacy types RFC 3597 section 4 lists:
+      RP, AFSDB, RT, PX, NAPTR, SIG, NXT, and KX. They still take the `Unknown`
+      path, but a payload that carried a pointer is rebuilt with the name in
+      full. Without that, the pointer keeps the offset it had in the packet that
+      arrived, and that offset means something else in the packet we write, so
+      the record resolves to the wrong name. A payload that does not match the
+      layout is refused as malformed, because keeping an unresolved pointer would
+      let the record change meaning as it passed through.
 - [ ] Presentation format (`Display`) for zone files, including TXT quoting and
       the RFC 3597 generic `\# <len> <hex>` form (needed by phase 09, not
       before).

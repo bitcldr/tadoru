@@ -1,5 +1,6 @@
 //! The question section (RFC 1035 section 4.1.2).
 
+use crate::compress::NameOffsets;
 use crate::{Class, Name, ProtoError, RecordType};
 
 /// What a message is asking about: a name, a type, and a class.
@@ -45,7 +46,16 @@ impl<'a> Question<'a> {
 
     /// Append the question, with the name written out in full.
     pub fn write(&self, out: &mut Vec<u8>) {
-        self.name.write(out);
+        self.write_compressed(out, &mut NameOffsets::disabled());
+    }
+
+    /// Append the question, compressing the name against `offsets`.
+    ///
+    /// A question is written first, so its name never finds an earlier copy.
+    /// The table still records it, and the records that answer the question
+    /// point at it.
+    pub(crate) fn write_compressed(&self, out: &mut Vec<u8>, offsets: &mut NameOffsets) {
+        self.name.write_compressed(out, offsets);
         out.extend_from_slice(&self.qtype.value().to_be_bytes());
         out.extend_from_slice(&self.qclass.value().to_be_bytes());
     }
