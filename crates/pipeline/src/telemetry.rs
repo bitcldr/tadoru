@@ -1,0 +1,122 @@
+//! Metric names and the rules that keep them consistent.
+//!
+//! The names live here rather than at each call site, so a typo cannot create a
+//! second metric that looks like the first. `server` reads them from this module
+//! for the same reason.
+//!
+//! Two rules, from `docs/01-wire-format-and-transports/09-observability-skeleton.md`:
+//!
+//! - A name reads `dns_<subsystem>_<name>_<unit>`, and a counter ends in
+//!   `_total`. The prefix names the domain, not this program, the same way
+//!   `http_requests_total` does. Prometheus reads many exporters into one
+//!   namespace, so a bare `queries_total` merges with whatever else counts
+//!   queries, and the graph is then wrong rather than missing.
+//! - The system log is for people. Query detail belongs in a metric, or in the
+//!   query log that phase 03 adds. A log line per query is a denial of service
+//!   this server performs on itself.
+
+/// Queries that parsed. Labelled by transport and opcode.
+pub const QUERIES: &str = "dns_queries_total";
+
+/// Answers written. Labelled by transport and response code.
+pub const RESPONSES: &str = "dns_responses_total";
+
+/// How long a query took, from the transport handing it over to the answer being
+/// serialized. Labelled by transport.
+pub const QUERY_DURATION: &str = "dns_query_duration_seconds";
+
+/// Packets we cannot read, which get no answer. Labelled by transport.
+pub const MALFORMED: &str = "dns_malformed_packets_total";
+
+/// Answers that did not fit the budget and carry the TC bit.
+pub const TRUNCATED: &str = "dns_truncated_responses_total";
+
+/// TCP connections open right now.
+pub const TCP_CONNECTIONS: &str = "dns_tcp_connections_open";
+
+/// TCP connections refused because the server is at its limit.
+pub const TCP_REFUSED: &str = "dns_tcp_connections_refused_total";
+
+/// Bucket edges for [`QUERY_DURATION`], in seconds.
+///
+/// The default buckets of most exporters start at a few milliseconds, which is
+/// built for web requests. A cached DNS answer takes tens of microseconds, so
+/// those defaults put almost every answer in one bucket and measure nothing.
+///
+/// These run from 50 microseconds to 5 seconds. The low end shows a cache hit,
+/// the middle shows a recursive lookup, and the top end shows a query about to
+/// hit the deadline.
+pub const DURATION_BUCKETS: &[f64] = &[
+    0.000_05, 0.000_1, 0.000_25, 0.000_5, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5,
+    1.0, 2.5, 5.0,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every metric this server exports, so the rules below cover all of them.
+    const ALL: &[&str] = &[
+        QUERIES,
+        RESPONSES,
+        QUERY_DURATION,
+        MALFORMED,
+        TRUNCATED,
+        TCP_CONNECTIONS,
+        TCP_REFUSED,
+    ];
+
+    /// Counters, named apart from the rest because only they end in `_total`.
+    const COUNTERS: &[&str] = &[QUERIES, RESPONSES, MALFORMED, TRUNCATED, TCP_REFUSED];
+
+    /// A dashboard breaks when a metric is renamed, so the names follow one rule
+    /// and a test holds them to it.
+    #[test]
+    fn every_name_follows_the_convention() {
+        for name in ALL {
+            assert!(name.starts_with("dns_"), "{name} lacks the prefix");
+            assert!(
+                name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{name} is not lowercase with underscores"
+            );
+        }
+
+        for name in COUNTERS {
+            assert!(name.ends_with("_total"), "{name} is a counter");
+        }
+
+        // A gauge holds a number that goes up and down, and `_total` claims a
+        // number that only rises.
+        assert!(!TCP_CONNECTIONS.ends_with("_total"));
+        // A histogram carries its unit instead.
+        assert!(QUERY_DURATION.ends_with("_seconds"));
+    }
+
+    #[test]
+    fn no_two_metrics_share_a_name() {
+        let mut sorted = ALL.to_vec();
+        sorted.sort_unstable();
+        let count = sorted.len();
+        sorted.dedup();
+        assert_eq!(sorted.len(), count, "two metrics share one name");
+    }
+
+    /// A histogram needs its edges in order, and these must cover the range a DNS
+    /// answer actually takes: tens of microseconds for a cached answer, seconds
+    /// for one about to hit the deadline.
+    #[test]
+    fn the_buckets_rise_and_cover_the_useful_range() {
+        assert!(
+            DURATION_BUCKETS.windows(2).all(|pair| pair[0] < pair[1]),
+            "bucket edges must rise"
+        );
+
+        let first = DURATION_BUCKETS[0];
+        let last = DURATION_BUCKETS[DURATION_BUCKETS.len() - 1];
+        assert!(
+            first <= 0.000_05,
+            "a cached answer must not fall in the first bucket alone"
+        );
+        assert!(last >= 5.0, "the top must reach the query deadline");
+    }
+}
