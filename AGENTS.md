@@ -97,7 +97,7 @@ cargo +nightly fuzz run name_parse fuzz/corpus/name_parse fuzz/seeds/name_parse 
 ```
 
 Targets: `name_parse`, `rdata_parse`, `header_parse`, `record_parse`,
-`message_parse`. See
+`message_parse`, `write_within`. See
 `docs/01-wire-format-and-transports/08-fuzzing.md`.
 
 ## Keep docs up to date

@@ -9,6 +9,7 @@ use core::fmt::{self, Write as _};
 use std::borrow::Cow;
 
 use crate::ProtoError;
+use crate::compress::NameOffsets;
 
 /// Limits from RFC 1035 section 2.3.4, plus one of our own.
 mod limit {
@@ -217,9 +218,60 @@ impl<'a> Name<'a> {
         }
     }
 
-    /// Append the name uncompressed. Compression needs the offsets of names
-    /// already written, so it belongs to the message writer.
+    /// Append the name in full, with no pointer.
     pub fn write(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.bytes);
+    }
+
+    /// Append the name, as a pointer to an earlier copy where there is one.
+    ///
+    /// The name is walked one label at a time. At each label the rest of the
+    /// name is a name in its own right, so the table is asked for it. The first
+    /// suffix the message already holds becomes a pointer and ends the name;
+    /// every label before it is written out and recorded.
+    ///
+    /// The root is never a pointer. It is one byte, and a pointer is two.
+    pub(crate) fn write_compressed(&self, out: &mut Vec<u8>, offsets: &mut NameOffsets) {
+        let added = offsets.len();
+        let mut pos = 0;
+        while pos < self.bytes.len() {
+            let suffix = &self.bytes[pos..];
+            if suffix == [0] {
+                out.push(0);
+                break;
+            }
+            if let Some((at, chain)) = offsets.find(out, suffix) {
+                out.extend_from_slice(&NameOffsets::pointer(at));
+                // Every label of this name that we wrote out ends in this
+                // pointer, so reading any of them costs one jump more than
+                // reading the name it points at.
+                offsets.set_chain_from(added, chain + 1);
+                return;
+            }
+
+            offsets.record(out.len());
+            let label_len = usize::from(self.bytes[pos]);
+            let end = pos + 1 + label_len;
+            out.extend_from_slice(&self.bytes[pos..end]);
+            pos = end;
+        }
+        // The name ended at the root, so no reader has to jump to read it.
+        offsets.set_chain_from(added, 0);
+    }
+
+    /// Append the name in full, and record where its labels landed.
+    ///
+    /// A payload that a receiver cannot be assumed to understand must not hold a
+    /// pointer (RFC 3597 section 4). The name in it is still a name in the
+    /// message, so a later name that a pointer is allowed in can aim at it.
+    pub(crate) fn write_uncompressed(&self, out: &mut Vec<u8>, offsets: &mut NameOffsets) {
+        let added = offsets.len();
+        let mut pos = 0;
+        while pos + 1 < self.bytes.len() {
+            offsets.record(out.len() + pos);
+            pos += 1 + usize::from(self.bytes[pos]);
+        }
+        offsets.set_chain_from(added, 0);
         out.extend_from_slice(&self.bytes);
     }
 

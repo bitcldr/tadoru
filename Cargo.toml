@@ -33,6 +33,9 @@ server = { path = "crates/server" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+# `fuzzing` is set by cargo-fuzz and by nothing else. Declaring it here lets a
+# crate guard code on a fuzz build without the compiler calling the flag a typo.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
