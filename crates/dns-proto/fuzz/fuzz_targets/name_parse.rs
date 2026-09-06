@@ -28,6 +28,25 @@ fuzz_target!(|data: &[u8]| {
         );
         assert!(end > start, "a name must consume at least one byte");
 
+        // The wire limits, checked against the numbers rather than against the
+        // parser. A round trip cannot see a relaxed limit: the parse and the
+        // reparse run the same code, so a name that is too long survives both
+        // and every other assertion here still holds. Found by planting a
+        // one-byte relaxation of the label limit, which 5.7 million executions
+        // did not notice. See `08-fuzzing.md`.
+        assert!(
+            name.wire_len() <= 255,
+            "name of {} bytes, over the RFC 1035 section 2.3.4 limit of 255",
+            name.wire_len()
+        );
+        for label in name.labels() {
+            assert!(
+                !label.is_empty() && label.len() <= 63,
+                "label of {} bytes, outside the RFC 1035 section 2.3.4 range of 1 to 63",
+                label.len()
+            );
+        }
+
         // Writing produces the decompressed form, which must parse back equal.
         let mut written = Vec::new();
         name.write(&mut written);
