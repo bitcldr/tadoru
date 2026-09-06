@@ -13,8 +13,12 @@
 //!
 //! See `docs/01-wire-format-and-transports/07-request-pipeline.md`.
 
+pub mod telemetry;
+
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
+
+use metrics::{counter, histogram};
 
 use dns_proto::{
     Class, MAX_MESSAGE_LEN, Message, MessageKind, Name, Opcode, RData, Rcode, Record, RecordType,
@@ -32,6 +36,20 @@ pub enum Transport {
 }
 
 impl Transport {
+    /// The name this transport carries in a metric label and a log line.
+    ///
+    /// A fixed string rather than `Debug`, because a metric label that changes
+    /// when someone renames a variant breaks every dashboard built on it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Udp => "udp",
+            Self::Tcp => "tcp",
+            Self::Tls => "tls",
+            Self::Https => "https",
+            Self::Quic => "quic",
+        }
+    }
+
     /// True when one message must fit one datagram.
     ///
     /// Only plain UDP is limited this way. The others carry a length prefix or a
@@ -104,16 +122,27 @@ impl DnsService {
     /// Writes the response into `out` and returns [`Response::Answered`], or
     /// writes nothing and returns [`Response::Drop`].
     pub async fn handle(&self, query: &[u8], ctx: QueryContext, out: &mut Vec<u8>) -> Response {
+        let transport = ctx.transport.label();
+
         // Decode. A packet we cannot read gets no reply at all.
         let Ok(request) = Message::parse(query) else {
+            counter!(telemetry::MALFORMED, "transport" => transport).increment(1);
             return Response::Drop;
         };
 
         // A response is not a question. Answering one starts a loop between two
         // servers, so drop it.
         if request.flags.kind() == MessageKind::Response {
+            counter!(telemetry::MALFORMED, "transport" => transport).increment(1);
             return Response::Drop;
         }
+
+        counter!(
+            telemetry::QUERIES,
+            "transport" => transport,
+            "opcode" => request.flags.opcode().to_string(),
+        )
+        .increment(1);
 
         let budget = self.budget(&request, &ctx);
 
@@ -130,10 +159,31 @@ impl DnsService {
 
         // Finalize. A message we cannot serialize is a bug on our side, so the
         // client gets SERVFAIL rather than silence.
-        match response.write_within(out, budget) {
-            Ok(_) => Response::Answered,
+        let outcome = match response.write_within(out, budget) {
+            Ok(truncated) => {
+                if truncated {
+                    counter!(telemetry::TRUNCATED).increment(1);
+                }
+                Response::Answered
+            }
             Err(_) => Self::write_failure(&request, ctx, out),
+        };
+
+        if outcome == Response::Answered {
+            counter!(
+                telemetry::RESPONSES,
+                "transport" => transport,
+                "rcode" => response.rcode().to_string(),
+            )
+            .increment(1);
         }
+
+        // Measured from the moment the transport received the datagram, so the
+        // number covers everything the client waited for, not only our own work.
+        histogram!(telemetry::QUERY_DURATION, "transport" => transport)
+            .record(ctx.received_at.elapsed().as_secs_f64());
+
+        outcome
     }
 
     /// The largest response this query can receive.
@@ -165,6 +215,13 @@ impl DnsService {
         }
 
         let question = &request.questions[0];
+
+        // The one place query detail is logged, and it sits at trace level. At a
+        // hundred thousand queries a second, a line per query is a denial of
+        // service this server performs on itself. The span opened by the
+        // transport carries the client and the transport onto this event.
+        tracing::trace!(name = %question.name, qtype = %question.qtype, "routing");
+
         if question.qclass != Class::IN {
             return Answer::code(Rcode::NOTIMP);
         }
@@ -275,6 +332,17 @@ mod tests {
             .handle(query, context(transport), &mut out)
             .await;
         (response, out)
+    }
+
+    /// A label is written once and read by every dashboard built on it, so it
+    /// cannot follow a variant name that someone renames later.
+    #[test]
+    fn every_transport_has_a_stable_label() {
+        assert_eq!(Transport::Udp.label(), "udp");
+        assert_eq!(Transport::Tcp.label(), "tcp");
+        assert_eq!(Transport::Tls.label(), "tls");
+        assert_eq!(Transport::Https.label(), "https");
+        assert_eq!(Transport::Quic.label(), "quic");
     }
 
     #[tokio::test]

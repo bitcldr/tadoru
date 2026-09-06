@@ -90,8 +90,11 @@ Crate: `server`.
       outside the connection cap.
 - [x] Generic over the stream, so phase 08 passes a TLS stream to the same code.
       The tests already use an in-memory stream rather than a socket.
-- [ ] Metrics: open connections, queries per transport, timeouts, rejects. Needs
-      the metrics registry from `09-observability-skeleton.md`.
+- [x] Metrics: open connections as a gauge, refused connections as a counter, and
+      queries and answers by transport from the pipeline.
+- [ ] Count the timeouts. An idle close, a read that ran out, and a peer that
+      stopped reading are all invisible today, so a connection that ends badly
+      looks like one that ended well.
 
 ## Testing
 
