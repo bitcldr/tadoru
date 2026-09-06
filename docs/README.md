@@ -9,24 +9,24 @@ One row per phase. Status values: `not started`, `docs written`, `in progress`,
 rules in `AGENTS.md`). "Docs written" means the feature files exist; "done"
 means the phase's exit criteria in its `00-phase.md` are met.
 
-| Phase                                    | Status      | Notes                                                                                                         |
-| ---------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------- |
-| 01 wire format and transports            | in progress | Every feature file done; exit criteria remain: an hour of clean fuzzing, and a truncated answer over the wire |
-| 02 forwarder and cache                   | not started |                                                                                                               |
-| 03 config files, state stores, API       | not started | Plan rewritten 2026-08-28 (ADR-012)                                                                           |
-| 04 blocking, client groups, first deploy | not started | First homelab deployment milestone                                                                            |
-| 05 recursive resolver                    | not started |                                                                                                               |
-| 06 advanced cache                        | not started |                                                                                                               |
-| 07 DNSSEC validation                     | not started |                                                                                                               |
-| 08 encrypted transports                  | not started |                                                                                                               |
-| 09 authoritative zones                   | not started |                                                                                                               |
-| 10 zone replication                      | not started |                                                                                                               |
-| 11 DNSSEC signing                        | not started |                                                                                                               |
-| 12 clustering                            | not started |                                                                                                               |
-| 13 DHCP                                  | not started |                                                                                                               |
-| 14 authentication and authorization      | not started |                                                                                                               |
-| 15 WASM plugins                          | not started | Narrowed by ADR-015                                                                                           |
-| 16 ops polish and stretch goals          | not started |                                                                                                               |
+| Phase                                    | Status      | Notes                                                                                                          |
+| ---------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------- |
+| 01 wire format and transports            | done        | All four exit criteria met 2026-09-06. Open tasks remain in the feature files; they are phase 02 work or later |
+| 02 forwarder and cache                   | not started |                                                                                                                |
+| 03 config files, state stores, API       | not started | Plan rewritten 2026-08-28 (ADR-012)                                                                            |
+| 04 blocking, client groups, first deploy | not started | First homelab deployment milestone                                                                             |
+| 05 recursive resolver                    | not started |                                                                                                                |
+| 06 advanced cache                        | not started |                                                                                                                |
+| 07 DNSSEC validation                     | not started |                                                                                                                |
+| 08 encrypted transports                  | not started |                                                                                                                |
+| 09 authoritative zones                   | not started |                                                                                                                |
+| 10 zone replication                      | not started |                                                                                                                |
+| 11 DNSSEC signing                        | not started |                                                                                                                |
+| 12 clustering                            | not started |                                                                                                                |
+| 13 DHCP                                  | not started |                                                                                                                |
+| 14 authentication and authorization      | not started |                                                                                                                |
+| 15 WASM plugins                          | not started | Narrowed by ADR-015                                                                                            |
+| 16 ops polish and stretch goals          | not started |                                                                                                                |
 
 ## Map
 

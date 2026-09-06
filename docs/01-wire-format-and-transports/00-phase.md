@@ -20,7 +20,10 @@ the wire format, not to a later feature.
 - [x] A response larger than the EDNS payload size is truncated (TC bit) and dig
       retries over TCP successfully. Checked against `dig` 9.10.6; the run is
       recorded in `07-request-pipeline.md`.
-- [ ] Fuzzing (cargo-fuzz) runs against the parser with no crashes for 1 hour.
+- [x] Fuzzing (cargo-fuzz) runs against the parser with no crashes for 1 hour. All
+      six targets ran an hour each, in parallel, on 2026-09-06 at commit
+      `2c431b0`: 4.38 billion executions, no crashes. The numbers are in
+      `08-fuzzing.md`.
 - [x] The pipeline crate compiles with no dependency on any transport.
 
 ## Features (files in this directory)
