@@ -62,8 +62,9 @@ impl DnsService {
   second consumer needs it (ADR-006 spirit). Phase 02 inserts cache/forwarder in
   `route`; phase 04 inserts blocking in `policy`; the file stays readable
   top-to-bottom.
-- The phase 01 `answer` stage: a compiled-in test zone (one A record for
-  `example.test`) so the exit criterion works end to end - replaced by real routing
+- The phase 01 `answer` stage: a compiled-in test zone of two names, one A record
+  for `example.test` and 120 for `big.example.test`, so both exit criteria work
+  end to end - replaced by real routing
   in phase 02/04.
 - `DnsService` holds settings only, so it derives `Clone` and `Copy` rather than
   wrapping an `Arc`. The `Arc` arrives with the first real state, such as a cache
@@ -88,7 +89,11 @@ impl DnsService {
       transport uses `MAX_MESSAGE_LEN`. `Message::write_within` sets TC.
 - [x] Per-query deadline. The timeout wraps the routing stage rather than the
       whole call, so a cancelled query cannot leave half a message in the buffer.
-- [x] Compiled-in test zone: one A record for `example.test`.
+- [x] Compiled-in test zone: one A record for `example.test`, and 120 for
+      `big.example.test`, whose answer cannot fit a UDP datagram.
+- [x] Show a truncated answer on the wire, a phase exit criterion. The server
+      sets TC, `dig` reacts to it by asking again over TCP, and gets the whole
+      set. See the run below.
 - [ ] Golden tests: byte-exact expected responses for a matrix of queries.
 - [ ] Build a `Name` from text. The test zone parses its own wire bytes because
       no other way exists yet. Phase 09 needs this for zone files.
@@ -96,6 +101,66 @@ impl DnsService {
       the first caller that sets many optional fields at once - answers, the AA bit,
       a response code, an echoed EDNS payload size, truncation - so judge it against
       this code rather than in the abstract.
+
+## The truncated answer on the wire
+
+One A record is about fifty bytes, far inside the 512 byte floor RFC 6891
+section 6.2.5 sets, so the routing stub grew a second name for the sole purpose
+of being too large. `big.example.test` holds 120 addresses in 10.0.0.0/24: about
+two kilobytes once the owner names are pointers, over the 1232 byte default and
+well over the floor. One name, one type, one class, so it is a single record set.
+Phase 02 replaces the routing stub and this goes with it.
+
+The answer does not fit, and the writer drops a set whole rather than in part, so
+what comes back over UDP is a header, the question, the OPT record, and the TC
+bit:
+
+```
+$ dig @127.0.0.1 -p 5300 big.example.test A +ignore
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 59857
+;; flags: qr aa tc rd; QUERY: 1, ANSWER: 0, AUTHORITY: 0, ADDITIONAL: 1
+; EDNS: version: 0, flags:; udp: 1232
+;; MSG SIZE  rcvd: 45
+```
+
+`+ignore` stops `dig` acting on the TC bit. Without it, `dig` does what a client
+is supposed to do:
+
+```
+$ dig @127.0.0.1 -p 5300 big.example.test A
+;; Truncated, retrying in TCP mode.
+;; flags: qr aa rd; QUERY: 1, ANSWER: 120, AUTHORITY: 0, ADDITIONAL: 1
+;; MSG SIZE  rcvd: 1965
+```
+
+Asking for the floor instead of the default changes nothing, because the set does
+not fit either budget:
+
+```
+$ dig @127.0.0.1 -p 5300 big.example.test A +ignore +bufsize=512
+;; flags: qr aa tc rd; QUERY: 1, ANSWER: 0, AUTHORITY: 0, ADDITIONAL: 1
+;; MSG SIZE  rcvd: 45
+```
+
+The metrics agree. These counters are cumulative from server start, and the
+server had answered other queries in the same session, so read them as a shape
+and not as a sum of the three commands above: every UDP query for this name was
+answered with TC set, and every one of them came back over TCP.
+
+```
+dns_queries_total{transport="udp",opcode="QUERY"} 4
+dns_queries_total{transport="tcp",opcode="QUERY"} 3
+dns_responses_total{transport="udp",rcode="NOERROR"} 4
+dns_responses_total{transport="tcp",rcode="NOERROR"} 3
+dns_truncated_responses_total 3
+```
+
+**This section is a record of one run, not a maintained expectation.** The
+behavior it shows is held by
+`the_oversized_name_truncates_on_every_udp_budget` and its two neighbours in
+`crates/pipeline/src/lib.rs`, which cover each budget the wire run cannot: no
+OPT record, an OPT asking for 512, an OPT asking for more than this server
+sends, and a budget large enough that the answer goes out over UDP whole.
 
 ## Testing
 

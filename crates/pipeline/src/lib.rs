@@ -201,9 +201,11 @@ impl DnsService {
 
     /// Decide what the answer is.
     ///
-    /// Phase 01 answers from one compiled-in record so the transports have
-    /// something to prove themselves against. Phase 02 puts the cache and the
-    /// forwarder here; phase 04 puts the zone lookup here.
+    /// Phase 01 answers from two compiled-in names so the transports have
+    /// something to prove themselves against: `example.test`, which holds one
+    /// address, and `big.example.test`, whose answer is too large for a UDP
+    /// datagram. Phase 02 puts the cache and the forwarder here; phase 04 puts
+    /// the zone lookup here.
     async fn route<'a>(&self, request: &Message<'a>, _ctx: &QueryContext) -> Answer<'a> {
         // Exactly one question. Every major server refuses anything else,
         // because the response format cannot express two answers cleanly.
@@ -226,16 +228,24 @@ impl DnsService {
             return Answer::code(Rcode::NOTIMP);
         }
 
-        let Some(name) = test_zone_name() else {
+        let (Some(name), Some(big)) = (test_zone_name(), big_zone_name()) else {
             return Answer::code(Rcode::SERVFAIL);
         };
-        if question.name != name {
+        // A name, not a measurement: whether the answer fits is the writer's
+        // business, not this function's.
+        let is_big_name = question.name == big;
+        if question.name != name && !is_big_name {
             return Answer::code(Rcode::NXDOMAIN);
         }
+
         if question.qtype != RecordType::A {
             // The name exists but holds no record of this type. That is NOERROR
             // with no answers, not NXDOMAIN.
             return Answer::authoritative(Vec::new());
+        }
+
+        if is_big_name {
+            return Answer::authoritative(big_answer(big));
         }
 
         Answer::authoritative(vec![Record {
@@ -290,13 +300,46 @@ impl<'a> Answer<'a> {
     }
 }
 
-/// The one name this phase answers for: `example.test`.
+/// The name this phase answers for: `example.test`.
 ///
 /// Built by parsing its wire form, because `Name` has no way to be built from
 /// text yet. Phase 09 needs that for zone files and will add it.
 fn test_zone_name() -> Option<Name<'static>> {
     const WIRE: &[u8] = b"\x07example\x04test\x00";
     Name::parse(WIRE, 0).ok().map(|(name, _)| name.into_owned())
+}
+
+/// A name whose answer does not fit a UDP datagram: `big.example.test`.
+///
+/// The phase has to show a truncated answer on the wire, and one A record
+/// cannot do it: at about fifty bytes it is far inside the 512 byte floor that
+/// RFC 6891 section 6.2.5 sets. So this name exists purely to be too large.
+///
+/// Phase 02 replaces the whole routing stub with a cache and a forwarder, and
+/// this goes with it.
+fn big_zone_name() -> Option<Name<'static>> {
+    const WIRE: &[u8] = b"\x03big\x07example\x04test\x00";
+    Name::parse(WIRE, 0).ok().map(|(name, _)| name.into_owned())
+}
+
+/// How many addresses `big.example.test` holds.
+///
+/// Each record costs sixteen bytes once its owner name is a pointer, so this is
+/// about two kilobytes: over the 1232 byte default, and well over the 512 byte
+/// floor. One name, one type, one class, so it is a single record set, and the
+/// writer drops a set whole rather than in part.
+const BIG_ANSWER_RECORDS: u8 = 120;
+
+/// The addresses of `big.example.test`, all in 10.0.0.0/24.
+fn big_answer(owner: Name<'static>) -> Vec<Record<'static>> {
+    (1..=BIG_ANSWER_RECORDS)
+        .map(|last| Record {
+            name: owner.clone(),
+            class: Class::IN,
+            ttl: Ttl::new(300).unwrap_or(Ttl::ZERO),
+            rdata: RData::A([10, 0, 0, last].into()),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -326,11 +369,38 @@ mod tests {
         bytes
     }
 
+    /// A query carrying an OPT record that advertises `payload`.
+    ///
+    /// Without one the peer is held to 512 bytes, so a test that means to
+    /// exercise a larger budget has to send this.
+    fn query_with_edns(name: &[u8], qtype: RecordType, payload: u16) -> Vec<u8> {
+        let mut bytes = query_for(name, qtype);
+        bytes[10..12].copy_from_slice(&1u16.to_be_bytes()); // arcount
+        bytes.push(0); // root owner name
+        bytes.extend_from_slice(&41u16.to_be_bytes()); // OPT
+        bytes.extend_from_slice(&payload.to_be_bytes()); // the advertised size
+        bytes.extend_from_slice(&0u32.to_be_bytes()); // version, flags
+        bytes.extend_from_slice(&0u16.to_be_bytes()); // no options
+        bytes
+    }
+
     async fn answer(query: &[u8], transport: Transport) -> (Response, Vec<u8>) {
+        answer_within(query, transport, Edns::DEFAULT_PAYLOAD_SIZE).await
+    }
+
+    /// Answer with `server_limit` as what this server is willing to send over
+    /// UDP, which is the other half of the budget.
+    async fn answer_within(
+        query: &[u8],
+        transport: Transport,
+        server_limit: u16,
+    ) -> (Response, Vec<u8>) {
         let mut out = Vec::new();
-        let response = DnsService::new()
-            .handle(query, context(transport), &mut out)
-            .await;
+        let ctx = QueryContext {
+            max_udp_payload: server_limit,
+            ..context(transport)
+        };
+        let response = DnsService::new().handle(query, ctx, &mut out).await;
         (response, out)
     }
 
@@ -343,6 +413,91 @@ mod tests {
         assert_eq!(Transport::Tls.label(), "tls");
         assert_eq!(Transport::Https.label(), "https");
         assert_eq!(Transport::Quic.label(), "quic");
+    }
+
+    /// The oversized name is the fixture the phase needs to show a truncated
+    /// answer on the wire. The budget is the smaller of what the peer asks for
+    /// and what this server will send, and a peer that sends no OPT record is
+    /// held to 512 bytes, so each of those gets its own case. Without them, a
+    /// server that always clamped UDP to 512 would pass.
+    #[tokio::test]
+    async fn the_oversized_name_truncates_on_every_udp_budget() {
+        const BIG: &[u8] = b"\x03big\x07example\x04test\x00";
+        let server_limit = Edns::DEFAULT_PAYLOAD_SIZE;
+
+        let cases = [
+            (
+                "no OPT record, so 512",
+                query_for(BIG, RecordType::A),
+                512usize,
+            ),
+            (
+                "OPT asking for 512",
+                query_with_edns(BIG, RecordType::A, 512),
+                512,
+            ),
+            (
+                "OPT asking for the default",
+                query_with_edns(BIG, RecordType::A, server_limit),
+                usize::from(server_limit),
+            ),
+            (
+                "OPT asking for more than we send",
+                query_with_edns(BIG, RecordType::A, 4096),
+                usize::from(server_limit),
+            ),
+        ];
+
+        for (label, query, budget) in cases {
+            let (response, out) = answer_within(&query, Transport::Udp, server_limit).await;
+
+            assert_eq!(response, Response::Answered, "{label}");
+            assert!(out.len() <= budget, "{label}: wrote {} bytes", out.len());
+
+            let message = Message::parse(&out).expect("a truncated answer still parses");
+            assert!(message.flags.truncated(), "{label}: the client must retry");
+            assert!(
+                message.answers.is_empty(),
+                "{label}: one record set is written whole or not at all"
+            );
+        }
+    }
+
+    /// The other side of the same rule: raise both halves of the budget above
+    /// the answer and it goes out over UDP whole, with no TC bit. Without this
+    /// the truncation cases above would also pass on a server that never
+    /// answers anything.
+    #[tokio::test]
+    async fn the_oversized_name_fits_udp_when_the_budget_is_large_enough() {
+        const BIG: &[u8] = b"\x03big\x07example\x04test\x00";
+        let query = query_with_edns(BIG, RecordType::A, 4096);
+
+        let (response, out) = answer_within(&query, Transport::Udp, 4096).await;
+
+        assert_eq!(response, Response::Answered);
+        let message = Message::parse(&out).expect("the whole answer parses");
+        assert!(
+            !message.flags.truncated(),
+            "it fits, so nothing was dropped"
+        );
+        assert_eq!(message.answers.len(), usize::from(BIG_ANSWER_RECORDS));
+        assert!(
+            out.len() > usize::from(Edns::DEFAULT_PAYLOAD_SIZE),
+            "the fixture has to exceed the default budget, or it proves nothing"
+        );
+    }
+
+    /// A stream transport has no datagram limit, so the whole set goes out.
+    #[tokio::test]
+    async fn the_oversized_name_fits_on_tcp() {
+        let query = query_for(b"\x03big\x07example\x04test\x00", RecordType::A);
+
+        let (response, out) = answer(&query, Transport::Tcp).await;
+
+        assert_eq!(response, Response::Answered);
+        let message = Message::parse(&out).expect("the whole answer parses");
+        assert!(!message.flags.truncated());
+        assert_eq!(message.answers.len(), usize::from(BIG_ANSWER_RECORDS));
     }
 
     #[tokio::test]
