@@ -15,11 +15,13 @@ the wire format, not to a later feature.
 
 ## Exit criteria
 
-- `dig @localhost example.test` returns a valid answer over UDP and over TCP (+tcp).
-- A response larger than the EDNS payload size is truncated (TC bit) and dig retries
-  over TCP successfully.
-- Fuzzing (cargo-fuzz) runs against the parser with no crashes for 1 hour.
-- The pipeline crate compiles with no dependency on any transport.
+- [x] `dig @localhost example.test` returns a valid answer over UDP and over TCP
+      (+tcp).
+- [x] A response larger than the EDNS payload size is truncated (TC bit) and dig
+      retries over TCP successfully. Checked against `dig` 9.10.6; the run is
+      recorded in `07-request-pipeline.md`.
+- [ ] Fuzzing (cargo-fuzz) runs against the parser with no crashes for 1 hour.
+- [x] The pipeline crate compiles with no dependency on any transport.
 
 ## Features (files in this directory)
 
