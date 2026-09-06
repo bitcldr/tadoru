@@ -1,0 +1,29 @@
+[package]
+name = "pipeline-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# Its own workspace root: the fuzz crate needs nightly and a different profile
+# from the rest of the tree, so it stays out of the main workspace.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tokio = { version = "1", features = ["rt", "time"] }
+
+[dependencies.dns-proto]
+path = "../../dns-proto"
+
+[dependencies.pipeline]
+path = ".."
+
+[[bin]]
+name = "pipeline"
+path = "fuzz_targets/pipeline.rs"
+test = false
+doc = false
+bench = false

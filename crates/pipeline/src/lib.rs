@@ -166,7 +166,7 @@ impl DnsService {
                 }
                 Response::Answered
             }
-            Err(_) => Self::write_failure(&request, ctx, out),
+            Err(_) => Self::write_failure(&request, ctx, out, budget),
         };
 
         if outcome == Response::Answered {
@@ -258,15 +258,27 @@ impl DnsService {
 
     /// Answer SERVFAIL when the real response cannot be written.
     ///
-    /// The failure response carries no records, so the only way it can fail to
-    /// fit is a budget below the header and the question. Then silence is all
-    /// that is left.
-    fn write_failure(request: &Message<'_>, ctx: QueryContext, out: &mut Vec<u8>) -> Response {
+    /// The failure is written inside the same budget as any other answer. It
+    /// carries no records, but it does echo the question section, and a query
+    /// with many questions has a question section that does not fit. Writing it
+    /// unbounded put a datagram on the wire larger than the client asked for,
+    /// and made this server amplify by the size of the questions it echoed. A
+    /// fuzzer found it: nine questions in 345 bytes came back as 586 against a
+    /// budget of 512.
+    ///
+    /// When even the failure does not fit, silence is all that is left. The
+    /// client asked for an answer it cannot receive.
+    fn write_failure(
+        request: &Message<'_>,
+        ctx: QueryContext,
+        out: &mut Vec<u8>,
+        budget: usize,
+    ) -> Response {
         out.clear();
         let mut response = Message::response_to(request, ctx.max_udp_payload);
         response.set_rcode(Rcode::SERVFAIL);
-        match response.write(out) {
-            Ok(()) => Response::Answered,
+        match response.write_within(out, budget) {
+            Ok(_) => Response::Answered,
             Err(_) => {
                 out.clear();
                 Response::Drop
@@ -413,6 +425,43 @@ mod tests {
         assert_eq!(Transport::Tls.label(), "tls");
         assert_eq!(Transport::Https.label(), "https");
         assert_eq!(Transport::Quic.label(), "quic");
+    }
+
+    /// A query with many questions gets FORMERR, and the response echoes every
+    /// question it was sent. That echo can be larger than the budget, and the
+    /// failure path used to write it unbounded: a datagram bigger than the
+    /// client asked for, and this server amplifying by the size of the question
+    /// section. The `pipeline` fuzz target found it in seconds.
+    #[tokio::test]
+    async fn a_failure_answer_never_leaves_the_udp_budget() {
+        // Twenty questions, each with a name of its own, so the section the
+        // response has to echo is larger than the budget even after compression.
+        const QUESTIONS: u16 = 20;
+        let mut query = vec![0x12, 0x34, 0x01, 0x00];
+        query.extend_from_slice(&QUESTIONS.to_be_bytes()); // qdcount
+        query.extend_from_slice(&0u16.to_be_bytes());
+        query.extend_from_slice(&0u16.to_be_bytes());
+        query.extend_from_slice(&0u16.to_be_bytes());
+        for n in 0..QUESTIONS {
+            let label = format!("question-number-{n}-padded-out-to-be-long");
+            query.push(label.len() as u8);
+            query.extend_from_slice(label.as_bytes());
+            query.extend_from_slice(b"\x07example\x04test\x00");
+            query.extend_from_slice(&RecordType::A.value().to_be_bytes());
+            query.extend_from_slice(&Class::IN.value().to_be_bytes());
+        }
+
+        let (response, out) = answer_within(&query, Transport::Udp, 512).await;
+
+        // Whatever it decides, it must not put an oversized datagram on the wire.
+        match response {
+            Response::Drop => assert!(out.is_empty(), "silence means no bytes"),
+            Response::Answered => {
+                assert!(out.len() <= 512, "wrote {} bytes into 512", out.len());
+                let message = Message::parse(&out).expect("an answer must parse");
+                assert_eq!(message.rcode(), Rcode::FORMERR);
+            }
+        }
     }
 
     /// The oversized name is the fixture the phase needs to show a truncated
