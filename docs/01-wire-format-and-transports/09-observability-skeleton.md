@@ -2,62 +2,96 @@
 
 ## What
 
-Structured logging (tracing) and a metrics registry from the first commit, with a
-Prometheus text endpoint on a dev port. Full observability (query log, OTLP export,
-dashboards) arrives in phase 03; this file is the minimal skeleton everything hangs on.
+Structured logging (tracing) and a metrics registry from the first commit, with
+a Prometheus text endpoint on a dev port. Full observability (query log, OTLP
+export, dashboards) arrives in phase 03; this file is the minimal skeleton
+everything hangs on.
 
 ## Why
 
 Phases 01-02 are where the performance model forms; without metrics we would be
-guessing. Retrofitting spans into async code is much more painful than starting with
-them - a span that follows a query across `.await` points must exist before there
-are many `.await` points.
+guessing. Retrofitting spans into async code is much more painful than starting
+with them - a span that follows a query across `.await` points must exist before
+there are many `.await` points.
 
 ## Spec
 
 Our conventions (no RFC):
 
-- **System log** is for humans: startup, config changes, errors, warnings. Default
-  level `info`, per-module override via `RUST_LOG`.
-- **Never log query contents at info** - at 100k qps that is a self-inflicted DoS.
-  Query-level detail lives at `trace` and, properly, in the phase 03 query log.
-- Metric names follow Prometheus conventions: `ariadne_<subsystem>_<name>_<unit>`,
-  counters end in `_total`.
+- **System log** is for humans: startup, config changes, errors, warnings.
+  Default level `info`, per-module override via `RUST_LOG`.
+- **Never log query contents at info** - at 100k qps that is a self-inflicted
+  DoS. Query-level detail lives at `trace` and, properly, in the phase 03 query
+  log.
+- Metric names follow Prometheus conventions:
+  `dns_<subsystem>_<name>_<unit>`, counters end in `_total`. The prefix names the
+  domain rather than this program, as `http_requests_total` does. Prometheus reads
+  many exporters into one namespace, so a bare `queries_total` merges with anything
+  else that counts queries, and the graph is then wrong rather than missing.
 
 ### Phase 01 metric set
 
-| Metric | Type | Labels |
-|---|---|---|
-| `ariadne_queries_total` | counter | transport, opcode |
-| `ariadne_responses_total` | counter | transport, rcode |
-| `ariadne_query_duration_seconds` | histogram | transport |
-| `ariadne_malformed_packets_total` | counter | transport |
-| `ariadne_truncated_responses_total` | counter | - |
-| `ariadne_tcp_connections_open` | gauge | - |
-| `ariadne_buffer_pool_size` | gauge | worker |
+| Metric                              | Type      | Labels            |
+| ----------------------------------- | --------- | ----------------- |
+| `dns_queries_total`             | counter   | transport, opcode |
+| `dns_responses_total`           | counter   | transport, rcode  |
+| `dns_query_duration_seconds`    | histogram | transport         |
+| `dns_malformed_packets_total`   | counter   | transport         |
+| `dns_truncated_responses_total` | counter   | -                 |
+| `dns_tcp_connections_open`      | gauge     | -                 |
+| `dns_tcp_connections_refused_total` | counter | -             |
 
 ## Design
 
 - `tracing` + `tracing-subscriber` (env-filter, compact console format now; JSON
   file appender arrives phase 03).
-- Each query gets a span: `span!(Level::TRACE, "query", %client, transport)` created
-  by the transport, entered across the pipeline - the async-context learning piece.
+- Each query gets a span: `span!(Level::TRACE, "query", %client, transport)`
+  created by the transport, entered across the pipeline - the async-context
+  learning piece.
 - Metrics via the `metrics` facade crate + `metrics-exporter-prometheus`; the
-  exporter serves `/metrics` on a localhost dev port (real API server takes over in
-  phase 03). The facade keeps `pipeline`/`server` free of exporter choice.
-- Histogram buckets tuned for DNS: 50us to 5s, log-spaced - the defaults are built
-  for web requests and would flatten everything interesting into one bucket.
-- Hot-path discipline: metrics are pre-registered handles (`Counter` clones), never
-  name-lookup per query.
+  exporter serves `/metrics` on a localhost dev port (real API server takes over
+  in phase 03). The facade keeps `pipeline`/`server` free of exporter choice.
+- Histogram buckets tuned for DNS: 50us to 5s, log-spaced - the defaults are
+  built for web requests and would flatten everything interesting into one
+  bucket.
+- Hot-path discipline: metrics are pre-registered handles (`Counter` clones),
+  never name-lookup per query.
+
+### What changed while building this
+
+`dns_buffer_pool_size` is gone. There is no pool. Each UDP worker keeps one
+receive buffer and one send buffer for its lifetime, so the number is a constant
+and a gauge reporting it says nothing. `dns_tcp_connections_refused_total`
+replaces it, because a server at its connection limit is something an operator
+has to be able to see.
+
+The counters carrying a response code or an opcode look them up by name on each
+query, which the hot-path rule above wants to avoid. The labels vary per query,
+so a pre-made handle needs one per combination. That is worth doing when the
+benchmark in phase 04 shows the cost, and not before.
+
+A span and the event inside it are filtered apart. The span is created in
+`server` and the event in `pipeline`, so `RUST_LOG=pipeline=trace` alone loses
+the client and the transport. Use `RUST_LOG=server=trace,pipeline=trace` to see
+a query with its full context.
 
 ## Tasks
 
-- [ ] tracing-subscriber init in main; RUST_LOG support.
-- [ ] Query span from both transports through the pipeline.
-- [ ] metrics registry, the table above, Prometheus endpoint on 127.0.0.1:9153.
-- [ ] DNS-tuned histogram buckets.
-- [ ] `curl :9153/metrics` shows sane numbers under a dig loop (manual check in
-      exit criteria review).
+- [x] tracing-subscriber in main, with `RUST_LOG` support.
+- [x] A query span from both transports, carried across await points into the
+      pipeline. The span holds the client and the transport, and one trace event
+      in the routing stage names the question.
+- [x] The metric set, with names in one module so a typo cannot create a second
+      metric that looks like the first. A test holds the names to the convention.
+- [x] DNS-tuned histogram buckets, from 50 microseconds to 5 seconds.
+- [x] Prometheus endpoint on 127.0.0.1:9153. Checked by hand: after three
+      answers, one NXDOMAIN, one TCP query, and one bad packet, every counter
+      showed the right number and the connection gauge returned to zero. Three of
+      the four answers landed under 50 microseconds, which the default buckets of
+      an exporter put in a single bar.
+- [ ] Metrics for the UDP worker: datagrams received and dropped per worker, and
+      the kernel's own drop counter from `/proc/net/udp` on Linux. Needs the
+      per-worker identity that phase 04 benchmarking wants anyway.
 
 ## References
 

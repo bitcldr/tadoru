@@ -15,11 +15,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use metrics::{counter, gauge};
+use pipeline::telemetry;
 use pipeline::{DnsService, QueryContext, Response, Transport};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc};
-use tracing::{debug, warn};
+use tracing::{Instrument, debug, trace_span, warn};
 
 /// How long a connection can sit between queries before we close it
 /// (RFC 7766 section 6.2.3).
@@ -66,14 +68,17 @@ pub async fn serve(
         // guard here is cheaper than leaving the peer waiting in the backlog,
         // and it is visible rather than silent.
         let Ok(permit) = Arc::clone(&connections).try_acquire_owned() else {
+            counter!(telemetry::TCP_REFUSED).increment(1);
             debug!(%client, "refused a TCP connection: at the connection limit");
             continue;
         };
 
         tokio::spawn(async move {
+            gauge!(telemetry::TCP_CONNECTIONS).increment(1.0);
             if let Err(error) = serve_connection(stream, client, service, max_udp_payload).await {
                 debug!(%client, %error, "TCP connection ended");
             }
+            gauge!(telemetry::TCP_CONNECTIONS).decrement(1.0);
             drop(permit);
         });
     }
@@ -169,7 +174,11 @@ where
             };
 
             let mut answer = Vec::new();
-            if service.handle(&query, context, &mut answer).await == Response::Answered {
+            let outcome = service
+                .handle(&query, context, &mut answer)
+                .instrument(trace_span!("query", %client, transport = "tcp"))
+                .await;
+            if outcome == Response::Answered {
                 slot.send(answer);
             }
             // A dropped slot on `Response::Drop` frees the capacity without

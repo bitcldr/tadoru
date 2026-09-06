@@ -121,8 +121,12 @@ local address.
 - [ ] Move the slow path off the worker. A query is answered inline, so a
       pipeline that waits blocks that worker. Nothing waits in this phase; phase
       02 adds upstream queries and needs this.
-- [ ] Metrics: queries received, responses sent, drops, malformed count, per
-      worker. Needs the metrics registry from `09-observability-skeleton.md`.
+- [x] Metrics by transport: queries received, responses sent, and malformed
+      packets. The pipeline records them, because it is the one place that knows
+      the opcode and the response code.
+- [ ] Metrics per worker: datagrams received and dropped, and the kernel's own
+      drop counter. Tracked in `09-observability-skeleton.md`, which owns the
+      whole metric set.
 - [ ] Socket buffer sizes (`SO_RCVBUF` and `SO_SNDBUF`) from configuration.
       Needs phase 03.
 

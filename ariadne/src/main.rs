@@ -5,7 +5,8 @@
 
 use std::net::SocketAddr;
 
-use pipeline::DnsService;
+use metrics_exporter_prometheus::{Matcher, PrometheusBuilder};
+use pipeline::{DnsService, telemetry};
 
 /// Where to listen until phase 03 reads a configuration file.
 ///
@@ -15,6 +16,13 @@ const DEFAULT_ADDRESS: &str = "127.0.0.1:5300";
 
 /// The largest UDP answer we send. 1232 is the DNS Flag Day 2020 value.
 const MAX_UDP_PAYLOAD: u16 = 1232;
+
+/// Where `/metrics` is served during development.
+///
+/// Bound to the loopback address, because these numbers describe the inside of
+/// the server and belong to whoever runs it. Phase 03 moves this behind the
+/// management API, which has authentication.
+const METRICS_ADDRESS: &str = "127.0.0.1:9153";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -35,12 +43,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn run(address: SocketAddr) -> Result<(), Box<dyn std::error::Error>> {
+    install_metrics()?;
+
     let service = DnsService::new();
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
 
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         %address,
+        metrics = METRICS_ADDRESS,
         workers,
         "ariadne starting"
     );
@@ -66,4 +77,21 @@ async fn run(address: SocketAddr) -> Result<(), Box<dyn std::error::Error>> {
         Ok(Err(error)) => Err(format!("the {name} listener failed: {error}").into()),
         Err(error) => Err(format!("the {name} listener panicked: {error}").into()),
     }
+}
+
+/// Serve `/metrics` in the Prometheus text format.
+///
+/// The histogram gets bucket edges chosen for DNS. An exporter's defaults start
+/// at a few milliseconds, which puts every cached answer in one bucket and shows
+/// nothing.
+fn install_metrics() -> Result<(), Box<dyn std::error::Error>> {
+    let address: SocketAddr = METRICS_ADDRESS.parse()?;
+    PrometheusBuilder::new()
+        .with_http_listener(address)
+        .set_buckets_for_metric(
+            Matcher::Full(telemetry::QUERY_DURATION.to_string()),
+            telemetry::DURATION_BUCKETS,
+        )?
+        .install()?;
+    Ok(())
 }
