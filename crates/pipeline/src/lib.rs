@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use ariadne_core::{Generation, NegativeAnswer, RecordSet};
 use cache::{Cache, TtlLimits};
 use metrics::{counter, histogram};
-use resolver::{Request, Resolution, assemble, cacheable};
+use resolver::{InFlight, Joined, Request, Resolution, assemble, cacheable};
 
 // `with_upstreams` takes this type, so a caller that cannot name it cannot call
 // the function. Re-exported rather than duplicated, so there stays one
@@ -100,6 +100,9 @@ pub enum Response {
 #[derive(Debug, Clone)]
 pub struct DnsService {
     deadline: Duration,
+    /// The questions being asked upstream right now, so fifty clients wanting
+    /// one name in one moment cost one query rather than fifty.
+    asking: Arc<InFlight<Arc<Answer<'static>>>>,
     /// Answers already known, so the same question is not asked upstream twice.
     ///
     /// Shared by every clone, because a cache per transport worker would divide
@@ -136,6 +139,7 @@ impl DnsService {
     pub fn new() -> Self {
         Self {
             deadline: Self::DEFAULT_DEADLINE,
+            asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             cache: Arc::new(Cache::new(TtlLimits::default(), Cache::DEFAULT_BYTES)),
             forwarder: None,
         }
@@ -330,7 +334,7 @@ impl DnsService {
         if question.name != name && !is_big_name {
             // Not a name we hold. Ask somebody who might, if we were given
             // anybody to ask.
-            let Some(forwarder) = self.forwarder.as_deref() else {
+            let Some(forwarder) = self.forwarder.clone() else {
                 return Answer::code(Rcode::NXDOMAIN);
             };
 
@@ -344,7 +348,7 @@ impl DnsService {
             let Some(forward) = Request::from_query(request) else {
                 return Answer::code(Rcode::FORMERR);
             };
-            return self.resolve(forwarder, &forward).await;
+            return self.resolve(&forwarder, &forward).await;
         }
 
         if question.qtype != RecordType::A {
@@ -370,7 +374,7 @@ impl DnsService {
     /// `now` is when the query arrived, so an answer's remaining time to live
     /// is measured from the moment the client started waiting rather than from
     /// the moment this function reached it.
-    async fn resolve(&self, forwarder: &Forwarder, request: &Request<'_>) -> Answer<'static> {
+    async fn resolve(&self, forwarder: &Arc<Forwarder>, request: &Request<'_>) -> Answer<'static> {
         // Two kinds of query go past the cache in both directions, and both
         // stay that way until phase 07 gives the cache a DNSSEC story.
         //
@@ -388,43 +392,121 @@ impl DnsService {
         // these share the cache later.
         let bypass = request.checking_disabled || request.dnssec_ok;
 
-        if !bypass {
-            // One hit or one miss for one query, however many lookups the
-            // answer took. An answer behind an alias is a chain of them, and an
-            // operator reading a hit ratio means "how many queries did this
-            // save", not "how many map lookups succeeded".
-            match assemble(
-                &self.cache,
-                &request.question,
-                Generation::INITIAL,
-                Instant::now(),
-            ) {
-                Some(cached) => {
-                    counter!(cache::telemetry::HITS).increment(1);
-                    if let Some(kind) = cached.negative() {
-                        counter!(cache::telemetry::NEGATIVE_HITS, "kind" => kind).increment(1);
-                    }
-                    // The records carry what is left of their time to live,
-                    // not what arrived (RFC 2181 section 8), so every cache
-                    // downstream expires in step with this one. A denial comes
-                    // back with its own response code and the SOA that says how
-                    // long it is good for.
-                    return Answer {
-                        rcode: cached.rcode,
-                        records: cached.records,
-                        authorities: cached.authorities,
-                        // Already remembered, which is how it came to be here.
-                        cacheable: Vec::new(),
-                        denial: None,
-                        failed: false,
-                        authoritative: false,
-                    };
-                }
-                None => counter!(cache::telemetry::MISSES).increment(1),
-            }
+        if !bypass && let Some(answer) = self.cached(request) {
+            return answer;
         }
 
+        // Nothing cached, so somebody has to ask. Whoever gets here first does
+        // it and the rest wait for that one answer: fifty clients asking for
+        // one name in one moment is fifty misses, and without this it is fifty
+        // upstream queries.
+        //
+        // A query that goes past the cache is coalesced too. What separates it
+        // is what it may store, not who may share it: the key carries the DO
+        // and CD bits, so a query that asked to see what validation hides can
+        // only ever share with another that asked the same.
+        let request = request.clone().into_owned();
+        match self.asking.join(&request) {
+            Joined::Leader(leader) => {
+                // In a task of its own, so no client's disconnection ends a
+                // query that others are waiting for. The leader then waits on
+                // the same channel as everybody else.
+                let mut answer = leader.subscribe();
+                let service = self.clone();
+                let forwarder = Arc::clone(forwarder);
+                tokio::spawn(async move {
+                    let fetched = service.fetch(&forwarder, &request, bypass).await;
+                    // The cache is written before the answer is sent and the
+                    // question is forgotten after it, which is what lets a
+                    // late waiter find the answer rather than wait for one
+                    // that has already gone.
+                    leader.finish(Arc::new(fetched));
+                });
+                match answer.recv().await {
+                    Ok(answer) => (*answer).clone(),
+                    // The leader's task ended without sending, which a panic
+                    // inside it would do. SERVFAIL is what this server says
+                    // when it could not resolve.
+                    Err(_) => Answer::code(Rcode::SERVFAIL),
+                }
+            }
+            Joined::Waiter(mut answer) => {
+                // The cache again, after subscribing and before waiting. The
+                // leader writes the cache before it sends, so a waiter that
+                // subscribed after the send finds the answer here instead of
+                // waiting for a message that has already gone.
+                //
+                // No test forces that window. It is a real race rather than an
+                // ordering a test can arrange: the two lookups are separated
+                // only by the join, so reaching the second with a different
+                // answer in the cache needs another thread to write between
+                // them. `resolver::inflight` has the test that shows why the
+                // window exists, which is that a late subscriber hears nothing.
+                if !bypass && let Some(answer) = self.cached(&request) {
+                    return answer;
+                }
+                match answer.recv().await {
+                    Ok(answer) => (*answer).clone(),
+                    Err(_) => Answer::code(Rcode::SERVFAIL),
+                }
+            }
+            // Too many distinct questions at once. Refusing is the answer: a
+            // queue here is memory a client chooses the size of.
+            Joined::Refused => Answer::code(Rcode::SERVFAIL),
+        }
+    }
+
+    /// The answer the cache already holds, if it holds one.
+    fn cached(&self, request: &Request<'_>) -> Option<Answer<'static>> {
+        // One hit or one miss for one query, however many lookups the answer
+        // took. An answer behind an alias is a chain of them, and an operator
+        // reading a hit ratio means "how many queries did this save", not "how
+        // many map lookups succeeded".
+        let Some(cached) = assemble(
+            &self.cache,
+            &request.question,
+            Generation::INITIAL,
+            Instant::now(),
+        ) else {
+            counter!(cache::telemetry::MISSES).increment(1);
+            return None;
+        };
+
+        counter!(cache::telemetry::HITS).increment(1);
+        if let Some(kind) = cached.negative() {
+            counter!(cache::telemetry::NEGATIVE_HITS, "kind" => kind).increment(1);
+        }
+        // The records carry what is left of their time to live, not what
+        // arrived (RFC 2181 section 8), so every cache downstream expires in
+        // step with this one. A denial comes back with its own response code
+        // and the SOA that says how long it is good for.
+        Some(Answer {
+            rcode: cached.rcode,
+            records: cached.records,
+            authorities: cached.authorities,
+            // Already remembered, which is how it came to be here.
+            cacheable: Vec::new(),
+            denial: None,
+            failed: false,
+            authoritative: false,
+        })
+    }
+
+    /// Ask upstream and remember what comes back.
+    ///
+    /// `bypass` says the answer must not be remembered: a query with checking
+    /// disabled or with DNSSEC OK is shared with the clients that asked the
+    /// same way, and stored for nobody.
+    async fn fetch(
+        &self,
+        forwarder: &Forwarder,
+        request: &Request<'_>,
+        bypass: bool,
+    ) -> Answer<'static> {
         let answer = forwarder.forward(request).await;
+        if bypass {
+            return answer;
+        }
 
         // The time the answer arrived, taken after the wait rather than before
         // it. A time to live counts down from when the answer was received
@@ -432,34 +514,31 @@ impl DnsService {
         // would enter a one second answer into the cache already expired after
         // a two second upstream.
         let arrived = Instant::now();
-        if !bypass {
-            for set in &answer.cacheable {
-                self.cache.insert(Generation::INITIAL, set.clone(), arrived);
-            }
-            if let Some(denial) = &answer.denial {
-                self.cache.deny(Generation::INITIAL, denial, arrived);
-            }
-            // Only when the **whole** resolution failed, which is what the
-            // forwarder reports: every upstream tried, or the deadline spent.
-            // A fast SERVFAIL from one upstream must never beat a slower real
-            // answer from another, and it does not, because this is written
-            // after the resolution gave up rather than after an attempt did.
-            if answer.failed
-                && self.cache.fail(
-                    Generation::INITIAL,
-                    request.question.name.clone().into_owned(),
-                    request.question.qclass,
-                    request.question.qtype,
-                    Self::FAILURE_LIFETIME,
-                    arrived,
-                )
-            {
-                // Counted after the write, not before it. The cache can refuse
-                // an entry, and a counter that says one was made when none was
-                // would have an operator looking for a suppression that is not
-                // happening.
-                counter!(cache::telemetry::FAILURES).increment(1);
-            }
+        for set in &answer.cacheable {
+            self.cache.insert(Generation::INITIAL, set.clone(), arrived);
+        }
+        if let Some(denial) = &answer.denial {
+            self.cache.deny(Generation::INITIAL, denial, arrived);
+        }
+        // Only when the **whole** resolution failed, which is what the
+        // forwarder reports: every upstream tried, or the deadline spent. A
+        // fast SERVFAIL from one upstream must never beat a slower real answer
+        // from another, and it does not, because this is written after the
+        // resolution gave up rather than after an attempt did.
+        if answer.failed
+            && self.cache.fail(
+                Generation::INITIAL,
+                request.question.name.clone().into_owned(),
+                request.question.qclass,
+                request.question.qtype,
+                Self::FAILURE_LIFETIME,
+                arrived,
+            )
+        {
+            // Counted after the write, not before it. The cache can refuse an
+            // entry, and a counter that says one was made when none was would
+            // have an operator looking for a suppression that is not happening.
+            counter!(cache::telemetry::FAILURES).increment(1);
         }
         answer
     }
@@ -538,6 +617,11 @@ impl Forwarder {
 }
 
 /// What the routing stage decided, before it becomes a message.
+///
+/// `Clone` because coalescing hands one answer to every client waiting for it.
+/// The shared copy is behind an `Arc`, so a waiter that goes away costs a
+/// refcount rather than a copy of the records.
+#[derive(Debug, Clone)]
 struct Answer<'a> {
     rcode: Rcode,
     records: Vec<Record<'a>>,
@@ -910,6 +994,38 @@ mod tests {
                 let mut out = Vec::new();
                 reply.write(&mut out).unwrap();
                 let _ = socket.send_to(&out, from).await;
+            }
+        });
+        (Upstream::udp([local]), asked)
+    }
+
+    /// An upstream that answers slowly, so a test can hold several queries in
+    /// flight at once, and counts what it was asked.
+    async fn slow_upstream(delay: Duration, address: [u8; 4]) -> (Upstream, Arc<AtomicUsize>) {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        tokio::spawn(async move {
+            let socket = Arc::new(socket);
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+                let socket = Arc::clone(&socket);
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let mut reply = Message::response_to(&query, 1232).into_owned();
+                    reply.answers.push(Record {
+                        name: query.questions[0].name.clone().into_owned(),
+                        class: Class::IN,
+                        ttl: Ttl::new(300).unwrap(),
+                        rdata: RData::A(address.into()),
+                    });
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = socket.send_to(&out, from).await;
+                });
             }
         });
         (Upstream::udp([local]), asked)
@@ -1418,6 +1534,275 @@ mod tests {
             asked.load(Ordering::Relaxed),
             0,
             "the working upstream was asked while a failure was remembered"
+        );
+    }
+
+    /// The saving this feature exists for. Fifty clients asking one question in
+    /// one moment produce fifty cache misses, and without coalescing that is
+    /// fifty upstream queries.
+    #[tokio::test]
+    async fn identical_questions_at_once_cost_one_upstream_query() {
+        let (upstream, asked) = slow_upstream(Duration::from_millis(80), [203, 0, 113, 60]).await;
+        let service = Arc::new(DnsService::new().with_upstreams(vec![upstream]));
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        let mut clients = tokio::task::JoinSet::new();
+        for _ in 0..50 {
+            let service = Arc::clone(&service);
+            let query = query.clone();
+            clients.spawn(async move {
+                let mut out = Vec::new();
+                service
+                    .handle(&query, context(Transport::Udp), &mut out)
+                    .await;
+                out
+            });
+        }
+
+        let mut answered = 0;
+        while let Some(out) = clients.join_next().await {
+            let out = out.unwrap();
+            let reply = Message::parse(&out).unwrap();
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(reply.answers[0].rdata, RData::A([203, 0, 113, 60].into()));
+            answered += 1;
+        }
+
+        assert_eq!(answered, 50, "every client must get an answer");
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "fifty clients cost {} upstream queries",
+            asked.load(Ordering::Relaxed)
+        );
+    }
+
+    /// Fifty **different** questions are fifty queries. Without this, a bug
+    /// that coalesces everything into one answer passes the test above.
+    #[tokio::test]
+    async fn different_questions_do_not_coalesce() {
+        let (upstream, asked) = slow_upstream(Duration::from_millis(20), [203, 0, 113, 61]).await;
+        let service = Arc::new(DnsService::new().with_upstreams(vec![upstream]));
+
+        let mut clients = tokio::task::JoinSet::new();
+        for n in 0..50u8 {
+            let service = Arc::clone(&service);
+            clients.spawn(async move {
+                let label = format!("host{n}");
+                let mut wire = vec![u8::try_from(label.len()).unwrap()];
+                wire.extend_from_slice(label.as_bytes());
+                wire.extend_from_slice(b"\x03com\x00");
+                let mut out = Vec::new();
+                service
+                    .handle(
+                        &query_for(&wire, RecordType::A),
+                        context(Transport::Udp),
+                        &mut out,
+                    )
+                    .await;
+                out
+            });
+        }
+        while clients.join_next().await.is_some() {}
+
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            50,
+            "fifty different questions became fewer queries"
+        );
+    }
+
+    /// A failure is shared like an answer. The alternative is the herd retrying
+    /// together the moment the leader gives up.
+    #[tokio::test]
+    async fn a_failure_is_shared_with_every_waiter() {
+        let (upstream, asked) = denying_upstream(Rcode::SERVFAIL).await;
+        let service = Arc::new(DnsService::new().with_upstreams(vec![upstream]));
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        let mut clients = tokio::task::JoinSet::new();
+        for _ in 0..20 {
+            let service = Arc::clone(&service);
+            let query = query.clone();
+            clients.spawn(async move {
+                let mut out = Vec::new();
+                service
+                    .handle(&query, context(Transport::Udp), &mut out)
+                    .await;
+                out
+            });
+        }
+
+        let mut refused = 0;
+        while let Some(out) = clients.join_next().await {
+            let out = out.unwrap();
+            assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
+            refused += 1;
+        }
+        assert_eq!(refused, 20);
+        // Three attempts is the retry policy for one resolution. Twenty clients
+        // retrying together would be sixty.
+        assert!(
+            asked.load(Ordering::Relaxed) <= 3,
+            "the herd retried together: {} attempts",
+            asked.load(Ordering::Relaxed)
+        );
+    }
+
+    /// A client that goes away does not cancel the query. The answer is worth
+    /// having for the cache even when the client that asked has gone.
+    #[tokio::test]
+    async fn a_client_leaving_does_not_cancel_the_query() {
+        let (upstream, asked) = slow_upstream(Duration::from_millis(60), [203, 0, 113, 62]).await;
+        let service = Arc::new(DnsService::new().with_upstreams(vec![upstream]));
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        // One client asks and then gives up before the answer arrives.
+        let leaving = {
+            let service = Arc::clone(&service);
+            let query = query.clone();
+            tokio::spawn(async move {
+                let mut out = Vec::new();
+                service
+                    .handle(&query, context(Transport::Udp), &mut out)
+                    .await;
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        leaving.abort();
+
+        // The answer still reaches the cache, so a later client pays nothing.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let reply = Message::parse(&out).unwrap();
+        assert_eq!(reply.answers[0].rdata, RData::A([203, 0, 113, 62].into()));
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the abandoned query was asked again"
+        );
+    }
+
+    /// A cached answer is served even while a query for the same question is
+    /// in flight. Joining the query instead would make a client wait for an
+    /// upstream although the answer was already to hand.
+    #[tokio::test]
+    async fn a_cached_answer_beats_a_query_in_flight() {
+        let (upstream, _) = slow_upstream(Duration::from_secs(2), [203, 0, 113, 63]).await;
+        let service = Arc::new(DnsService::new().with_upstreams(vec![upstream]));
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        // One client asks, and its query is in flight for two seconds.
+        let leading = {
+            let service = Arc::clone(&service);
+            let query = query.clone();
+            tokio::spawn(async move {
+                let mut out = Vec::new();
+                service
+                    .handle(&query, context(Transport::Udp), &mut out)
+                    .await;
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // The answer arrives in the cache by another route, which is what the
+        // leader itself does just before it sends.
+        let owner = Name::parse(b"\x07example\x03com\x00", 0)
+            .unwrap()
+            .0
+            .into_owned();
+        let set = ariadne_core::RecordSet::new(vec![Record {
+            name: owner,
+            class: Class::IN,
+            ttl: Ttl::new(300).unwrap(),
+            rdata: RData::A([198, 51, 100, 7].into()),
+        }])
+        .unwrap();
+        service
+            .cache()
+            .insert(Generation::INITIAL, set, Instant::now());
+
+        // A second client joins the question in flight and must not wait.
+        let started = Instant::now();
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "the waiter waited {:?} for a query whose answer was cached",
+            started.elapsed()
+        );
+        let reply = Message::parse(&out).unwrap();
+        assert_eq!(reply.answers[0].rdata, RData::A([198, 51, 100, 7].into()));
+        leading.abort();
+    }
+
+    /// A query that goes past the cache is still coalesced. What separates it
+    /// is what it may store, not who may share it: two clients asking the same
+    /// question with the same DNSSEC bits want the same answer.
+    #[tokio::test]
+    async fn queries_that_bypass_the_cache_are_still_coalesced() {
+        let (upstream, asked) = slow_upstream(Duration::from_millis(80), [203, 0, 113, 64]).await;
+        let service = Arc::new(DnsService::new().with_upstreams(vec![upstream]));
+        let query = query_with_dnssec(b"\x07example\x03com\x00", RecordType::A);
+
+        let mut clients = tokio::task::JoinSet::new();
+        for _ in 0..20 {
+            let service = Arc::clone(&service);
+            let query = query.clone();
+            clients.spawn(async move {
+                let mut out = Vec::new();
+                service
+                    .handle(&query, context(Transport::Udp), &mut out)
+                    .await;
+                out
+            });
+        }
+        let mut answered = 0;
+        while let Some(out) = clients.join_next().await {
+            let out = out.unwrap();
+            assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOERROR);
+            answered += 1;
+        }
+
+        assert_eq!(answered, 20);
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "twenty DNSSEC queries cost {} upstream queries",
+            asked.load(Ordering::Relaxed)
+        );
+    }
+
+    /// And such an answer is still not remembered. Sharing it with the clients
+    /// who asked the same way is not the same as storing it for the clients who
+    /// did not.
+    #[tokio::test]
+    async fn a_coalesced_bypass_answer_is_not_stored() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 65]).await;
+        let service = DnsService::new().with_upstreams(vec![upstream]);
+        let mut out = Vec::new();
+
+        let signed = query_with_dnssec(b"\x07example\x03com\x00", RecordType::A);
+        service
+            .handle(&signed, context(Transport::Udp), &mut out)
+            .await;
+
+        out.clear();
+        let plain = query_for(b"\x07example\x03com\x00", RecordType::A);
+        service
+            .handle(&plain, context(Transport::Udp), &mut out)
+            .await;
+
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            2,
+            "an answer fetched for a DNSSEC query was served to a plain one"
         );
     }
 
