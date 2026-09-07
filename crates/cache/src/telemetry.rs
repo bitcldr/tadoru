@@ -1,0 +1,53 @@
+//! Metric names for the cache.
+//!
+//! Same rules as the other telemetry modules: a name reads
+//! `dns_<subsystem>_<name>_<unit>`, a counter ends in `_total`, and the `dns_`
+//! prefix names the domain rather than this program. The names live here so a
+//! typo cannot quietly create a second metric that looks like the first.
+
+/// Lookups answered from the cache.
+pub const HITS: &str = "dns_cache_hits_total";
+
+/// Lookups that found nothing usable, an expired entry included.
+///
+/// The hit ratio is `hits / (hits + misses)`, and it is an exit criterion for
+/// phase 02.
+pub const MISSES: &str = "dns_cache_misses_total";
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    const ALL: &[&str] = &[HITS, MISSES];
+
+    #[test]
+    fn every_name_follows_the_convention() {
+        for name in ALL {
+            assert!(name.starts_with("dns_cache_"), "{name} lacks the prefix");
+            assert!(name.ends_with("_total"), "{name} is a counter");
+            assert!(
+                name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{name} is not lowercase with underscores"
+            );
+        }
+    }
+
+    /// Two metrics sharing a name silently add their values together, and the
+    /// graph is then wrong rather than missing.
+    #[test]
+    fn no_two_metrics_share_a_name() {
+        let mut seen = ALL.to_vec();
+        seen.sort_unstable();
+        let before = seen.len();
+        seen.dedup();
+        assert_eq!(seen.len(), before, "two metrics share a name");
+    }
+
+    /// These names go into dashboards, so they are asserted against literals.
+    #[test]
+    fn the_names_are_what_a_dashboard_expects() {
+        assert_eq!(HITS, "dns_cache_hits_total");
+        assert_eq!(MISSES, "dns_cache_misses_total");
+    }
+}
