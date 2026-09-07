@@ -132,9 +132,13 @@ to a later phase.
   that reached it. Two aliases to one missing name, or a direct query for that
   name, must not be served the wrong chain. The rule needs writing and it will be
   obvious once the assembly code exists.
-- **NameEntry growth.** Adding a type to a name that is already cached grows an
-  entry that was already admitted. Whether that re-runs admission, evicts more
-  than one victim, or is allowed through needs the eviction code to be real.
+- **NameEntry growth.** Answered when eviction was built. Adding a type to a
+  name that is already cached re-runs both rules against the **whole** entry:
+  the one-sixteenth limit measures the entry after the write, and eviction runs
+  afterwards whether or not the name was new. A name that grows past the limit
+  is dropped rather than left half-updated, so the cache never holds a version
+  of a name that the rule would have refused. Growth is therefore bounded the
+  same way a newcomer is, and no separate rule was needed.
 
 None of these blocks starting. Each one is a comment to write next to the code
 that answers it.
