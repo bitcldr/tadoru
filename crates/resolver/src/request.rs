@@ -15,7 +15,7 @@
 use dns_proto::{Edns, Message, Opcode, Question};
 
 /// One question, with the flags that change its answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Request<'a> {
     pub question: Question<'a>,
     /// The client asked for DNSSEC records (RFC 3225).
