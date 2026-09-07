@@ -506,16 +506,22 @@ needs a reason from a measurement.
       at one name are refused rather than guessed between. `resolver::cacheable`
       holds the rule, because it reads an upstream's answer in the light of a
       question, which is the resolver's business and not the cache's.
-- [ ] Assemble an answer by following a cached CNAME chain, with a hop limit of
-      16 and a check that a hop does not point at itself. Until this exists, a
-      name whose answer is an alias is stored as a chain and then missed on the
-      next lookup, which asks for the type at the name rather than following the
-      alias. The cost is a forward that could have been avoided, not a wrong
-      answer.
+- [x] Assemble an answer by following a cached CNAME chain, with a hop limit of
+      16 and a check that a hop does not point at itself or return to a name it
+      has already been to. All of the chain or none of it: a chain whose end is
+      not cached is a miss, because returning the links alone would answer a
+      question about an address with an alias and the client would have to ask
+      again. Each link carries its own remaining time to live, since each was
+      cached at its own moment. `resolver::assemble` holds it, next to the rule
+      that decided what to store.
 - [x] Forward every ANY query and store nothing from its response, neither the
       response nor the records inside it.
 - [x] Metrics: hits, misses, evictions, admissions refused, accounted bytes and
-      entry count. The hit ratio is a phase exit criterion. A refusal carries
+      entry count. A hit or a miss is counted once per **query** rather than
+      once per lookup, because an answer behind an alias takes several lookups
+      and an operator reading a hit ratio means "how many queries did this
+      save". The cache does not count them for that reason; whoever serves the
+      query does. The hit ratio is a phase exit criterion. A refusal carries
       the reason, which is either that the name was too large or that it had not
       been asked for enough. The two gauges are sampled by a task in the binary
       every ten seconds, because reading them takes a read lock on every shard
