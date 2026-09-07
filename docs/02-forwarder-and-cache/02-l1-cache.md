@@ -140,9 +140,10 @@ reverse.
 
 ```rust
 pub struct NameEntry {
-    pub types: HashMap<RecordType, Cached>,
+    types: HashMap<RecordType, Cached>,
     /// Set by an NXDOMAIN. Setting it clears `types` in the same mutation.
-    pub denial: Option<Cached>,
+    /// Arrives with `03-negative-caching.md`.
+    denial: Option<Cached>,
 }
 
 pub struct Cached {
@@ -154,6 +155,27 @@ pub struct Cached {
     pub validation: Validation,
 }
 ```
+
+The fields of `NameEntry` and of `RecordSet` are **private**, which the first
+draft of this file did not say. Public ones let a caller store a set of one type under the key of
+another, and then a lookup for A answers with MX records. They would also let
+`types` and `denial` hold values at the same time, which is the state this shape
+exists to make impossible. One lock makes the transition atomic; private fields
+are what make it the only transition. The same argument applies to `RecordSet`:
+a public `rtype` can be assigned after the set is built, and a set of addresses
+filed under the MX type answers an MX lookup with addresses. Found by review.
+
+For the same reason `Cache::insert` takes the generation and the set, and builds
+the key itself. A caller holding both can hand over a key for one name and
+records for another, and the lookup then answers a question nobody asked. A set
+is stored at the name its own records are at, which is also what makes an alias
+chain work: the target's records live under the target's name.
+
+`Value` starts with one variant, `Positive`. The denials and the failure state
+arrive with `03-negative-caching.md`, which is where the rules that tell them
+apart are written. Adding them now would be the speculative generality ADR-011
+warns about: the variants would exist with nothing able to produce or read
+them.
 
 Both are unused in this phase, and the honest case for each is different.
 
@@ -175,6 +197,25 @@ ADR-011 warns against speculative generality, and one of these two is exactly
 that. Carrying the generation is a decision ADR-004 already made. Carrying a
 validation field on the value costs one word and settles nothing early, which is
 different from designing a query API around a phase that does not exist yet.
+
+### A CNAME excludes everything else at its name
+
+RFC 1034 section 3.6.2, restated in RFC 2181 section 10.1. Storing a CNAME
+clears the other types at that name, and storing any other type clears the
+CNAME. Without the rule, a name that changed from an address to an alias keeps
+answering with the old address until that entry expires, and the cache serves a
+combination the DNS does not allow.
+
+DNSSEC lets signatures and denial records sit beside a CNAME. Nothing stores
+those until phase 07, and this rule is where the exception goes.
+
+### A served TTL is capped by the stored one
+
+Two threads produce a lookup whose clock reading is older than the insert that
+answered it: the reader took its timestamp, the writer inserted, the reader
+arrived. Subtracting instants then gives more time than the answer ever had. So
+the entry keeps the TTL it was stored with, and what is served is the smaller of
+that and what is left. Found by review.
 
 ### ANY is not cached
 
@@ -207,7 +248,16 @@ a name whose answer is cached, so the work there is a read.
 
 The shard count is fixed at construction, a power of two, defaulting to
 `available_parallelism` rounded up. It is not configurable: the right answer is
-a property of the machine, and a wrong value is worse than no choice.
+a property of the machine, and a wrong value is worse than no choice. The
+rounding happens inside the constructor rather than being trusted from the
+caller, because the index is a mask and a count of three would leave a shard
+unreachable while the cache still looked like it worked.
+
+The hash that chooses the shard is **seeded**, once per cache and randomly. An
+unseeded hash is the same on every machine, so a list of names that all land on
+one shard can be computed in advance, and a sharded cache becomes a single lock
+under a flood. The maps inside the shards randomize their own hashing already;
+this is the choice of shard, which they do not cover. Found by review.
 
 ### The bound is on bytes, not entries
 
@@ -218,6 +268,17 @@ depending on what an attacker chooses to ask for.
 
 So each entry knows its own size, each shard tracks its total, and the limit is
 in bytes.
+
+The shard's **table** is counted too, and separately. A `HashMap` allocates
+buckets it has not filled and rehashes without telling anybody, so its size
+cannot be tracked incrementally the way an entry's can. It is measured from the
+map's capacity when the total is asked for. Leaving it out would let a large,
+mostly expired table sit outside the bound entirely. Found by review.
+
+Expiry is per name, not per shard. Sweeping the whole shard on every insert
+would put the size of the shard under its write lock, so filling one costs the
+square of its size. A write at a name drops that name's dead types; what
+reclaims the dead entries of other names is eviction.
 
 "Knows its own size" needs saying precisely, because Rust gives no general way
 to ask. Each type in the cache implements a `heap_size` method that adds up what
@@ -285,24 +346,43 @@ needs a reason from a measurement.
 
 ## Tasks
 
-- [ ] `cache` crate, and `CacheKey` in `core` with the generation field. The
+- [x] `cache` crate, and `CacheKey` in `core` with the generation field. The
       validation state goes on the value, not the key.
-- [ ] Fold the name to lowercase on the way into the key (RFC 4343 section 2,
-      ASCII letters only). Both stored and lookup names are folded, or they
-      would not compare. The **question's original bytes are kept separately**
-      for the response, because a client matches the case it sent and the 0x20
-      defense in phase 05 depends on it.
-- [ ] A sharded map, read-write locked per shard, shard count from
-      `available_parallelism`.
-- [ ] Store record sets, never single records, with one TTL per set.
-- [ ] TTL clamps, minimum and maximum, from configuration with defaults.
-- [ ] Absolute expiry time per entry, computed on insert. Comparing an instant
+- [x] Nothing folds the name, and nothing needs to. `Name` already compares and
+      hashes without regard to ASCII case (`dns-proto/src/name.rs`), so
+      `EXAMPLE.com` and `example.COM` are one key with the bytes untouched. The
+      plan above said to fold on the way in and keep the original separately,
+      which would have thrown away the bytes the 0x20 defense needs in phase 05
+      and added a second copy of every name. Found by review before it was
+      built.
+- [x] A sharded map, read-write locked per shard, shard count from
+      `available_parallelism`, rounded up to a power of two so the modulo is a
+      mask. `Cache::new` derives it and a private constructor takes it, which is
+      how the tests get a number they can reason about without the operator
+      knob this file rejects.
+- [x] Store record sets, never single records, with one TTL per set.
+      `RecordSet` holds the name, class, type and TTL once and a payload per
+      record, so a set with two TTLs cannot be represented. Mixed TTLs on the
+      wire are reduced to the smallest on the way in (RFC 2181 section 5.2).
+- [x] TTL clamps, minimum and maximum, with defaults. Configuration arrives in
+      phase 03; today `TtlLimits` is passed to the constructor. The zero check
+      comes **before** the clamp: a TTL of zero is an instruction not to store,
+      so a minimum must not turn it into thirty seconds of storage. A test
+      caught that order, which the first version had wrong.
+- [x] Absolute expiry time per entry, computed on insert. Comparing an instant
       is cheaper than subtracting on every read.
-- [ ] Serve the remaining TTL, not the stored one, rounded down. Expiry is the
+- [x] Serve the remaining TTL, not the stored one, rounded down. Expiry is the
       separate test `now >= expires_at`, so a one second entry lives a second.
-- [ ] `heap_size` on every cached type, accumulated per entry and per shard.
-- [ ] Take the current time as an argument rather than reading the clock, so
-      expiry is testable.
+      `RecordSet::to_records` takes the TTL to serve, so the one place that
+      builds records from a set is the one place that can get it wrong.
+- [x] `heap_size` on every cached type, accumulated per entry and per shard.
+      The number is kept on the shard rather than computed, because eviction
+      reads it on every insert and walking the map would make an insert cost the
+      size of the shard.
+- [x] Take the current time as an argument rather than reading the clock, so
+      expiry is testable. `Instant` is the type: a test cannot name an absolute
+      instant, but it does not need to, because `start + Duration` is what every
+      expiry test compares against.
 - [ ] Sampled least-recently-used eviction: an atomic timestamp per entry stored
       on a hit, evicting the oldest of a sample of eight.
 - [ ] Count-min sketch per shard, incremented on every lookup, halved every ten
@@ -310,7 +390,9 @@ needs a reason from a measurement.
 - [ ] Admission: a newcomer displaces a sampled victim only when it has been
       asked for more often. Refuse an entry larger than a sixteenth of a shard.
 - [ ] Report accounted bytes and resident bytes separately, and record the gap
-      between them in `99-reference/benchmarks.md`.
+      between them in `99-reference/benchmarks.md`. The accounted number exists
+      and covers the entries and the shard tables; nothing measures the resident
+      one yet.
 - [ ] Accept a record only at the queried name or a name the answer section
       reached by a CNAME from it. Drop the rest of the answer section, the whole
       additional section, and the authority section except a negative SOA.
@@ -319,7 +401,8 @@ needs a reason from a measurement.
 - [ ] Forward every ANY query and store nothing from its response, neither the
       response nor the records inside it.
 - [ ] Metrics: hits, misses, evictions, admissions refused, bytes per shard, and
-      entry count. The hit ratio is a phase exit criterion.
+      entry count. The hit ratio is a phase exit criterion. Hits and misses are
+      counted; the rest arrive with the code that produces them.
 - [ ] Flood test with random names under one domain, asserting the memory bound
       holds and that entries answering real traffic survive. Also a phase exit
       criterion.
