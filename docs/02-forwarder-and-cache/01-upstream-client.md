@@ -305,8 +305,10 @@ is a task below rather than an assumption.
 ## Tasks
 
 - [ ] `resolver` crate, depending on `dns-proto` and `core` only.
-- [ ] `Upstream` with its protocol, its addresses, and the certificate name each
-      address carries. Only the UDP and TCP arms are reachable in this phase.
+- [x] `Upstream` with its protocol, its addresses, and the certificate name each
+      address carries. Only the UDP and TCP arms are reachable in this phase, and
+      `only_the_plain_protocols_are_supported_yet` fails when phase 08 widens
+      that, so it is widened deliberately.
 - [ ] A configured list of upstreams, read from a snapshot rather than from a
       file: `config` does not exist until phase 03, so the list is passed in for
       now. A built-in list of well-known operators belongs to phase 03, and the
@@ -317,22 +319,33 @@ is a task below rather than an assumption.
       answer can outlive the buffer it was parsed from. `TxtData` and the EDNS
       options became `Cow` to allow it, and a test holds that the parse path
       still borrows.
-- [ ] Identifier from `rand::rngs::OsRng`, which reads the operating system's
-      generator. Name the generator in the code, because the test cannot prove
+- [x] Identifier from `rand::rng`, a ChaCha stream cipher seeded from the
+      operating system and reseeded periodically. The plan said `OsRng`, which
+      reads the operating system on every call. That costs a system call per
+      query and has a fallible API, so it would put a panic on the path that
+      answers queries. The strength is the same and the cost is not. The
+      generator is named in the code, because no test can prove
       unpredictability and the choice of source is the whole guarantee.
-- [ ] UDP query on a socket per query, connected to the upstream address so the
-      kernel drops replies from anywhere else.
+- [x] UDP query on a socket per query, connected to the upstream address so the
+      kernel drops replies from anywhere else. That is the source address check
+      from RFC 5452 section 9.1, done by the operating system.
 - [ ] A ceiling on sockets in flight, default 1024, refusing past it.
-- [ ] Reply matching per RFC 5452 section 9.1: addresses, destination port,
-      identifier, question, plus the QR bit and opcode. A mismatch is discarded
-      and the wait continues.
+- [x] Reply matching per RFC 5452 section 9.1: identifier, question name, type
+      and class, plus the QR bit and the opcode. The address and port come from
+      the connected socket. A mismatch is discarded and the wait continues.
+      Each of the seven rules is checked by mutation: removing any one of them
+      fails `a_mismatched_reply_is_discarded_and_the_wait_continues`.
 - [ ] Per-query timeout, default 2 seconds, and a whole-resolution deadline,
       default 3 seconds, inside the 4 second pipeline deadline from phase 01.
       Attempts stop when the deadline is spent, not when a count is reached.
 - [ ] At most 2 retries, each on a different upstream, with a new identifier and
       a new port, and 100 millisecond backoff doubling between attempts.
-- [ ] TCP fallback when TC is set: the two-byte length prefix from RFC 1035
-      section 4.2.2, sent together with the message.
+- [x] TCP fallback when TC is set: the two-byte length prefix from RFC 1035
+      section 4.2.2, sent together with the message in one write. The truncated
+      reply is discarded rather than returned, because TC means ask again, not
+      here is part of it. A connection per query, closed when it returns.
+- [x] A TCP mismatch is an error, not a discard. A stream carries one reply
+      from one peer, so there is nothing to keep waiting for.
 - [ ] Advertise our own EDNS payload size, not the client's, and retry once
       without EDNS against an upstream that answers FORMERR or NOTIMP.
 - [ ] Flags: send RD always, send DO and CD as the client set them, and never
@@ -343,9 +356,11 @@ is a task below rather than an assumption.
       A DO answer serves a non-DO query with the signatures stripped; a non-DO
       answer never serves a DO query.
 - [ ] The DO bit on the answer follows the client's query (RFC 3225 section 3).
-- [ ] Metrics: queries and answers per upstream, timeouts, mismatches
-      discarded, and TCP fallbacks. The mismatch counter is the one that shows
-      a spoofing attempt.
+- [x] Metrics in `resolver::telemetry`, following the naming rules from
+      `09-observability-skeleton.md`: queries, answers, failures by reason,
+      mismatched replies, TCP fallbacks, and a duration histogram. The mismatch
+      counter is the one that shows a spoofing attempt, and the fallback counter
+      is what tests the assumption that TCP is the uncommon path.
 
 ## Testing
 

@@ -23,12 +23,16 @@ metrics-exporter-prometheus = { version = "0.17", default-features = false, feat
 arc-swap = "1"
 socket2 = { version = "0.6", features = ["all"] }
 thiserror = "2"
+# Transaction identifiers must be unpredictable (RFC 5452 section 9.2), so this
+# is a security dependency rather than a convenience one.
+rand = "0.9"
 
 # Internal crates
 dns-proto = { path = "crates/dns-proto" }
 dhcp-proto = { path = "crates/dhcp-proto" }
 ariadne-core = { path = "crates/core" }
 pipeline = { path = "crates/pipeline" }
+resolver = { path = "crates/resolver" }
 server = { path = "crates/server" }
 
 [workspace.lints.rust]
