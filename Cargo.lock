@@ -641,6 +641,7 @@ name = "resolver"
 version = "0.1.0"
 dependencies = [
  "ariadne-core",
+ "cache",
  "dns-proto",
  "metrics",
  "rand",
