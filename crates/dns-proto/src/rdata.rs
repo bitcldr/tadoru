@@ -406,6 +406,30 @@ impl<'a> RData<'a> {
         Ok(parsed)
     }
 
+    /// Bytes this payload owns on the heap, for the cache's memory bound.
+    ///
+    /// An estimate, and one that undercounts. It counts the bytes a payload
+    /// points at and nothing else: no allocator header, no rounding to a size
+    /// class, no `Vec` capacity past its length. `02-l1-cache.md` names the
+    /// accounted bytes and the resident bytes apart for that reason. The cache
+    /// acts on this number and the flood test asserts what the operating system
+    /// reports.
+    ///
+    /// Zero for a payload that owns nothing, such as an address.
+    pub fn heap_size(&self) -> usize {
+        match self {
+            Self::A(_) | Self::Aaaa(_) => 0,
+            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) => name.wire_len(),
+            Self::Soa(soa) => soa.mname.wire_len() + soa.rname.wire_len(),
+            Self::Mx { exchange, .. } => exchange.wire_len(),
+            Self::Txt(txt) => txt.as_bytes().len(),
+            Self::MailName(mail) => mail.name().wire_len(),
+            Self::Minfo { rmailbx, emailbx } => rmailbx.wire_len() + emailbx.wire_len(),
+            Self::Srv { target, .. } => target.wire_len(),
+            Self::Unknown(unknown) => unknown.data().len(),
+        }
+    }
+
     /// Take ownership, so the payload can outlive the packet it was read from.
     ///
     /// This walks the whole payload. A record owns its names and its bytes
