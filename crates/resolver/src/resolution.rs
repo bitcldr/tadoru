@@ -36,6 +36,10 @@ pub struct RetryPolicy {
     /// How many attempts after the first. RFC 9520 section 3.1 wants a bound
     /// per server, because retrying without one is how a resolver attacks its
     /// own upstreams.
+    ///
+    /// A floor rather than a ceiling when there are more upstreams than
+    /// attempts: every upstream is tried at least once, or a failure would be
+    /// reported while somewhere that could answer was never asked.
     pub max_retries: usize,
     /// The wait before the first retry. Each further one doubles, which
     /// RFC 1123 section 6.1.3.3 asks for.
@@ -146,7 +150,15 @@ impl Resolution {
         // retry count is set.
         let mut backoff = self.policy.backoff;
 
-        for attempt in 0..=self.policy.max_retries {
+        // At least one attempt per upstream, whatever the retry count says. A
+        // list of four upstreams and a count of two would otherwise leave the
+        // fourth untried, and the caller would cache a failure that suppresses
+        // the upstream that could have answered. The deadline still bounds the
+        // wall time, and the per-address transmission count still bounds what
+        // any one server receives.
+        let attempts = (self.policy.max_retries + 1).max(upstreams.len());
+
+        for attempt in 0..attempts {
             if attempt > 0 {
                 let Some(left) = self.remaining(started) else {
                     break;
@@ -426,6 +438,44 @@ mod tests {
             "the retry count was spent instead of the deadline: {} attempts",
             dead.asked()
         );
+    }
+
+    /// Every upstream is tried at least once, whatever the retry count says.
+    /// A caller that caches a failure would otherwise suppress an upstream
+    /// that was never asked.
+    #[tokio::test]
+    async fn every_upstream_is_tried_even_past_the_retry_count() {
+        let first = Counting::bind(Reply::Silence).await;
+        let second = Counting::bind(Reply::Silence).await;
+        let third = Counting::bind(Reply::Silence).await;
+        let last = Counting::bind(Reply::Address([9, 9, 9, 9])).await;
+
+        let resolution = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_millis(40)),
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                // Fewer than the four upstreams below, which is the case that
+                // used to leave the last one unasked.
+                max_retries: 1,
+                backoff: Duration::from_millis(1),
+            },
+        );
+
+        let answer = resolution
+            .resolve(
+                &Request::new(question()),
+                &[
+                    first.upstream(),
+                    second.upstream(),
+                    third.upstream(),
+                    last.upstream(),
+                ],
+            )
+            .await
+            .expect("the fourth upstream answered");
+
+        assert_eq!(answer.answers[0].rdata, RData::A([9, 9, 9, 9].into()));
+        assert_eq!(last.asked(), 1);
     }
 
     /// The count bounds it too, when the deadline is generous. RFC 9520

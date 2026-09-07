@@ -27,6 +27,18 @@ pub const EVICTIONS: &str = "dns_cache_evictions_total";
 /// would have displaced, which is the flood arriving and being turned away.
 pub const REFUSED: &str = "dns_cache_refused_total";
 
+/// Lookups answered by a negative entry, labelled by which kind: `nxdomain`,
+/// `nodata`, or `failed`.
+///
+/// A subset of [`HITS`], counted apart because the three say different things.
+/// A rising `failed` count is the first sign an upstream is unwell, and it is
+/// not visible in a hit ratio that mixes it with real answers.
+pub const NEGATIVE_HITS: &str = "dns_cache_negative_hits_total";
+
+/// Resolution failures written to the cache. RFC 9520 section 3.2 requires
+/// both the caching and the suppression; this counts the caching.
+pub const FAILURES: &str = "dns_cache_failures_total";
+
 /// Names held right now.
 pub const ENTRIES: &str = "dns_cache_entries";
 
@@ -42,8 +54,17 @@ pub const BYTES: &str = "dns_cache_accounted_bytes";
 mod tests {
     use super::*;
 
-    const COUNTERS: &[&str] = &[HITS, MISSES, EVICTIONS, REFUSED];
-    const ALL: &[&str] = &[HITS, MISSES, EVICTIONS, REFUSED, ENTRIES, BYTES];
+    const COUNTERS: &[&str] = &[HITS, MISSES, EVICTIONS, REFUSED, NEGATIVE_HITS, FAILURES];
+    const ALL: &[&str] = &[
+        HITS,
+        MISSES,
+        EVICTIONS,
+        REFUSED,
+        NEGATIVE_HITS,
+        FAILURES,
+        ENTRIES,
+        BYTES,
+    ];
 
     #[test]
     fn every_name_follows_the_convention() {
@@ -81,6 +102,8 @@ mod tests {
         assert_eq!(MISSES, "dns_cache_misses_total");
         assert_eq!(EVICTIONS, "dns_cache_evictions_total");
         assert_eq!(REFUSED, "dns_cache_refused_total");
+        assert_eq!(NEGATIVE_HITS, "dns_cache_negative_hits_total");
+        assert_eq!(FAILURES, "dns_cache_failures_total");
         assert_eq!(ENTRIES, "dns_cache_entries");
         assert_eq!(BYTES, "dns_cache_accounted_bytes");
     }

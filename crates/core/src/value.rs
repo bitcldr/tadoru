@@ -143,6 +143,14 @@ pub enum Value {
     /// The name exists and holds nothing of this type (RFC 2308 section 2.2).
     /// Stored under the type it denies, because it says nothing about the rest.
     NoRecordsOfThisType(Box<Denial>),
+    /// Nobody answered. Not a denial and not an answer: the question is still
+    /// open, and this records that asking it did not work (RFC 9520
+    /// section 3.2). Served as SERVFAIL, which is what a resolver that could
+    /// not resolve says.
+    ///
+    /// It carries nothing. There is no SOA, because no server was in a position
+    /// to give one, and the lifetime lives on the entry like any other.
+    Failed,
 }
 
 impl Value {
@@ -152,6 +160,7 @@ impl Value {
             Self::NameDoesNotExist(denial) | Self::NoRecordsOfThisType(denial) => {
                 size_of::<Denial>() + denial.heap_size()
             }
+            Self::Failed => 0,
         }
     }
 }

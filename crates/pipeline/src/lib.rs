@@ -141,6 +141,17 @@ impl DnsService {
         }
     }
 
+    /// How long a resolution failure is remembered.
+    ///
+    /// RFC 9520 section 3.2 allows one second to five minutes. Sixty seconds is
+    /// long enough to turn a retry storm into one query a minute per name, and
+    /// short enough that an upstream coming back is noticed quickly.
+    /// Configuration replaces this in phase 03.
+    const FAILURE_LIFETIME: Ttl = match Ttl::new(60) {
+        Some(ttl) => ttl,
+        None => Ttl::ZERO,
+    };
+
     /// The cache this service answers from, for whoever reports its numbers.
     pub fn cache(&self) -> &Arc<Cache> {
         &self.cache
@@ -390,6 +401,9 @@ impl DnsService {
             ) {
                 Some(cached) => {
                     counter!(cache::telemetry::HITS).increment(1);
+                    if let Some(kind) = cached.negative() {
+                        counter!(cache::telemetry::NEGATIVE_HITS, "kind" => kind).increment(1);
+                    }
                     // The records carry what is left of their time to live,
                     // not what arrived (RFC 2181 section 8), so every cache
                     // downstream expires in step with this one. A denial comes
@@ -402,6 +416,7 @@ impl DnsService {
                         // Already remembered, which is how it came to be here.
                         cacheable: Vec::new(),
                         denial: None,
+                        failed: false,
                         authoritative: false,
                     };
                 }
@@ -423,6 +438,27 @@ impl DnsService {
             }
             if let Some(denial) = &answer.denial {
                 self.cache.deny(Generation::INITIAL, denial, arrived);
+            }
+            // Only when the **whole** resolution failed, which is what the
+            // forwarder reports: every upstream tried, or the deadline spent.
+            // A fast SERVFAIL from one upstream must never beat a slower real
+            // answer from another, and it does not, because this is written
+            // after the resolution gave up rather than after an attempt did.
+            if answer.failed
+                && self.cache.fail(
+                    Generation::INITIAL,
+                    request.question.name.clone().into_owned(),
+                    request.question.qclass,
+                    request.question.qtype,
+                    Self::FAILURE_LIFETIME,
+                    arrived,
+                )
+            {
+                // Counted after the write, not before it. The cache can refuse
+                // an entry, and a counter that says one was made when none was
+                // would have an operator looking for a suppression that is not
+                // happening.
+                counter!(cache::telemetry::FAILURES).increment(1);
             }
         }
         answer
@@ -469,7 +505,12 @@ impl Forwarder {
                 // what the client gets. That is a failed forward from the
                 // client's side, so it is counted as one. The per-code
                 // breakdown is on the resolver's own rejection counter.
-                if resolver::is_failure_code(reply.rcode()) {
+                // Every upstream answered with a failure code and the last of
+                // them is what the client gets. No answer was obtained, which
+                // is what RFC 9520 section 3.2 calls a resolution failure,
+                // whether it arrived as a response code or as silence.
+                let failed = resolver::is_failure_code(reply.rcode());
+                if failed {
                     counter!(telemetry::FORWARD_FAILURES, "reason" => "rejected").increment(1);
                 }
                 let kept = cacheable(&reply, &request.question);
@@ -477,6 +518,7 @@ impl Forwarder {
                     rcode: reply.rcode(),
                     cacheable: kept.sets,
                     denial: kept.denial,
+                    failed,
                     records: reply.answers,
                     authorities: reply.authorities,
                     // Never. We are repeating somebody else's answer, and AA
@@ -487,7 +529,9 @@ impl Forwarder {
             Err(error) => {
                 tracing::debug!(%error, "forwarding failed");
                 counter!(telemetry::FORWARD_FAILURES, "reason" => error.label()).increment(1);
-                Answer::code(Rcode::SERVFAIL)
+                let mut answer = Answer::code(Rcode::SERVFAIL);
+                answer.failed = true;
+                answer
             }
         }
     }
@@ -503,6 +547,10 @@ struct Answer<'a> {
     cacheable: Vec<RecordSet>,
     /// The negative answer worth remembering, when the reply was one.
     denial: Option<NegativeAnswer>,
+    /// Whether the whole resolution failed, which is worth remembering for a
+    /// different reason: not because of what it says about the name, but
+    /// because asking again immediately would not work either.
+    failed: bool,
     /// The authority section. Empty for anything this server answers itself,
     /// and carrying the SOA of a negative answer when the answer was forwarded.
     /// Dropping it would make a forwarded NXDOMAIN uncacheable downstream, which
@@ -518,6 +566,7 @@ impl<'a> Answer<'a> {
             records: Vec::new(),
             cacheable: Vec::new(),
             denial: None,
+            failed: false,
             authorities: Vec::new(),
             authoritative: false,
         }
@@ -531,6 +580,7 @@ impl<'a> Answer<'a> {
             // answer is already as close to hand as a cached one would be.
             cacheable: Vec::new(),
             denial: None,
+            failed: false,
             authorities: Vec::new(),
             authoritative: true,
         }
@@ -1242,6 +1292,132 @@ mod tests {
             asked.load(Ordering::Relaxed),
             2,
             "a NODATA for one type answered a question about another"
+        );
+    }
+
+    /// RFC 9520 section 3.2: a resolver must cache a resolution failure and
+    /// suppress the queries that would repeat it. Without that, an upstream
+    /// outage is a flood this server aims at itself: every client retries,
+    /// every retry is an upstream query with its own timeout, and the queue
+    /// grows until the sockets run out.
+    #[tokio::test]
+    async fn a_resolution_failure_is_remembered() {
+        // An upstream that refuses everything. No answer is obtained, which is
+        // a resolution failure whether it arrives as a response code or as
+        // silence, and this arrives quickly.
+        let (upstream, asked) = denying_upstream(Rcode::SERVFAIL).await;
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        let (first, second) = answer_twice(&query, vec![upstream]).await;
+
+        for bytes in [&first, &second] {
+            assert_eq!(Message::parse(bytes).unwrap().rcode(), Rcode::SERVFAIL);
+        }
+        // Three attempts for the first query, which is the retry policy, and
+        // none at all for the second.
+        assert!(
+            asked.load(Ordering::Relaxed) <= 3,
+            "the failure was asked again: {} attempts",
+            asked.load(Ordering::Relaxed)
+        );
+    }
+
+    /// The other way a resolution fails: the resolver itself reports an error
+    /// rather than an upstream answering. An unsupported protocol gets there
+    /// without waiting for a timeout.
+    #[tokio::test]
+    async fn a_resolver_error_is_remembered_too() {
+        let unreachable = Upstream {
+            protocol: resolver::UpstreamProtocol::Tls,
+            addresses: vec![resolver::UpstreamAddress::plain(
+                "127.0.0.1:853".parse().unwrap(),
+            )],
+        };
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+        let service = DnsService::new().with_upstreams(vec![unreachable]);
+
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
+
+        // The failure is remembered, so the second query is answered from the
+        // cache. With no upstream that works there is no observable difference
+        // in the reply, so the cache is asked directly.
+        let key = ariadne_core::CacheKey::new(
+            Name::parse(b"\x07example\x03com\x00", 0)
+                .unwrap()
+                .0
+                .into_owned(),
+            Class::IN,
+            Generation::INITIAL,
+        );
+        assert!(
+            service
+                .cache()
+                .get(&key, RecordType::A, Instant::now())
+                .is_some(),
+            "a resolver error was not remembered"
+        );
+    }
+
+    /// A failure is remembered for the question that failed, not for the name.
+    /// Another type at that name is a different question, and nothing has been
+    /// learned about it.
+    #[tokio::test]
+    async fn a_remembered_failure_covers_one_question_only() {
+        let (upstream, asked) = denying_upstream(Rcode::SERVFAIL).await;
+        let service = DnsService::new().with_upstreams(vec![upstream]);
+
+        let mut out = Vec::new();
+        let addresses = query_for(b"\x07example\x03com\x00", RecordType::A);
+        service
+            .handle(&addresses, context(Transport::Udp), &mut out)
+            .await;
+        let after_first = asked.load(Ordering::Relaxed);
+
+        out.clear();
+        let mail = query_for(b"\x07example\x03com\x00", RecordType::MX);
+        service
+            .handle(&mail, context(Transport::Udp), &mut out)
+            .await;
+
+        assert!(
+            asked.load(Ordering::Relaxed) > after_first,
+            "a failure for one type answered a question about another"
+        );
+    }
+
+    /// A remembered failure answers until it expires, even when an upstream
+    /// that works appears in the meantime. That is the suppression RFC 9520
+    /// asks for, and the cost of it: the failure's lifetime is how long a
+    /// recovery takes to be noticed.
+    #[tokio::test]
+    async fn a_remembered_failure_answers_until_it_expires() {
+        let (refusing, _) = denying_upstream(Rcode::SERVFAIL).await;
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        let service = DnsService::new().with_upstreams(vec![refusing]);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
+
+        // The same cache, now with an upstream that answers.
+        let (working, asked) = counting_upstream([203, 0, 113, 50]).await;
+        let recovered = service.with_upstreams(vec![working]);
+        out.clear();
+        recovered
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            0,
+            "the working upstream was asked while a failure was remembered"
         );
     }
 
