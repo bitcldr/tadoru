@@ -25,7 +25,6 @@ use std::time::{Duration, Instant};
 
 use ariadne_core::{CacheKey, Generation, RecordSet, Validation, Value};
 use dns_proto::{RecordType, Ttl};
-use metrics::counter;
 
 use shard::{Incoming, Shard};
 
@@ -350,32 +349,57 @@ impl Cache {
         )
     }
 
+    /// Tell the admission policy that a name was wanted.
+    ///
+    /// Separate from [`Cache::get`], and the caller's job, because a name is
+    /// wanted once per **query** however many lookups the answer takes. An
+    /// answer behind an alias is a chain of lookups at several names, and
+    /// counting each of them would make an uncached name score twice where a
+    /// cached one scores once. A newcomer would then beat a resident it should
+    /// have lost to.
+    ///
+    /// A caller that never calls this leaves every name at a count of zero, and
+    /// a full cache then admits nothing new.
+    pub fn record(&self, key: &CacheKey) {
+        let shard = match self.shard_for(key).read() {
+            Ok(shard) => shard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        shard.record(self.counted(key));
+    }
+
+    /// How often this name looks to have been asked for.
+    ///
+    /// The admission policy's own number, rounded up by collisions and never
+    /// down. Reading it says whether a name would survive a full cache, which
+    /// is what makes the counting rule in [`Cache::record`] testable and is the
+    /// number an operator would want when asking why something was not kept.
+    pub fn times_asked(&self, key: &CacheKey) -> u8 {
+        let shard = match self.shard_for(key).read() {
+            Ok(shard) => shard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        shard.times_asked(self.counted(key))
+    }
+
     /// Look for the records of one type at one name.
+    ///
+    /// Counts nothing, neither for admission nor for the metrics. See
+    /// [`Cache::record`] for the first and the pipeline for the second.
     pub fn get(&self, key: &CacheKey, rtype: RecordType, now: Instant) -> Option<Hit> {
         let shard = match self.shard_for(key).read() {
             Ok(shard) => shard,
             Err(poisoned) => poisoned.into_inner(),
         };
 
-        // Recorded whether the lookup hits or misses. A miss is what earns a
-        // name its way into the cache, so counting only hits would mean nothing
-        // new could ever be admitted under pressure.
-        shard.record(self.counted(key));
-
-        let hit = shard.get(key, rtype, now, self.tick(now)).map(|entry| {
+        shard.get(key, rtype, now, self.tick(now)).map(|entry| {
             let Value::Positive(set) = &entry.value;
             Hit {
                 set: set.clone(),
                 ttl: entry.remaining(now),
                 validation: entry.validation,
             }
-        });
-
-        match &hit {
-            Some(_) => counter!(telemetry::HITS).increment(1),
-            None => counter!(telemetry::MISSES).increment(1),
-        }
-        hit
+        })
     }
 
     /// How many names are held. For tests and for the metric.
@@ -552,6 +576,14 @@ mod tests {
         RecordSet::new(records).expect("a filler set")
     }
 
+    /// What a query does: tell the cache the name was wanted, then look. The
+    /// two are separate calls because a name is wanted once however many
+    /// lookups the answer takes, which `Cache::record` explains.
+    fn ask(cache: &Cache, key: &CacheKey, rtype: RecordType, now: Instant) -> Option<Hit> {
+        cache.record(key);
+        cache.get(key, rtype, now)
+    }
+
     /// Ask for a name, then store it, which is the order a real query takes:
     /// the lookup misses, the forwarder answers, the answer is cached.
     ///
@@ -559,7 +591,7 @@ mod tests {
     /// count, and a cache under pressure keeps what has been asked for.
     fn miss_then_insert(cache: &Cache, set: RecordSet, at: Instant) -> bool {
         let key = CacheKey::new(set.name().clone(), set.class(), Generation::INITIAL);
-        let _ = cache.get(&key, set.rtype(), at);
+        let _ = ask(cache, &key, set.rtype(), at);
         cache.insert(Generation::INITIAL, set, at)
     }
 
@@ -636,8 +668,8 @@ mod tests {
             let wire = host(n);
             let key = key(&wire);
             // Twice, so this name outranks whatever it displaces.
-            let _ = cache.get(&key, RecordType::A, now);
-            let _ = cache.get(&key, RecordType::A, now);
+            let _ = ask(&cache, &key, RecordType::A, now);
+            let _ = ask(&cache, &key, RecordType::A, now);
             // Fifty addresses rather than one, so each name is heavy and still
             // inside the one-sixteenth limit.
             if cache.insert(Generation::INITIAL, addresses(&wire, 300, 50), now) {
@@ -795,7 +827,7 @@ mod tests {
             let wire = host(n);
             cache.insert(Generation::INITIAL, addresses(&wire, 3_600, 1), at);
             // Asked for on every round, which is what makes it popular.
-            if cache.get(&key(&popular), RecordType::A, at).is_some() {
+            if ask(&cache, &key(&popular), RecordType::A, at).is_some() {
                 survived += 1;
             }
         }
@@ -829,7 +861,7 @@ mod tests {
         let huge = host(500);
         let huge_key = key(&huge);
         for _ in 0..200 {
-            let _ = cache.get(&huge_key, RecordType::A, now);
+            let _ = ask(&cache, &huge_key, RecordType::A, now);
         }
         for _ in 0..100 {
             assert!(
@@ -911,7 +943,7 @@ mod tests {
         let wire = host(0);
         let next = CacheKey::new(name(&wire), Class::IN, Generation::new(1));
         for _ in 0..40 {
-            let _ = cache.get(&next, RecordType::A, now);
+            let _ = ask(&cache, &next, RecordType::A, now);
         }
 
         assert!(
@@ -952,7 +984,7 @@ mod tests {
 
             // One real question, from a client that keeps asking.
             let wanted = host(round % REAL);
-            let _ = cache.get(&key(&wanted), RecordType::A, at);
+            let _ = ask(&cache, &key(&wanted), RecordType::A, at);
 
             // And one name nobody will ever ask for again.
             let junk = host(1_000_000 + round);

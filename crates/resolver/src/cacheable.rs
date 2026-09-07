@@ -60,12 +60,16 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Vec<RecordSet>
         // The records of the type that was asked for, at the name the chain has
         // reached. This is the end of the chain when it is there.
         if let Some(set) = collect(reply, &wanted, question.qtype, question.qclass) {
-            // A CNAME that points at its own name answers nothing and is a loop
-            // for whoever follows it. That is true when the question asked for
-            // the CNAME itself, which is the one way into this branch with an
-            // alias in hand.
-            if question.qtype == RecordType::CNAME && points_at_itself(reply, &wanted) {
-                return sets;
+            if question.qtype == RecordType::CNAME {
+                // A CNAME that points at its own name answers nothing and is a
+                // loop for whoever follows it. A name with two of them is a
+                // reply the DNS does not allow (RFC 1034 section 3.6.2), and
+                // storing both would leave whoever reads the set later to guess
+                // between them. This branch is the one way into a set of
+                // aliases, because it is the only place a query asks for them.
+                if set.count() > 1 || points_at_itself(reply, &wanted) {
+                    return sets;
+                }
             }
             sets.push(set);
             return sets;
@@ -336,6 +340,21 @@ mod tests {
         assert!(
             cacheable(&reply, &question).is_empty(),
             "a reply with two aliases at one name was stored anyway"
+        );
+    }
+
+    /// The same for a query that asks for the alias itself, which is the one
+    /// way a set of aliases can be stored at all. A name with two of them is a
+    /// reply the DNS does not allow, and whoever read the set later would have
+    /// to guess between them.
+    #[test]
+    fn two_aliases_are_refused_when_the_alias_was_the_question() {
+        let asked = question(WWW, RecordType::CNAME);
+        let answered = reply(&asked, vec![alias(WWW, CDN), alias(WWW, BANK)]);
+
+        assert!(
+            cacheable(&answered, &asked).is_empty(),
+            "a name with two aliases was stored"
         );
     }
 

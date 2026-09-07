@@ -19,10 +19,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ariadne_core::{CacheKey, Generation, RecordSet};
+use ariadne_core::{Generation, RecordSet};
 use cache::{Cache, TtlLimits};
 use metrics::{counter, histogram};
-use resolver::{Request, Resolution, cacheable};
+use resolver::{Request, Resolution, assemble, cacheable};
 
 // `with_upstreams` takes this type, so a caller that cannot name it cannot call
 // the function. Re-exported rather than duplicated, so there stays one
@@ -377,24 +377,33 @@ impl DnsService {
         // these share the cache later.
         let bypass = request.checking_disabled || request.dnssec_ok;
 
-        let key = CacheKey::new(
-            request.question.name.clone().into_owned(),
-            request.question.qclass,
-            // Phase 03 owns the write path that moves this on.
-            Generation::INITIAL,
-        );
-
-        if !bypass && let Some(hit) = self.cache.get(&key, request.question.qtype, Instant::now()) {
-            // The remaining time to live, not the one that arrived (RFC 2181
-            // section 8). Every cache downstream expires in step with this one.
-            return Answer {
-                rcode: Rcode::NOERROR,
-                records: hit.set.to_records(hit.ttl),
-                // Already remembered, which is how it came to be here.
-                cacheable: Vec::new(),
-                authorities: Vec::new(),
-                authoritative: false,
-            };
+        if !bypass {
+            // One hit or one miss for one query, however many lookups the
+            // answer took. An answer behind an alias is a chain of them, and an
+            // operator reading a hit ratio means "how many queries did this
+            // save", not "how many map lookups succeeded".
+            match assemble(
+                &self.cache,
+                &request.question,
+                Generation::INITIAL,
+                Instant::now(),
+            ) {
+                Some(records) => {
+                    counter!(cache::telemetry::HITS).increment(1);
+                    // The records carry what is left of their time to live,
+                    // not what arrived (RFC 2181 section 8), so every cache
+                    // downstream expires in step with this one.
+                    return Answer {
+                        rcode: Rcode::NOERROR,
+                        records,
+                        // Already remembered, which is how it came to be here.
+                        cacheable: Vec::new(),
+                        authorities: Vec::new(),
+                        authoritative: false,
+                    };
+                }
+                None => counter!(cache::telemetry::MISSES).increment(1),
+            }
         }
 
         let answer = forwarder.forward(request).await;
@@ -809,6 +818,41 @@ mod tests {
         Upstream::udp([local])
     }
 
+    /// An upstream that answers every query with an alias and the address at
+    /// its target, and counts what it was asked.
+    async fn aliasing_upstream(target: &[u8], address: [u8; 4]) -> (Upstream, Arc<AtomicUsize>) {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        let target = Name::parse(target, 0).unwrap().0.into_owned();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let asked_for = query.questions[0].name.clone().into_owned();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.answers.push(Record {
+                    name: asked_for,
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::Cname(target.clone()),
+                });
+                reply.answers.push(Record {
+                    name: target.clone(),
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::A(address.into()),
+                });
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        (Upstream::udp([local]), asked)
+    }
+
     /// An upstream that answers with `address` and counts what it was asked.
     async fn counting_upstream(address: [u8; 4]) -> (Upstream, Arc<AtomicUsize>) {
         let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
@@ -1041,6 +1085,31 @@ mod tests {
             asked.load(Ordering::Relaxed),
             1,
             "the upstream was asked twice"
+        );
+    }
+
+    /// A name whose answer is an alias must be answered from the cache too.
+    /// Both halves are stored under their own names, so a lookup that asked
+    /// only for the type at the queried name would miss every aliased name,
+    /// which is most of the popular internet.
+    #[tokio::test]
+    async fn an_aliased_name_is_answered_from_the_cache() {
+        let (upstream, asked) =
+            aliasing_upstream(b"\x03cdn\x05other\x03com\x00", [203, 0, 113, 40]).await;
+        let query = query_for(b"\x03www\x07example\x03com\x00", RecordType::A);
+
+        let (first, second) = answer_twice(&query, vec![upstream]).await;
+
+        for bytes in [&first, &second] {
+            let reply = Message::parse(bytes).unwrap();
+            assert_eq!(reply.answers.len(), 2, "the chain lost a link");
+            assert_eq!(reply.answers[0].record_type(), RecordType::CNAME);
+            assert_eq!(reply.answers[1].rdata, RData::A([203, 0, 113, 40].into()));
+        }
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "an aliased name was fetched twice"
         );
     }
 
