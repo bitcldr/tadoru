@@ -83,10 +83,16 @@ allocation there is more expensive and the usable range narrower.
 targets, and bounds the count instead.
 
 **The one real gap.** Technitium forwards over DNS over TLS, HTTPS, and QUIC.
-We speak plain UDP and TCP until phase 08. A homelab that forwards to Cloudflare
-over HTTPS today cannot do that with Ariadne yet. The phase goal says "replace
-8.8.8.8 in a router", which is plain UDP, so the goal stands; the claim is just
-narrower than Technitium's.
+We speak plain UDP and TCP until phase 08. Technitium ships 53 built-in
+forwarder entries over 6 operators, and roughly two thirds of them are TLS,
+HTTPS or QUIC. A network that forwards to any of those today cannot use Ariadne
+yet. The phase goal says "replace `8.8.8.8` in a router", which is plain UDP, so
+the goal stands; the claim is narrower than Technitium's.
+
+The upstream list is configuration in every case. `01-upstream-client.md` shapes
+`Upstream` to carry its protocol and several addresses now, so phase 08 adds an
+arm rather than rewriting the type. A built-in list of well-known operators is
+phase 03 work, and presenting it as a picker is phase 04.
 
 ## Known gaps in these documents
 
