@@ -9,6 +9,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ------ | ------- |
 | [1034](https://datatracker.ietf.org/doc/html/rfc1034)                                             | Domain names - concepts and facilities                 | 01, 09 | planned |
 | [1035](https://datatracker.ietf.org/doc/html/rfc1035)                                             | Domain names - implementation and specification        | 01     | partial |
+| [1123](https://datatracker.ietf.org/doc/html/rfc1123)                                             | Requirements for Internet Hosts - Application          | 02     | planned |
 | [1183](https://datatracker.ietf.org/doc/html/rfc1183)                                             | New DNS RR Definitions                                 | 09     | planned |
 | [1886](https://datatracker.ietf.org/doc/html/rfc1886)                                             | DNS Extensions to support IPv6 (historic, see 3596)    | 01     | planned |
 | [1982](https://datatracker.ietf.org/doc/html/rfc1982)                                             | Serial Number Arithmetic                               | 10     | planned |
@@ -28,12 +29,13 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [4034](https://datatracker.ietf.org/doc/html/rfc4034)                                             | Resource Records for DNSSEC                            | 07     | planned |
 | [4035](https://datatracker.ietf.org/doc/html/rfc4035)                                             | Protocol Modifications for DNSSEC                      | 07     | planned |
 | [4255](https://datatracker.ietf.org/doc/html/rfc4255)                                             | SSHFP record                                           | 09     | planned |
+| [4343](https://datatracker.ietf.org/doc/html/rfc4343)                                             | DNS Case Insensitivity Clarification                   | 01, 02 | planned |
 | [4509](https://datatracker.ietf.org/doc/html/rfc4509)                                             | SHA-256 in DS records                                  | 07     | planned |
 | [4592](https://datatracker.ietf.org/doc/html/rfc4592)                                             | Wildcards in the DNS                                   | 09     | planned |
 | [4635](https://datatracker.ietf.org/doc/html/rfc4635)                                             | HMAC SHA TSIG Algorithm Identifiers                    | 10     | planned |
 | [4697](https://datatracker.ietf.org/doc/html/rfc4697)                                             | Observed DNS Resolution Misbehavior                    | 05     | planned |
 | [5155](https://datatracker.ietf.org/doc/html/rfc5155)                                             | NSEC3 Hashed Authenticated Denial of Existence         | 07, 11 | planned |
-| [5452](https://datatracker.ietf.org/doc/html/rfc5452)                                             | Resilience against Forged Answers                      | 05     | planned |
+| [5452](https://datatracker.ietf.org/doc/html/rfc5452)                                             | Resilience against Forged Answers                      | 02, 05 | planned |
 | [5702](https://datatracker.ietf.org/doc/html/rfc5702)                                             | SHA-2 with RSA in DNSKEY and RRSIG                     | 07     | planned |
 | [5782](https://datatracker.ietf.org/doc/html/rfc5782)                                             | DNS Blacklists and Whitelists (DNSBL)                  | 16     | planned |
 | [5891](https://datatracker.ietf.org/doc/html/rfc5891)                                             | IDNA: Internationalized Domain Names Protocol          | 16     | planned |
@@ -64,6 +66,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [7858](https://datatracker.ietf.org/doc/html/rfc7858)                                             | DNS over TLS (DoT)                                     | 08     | planned |
 | [7871](https://datatracker.ietf.org/doc/html/rfc7871)                                             | EDNS Client Subnet (ECS)                               | 05     | planned |
 | [8080](https://datatracker.ietf.org/doc/html/rfc8080)                                             | EdDSA for DNSSEC                                       | 07, 11 | planned |
+| [8085](https://datatracker.ietf.org/doc/html/rfc8085)                                             | UDP Usage Guidelines                                   | 02     | planned |
 | [8109](https://datatracker.ietf.org/doc/html/rfc8109)                                             | Priming Queries (obsoleted by 9609)                    | 05     | planned |
 | [8375](https://datatracker.ietf.org/doc/html/rfc8375)                                             | Special-Use Domain 'home.arpa.'                        | 05     | planned |
 | [8484](https://datatracker.ietf.org/doc/html/rfc8484)                                             | DNS over HTTPS (DoH)                                   | 08     | planned |
