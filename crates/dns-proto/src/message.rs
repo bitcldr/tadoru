@@ -311,6 +311,36 @@ impl<'a> Message<'a> {
         Ok(header)
     }
 
+    /// Take ownership, so the message can outlive the packet it was parsed
+    /// from.
+    ///
+    /// This walks the whole message. A message owns its section vectors, but
+    /// every name and payload inside them borrows the packet separately, so
+    /// each one has to be made owned in turn. That is the cost of a borrowing
+    /// parser, and it is paid once, by the caller who needs the message to
+    /// outlive its buffer.
+    pub fn into_owned(self) -> Message<'static> {
+        fn own(records: Vec<Record<'_>>) -> Vec<Record<'static>> {
+            records.into_iter().map(Record::into_owned).collect()
+        }
+
+        Message {
+            id: self.id,
+            flags: self.flags,
+            questions: self
+                .questions
+                .into_iter()
+                .map(Question::into_owned)
+                .collect(),
+            answers: own(self.answers),
+            authorities: own(self.authorities),
+            additionals: own(self.additionals),
+            edns: self.edns.map(Edns::into_owned),
+            rcode: self.rcode,
+            opt_position: self.opt_position,
+        }
+    }
+
     /// Append the whole message.
     ///
     /// Either the complete message is appended or `out` is left exactly as it was
@@ -1747,6 +1777,178 @@ mod tests {
             out[opt_at], 0,
             "OPT still precedes TSIG rather than being appended after it"
         );
+    }
+
+    /// A message with something in every section, several payload shapes, and
+    /// an OPT record that is not last. Built for the ownership tests, which
+    /// cannot see a field they never populate.
+    fn crowded_message() -> Vec<u8> {
+        const UNKNOWN: u16 = 64000;
+        let mut bytes = vec![0x12, 0x34, 0x81, 0x80];
+        bytes.extend_from_slice(&1u16.to_be_bytes()); // qdcount
+        bytes.extend_from_slice(&4u16.to_be_bytes()); // ancount
+        bytes.extend_from_slice(&1u16.to_be_bytes()); // nscount
+        bytes.extend_from_slice(&3u16.to_be_bytes()); // arcount: A, OPT, unknown
+
+        bytes.extend_from_slice(b"\x07example\x03com\x00");
+        bytes.extend_from_slice(&RecordType::MX.value().to_be_bytes());
+        bytes.extend_from_slice(&Class::IN.value().to_be_bytes());
+
+        let record = |name: &[u8], rtype: u16, ttl: u32, rdata: &[u8], out: &mut Vec<u8>| {
+            out.extend_from_slice(name);
+            out.extend_from_slice(&rtype.to_be_bytes());
+            out.extend_from_slice(&Class::IN.value().to_be_bytes());
+            out.extend_from_slice(&ttl.to_be_bytes());
+            out.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+            out.extend_from_slice(rdata);
+        };
+
+        // Answers: MX, TXT, SRV, MINFO. Distinct TTLs, so a swap shows up.
+        let mut mx = vec![0, 10];
+        mx.extend_from_slice(b"\x04mail\x07example\x03com\x00");
+        record(b"\x07example\x03com\x00", 15, 111, &mx, &mut bytes);
+        record(b"\x07example\x03com\x00", 16, 222, b"\x05hello", &mut bytes);
+        let mut srv = vec![0, 1, 0, 2, 1, 187];
+        srv.extend_from_slice(b"\x04host\x07example\x03com\x00");
+        record(b"\x07example\x03com\x00", 33, 333, &srv, &mut bytes);
+        record(
+            b"\x07example\x03com\x00",
+            14,
+            444,
+            b"\x02rm\x07example\x03com\x00\x02em\x07example\x03com\x00",
+            &mut bytes,
+        );
+
+        // Authority: an SOA, which holds two names and five numbers.
+        let mut soa = b"\x03ns1\x07example\x03com\x00\x04root\x07example\x03com\x00".to_vec();
+        for field in [7u32, 8, 9, 10, 11] {
+            soa.extend_from_slice(&field.to_be_bytes());
+        }
+        record(b"\x07example\x03com\x00", 6, 555, &soa, &mut bytes);
+
+        // Additional: an A record, then OPT, then an opaque payload. OPT in the
+        // middle so `opt_position` has a value that is not the default.
+        record(
+            b"\x04host\x07example\x03com\x00",
+            1,
+            666,
+            &[10, 0, 0, 7],
+            &mut bytes,
+        );
+        // OPT: root name, type 41, payload size 1232, DO set, two options.
+        bytes.extend_from_slice(&[0, 0, 41, 0x04, 0xD0, 0, 0, 0x80, 0x00]);
+        let options: &[u8] = &[0x00, 0x0A, 0x00, 0x02, 0xAB, 0xCD];
+        bytes.extend_from_slice(&(options.len() as u16).to_be_bytes());
+        bytes.extend_from_slice(options);
+        record(
+            b"\x04host\x07example\x03com\x00",
+            UNKNOWN,
+            777,
+            &[0xAA, 0xBB],
+            &mut bytes,
+        );
+        bytes
+    }
+
+    /// The point of `into_owned`: the message keeps working after the bytes it
+    /// was parsed from are gone. Without it, an answer from an upstream dies
+    /// with the read buffer it arrived in.
+    ///
+    /// The comparison is against the message **before** conversion. Comparing a
+    /// converted message with itself, which an earlier version of this test did,
+    /// passes even when the conversion drops a section or resets a field.
+    #[test]
+    fn owning_a_message_changes_nothing_but_its_lifetime() {
+        let packet = crowded_message();
+        let parsed = Message::parse(&packet).expect("the fixture parses");
+
+        assert_eq!(parsed.clone().into_owned(), parsed, "conversion lost data");
+    }
+
+    /// And the owned message survives the buffer.
+    #[test]
+    fn an_owned_message_outlives_the_packet() {
+        let owned = {
+            let packet = crowded_message();
+            Message::parse(&packet)
+                .expect("the fixture parses")
+                .into_owned()
+        };
+
+        // `packet` is gone. Everything below reads what `owned` now holds.
+        assert_eq!(owned.id, 0x1234);
+        assert_eq!(owned.questions[0].name.to_string(), "example.com.");
+        assert_eq!(owned.answers.len(), 4);
+        assert_eq!(owned.authorities.len(), 1);
+        assert_eq!(
+            owned.additionals.len(),
+            2,
+            "OPT is lifted out of the section"
+        );
+
+        // Distinct TTLs, so a swapped or reset field is visible.
+        let ttls: Vec<u32> = owned.answers.iter().map(|r| r.ttl.seconds()).collect();
+        assert_eq!(ttls, vec![111, 222, 333, 444]);
+
+        // One assertion per borrowing payload shape.
+        match &owned.answers[0].rdata {
+            RData::Mx {
+                preference,
+                exchange,
+            } => {
+                assert_eq!(*preference, 10);
+                assert_eq!(exchange.to_string(), "mail.example.com.");
+            }
+            other => panic!("expected MX, got {other:?}"),
+        }
+        match &owned.answers[1].rdata {
+            RData::Txt(txt) => assert_eq!(txt.as_bytes(), b"\x05hello"),
+            other => panic!("expected TXT, got {other:?}"),
+        }
+        match &owned.answers[2].rdata {
+            RData::Srv { port, target, .. } => {
+                assert_eq!(*port, 443);
+                assert_eq!(target.to_string(), "host.example.com.");
+            }
+            other => panic!("expected SRV, got {other:?}"),
+        }
+        match &owned.answers[3].rdata {
+            RData::Minfo { rmailbx, emailbx } => {
+                assert_eq!(rmailbx.to_string(), "rm.example.com.");
+                assert_eq!(emailbx.to_string(), "em.example.com.");
+            }
+            other => panic!("expected MINFO, got {other:?}"),
+        }
+        match &owned.authorities[0].rdata {
+            RData::Soa(soa) => {
+                assert_eq!(soa.mname.to_string(), "ns1.example.com.");
+                assert_eq!(soa.rname.to_string(), "root.example.com.");
+                assert_eq!(
+                    (soa.serial, soa.refresh, soa.retry, soa.expire, soa.minimum),
+                    (7, 8, 9, 10, 11)
+                );
+            }
+            other => panic!("expected SOA, got {other:?}"),
+        }
+        match &owned.additionals[1].rdata {
+            RData::Unknown(unknown) => assert_eq!(unknown.data(), &[0xAA, 0xBB]),
+            other => panic!("expected Unknown, got {other:?}"),
+        }
+
+        // EDNS: the option bytes are the ones that used to borrow the packet.
+        let edns = owned.edns.as_ref().expect("the fixture carries OPT");
+        assert_eq!(edns.payload_size, 1232);
+        assert!(edns.dnssec_ok, "the DO bit survives");
+        let options: Vec<(u16, Vec<u8>)> = edns
+            .options()
+            .map(|(code, value)| (code, value.to_vec()))
+            .collect();
+        assert_eq!(options, vec![(10u16, vec![0xAB, 0xCD])]);
+
+        // And it still writes what it parsed, with OPT back where it was.
+        let mut out = Vec::new();
+        owned.write(&mut out).expect("an owned message writes");
+        assert_eq!(Message::parse(&out).expect("and parses back"), owned);
     }
 
     /// A pointer can aim at a name that itself ends in a pointer, so a careless

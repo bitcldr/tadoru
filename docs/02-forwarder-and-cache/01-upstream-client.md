@@ -313,8 +313,10 @@ is a task below rather than an assumption.
       picker that presents it to phase 04.
 - [ ] Measure latency per address rather than per upstream, because the
       alternates for one operator fail separately.
-- [ ] `into_owned` for `Record`, `RData` and `Message`, so an answer can outlive
-      the buffer it was parsed from. `Name::into_owned` already exists.
+- [x] `into_owned` for `Record`, `RData`, `Question`, `Edns` and `Message`, so an
+      answer can outlive the buffer it was parsed from. `TxtData` and the EDNS
+      options became `Cow` to allow it, and a test holds that the parse path
+      still borrows.
 - [ ] Identifier from `rand::rngs::OsRng`, which reads the operating system's
       generator. Name the generator in the code, because the test cannot prove
       unpredictability and the choice of source is the whole guarantee.
