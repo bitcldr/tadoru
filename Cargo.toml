@@ -31,6 +31,7 @@ rand = "0.9"
 dns-proto = { path = "crates/dns-proto" }
 dhcp-proto = { path = "crates/dhcp-proto" }
 ariadne-core = { path = "crates/core" }
+cache = { path = "crates/cache" }
 pipeline = { path = "crates/pipeline" }
 resolver = { path = "crates/resolver" }
 server = { path = "crates/server" }

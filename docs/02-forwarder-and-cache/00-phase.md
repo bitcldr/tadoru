@@ -51,7 +51,7 @@ not have to guess.
 | Forwarder retries     | 3          | a deadline | See below                               |
 | Concurrency ceiling   | 2          | 2          | Same                                    |
 | Concurrent forwarding | on         | off        | See below                               |
-| Minimum record TTL    | 10 s       | 5 s        | Ours is the smaller floor               |
+| Minimum record TTL    | 10 s       | 0 s        | We do not overrule the zone by default   |
 | Maximum record TTL    | 7 days     | 24 hours   | See below                               |
 | Failure TTL           | 10 s       | 60 s       | See below                               |
 
@@ -65,6 +65,12 @@ upstream traffic for tail latency. Their audience configured a server
 deliberately; ours starts as a homelab box replacing a router's resolver, where
 doubling outbound queries to a public resolver is a poor default. Worth
 revisiting once `05-latency-based-selection.md` has measurements.
+
+**Minimum TTL.** A floor holds an answer longer than its owner asked for, which
+is the resolver overruling the zone. Technitium ships 10 seconds; we ship none,
+so the default deviates from the zone in no way at all. An operator who wants
+the protection sets it and knows they asked for it. This row said 5 seconds
+until the cache was built, which contradicted `02-l1-cache.md`.
 
 **Maximum TTL.** A week pins an answer long past a configuration change. ADR-004
 makes a generation bump the escape hatch, so a shorter cap costs us little.

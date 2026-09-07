@@ -1,0 +1,226 @@
+//! What the cache holds for one name.
+
+use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
+
+/// The records at one name, of one type, in one class.
+///
+/// A set and not a list of records, because RFC 2181 section 5.1 makes the set
+/// the unit: it is complete or the answer says it was truncated. Storing
+/// records one at a time would let half a set expire and be served as though it
+/// were whole, which is the state that section forbids.
+///
+/// The name, class, type and time to live (TTL) are held once rather than on
+/// every element. RFC 2181 section 5.2 requires one TTL for the whole set, so a
+/// TTL per record would be a field that can hold a value the specification does
+/// not allow.
+///
+/// Every field is private. A public `rtype` could be assigned after the set was
+/// built, and a set of addresses stored under the MX type would answer an MX
+/// lookup with addresses. The constructor is the only way in, so what a set says
+/// about itself is what its records are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordSet {
+    name: Name<'static>,
+    class: Class,
+    rtype: RecordType,
+    /// The TTL of the whole set, as it arrived. What a client is told is
+    /// computed at lookup, from what is left.
+    ttl: Ttl,
+    /// One payload per record. Empty is not a valid set, so the constructor
+    /// refuses it.
+    rdata: Vec<RData<'static>>,
+}
+
+impl RecordSet {
+    /// Build a set from records that share a name, class and type.
+    ///
+    /// Returns `None` for an empty list, or when the records disagree about
+    /// what set they belong to. RFC 2181 section 5.2 says a receiver reduces a
+    /// set with mixed TTLs to the smallest of them, and that is done here so no
+    /// caller has to remember it.
+    pub fn new(records: Vec<Record<'static>>) -> Option<Self> {
+        let first = records.first()?;
+        let name = first.name.clone();
+        let class = first.class;
+        let rtype = first.record_type();
+
+        let mut ttl = first.ttl;
+        for record in &records {
+            if record.name != name || record.class != class || record.record_type() != rtype {
+                return None;
+            }
+            ttl = ttl.min(record.ttl);
+        }
+
+        Some(Self {
+            name,
+            class,
+            rtype,
+            ttl,
+            rdata: records.into_iter().map(|record| record.rdata).collect(),
+        })
+    }
+
+    /// The name every record in the set is at.
+    pub fn name(&self) -> &Name<'static> {
+        &self.name
+    }
+
+    pub fn class(&self) -> Class {
+        self.class
+    }
+
+    pub fn rtype(&self) -> RecordType {
+        self.rtype
+    }
+
+    /// The TTL as it arrived, before any clamp. What a client is told is the
+    /// argument to [`RecordSet::to_records`], not this.
+    pub fn ttl(&self) -> Ttl {
+        self.ttl
+    }
+
+    /// How many records the set holds. Never zero, because [`RecordSet::new`]
+    /// refuses an empty list.
+    ///
+    /// Named `count` rather than `len`, because `len` invites the `is_empty`
+    /// beside it, and an `is_empty` that always answers false is a question the
+    /// caller should not have been able to ask.
+    pub fn count(&self) -> usize {
+        self.rdata.len()
+    }
+
+    /// The records as an answer section, with the TTL a client must be told.
+    ///
+    /// The TTL is an argument rather than the stored one, because a served
+    /// answer carries what is left rather than what arrived (RFC 2181
+    /// section 8). One place builds records from a set, so no caller can serve
+    /// the wrong number.
+    pub fn to_records(&self, ttl: Ttl) -> Vec<Record<'static>> {
+        self.rdata
+            .iter()
+            .map(|rdata| Record::new(self.name.clone(), self.class, ttl, rdata.clone()))
+            .collect()
+    }
+
+    /// Bytes this set owns, for the memory bound.
+    ///
+    /// The payload vector counts its capacity rather than its length, because
+    /// the spare slots are allocated whether they hold anything or not. What
+    /// each payload points at counts its length, which `RData::heap_size`
+    /// explains.
+    pub fn heap_size(&self) -> usize {
+        self.name.wire_len()
+            + self.rdata.capacity() * size_of::<RData<'static>>()
+            + self
+                .rdata
+                .iter()
+                .map(dns_proto::RData::heap_size)
+                .sum::<usize>()
+    }
+}
+
+/// What a cache entry holds.
+///
+/// One variant today. The negative answers and the failure state arrive with
+/// `03-negative-caching.md`, which is where the rules that make them different
+/// from a positive answer are written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    /// Records, with the set semantics above.
+    Positive(RecordSet),
+}
+
+impl Value {
+    pub fn heap_size(&self) -> usize {
+        match self {
+            Self::Positive(set) => set.heap_size(),
+        }
+    }
+}
+
+/// Whether the records were proved genuine (ADR-009).
+///
+/// On the value and not on the key: it is a result, and a lookup cannot know it
+/// before it finds the entry. Keying on it would mean asking for a validated
+/// answer and missing the unvalidated one that is there.
+///
+/// Nothing sets anything but [`Validation::Unchecked`] until phase 07.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Validation {
+    /// Nobody looked. This is every entry until DNSSEC validation exists.
+    #[default]
+    Unchecked,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    fn name(wire: &[u8]) -> Name<'static> {
+        Name::parse(wire, 0).unwrap().0.into_owned()
+    }
+
+    fn address(last: u8, ttl: u32) -> Record<'static> {
+        Record::new(
+            name(b"\x07example\x03com\x00"),
+            Class::IN,
+            Ttl::new(ttl).unwrap(),
+            RData::A(Ipv4Addr::new(192, 0, 2, last)),
+        )
+    }
+
+    #[test]
+    fn a_set_keeps_every_record() {
+        let set = RecordSet::new(vec![address(1, 300), address(2, 300)]).unwrap();
+        assert_eq!(set.count(), 2);
+        assert_eq!(set.rtype(), RecordType::A);
+    }
+
+    /// RFC 2181 section 5.2: every record in a set carries the same TTL, and a
+    /// receiver reduces a mixed set to the smallest. Keeping the largest would
+    /// serve a record past the point its owner allowed.
+    #[test]
+    fn mixed_ttls_become_the_smallest() {
+        let set = RecordSet::new(vec![address(1, 300), address(2, 60), address(3, 900)]).unwrap();
+        assert_eq!(set.ttl().seconds(), 60);
+    }
+
+    #[test]
+    fn records_from_two_names_are_not_a_set() {
+        let mut other = address(1, 300);
+        other.name = name(b"\x05other\x03com\x00");
+        assert!(RecordSet::new(vec![address(1, 300), other]).is_none());
+    }
+
+    #[test]
+    fn records_of_two_types_are_not_a_set() {
+        let mut other = address(1, 300);
+        other.rdata = RData::Cname(name(b"\x05other\x03com\x00"));
+        assert!(RecordSet::new(vec![address(1, 300), other]).is_none());
+    }
+
+    #[test]
+    fn an_empty_set_is_refused() {
+        assert!(RecordSet::new(Vec::new()).is_none());
+    }
+
+    /// A served answer carries what is left, not what arrived. The set holds
+    /// the arrival TTL, and this is the one place that decides what a client
+    /// is told.
+    #[test]
+    fn served_records_carry_the_ttl_they_are_given() {
+        let set = RecordSet::new(vec![address(1, 300), address(2, 300)]).unwrap();
+        let records = set.to_records(Ttl::new(200).unwrap());
+
+        assert_eq!(records.len(), 2);
+        for record in &records {
+            assert_eq!(record.ttl.seconds(), 200);
+            assert_eq!(&record.name, set.name());
+            assert_eq!(record.class, Class::IN);
+        }
+        assert_eq!(set.ttl().seconds(), 300, "the stored set was changed");
+    }
+}
