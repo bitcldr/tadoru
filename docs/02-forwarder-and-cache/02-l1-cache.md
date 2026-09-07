@@ -306,7 +306,29 @@ ceiling by that margin.
 ### Eviction and admission
 
 **Eviction is least recently used, per shard.** A global order needs a global
-lock, which is what sharding removes.
+lock, which is what sharding removes. Each shard gets an equal share of the
+budget for the same reason: spending another shard's share needs a number they
+both write to, which is that same global lock. Names spread over the shards, so
+the shares fill together.
+
+Reaching an entry to evict it needs a way in that is not a walk of the map. A
+`HashMap` offers none, so each shard keeps a list of its keys to draw from,
+shared with the map rather than copied so a name is stored once.
+
+The list and the map hold exactly the same keys, and each entry records where in
+the list its key sits, so removing one costs nothing and cannot leave the two
+disagreeing. The first version let the list keep keys the map no longer held and
+cleaned them lazily, on a draw that landed on one. Review found two ways that
+fails: a name refused and re-inserted in turn adds a key each time, and the draw
+never lands on the old one because a live name with the same value is there; and
+a key the list still holds keeps its name in memory while the accounting has
+already given those bytes back. A shard could be filled with memory it could not
+see and then hold nothing at all.
+
+The draw is not from a random generator. The list is private, its order comes
+from insertion, and nothing outside can see or steer where a draw lands, so
+asking the operating system would buy nothing. Mixing the tick with the draw
+number spreads eight draws over the list.
 
 Exact least-recently-used order needs a write on every hit, which contradicts a
 read-locked lookup. Two ways out, and the second is the choice: keep an atomic
@@ -383,12 +405,23 @@ needs a reason from a measurement.
       expiry is testable. `Instant` is the type: a test cannot name an absolute
       instant, but it does not need to, because `start + Duration` is what every
       expiry test compares against.
-- [ ] Sampled least-recently-used eviction: an atomic timestamp per entry stored
-      on a hit, evicting the oldest of a sample of eight.
+- [x] Sampled least-recently-used eviction: an atomic timestamp per entry stored
+      on a hit, evicting the oldest of a sample of eight. The timestamp counts
+      milliseconds from when the cache was built, because an `Instant` cannot be
+      put in an atomic. A name is evicted whole, so its age is the **most**
+      recent use of any type at it: taking the oldest would evict a name whose
+      addresses are asked for constantly because nobody asks for its mail
+      record.
 - [ ] Count-min sketch per shard, incremented on every lookup, halved every ten
       shard-capacities of lookups.
 - [ ] Admission: a newcomer displaces a sampled victim only when it has been
-      asked for more often. Refuse an entry larger than a sixteenth of a shard.
+      asked for more often. The count-min sketch is the next slice.
+- [x] Refuse an entry larger than a sixteenth of a shard. The rule measures the
+      **whole name entry** after the write rather than the set that was added,
+      because a name already in the cache grows one type at a time and a rule
+      that looked only at newcomers would never see it happen. A name that grows
+      too large is dropped rather than left half-updated, so the cache never
+      holds a version of a name that the rule would have refused.
 - [ ] Report accounted bytes and resident bytes separately, and record the gap
       between them in `99-reference/benchmarks.md`. The accounted number exists
       and covers the entries and the shard tables; nothing measures the resident

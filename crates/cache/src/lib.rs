@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ariadne_core::{CacheKey, Generation, RecordSet, Validation, Value};
@@ -64,7 +65,10 @@ impl Default for TtlLimits {
 }
 
 /// One value with the moment it stops being usable.
-#[derive(Debug, Clone)]
+///
+/// Not `Clone`, because of the atomic below. Nothing needs to clone one: a
+/// lookup copies the record set out and leaves the entry where it is.
+#[derive(Debug)]
 pub struct Cached {
     pub value: Value,
     /// Computed once, on insert. Comparing an instant on every read is cheaper
@@ -74,6 +78,15 @@ pub struct Cached {
     /// however the caller's clock compares with the one that inserted.
     pub ttl: Ttl,
     pub validation: Validation,
+    /// When this entry was last useful, in milliseconds since the cache was
+    /// built. Eviction picks the smallest of a sample.
+    ///
+    /// Atomic and written with a relaxed store, so a hit stays on the shard's
+    /// **read** lock. Exact least-recently-used order would need a write for
+    /// every read, which is the contention sharding exists to avoid. A store
+    /// that races with another is not a problem here: both are timestamps of a
+    /// real use, and either is a truthful answer.
+    last_used: AtomicU64,
 }
 
 impl Cached {
@@ -99,6 +112,14 @@ impl Cached {
 
     fn heap_size(&self) -> usize {
         self.value.heap_size()
+    }
+
+    fn touch(&self, tick: u64) {
+        self.last_used.store(tick, Ordering::Relaxed);
+    }
+
+    fn last_used(&self) -> u64 {
+        self.last_used.load(Ordering::Relaxed)
     }
 }
 
@@ -131,7 +152,7 @@ impl NameEntry {
     /// the old address until the old entry expired. DNSSEC lets signatures and
     /// denial records sit beside a CNAME; nothing stores those until phase 07,
     /// and this rule is where the exception will go.
-    fn insert(&mut self, set: RecordSet, ttl: Ttl, expires_at: Instant) {
+    fn insert(&mut self, set: RecordSet, ttl: Ttl, expires_at: Instant, tick: u64) {
         let rtype = set.rtype();
         if rtype == RecordType::CNAME {
             self.types.clear();
@@ -146,12 +167,30 @@ impl NameEntry {
                 expires_at,
                 ttl,
                 validation: Validation::default(),
+                // A new entry counts as just used. Starting at zero would make
+                // every newcomer the first thing evicted.
+                last_used: AtomicU64::new(tick),
             },
         );
     }
 
-    fn get(&self, rtype: RecordType, now: Instant) -> Option<&Cached> {
-        self.types.get(&rtype).filter(|entry| entry.is_live(now))
+    fn get(&self, rtype: RecordType, now: Instant, tick: u64) -> Option<&Cached> {
+        let entry = self.types.get(&rtype).filter(|entry| entry.is_live(now))?;
+        entry.touch(tick);
+        Some(entry)
+    }
+
+    /// The most recent use of anything at this name.
+    ///
+    /// A name is evicted whole, so what matters is whether **any** of its types
+    /// is in use. Taking the oldest instead would evict a name whose addresses
+    /// are asked for constantly because its mail record is not.
+    fn last_used(&self) -> u64 {
+        self.types
+            .values()
+            .map(Cached::last_used)
+            .max()
+            .unwrap_or(0)
     }
 
     /// Drop what has expired. Called on insert, which is the lazy sweep: an
@@ -183,6 +222,10 @@ pub struct Hit {
 pub struct Cache {
     shards: Vec<RwLock<Shard>>,
     limits: TtlLimits,
+    /// Where the entries' timestamps count from. An `Instant` cannot be turned
+    /// into a number on its own, and eviction needs one it can store in an
+    /// atomic, so every entry records milliseconds since this moment.
+    origin: Instant,
     /// Seeded once, per cache, and randomly. An unseeded hash is the same on
     /// every machine, so somebody who wanted to could compute a list of names
     /// that all land on one shard and turn a sharded cache back into a single
@@ -195,32 +238,54 @@ impl Cache {
     /// The shard count when the machine cannot say how many cores it has.
     const FALLBACK_SHARDS: usize = 8;
 
+    /// What the cache may account for, in bytes, when nobody says otherwise.
+    ///
+    /// 64 mebibytes holds a homelab's working set several times over and is a
+    /// small part of the smallest machine this server targets. Configuration
+    /// replaces it in phase 03.
+    pub const DEFAULT_BYTES: usize = 64 * 1024 * 1024;
+
     /// Build a cache sized for this machine.
     ///
     /// The shard count is not configuration. One lock over everything
     /// serializes every lookup on a machine with ten cores, and the right
     /// number of shards is a property of the machine rather than a preference,
     /// so a wrong value is worse than no choice.
-    pub fn new(limits: TtlLimits) -> Self {
+    pub fn new(limits: TtlLimits, bytes: usize) -> Self {
         let cores = std::thread::available_parallelism()
             .map_or(Self::FALLBACK_SHARDS, std::num::NonZeroUsize::get);
-        Self::with_shards(cores.next_power_of_two(), limits)
+        Self::with_shards(cores.next_power_of_two(), limits, bytes)
     }
 
     /// The same, with the shard count named.
     ///
     /// Private, and it stays private. Tests inside this crate need a fixed
     /// number to reason about, and an operator does not.
-    fn with_shards(shards: usize, limits: TtlLimits) -> Self {
+    fn with_shards(shards: usize, limits: TtlLimits, bytes: usize) -> Self {
         // Rounded up here rather than trusted from the caller. The index is a
         // mask, so a count of three would leave one shard unreachable and the
         // cache would still look like it worked.
         let shards = shards.max(1).next_power_of_two();
+        // Split evenly. A shard cannot spend another shard's share without a
+        // number they both write to, which is the global lock this design does
+        // not have. Names spread over the shards, so the shares fill together.
+        let budget = (bytes / shards).max(1);
         Self {
-            shards: (0..shards).map(|_| RwLock::new(Shard::new())).collect(),
+            shards: (0..shards)
+                .map(|_| RwLock::new(Shard::new(budget)))
+                .collect(),
             limits,
+            origin: Instant::now(),
             hasher: RandomState::new(),
         }
+    }
+
+    /// Milliseconds since this cache was built.
+    ///
+    /// Saturating, because a caller can pass a moment before the cache existed
+    /// and the answer is then "as old as anything can be", which is true.
+    fn tick(&self, now: Instant) -> u64 {
+        u64::try_from(now.saturating_duration_since(self.origin).as_millis()).unwrap_or(u64::MAX)
     }
 
     /// Store a set of records.
@@ -229,13 +294,13 @@ impl Cache {
     /// starts counting down (RFC 1035 section 3.2.1). A set that arrived with a
     /// TTL of zero is not stored at all: RFC 2181 section 8 makes that "use
     /// this for the transaction in hand and do not remember it".
-    pub fn insert(&self, generation: Generation, set: RecordSet, now: Instant) {
+    pub fn insert(&self, generation: Generation, set: RecordSet, now: Instant) -> bool {
         // Before the clamp, not after. A TTL of zero is an instruction rather
         // than a small number: use this answer for the transaction in hand and
         // do not remember it (RFC 2181 section 8). Clamping first would let a
         // minimum turn that instruction into thirty seconds of storage.
         if set.ttl() == Ttl::ZERO {
-            return;
+            return false;
         }
         let ttl = self.limits.clamp(set.ttl());
         let expires_at = now + Duration::from_secs(u64::from(ttl.seconds()));
@@ -255,7 +320,7 @@ impl Cache {
             Ok(shard) => shard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        shard.insert(key, set, ttl, expires_at, now);
+        shard.insert(key, set, ttl, expires_at, now, self.tick(now))
     }
 
     /// Look for the records of one type at one name.
@@ -265,7 +330,7 @@ impl Cache {
             Err(poisoned) => poisoned.into_inner(),
         };
 
-        let hit = shard.get(key, rtype, now).map(|entry| {
+        let hit = shard.get(key, rtype, now, self.tick(now)).map(|entry| {
             let Value::Positive(set) = &entry.value;
             Hit {
                 set: set.clone(),
@@ -383,10 +448,278 @@ mod tests {
     /// One shard, so every test reasons about one lock rather than about which
     /// name landed where.
     fn cache() -> Cache {
-        Cache::with_shards(1, TtlLimits::default())
+        Cache::with_shards(1, TtlLimits::default(), Cache::DEFAULT_BYTES)
     }
 
     const EXAMPLE: &[u8] = b"\x07example\x03com\x00";
+
+    /// A distinct name, so a test can fill a shard with them.
+    fn host(n: usize) -> Vec<u8> {
+        let label = format!("host-{n}-padded-out-so-a-name-costs-something");
+        let mut wire = vec![u8::try_from(label.len()).unwrap_or(u8::MAX)];
+        wire.extend_from_slice(label.as_bytes());
+        wire.extend_from_slice(b"\x07example\x03com\x00");
+        wire
+    }
+
+    /// Types a test can pile onto one name. Each set below is the same size,
+    /// so what refuses one of them is the total rather than the set.
+    const FILLERS: &[RecordType] = &[
+        RecordType::A,
+        RecordType::AAAA,
+        RecordType::NS,
+        RecordType::MX,
+        RecordType::PTR,
+    ];
+
+    /// A set of `rtype` at `wire`, sized so that a few of them exceed the
+    /// largest a name may be and one of them does not.
+    fn filler(wire: &[u8], rtype: RecordType) -> RecordSet {
+        const COUNT: u16 = 8;
+        let records = (0..COUNT)
+            .map(|n| {
+                let target = name(&host(usize::from(n) + 200));
+                let rdata = match rtype {
+                    RecordType::AAAA => {
+                        RData::Aaaa(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, n))
+                    }
+                    RecordType::NS => RData::Ns(target),
+                    RecordType::MX => RData::Mx {
+                        preference: n,
+                        exchange: target,
+                    },
+                    RecordType::PTR => RData::Ptr(target),
+                    _ => RData::A(Ipv4Addr::new(192, 0, 2, u8::try_from(n).unwrap_or(0))),
+                };
+                Record::new(name(wire), Class::IN, Ttl::new(300).unwrap(), rdata)
+            })
+            .collect();
+        RecordSet::new(records).expect("a filler set")
+    }
+
+    /// The bound is the point of the whole design. A flood of names that will
+    /// never be asked for again must cost a fixed amount of memory, not all of
+    /// it.
+    #[test]
+    fn the_accounted_bytes_stay_inside_the_budget() {
+        const BUDGET: usize = 32 * 1024;
+        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let now = Instant::now();
+
+        for n in 0..4_000 {
+            let wire = host(n);
+            cache.insert(Generation::INITIAL, addresses(&wire, 300, 4), now);
+            assert!(
+                cache.accounted_bytes() <= BUDGET,
+                "{} bytes at name {n}, over a budget of {BUDGET}",
+                cache.accounted_bytes()
+            );
+        }
+
+        assert!(!cache.is_empty(), "the cache evicted itself empty");
+        assert!(
+            cache.len() < 4_000,
+            "nothing was evicted, so nothing was bounded"
+        );
+    }
+
+    /// The same, with entries two orders of magnitude apart. A bound that holds
+    /// only for small entries is not a bound, which is why the limit counts
+    /// bytes rather than names.
+    ///
+    /// Every insert must be admitted. Refusing them all would satisfy a budget
+    /// assertion on its own and prove nothing about eviction.
+    #[test]
+    fn the_budget_holds_for_large_entries_too() {
+        const BUDGET: usize = 256 * 1024;
+        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let now = Instant::now();
+
+        for n in 0..500 {
+            let wire = host(n);
+            // Fifty addresses rather than one, so each name is heavy and still
+            // inside the one-sixteenth limit.
+            assert!(
+                cache.insert(Generation::INITIAL, addresses(&wire, 300, 50), now),
+                "a large but permitted name was refused at {n}"
+            );
+            assert!(
+                cache.accounted_bytes() <= BUDGET,
+                "{} bytes at name {n}, over a budget of {BUDGET}",
+                cache.accounted_bytes()
+            );
+        }
+
+        assert!(!cache.is_empty(), "the cache evicted itself empty");
+        assert!(
+            cache.len() < 500,
+            "nothing was evicted, so nothing was bounded"
+        );
+    }
+
+    /// One name may not take more than a sixteenth of a shard. Without the
+    /// rule, one large answer displaces everything else, which is a denial of
+    /// service with extra steps.
+    #[test]
+    fn a_name_larger_than_a_sixteenth_of_the_shard_is_refused() {
+        // A sixteenth of this is small enough that a set of many addresses
+        // exceeds it, and large enough that an ordinary name does not.
+        const BUDGET: usize = 8 * 1024;
+        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let now = Instant::now();
+
+        assert!(
+            cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now),
+            "an ordinary name was refused"
+        );
+
+        let huge = host(1);
+        assert!(
+            !cache.insert(Generation::INITIAL, addresses(&huge, 300, 200), now),
+            "an enormous name was admitted"
+        );
+        assert!(cache.get(&key(&huge), RecordType::A, now).is_none());
+        assert!(
+            cache.get(&key(EXAMPLE), RecordType::A, now).is_some(),
+            "the refused name evicted the one that was already there"
+        );
+    }
+
+    /// A name already in the cache can grow past the limit one type at a time.
+    /// The rule therefore measures the whole entry after the write, not the set
+    /// that was added, and a name that grows too large is dropped rather than
+    /// left half-updated.
+    ///
+    /// The sizes are not guessed. Types are added until one is refused, and the
+    /// same set is then admitted at a name of its own. A rule that weighed the
+    /// incoming set would refuse it in both places, so the second half is what
+    /// makes the first half mean anything.
+    #[test]
+    fn a_name_that_grows_too_large_one_type_at_a_time_is_dropped() {
+        const BUDGET: usize = 32 * 1024;
+        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let now = Instant::now();
+        let wire = host(2);
+
+        let mut refused_at = None;
+        for (n, rtype) in FILLERS.iter().enumerate() {
+            if !cache.insert(Generation::INITIAL, filler(&wire, *rtype), now) {
+                refused_at = Some(n);
+                break;
+            }
+        }
+
+        let refused_at = refused_at.expect("no set was ever refused, so nothing grew");
+        assert!(
+            refused_at >= 2,
+            "the first set was already too large, so this tests one set and not growth"
+        );
+        assert!(
+            cache.get(&key(&wire), RecordType::A, now).is_none(),
+            "the name stayed half-updated"
+        );
+
+        // The same set, alone at its own name, fits.
+        let alone = host(9);
+        assert!(
+            cache.insert(
+                Generation::INITIAL,
+                filler(&alone, FILLERS[refused_at]),
+                now
+            ),
+            "the set was too large on its own, so the refusal proved nothing"
+        );
+        assert!(cache.accounted_bytes() <= BUDGET);
+    }
+
+    /// A refused name must leave nothing behind. An earlier version pushed a
+    /// key into the eviction list before the refusal and never took it out, so
+    /// this cycle grew the list and kept the refused names alive where the
+    /// accounting could not see them, until the shard could hold nothing.
+    #[test]
+    fn refusing_a_name_over_and_over_leaks_nothing() {
+        const BUDGET: usize = 8 * 1024;
+        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let now = Instant::now();
+        let wire = host(3);
+
+        let huge = |wire: &[u8]| {
+            RecordSet::new(
+                (0..200u16)
+                    .map(|n| {
+                        Record::new(
+                            name(wire),
+                            Class::IN,
+                            Ttl::new(300).unwrap(),
+                            RData::Ns(name(&host(usize::from(n)))),
+                        )
+                    })
+                    .collect(),
+            )
+            .expect("a large set")
+        };
+
+        for _ in 0..600 {
+            assert!(cache.insert(Generation::INITIAL, addresses(&wire, 300, 1), now));
+            assert!(!cache.insert(Generation::INITIAL, huge(&wire), now));
+        }
+
+        // The shard must still be able to hold an ordinary name afterwards.
+        assert!(cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now));
+        assert!(
+            cache.get(&key(EXAMPLE), RecordType::A, now).is_some(),
+            "the shard can no longer keep anything"
+        );
+        assert!(cache.accounted_bytes() <= BUDGET);
+    }
+
+    /// Eviction takes the least recently used of a sample, so a name that is
+    /// asked for survives a flood of names that are not. This is a weaker claim
+    /// than exact least-recently-used order, which is what sampling buys.
+    #[test]
+    fn a_name_in_use_outlives_a_flood() {
+        const BUDGET: usize = 32 * 1024;
+        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let start = Instant::now();
+        let popular = host(0);
+        cache.insert(Generation::INITIAL, addresses(&popular, 3_600, 1), start);
+
+        let mut survived = 0;
+        for n in 1..2_000 {
+            let at = start + Duration::from_millis(u64::try_from(n).unwrap_or(0));
+            let wire = host(n);
+            cache.insert(Generation::INITIAL, addresses(&wire, 3_600, 1), at);
+            // Asked for on every round, which is what makes it popular.
+            if cache.get(&key(&popular), RecordType::A, at).is_some() {
+                survived += 1;
+            }
+        }
+
+        assert!(
+            survived > 1_500,
+            "the name in use survived only {survived} of 1999 rounds of flood"
+        );
+    }
+
+    /// Eviction must not lose the accounting. A shard that forgot to subtract
+    /// would stop evicting; one that subtracted twice would evict everything.
+    #[test]
+    fn eviction_keeps_the_accounting_honest() {
+        const BUDGET: usize = 16 * 1024;
+        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let now = Instant::now();
+        for n in 0..1_000 {
+            let wire = host(n);
+            cache.insert(Generation::INITIAL, addresses(&wire, 300, 1), now);
+        }
+
+        // Every name still held is one the accounting must cover, and the
+        // total must be a plausible multiple of what one name costs.
+        let held = cache.len();
+        assert!(held > 0);
+        assert!(cache.accounted_bytes() >= held, "the total lost entries");
+        assert!(cache.accounted_bytes() <= BUDGET);
+    }
 
     #[test]
     fn a_stored_set_comes_back_whole() {
@@ -512,6 +845,7 @@ mod tests {
                 minimum: Ttl::new(30).unwrap(),
                 ..TtlLimits::default()
             },
+            Cache::DEFAULT_BYTES,
         );
         floored.insert(Generation::INITIAL, addresses(EXAMPLE, 1, 1), now);
         let hit = floored
@@ -530,6 +864,7 @@ mod tests {
                 minimum: Ttl::new(30).unwrap(),
                 ..TtlLimits::default()
             },
+            Cache::DEFAULT_BYTES,
         );
         let now = Instant::now();
         floored.insert(Generation::INITIAL, addresses(EXAMPLE, 0, 1), now);
@@ -679,7 +1014,7 @@ mod tests {
     /// alone.
     #[test]
     fn names_are_spread_over_the_shards() {
-        let cache = Cache::with_shards(4, TtlLimits::default());
+        let cache = Cache::with_shards(4, TtlLimits::default(), Cache::DEFAULT_BYTES);
         let now = Instant::now();
         let mut used = std::collections::HashSet::new();
 
@@ -701,10 +1036,22 @@ mod tests {
     /// because the index is a mask rather than a modulo.
     #[test]
     fn the_shard_count_is_rounded_up_to_a_power_of_two() {
-        assert_eq!(Cache::with_shards(3, TtlLimits::default()).shards.len(), 4);
-        assert_eq!(Cache::with_shards(0, TtlLimits::default()).shards.len(), 1);
         assert_eq!(
-            Cache::with_shards(16, TtlLimits::default()).shards.len(),
+            Cache::with_shards(3, TtlLimits::default(), Cache::DEFAULT_BYTES)
+                .shards
+                .len(),
+            4
+        );
+        assert_eq!(
+            Cache::with_shards(0, TtlLimits::default(), Cache::DEFAULT_BYTES)
+                .shards
+                .len(),
+            1
+        );
+        assert_eq!(
+            Cache::with_shards(16, TtlLimits::default(), Cache::DEFAULT_BYTES)
+                .shards
+                .len(),
             16
         );
     }
