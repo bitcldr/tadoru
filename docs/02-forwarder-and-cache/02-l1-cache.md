@@ -157,8 +157,9 @@ pub struct Cached {
 ```
 
 The fields of `NameEntry` and of `RecordSet` are **private**, which the first
-draft of this file did not say. Public ones let a caller store a set of one type under the key of
-another, and then a lookup for A answers with MX records. They would also let
+draft of this file did not say. Public ones let a caller store a set of one
+type under the key of another, and then a lookup for A answers with MX
+records. They would also let
 `types` and `denial` hold values at the same time, which is the state this shape
 exists to make impossible. One lock makes the transition atomic; private fields
 are what make it the only transition. The same argument applies to `RecordSet`:
@@ -305,11 +306,11 @@ ceiling by that margin.
 
 ### Eviction and admission
 
-**Eviction is least recently used, per shard.** A global order needs a global
-lock, which is what sharding removes. Each shard gets an equal share of the
-budget for the same reason: spending another shard's share needs a number they
-both write to, which is that same global lock. Names spread over the shards, so
-the shares fill together.
+**Eviction takes the least valuable of a sample, per shard.** A global order
+needs a global lock, which is what sharding removes. Each shard gets an equal
+share of the budget for the same reason: spending another shard's share needs a
+number they both write to, which is that same global lock. Names spread over the
+shards, so the shares fill together.
 
 Reaching an entry to evict it needs a way in that is not a walk of the map. A
 `HashMap` offers none, so each shard keeps a list of its keys to draw from,
@@ -332,10 +333,9 @@ number spreads eight draws over the list.
 
 Exact least-recently-used order needs a write on every hit, which contradicts a
 read-locked lookup. Two ways out, and the second is the choice: keep an atomic
-timestamp per entry, updated on a hit with a relaxed store, and evict the oldest
-of a small sample rather than the true oldest. Sampling eight entries and
-evicting the oldest of them is close enough to least-recently-used for a cache,
-and it keeps the read path on a read lock.
+timestamp per entry, updated on a hit with a relaxed store, and choose from a
+small sample rather than from the whole shard. Sampling eight entries is close
+enough for a cache, and it keeps the read path on a read lock.
 
 **Admission** is what the flood test is for. Under pressure, admitting a new
 entry means evicting an existing one, and a stream of names that will never be
@@ -344,20 +344,77 @@ asked again would evict the entries answering real traffic.
 The policy, stated so it can be built:
 
 - Each shard keeps a count-min sketch of how often each key has been **asked
-  for**, sized at four counters of four bits per entry the shard can hold.
+  for**: four counters per key, in four rows, and an estimate is the smallest of
+  them.
+- The counters are **eight bits**, not the four the first draft of this file
+  named. Four bits means two counters to a byte, and a lookup increments them
+  while holding the shard's read lock, so packing them would need either a lock
+  or a read-modify-write of a shared byte. Eight bits is what an atomic updates
+  on its own. The cost is four bytes per counted name, which the bound counts.
+- "Per entry the shard can hold" needs a number, and a cache bounded in bytes
+  has none. The width is the shard's budget divided by a nominal entry of 256
+  bytes, between 64 and a million. 256 is below what a name with one small
+  record set accounts for, so the table errs toward being large, which costs
+  memory and buys accuracy.
 - A lookup increments the sketch whether it hits or misses. A flood of unique
   names therefore leaves every one of them at a count of one.
-- When a full shard must evict, it samples eight entries, takes the one with the
-  lowest recent use, and admits the newcomer only when the newcomer's count is
-  higher. Otherwise the newcomer is refused and the answer is served without
-  being cached.
-- The sketch halves every counter when the shard has seen ten times its capacity
-  in lookups. Without that ageing, a name that was popular yesterday keeps out a
+- When a shard has no room for a newcomer, it samples eight entries and takes
+  the least valuable: the one asked for least often, and the least recently used
+  of those. The newcomer is admitted only when its own count is higher, and then
+  **that** entry is the one evicted. Otherwise the newcomer is refused and the
+  answer is served without being cached.
+- Two details of that were wrong in the first version and the flood test found
+  both. Comparing the newcomer against one sample and then evicting from another
+  decides nothing: a newcomer can beat some cold name and cost a name in
+  constant use its place. And choosing the victim by recency alone loses the
+  working set, because a name in constant use is still less recent than a name
+  inserted a moment ago, so under a flood the working set is always the oldest
+  thing in the cache. Frequency first, recency as the tie-break.
+- The question asked is whether there is room for **this** name, not whether the
+  shard is full at this instant. Eviction leaves a shard just under its budget,
+  so the second question admits everything.
+- The size rule is applied **before** admission and before anything is evicted.
+  A name too large to keep would otherwise clear a place on its way to being
+  refused, and a client asking for it over and over would drain the shard while
+  nothing was ever stored.
+- The estimate of what a name will cost must never come out under the truth. It
+  decides whether a newcomer is compared or waved through, and one waved through
+  that then does not fit makes the shard evict somebody to pay for it.
+- The counting table tells generations and classes apart even though the shard
+  does not. Sharing a count between two generations of one name means a lookup
+  under the new one raises the old entry's count as well, the two stay equal for
+  ever, and a rule that admits only on a strictly higher count can never replace
+  the stale entry with the current one.
+- A newcomer needing more than one place is compared against each of them. That
+  second comparison has no test, and the reason is worth stating: a newcomer
+  that won the first comparison beat the coldest resident, and anything colder
+  than the newcomer has already been displaced by the same rule, so the state
+  where the second candidate is warmer is one the policy itself prevents. The
+  loop costs nothing and does not depend on that argument staying true.
+- The sketch halves every counter when the shard has seen ten times its width in
+  lookups. Without that ageing, a name that was popular yesterday keeps out a
   name that is popular now.
+
+A newcomer that ties with the entry it would displace is refused, because the
+rule is "asked for more often" rather than "as often". That has a sharp edge
+worth naming: inside one ageing period, a full cache admits almost nothing new,
+since a name asked for once loses to an entry asked for once. Traffic recovers
+it, because the halving pulls old counts down while a name being asked for now
+keeps climbing, but the first minutes after a cache fills are worse than they
+need to be. The published fix is W-TinyLFU's admission window, a small area
+where everything is admitted and only what leaves it faces this test. It is a
+task below rather than code here, because it needs the hit ratio measured before
+and after to be worth its complexity.
 
 An entry larger than a sixteenth of a shard's budget is never admitted. One
 answer displacing a large part of a shard is a denial of service with extra
 steps.
+
+A shard has a floor on its budget for the same reason. The smallest counting
+table is a fixed size, and no name may take more than a sixteenth of a shard, so
+a shard has to be at least sixteen times the size of an entry worth keeping. A
+smaller bound passes its own arithmetic and then refuses every name that
+arrives, which is what a floor of a few kilobytes did.
 
 This is the admission side of TinyLFU, which is the published version of the
 same idea. Naming it is useful because the failure modes are documented.
@@ -405,17 +462,28 @@ needs a reason from a measurement.
       expiry is testable. `Instant` is the type: a test cannot name an absolute
       instant, but it does not need to, because `start + Duration` is what every
       expiry test compares against.
-- [x] Sampled least-recently-used eviction: an atomic timestamp per entry stored
-      on a hit, evicting the oldest of a sample of eight. The timestamp counts
-      milliseconds from when the cache was built, because an `Instant` cannot be
-      put in an atomic. A name is evicted whole, so its age is the **most**
-      recent use of any type at it: taking the oldest would evict a name whose
-      addresses are asked for constantly because nobody asks for its mail
-      record.
-- [ ] Count-min sketch per shard, incremented on every lookup, halved every ten
-      shard-capacities of lookups.
-- [ ] Admission: a newcomer displaces a sampled victim only when it has been
-      asked for more often. The count-min sketch is the next slice.
+- [x] Sampled eviction: an atomic timestamp per entry stored on a hit, and the
+      least valuable of a sample of eight is dropped. Least valuable and not
+      least recent, which the plan said and the flood test disproved: under a
+      flood the working set is always the least recent thing in the cache. The
+      timestamp counts milliseconds from when the cache was built, because an
+      `Instant` cannot be put in an atomic. A name is evicted whole, so its age
+      is the **most** recent use of any type at it: taking the oldest would
+      evict a name whose addresses are asked for constantly because nobody asks
+      for its mail record.
+- [x] Count-min sketch per shard, incremented on every lookup, halved every ten
+      widths of lookups. Eight-bit counters rather than four-bit, so a lookup
+      can increment them under the read lock, and a width derived from the
+      budget because a byte-bounded cache has no entry count. Both deviations
+      are argued above.
+- [x] Admission: a newcomer displaces a sampled victim only when it has been
+      asked for more often. A refused newcomer is served to the client and not
+      remembered. Eviction still runs afterwards, because the shard can be over
+      its budget for reasons that have nothing to do with the name that arrived.
+- [ ] An admission window, so a full cache is not closed to new names for a
+      whole ageing period. Needs the hit ratio measured with and without it
+      first: this is W-TinyLFU's answer to a weakness that traffic already
+      corrects slowly, and the complexity has to earn its place.
 - [x] Refuse an entry larger than a sixteenth of a shard. The rule measures the
       **whole name entry** after the write rather than the set that was added,
       because a name already in the cache grows one type at a time and a rule
@@ -434,11 +502,16 @@ needs a reason from a measurement.
 - [ ] Forward every ANY query and store nothing from its response, neither the
       response nor the records inside it.
 - [ ] Metrics: hits, misses, evictions, admissions refused, bytes per shard, and
-      entry count. The hit ratio is a phase exit criterion. Hits and misses are
-      counted; the rest arrive with the code that produces them.
-- [ ] Flood test with random names under one domain, asserting the memory bound
+      entry count. The hit ratio is a phase exit criterion. Hits, misses,
+      evictions and refusals are counted; a refusal carries the reason, which is
+      either that the name was too large or that it had not been asked for
+      enough. Bytes and entry count are gauges and need a reporting point, which
+      arrives when the cache is wired into the pipeline.
+- [x] Flood test with random names under one domain, asserting the memory bound
       holds and that entries answering real traffic survive. Also a phase exit
-      criterion.
+      criterion. Twenty thousand junk names against a working set of a hundred:
+      all hundred survive, and with admission removed the flood takes ninety
+      four of them.
 
 ## Testing
 

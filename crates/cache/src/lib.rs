@@ -13,6 +13,7 @@
 //! See `docs/02-forwarder-and-cache/02-l1-cache.md`.
 
 mod shard;
+mod sketch;
 pub mod telemetry;
 
 use std::collections::HashMap;
@@ -26,7 +27,7 @@ use ariadne_core::{CacheKey, Generation, RecordSet, Validation, Value};
 use dns_proto::{RecordType, Ttl};
 use metrics::counter;
 
-use shard::Shard;
+use shard::{Incoming, Shard};
 
 /// The bounds an operator puts on a TTL, and what happens to one outside them.
 ///
@@ -238,6 +239,22 @@ impl Cache {
     /// The shard count when the machine cannot say how many cores it has.
     const FALLBACK_SHARDS: usize = 8;
 
+    /// The smallest budget a shard is given.
+    ///
+    /// A shard has a fixed cost before it holds anything: the smallest counting
+    /// table is `MIN_WIDTH * ROWS` bytes, and a bound below the cost of
+    /// enforcing it cannot be met. A caller asking for less gets this rather
+    /// than a cache that sits over its limit while empty.
+    ///
+    /// The number is set by the other rule rather than by that cost. No name
+    /// may take more than a sixteenth of a shard, so a shard has to be sixteen
+    /// times the size of an entry worth keeping. An entry with one small record
+    /// set accounts for a few hundred bytes, so a sixteenth of 32 kibibytes is
+    /// comfortably more than one. A smaller floor passes its own arithmetic and
+    /// then refuses every name that arrives, which review found in the first
+    /// version at 4 kibibytes.
+    const MIN_SHARD_BYTES: usize = 32 * 1024;
+
     /// What the cache may account for, in bytes, when nobody says otherwise.
     ///
     /// 64 mebibytes holds a homelab's working set several times over and is a
@@ -269,7 +286,7 @@ impl Cache {
         // Split evenly. A shard cannot spend another shard's share without a
         // number they both write to, which is the global lock this design does
         // not have. Names spread over the shards, so the shares fill together.
-        let budget = (bytes / shards).max(1);
+        let budget = (bytes / shards).max(Self::MIN_SHARD_BYTES);
         Self {
             shards: (0..shards)
                 .map(|_| RwLock::new(Shard::new(budget)))
@@ -320,7 +337,17 @@ impl Cache {
             Ok(shard) => shard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        shard.insert(key, set, ttl, expires_at, now, self.tick(now))
+        shard.insert(
+            Incoming {
+                hash: self.counted(&key),
+                key,
+                set,
+                ttl,
+                expires_at,
+            },
+            now,
+            self.tick(now),
+        )
     }
 
     /// Look for the records of one type at one name.
@@ -329,6 +356,11 @@ impl Cache {
             Ok(shard) => shard,
             Err(poisoned) => poisoned.into_inner(),
         };
+
+        // Recorded whether the lookup hits or misses. A miss is what earns a
+        // name its way into the cache, so counting only hits would mean nothing
+        // new could ever be admitted under pressure.
+        shard.record(self.counted(key));
 
         let hit = shard.get(key, rtype, now, self.tick(now)).map(|entry| {
             let Value::Positive(set) = &entry.value;
@@ -379,14 +411,37 @@ impl Cache {
     /// one name has to be written together. The class and the generation are
     /// part of the key inside the shard, not part of where it lives.
     fn shard_for(&self, key: &CacheKey) -> &RwLock<Shard> {
-        let index = self.shard_index(key);
-        &self.shards[index]
+        &self.shards[self.shard_index(key)]
     }
 
     fn shard_index(&self, key: &CacheKey) -> usize {
-        let hash = self.hasher.hash_one(&key.name);
         // The count is a power of two, so the mask is the modulo.
-        (hash as usize) & (self.shards.len() - 1)
+        (self.hash(key) as usize) & (self.shards.len() - 1)
+    }
+
+    /// The one hash of a key, used to choose its shard and to find its counters
+    /// in that shard's sketch.
+    ///
+    /// The **name** and nothing else, for the same reason the shard is chosen
+    /// by the name: every type at a name is written together.
+    fn hash(&self, key: &CacheKey) -> u64 {
+        self.hasher.hash_one(&key.name)
+    }
+
+    /// The same hash, with the class and the generation folded in.
+    ///
+    /// The counting table has to tell generations apart even though the shard
+    /// does not. Sharing a count between them means a lookup under the new
+    /// generation raises the old entry's count as well, the two are then always
+    /// equal, and a rule that admits only on a strictly higher count can never
+    /// replace the obsolete entry with the current one. Found by review.
+    ///
+    /// Mixed rather than hashed again, because the name is the long part and it
+    /// has already been hashed.
+    fn counted(&self, key: &CacheKey) -> u64 {
+        self.hash(key)
+            ^ key.generation.value().wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ u64::from(key.class.value()).wrapping_mul(0xFF51_AFD7_ED55_8CCD)
     }
 }
 
@@ -497,6 +552,46 @@ mod tests {
         RecordSet::new(records).expect("a filler set")
     }
 
+    /// Ask for a name, then store it, which is the order a real query takes:
+    /// the lookup misses, the forwarder answers, the answer is cached.
+    ///
+    /// The order matters to admission. A name that was never asked for has no
+    /// count, and a cache under pressure keeps what has been asked for.
+    fn miss_then_insert(cache: &Cache, set: RecordSet, at: Instant) -> bool {
+        let key = CacheKey::new(set.name().clone(), set.class(), Generation::INITIAL);
+        let _ = cache.get(&key, set.rtype(), at);
+        cache.insert(Generation::INITIAL, set, at)
+    }
+
+    /// A shard costs something before it holds anything, so a budget below that
+    /// cost cannot be met. The floor is what keeps an empty cache inside its
+    /// own bound, and what leaves room for a name to be stored at all: no name
+    /// may exceed a sixteenth of a shard, so a shard smaller than sixteen
+    /// entries refuses everything while its own arithmetic looks correct.
+    #[test]
+    fn a_budget_below_what_a_shard_costs_is_raised_to_it() {
+        let tiny = Cache::with_shards(1, TtlLimits::default(), 1);
+        assert!(
+            tiny.accounted_bytes() <= Cache::MIN_SHARD_BYTES,
+            "an empty cache already holds {} bytes",
+            tiny.accounted_bytes()
+        );
+
+        // And the floor leaves room for an ordinary name. This is the half the
+        // arithmetic above does not cover: a floor of a few kilobytes passes it
+        // and then refuses every name that arrives.
+        let now = Instant::now();
+        assert!(
+            tiny.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 2), now),
+            "the smallest shard cannot hold one ordinary name"
+        );
+        assert!(tiny.get(&key(EXAMPLE), RecordType::A, now).is_some());
+
+        // The floor is per shard, so more shards cost more.
+        let wide = Cache::with_shards(8, TtlLimits::default(), 1);
+        assert!(wide.accounted_bytes() <= 8 * Cache::MIN_SHARD_BYTES);
+    }
+
     /// The bound is the point of the whole design. A flood of names that will
     /// never be asked for again must cost a fixed amount of memory, not all of
     /// it.
@@ -508,7 +603,7 @@ mod tests {
 
         for n in 0..4_000 {
             let wire = host(n);
-            cache.insert(Generation::INITIAL, addresses(&wire, 300, 4), now);
+            miss_then_insert(&cache, addresses(&wire, 300, 4), now);
             assert!(
                 cache.accounted_bytes() <= BUDGET,
                 "{} bytes at name {n}, over a budget of {BUDGET}",
@@ -516,10 +611,10 @@ mod tests {
             );
         }
 
-        assert!(!cache.is_empty(), "the cache evicted itself empty");
+        assert!(!cache.is_empty(), "the cache ended up holding nothing");
         assert!(
             cache.len() < 4_000,
-            "nothing was evicted, so nothing was bounded"
+            "nothing was dropped, so nothing was bounded"
         );
     }
 
@@ -527,22 +622,27 @@ mod tests {
     /// only for small entries is not a bound, which is why the limit counts
     /// bytes rather than names.
     ///
-    /// Every insert must be admitted. Refusing them all would satisfy a budget
-    /// assertion on its own and prove nothing about eviction.
+    /// Large entries must really be stored, not merely refused: refusing them
+    /// all would satisfy a budget assertion on its own and prove nothing. So
+    /// the test asserts that the cache ends up mostly full of them.
     #[test]
     fn the_budget_holds_for_large_entries_too() {
         const BUDGET: usize = 256 * 1024;
         let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
         let now = Instant::now();
+        let mut stored = 0;
 
         for n in 0..500 {
             let wire = host(n);
+            let key = key(&wire);
+            // Twice, so this name outranks whatever it displaces.
+            let _ = cache.get(&key, RecordType::A, now);
+            let _ = cache.get(&key, RecordType::A, now);
             // Fifty addresses rather than one, so each name is heavy and still
             // inside the one-sixteenth limit.
-            assert!(
-                cache.insert(Generation::INITIAL, addresses(&wire, 300, 50), now),
-                "a large but permitted name was refused at {n}"
-            );
+            if cache.insert(Generation::INITIAL, addresses(&wire, 300, 50), now) {
+                stored += 1;
+            }
             assert!(
                 cache.accounted_bytes() <= BUDGET,
                 "{} bytes at name {n}, over a budget of {BUDGET}",
@@ -550,10 +650,15 @@ mod tests {
             );
         }
 
-        assert!(!cache.is_empty(), "the cache evicted itself empty");
+        assert!(stored > 10, "only {stored} large names were ever stored");
+        assert!(
+            cache.accounted_bytes() > BUDGET / 2,
+            "the cache holds {} bytes of a {BUDGET} budget, so it is not full of them",
+            cache.accounted_bytes()
+        );
         assert!(
             cache.len() < 500,
-            "nothing was evicted, so nothing was bounded"
+            "nothing was dropped, so nothing was bounded"
         );
     }
 
@@ -564,7 +669,7 @@ mod tests {
     fn a_name_larger_than_a_sixteenth_of_the_shard_is_refused() {
         // A sixteenth of this is small enough that a set of many addresses
         // exceeds it, and large enough that an ordinary name does not.
-        const BUDGET: usize = 8 * 1024;
+        const BUDGET: usize = Cache::MIN_SHARD_BYTES;
         let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
         let now = Instant::now();
 
@@ -638,7 +743,7 @@ mod tests {
     /// accounting could not see them, until the shard could hold nothing.
     #[test]
     fn refusing_a_name_over_and_over_leaks_nothing() {
-        const BUDGET: usize = 8 * 1024;
+        const BUDGET: usize = Cache::MIN_SHARD_BYTES;
         let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
         let now = Instant::now();
         let wire = host(3);
@@ -701,16 +806,189 @@ mod tests {
         );
     }
 
+    /// A name too large to keep must not cost anybody their place on its way to
+    /// being refused. A client asking for one over and over would otherwise
+    /// drain the shard while nothing was ever stored.
+    #[test]
+    fn an_oversized_name_evicts_nobody() {
+        const BUDGET: usize = Cache::MIN_SHARD_BYTES;
+        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let now = Instant::now();
+
+        // Fill it with ordinary names.
+        for n in 0..200 {
+            let wire = host(n);
+            miss_then_insert(&cache, addresses(&wire, 300, 1), now);
+        }
+        let before = cache.len();
+        assert!(before > 0);
+
+        // Asked for constantly, so admission would let it in if the size rule
+        // did not come first. Without that, admission refuses it on its own and
+        // this test passes whether the size rule runs before eviction or after.
+        let huge = host(500);
+        let huge_key = key(&huge);
+        for _ in 0..200 {
+            let _ = cache.get(&huge_key, RecordType::A, now);
+        }
+        for _ in 0..100 {
+            assert!(
+                !cache.insert(Generation::INITIAL, addresses(&huge, 300, 200), now),
+                "a name over the size limit was stored"
+            );
+        }
+
+        assert_eq!(
+            cache.len(),
+            before,
+            "asking for a name too large to keep emptied the cache"
+        );
+    }
+
+    /// The counting table has to tell two generations of one name apart, while
+    /// the shard they live in is still chosen by the name alone.
+    ///
+    /// Sharing the count means a lookup under the new generation raises the old
+    /// entry's count too, so the stale entry defends itself with the traffic
+    /// meant for its replacement.
+    #[test]
+    fn a_generation_is_counted_on_its_own() {
+        let cache = cache();
+        let old = key(EXAMPLE);
+        let next = CacheKey::new(name(EXAMPLE), Class::IN, Generation::new(1));
+
+        assert_ne!(
+            cache.counted(&old),
+            cache.counted(&next),
+            "two generations of one name share a count"
+        );
+        assert_eq!(
+            cache.counted(&old),
+            cache.counted(&key(EXAMPLE)),
+            "one key counted twice under two different numbers"
+        );
+        assert_eq!(
+            cache.shard_index(&old),
+            cache.shard_index(&next),
+            "two generations of one name landed in different shards"
+        );
+    }
+
+    /// And the class, for the same reason.
+    #[test]
+    fn a_class_is_counted_on_its_own() {
+        let cache = cache();
+        let internet = key(EXAMPLE);
+        let chaos = CacheKey::new(name(EXAMPLE), Class::CH, Generation::INITIAL);
+        assert_ne!(cache.counted(&internet), cache.counted(&chaos));
+    }
+
+    /// ADR-004 makes an entry from an older configuration stale whatever its
+    /// TTL says, so the current generation has to be able to take a stale
+    /// entry's place in a full cache.
+    ///
+    /// It cannot if the two generations share a count. Every lookup under the
+    /// new generation would raise the old entry's count as well, the two would
+    /// stay equal for ever, and a rule that admits only on a strictly higher
+    /// count could never replace one with the other however often it was asked
+    /// for. Found by review.
+    #[test]
+    fn a_new_generation_can_take_the_place_of_the_old_one() {
+        const BUDGET: usize = Cache::MIN_SHARD_BYTES;
+        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let now = Instant::now();
+
+        // A full shard, every name asked for once.
+        for n in 0..200 {
+            let wire = host(n);
+            miss_then_insert(&cache, addresses(&wire, 3_600, 1), now);
+        }
+        let held = cache.len();
+        assert!(held > 0);
+
+        // One name under the next generation, asked for far more often than
+        // anything in the cache.
+        let wire = host(0);
+        let next = CacheKey::new(name(&wire), Class::IN, Generation::new(1));
+        for _ in 0..40 {
+            let _ = cache.get(&next, RecordType::A, now);
+        }
+
+        assert!(
+            cache.insert(Generation::new(1), addresses(&wire, 3_600, 1), now),
+            "a name asked for forty times could not enter a cache of names asked for once"
+        );
+        assert!(cache.get(&next, RecordType::A, now).is_some());
+        assert!(cache.accounted_bytes() <= BUDGET);
+    }
+
+    /// The phase exit criterion: a flood of random names must not evict the
+    /// entries answering real traffic.
+    ///
+    /// A hundred names are asked for in a loop while a million-name flood
+    /// arrives. Eviction alone loses this: every newcomer displaces something,
+    /// so the working set drains away. Admission is what wins it, because a
+    /// flooded name is asked for once and a real one is asked for constantly.
+    #[test]
+    fn a_flood_does_not_evict_the_working_set() {
+        // Room for about two hundred names, of which the working set is half.
+        // A cache with room to spare survives a flood however it chooses its
+        // victims, so a test with room to spare tests nothing: the numbers
+        // below are measured at this size and are all above ninety when the
+        // cache is twice as large.
+        const BUDGET: usize = 128 * 1024;
+        const REAL: usize = 100;
+        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let start = Instant::now();
+
+        // The working set, asked for and stored the way a real query does.
+        for n in 0..REAL {
+            let wire = host(n);
+            miss_then_insert(&cache, addresses(&wire, 3_600, 2), start);
+        }
+
+        for round in 0..20_000 {
+            let at = start + Duration::from_millis(u64::try_from(round).unwrap_or(0));
+
+            // One real question, from a client that keeps asking.
+            let wanted = host(round % REAL);
+            let _ = cache.get(&key(&wanted), RecordType::A, at);
+
+            // And one name nobody will ever ask for again.
+            let junk = host(1_000_000 + round);
+            miss_then_insert(&cache, addresses(&junk, 3_600, 2), at);
+        }
+
+        let end = start + Duration::from_secs(21);
+        let survivors = (0..REAL)
+            .filter(|n| cache.get(&key(&host(*n)), RecordType::A, end).is_some())
+            .count();
+
+        // Measured at this size: 86 survive as built, 70 with admission
+        // removed, and 77 when the victim is chosen by recency alone. The
+        // threshold sits above both, so removing either half of the policy
+        // fails this test.
+        assert!(
+            survivors >= 80,
+            "the flood took {} of {REAL} names out of the cache",
+            REAL - survivors
+        );
+        assert!(
+            cache.accounted_bytes() <= BUDGET,
+            "the flood broke the bound"
+        );
+    }
+
     /// Eviction must not lose the accounting. A shard that forgot to subtract
     /// would stop evicting; one that subtracted twice would evict everything.
     #[test]
     fn eviction_keeps_the_accounting_honest() {
-        const BUDGET: usize = 16 * 1024;
+        const BUDGET: usize = Cache::MIN_SHARD_BYTES;
         let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
         let now = Instant::now();
         for n in 0..1_000 {
             let wire = host(n);
-            cache.insert(Generation::INITIAL, addresses(&wire, 300, 1), now);
+            miss_then_insert(&cache, addresses(&wire, 300, 1), now);
         }
 
         // Every name still held is one the accounting must cover, and the
