@@ -18,6 +18,7 @@
 //! That is what lets [`crate::Record`] hold a plain `Ttl`.
 
 use crate::{ProtoError, RecordType, Section};
+use std::borrow::Cow;
 
 /// Bit layout of the 32-bit word that sits where a TTL sits
 /// (RFC 6891 section 6.1.3).
@@ -44,7 +45,7 @@ pub struct Edns<'a> {
     /// The requester wants DNSSEC records (RFC 3225).
     pub dnssec_ok: bool,
     /// Options as they arrived, validated to tile exactly.
-    options: &'a [u8],
+    options: Cow<'a, [u8]>,
 }
 
 impl<'a> Edns<'a> {
@@ -69,7 +70,7 @@ impl<'a> Edns<'a> {
             payload_size,
             version: 0,
             dnssec_ok: false,
-            options: &[],
+            options: Cow::Borrowed(&[]),
         }
     }
 
@@ -118,7 +119,7 @@ impl<'a> Edns<'a> {
             payload_size,
             version: (metadata >> wire::VERSION_SHIFT) as u8,
             dnssec_ok: metadata & wire::DNSSEC_OK != 0,
-            options,
+            options: Cow::Borrowed(options),
         };
         let extended_rcode = (metadata >> wire::EXTENDED_RCODE_SHIFT) as u8;
 
@@ -157,7 +158,7 @@ impl<'a> Edns<'a> {
                 len: self.options.len(),
             })?;
         out.extend_from_slice(&rdlength.to_be_bytes());
-        out.extend_from_slice(self.options);
+        out.extend_from_slice(&self.options);
         Ok(())
     }
 
@@ -192,10 +193,20 @@ impl<'a> Edns<'a> {
     ///
     /// An option code we do not recognize is yielded unchanged rather than
     /// skipped or rejected (RFC 6891 section 6.1.2).
-    pub fn options(&self) -> EdnsOptions<'a> {
+    pub fn options(&self) -> EdnsOptions<'_> {
         EdnsOptions {
-            bytes: self.options,
+            bytes: &self.options,
             pos: 0,
+        }
+    }
+
+    /// Take ownership, so the record can outlive the packet it was read from.
+    pub fn into_owned(self) -> Edns<'static> {
+        Edns {
+            payload_size: self.payload_size,
+            version: self.version,
+            dnssec_ok: self.dnssec_ok,
+            options: Cow::Owned(self.options.into_owned()),
         }
     }
 }
@@ -274,6 +285,52 @@ mod tests {
         assert_eq!(extended_rcode, 0);
         assert_eq!(edns.options().count(), 0);
         assert_eq!(end, OPT.len());
+    }
+
+    /// `options` became a `Cow` so an OPT record can outlive the packet. The
+    /// common case must still borrow: allocating for every OPT record would pay
+    /// the ownership cost on every query, including the ones that never leave
+    /// the buffer they arrived in.
+    #[test]
+    fn parsed_options_borrow_the_packet() {
+        let mut message = vec![0u8; 0];
+        message.extend_from_slice(&[0, 0, 41, 0x04, 0xD0, 0, 0, 0x80, 0x00]);
+        let options: &[u8] = &[0x00, 0x0A, 0x00, 0x02, 0xAB, 0xCD];
+        message.extend_from_slice(&(options.len() as u16).to_be_bytes());
+        message.extend_from_slice(options);
+
+        let (edns, _, _) = Edns::parse(&message, 0).expect("a valid OPT record");
+        assert!(
+            matches!(edns.options, Cow::Borrowed(_)),
+            "the common case must not allocate"
+        );
+    }
+
+    /// And taking ownership keeps every field, not only the option bytes.
+    #[test]
+    fn owning_an_opt_record_keeps_every_field() {
+        let mut message = vec![0u8; 0];
+        message.extend_from_slice(&[0, 0, 41, 0x04, 0xD0, 0, 0, 0x80, 0x00]);
+        let options: &[u8] = &[0x00, 0x0A, 0x00, 0x02, 0xAB, 0xCD];
+        message.extend_from_slice(&(options.len() as u16).to_be_bytes());
+        message.extend_from_slice(options);
+
+        let (parsed, _, _) = Edns::parse(&message, 0).expect("a valid OPT record");
+        assert_eq!(parsed.clone().into_owned(), parsed, "conversion lost data");
+
+        let owned = {
+            let packet = message.clone();
+            let (edns, _, _) = Edns::parse(&packet, 0).expect("a valid OPT record");
+            edns.into_owned()
+        };
+        assert_eq!(owned.payload_size, 1232);
+        assert_eq!(owned.version, 0);
+        assert!(owned.dnssec_ok);
+        let seen: Vec<(u16, Vec<u8>)> = owned
+            .options()
+            .map(|(code, value)| (code, value.to_vec()))
+            .collect();
+        assert_eq!(seen, vec![(10u16, vec![0xAB, 0xCD])]);
     }
 
     #[test]

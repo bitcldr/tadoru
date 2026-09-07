@@ -44,6 +44,15 @@ impl<'a> Question<'a> {
         Ok((question, after_name + Self::FIXED_LEN))
     }
 
+    /// Take ownership, so the question can outlive the packet it was read from.
+    pub fn into_owned(self) -> Question<'static> {
+        Question {
+            name: self.name.into_owned(),
+            qtype: self.qtype,
+            qclass: self.qclass,
+        }
+    }
+
     /// Append the question, with the name written out in full.
     pub fn write(&self, out: &mut Vec<u8>) {
         self.write_compressed(out, &mut NameOffsets::disabled());

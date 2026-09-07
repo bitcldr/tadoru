@@ -120,6 +120,14 @@ impl<'a> UnknownRdata<'a> {
     pub fn data(&self) -> &[u8] {
         &self.data
     }
+
+    /// Take ownership, so the payload can outlive the packet it was read from.
+    pub fn into_owned(self) -> UnknownRdata<'static> {
+        UnknownRdata {
+            rtype: self.rtype,
+            data: Cow::Owned(self.data.into_owned()),
+        }
+    }
 }
 
 /// An obsolete RFC 1035 mail record whose payload is a single domain name:
@@ -141,6 +149,14 @@ pub struct MailName<'a> {
 }
 
 impl<'a> MailName<'a> {
+    /// Take ownership, so the record can outlive the packet it was read from.
+    pub fn into_owned(self) -> MailName<'static> {
+        MailName {
+            rtype: self.rtype,
+            name: self.name.into_owned(),
+        }
+    }
+
     /// Returns `None` unless `rtype` is one of MD, MF, MB, MG, or MR.
     pub fn new(rtype: RecordType, name: Name<'a>) -> Option<Self> {
         if is_mail_name(rtype) {
@@ -206,6 +222,21 @@ pub struct Soa<'a> {
     pub minimum: u32,
 }
 
+impl Soa<'_> {
+    /// Take ownership, so the record can outlive the packet it was read from.
+    pub fn into_owned(self) -> Soa<'static> {
+        Soa {
+            mname: self.mname.into_owned(),
+            rname: self.rname.into_owned(),
+            serial: self.serial,
+            refresh: self.refresh,
+            retry: self.retry,
+            expire: self.expire,
+            minimum: self.minimum,
+        }
+    }
+}
+
 /// The payload of a TXT record: one or more length-prefixed strings.
 ///
 /// Kept as raw bytes with the strings validated to tile the payload exactly.
@@ -213,7 +244,7 @@ pub struct Soa<'a> {
 /// borrow the message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TxtData<'a> {
-    bytes: &'a [u8],
+    bytes: Cow<'a, [u8]>,
 }
 
 impl<'a> TxtData<'a> {
@@ -237,19 +268,28 @@ impl<'a> TxtData<'a> {
                 return None;
             }
         }
-        Some(Self { bytes })
+        Some(Self {
+            bytes: Cow::Borrowed(bytes),
+        })
     }
 
     /// The encoded bytes, ready to write.
-    pub fn as_bytes(&self) -> &'a [u8] {
-        self.bytes
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Take ownership, so the payload can outlive the packet it was read from.
+    pub fn into_owned(self) -> TxtData<'static> {
+        TxtData {
+            bytes: Cow::Owned(self.bytes.into_owned()),
+        }
     }
 
     /// The strings, in order. Each can be empty and can hold arbitrary bytes,
     /// so this yields slices rather than `str`.
-    pub fn strings(&self) -> TxtStrings<'a> {
+    pub fn strings(&self) -> TxtStrings<'_> {
         TxtStrings {
-            bytes: self.bytes,
+            bytes: &self.bytes,
             pos: 0,
         }
     }
@@ -364,6 +404,46 @@ impl<'a> RData<'a> {
 
         reader.finish(rdata.start)?;
         Ok(parsed)
+    }
+
+    /// Take ownership, so the payload can outlive the packet it was read from.
+    ///
+    /// This walks the whole payload. A record owns its names and its bytes
+    /// separately, so there is no single allocation that makes the rest owned.
+    pub fn into_owned(self) -> RData<'static> {
+        match self {
+            Self::A(address) => RData::A(address),
+            Self::Aaaa(address) => RData::Aaaa(address),
+            Self::Ns(name) => RData::Ns(name.into_owned()),
+            Self::Cname(name) => RData::Cname(name.into_owned()),
+            Self::Ptr(name) => RData::Ptr(name.into_owned()),
+            Self::Soa(soa) => RData::Soa(soa.into_owned()),
+            Self::Mx {
+                preference,
+                exchange,
+            } => RData::Mx {
+                preference,
+                exchange: exchange.into_owned(),
+            },
+            Self::Txt(txt) => RData::Txt(txt.into_owned()),
+            Self::MailName(mail) => RData::MailName(mail.into_owned()),
+            Self::Minfo { rmailbx, emailbx } => RData::Minfo {
+                rmailbx: rmailbx.into_owned(),
+                emailbx: emailbx.into_owned(),
+            },
+            Self::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => RData::Srv {
+                priority,
+                weight,
+                port,
+                target: target.into_owned(),
+            },
+            Self::Unknown(unknown) => RData::Unknown(unknown.into_owned()),
+        }
     }
 
     /// The type this payload belongs to.
@@ -651,7 +731,7 @@ impl<'a> Reader<'a> {
             self.take(len)?;
         }
         Ok(TxtData {
-            bytes: &self.message[start..self.pos],
+            bytes: Cow::Borrowed(&self.message[start..self.pos]),
         })
     }
 
@@ -1098,6 +1178,25 @@ mod tests {
                 ProtoError::QuestionOnlyRecordType { offset: 0, rtype },
                 "{rtype} must be rejected"
             );
+        }
+    }
+
+    /// `TxtData` and `UnknownRdata` hold a `Cow` so a payload can outlive the
+    /// packet. The common case must still borrow: a parse that allocated for
+    /// every payload would pay `into_owned`'s cost on every query, including
+    /// the ones that never need it.
+    #[test]
+    fn a_parsed_payload_borrows_the_packet() {
+        let message = b"\x05hello";
+        match RData::parse(message, RecordType::TXT, 0..message.len()).unwrap() {
+            RData::Txt(txt) => assert!(matches!(txt.bytes, Cow::Borrowed(_))),
+            other => panic!("expected TXT, got {other:?}"),
+        }
+
+        let opaque = b"\xAA\xBB\xCC";
+        match RData::parse(opaque, RecordType::new(64000), 0..opaque.len()).unwrap() {
+            RData::Unknown(unknown) => assert!(matches!(unknown.data, Cow::Borrowed(_))),
+            other => panic!("expected Unknown, got {other:?}"),
         }
     }
 

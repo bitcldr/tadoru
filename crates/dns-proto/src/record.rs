@@ -96,6 +96,16 @@ impl<'a> Record<'a> {
         }
     }
 
+    /// Take ownership, so the record can outlive the packet it was read from.
+    pub fn into_owned(self) -> Record<'static> {
+        Record {
+            name: self.name.into_owned(),
+            class: self.class,
+            ttl: self.ttl,
+            rdata: self.rdata.into_owned(),
+        }
+    }
+
     /// The record's type, taken from its payload.
     pub fn record_type(&self) -> RecordType {
         self.rdata.record_type()
