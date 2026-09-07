@@ -8,11 +8,13 @@
 
 use std::io;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use pipeline::{DnsService, QueryContext, Response, Transport};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
+use tokio::sync::Semaphore;
 use tracing::{Instrument, debug, trace_span, warn};
 
 /// Largest datagram we accept.
@@ -31,6 +33,19 @@ const MAX_DATAGRAM: usize = 4096;
 /// A full local send buffer must not stop this worker serving everyone else on
 /// its socket.
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How many queries one worker will have in flight at once.
+///
+/// Phase 01 answered every query inline, because nothing waited. Phase 02
+/// forwards, and a forwarded query waits up to three seconds, so answering
+/// inline would let one slow lookup stall every other query on that socket,
+/// including the ones this server answers from its own data.
+///
+/// The bound is what stops that becoming the opposite problem. Without it a
+/// flood spawns a task per datagram, which is memory an attacker chooses the
+/// size of. At the bound the worker stops reading and the pressure stays in the
+/// kernel's receive queue, where it belongs.
+const MAX_IN_FLIGHT: usize = 256;
 
 /// Run the UDP listener until the task is cancelled.
 ///
@@ -58,6 +73,7 @@ pub async fn serve(
 
     let mut running = tokio::task::JoinSet::new();
     for socket in sockets {
+        let service = service.clone();
         running.spawn(async move { worker(socket, service, max_udp_payload).await });
     }
 
@@ -149,39 +165,49 @@ fn is_transient(error: &io::Error) -> bool {
     )
 }
 
-/// Read, answer, reply, and do it again.
+/// Read, hand the query to a task, and do it again.
 ///
-/// The query is answered inline rather than in a spawned task. The pipeline is
-/// short and does no waiting in this phase, so a spawn costs more than it
-/// saves. Phase 02 spawns the slow path only, when a cache miss has to wait for
-/// an upstream server.
+/// Phase 01 answered inline, because the pipeline did no waiting. Phase 02
+/// forwards, and a forwarded query waits up to three seconds, so one slow
+/// lookup would hold every other query on this socket. Each query now runs in
+/// its own task, at the cost of one copy of the datagram and one task per
+/// query. The number in flight is bounded, and the bound is what keeps a flood
+/// from turning into memory.
 async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) -> io::Result<()> {
-    // Both buffers live as long as the worker, so the transport allocates
-    // nothing for each query. The pipeline still allocates for the answer it
-    // builds.
-    //
     // One byte more than the limit, so a datagram that fills the buffer is
     // recognized as oversized rather than silently cut.
     let mut query = vec![0u8; MAX_DATAGRAM + 1];
-    let mut answer = Vec::with_capacity(MAX_DATAGRAM);
+    let socket = Arc::new(socket);
+    let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
+    // The query tasks belong to this worker. A `JoinSet` aborts what it holds
+    // when it is dropped, so a cancelled worker takes its queries with it.
+    // Detached tasks would keep the socket alive through their `Arc` and go on
+    // answering after the server was told to stop, which also delays the rebind
+    // that a restart needs.
+    let mut queries = tokio::task::JoinSet::new();
 
     loop {
+        // The permit is taken before the read, not after. Reading first and then
+        // waiting for a permit would leave the datagram in hand with nowhere to
+        // put it, so the queue would grow in this process instead of in the
+        // kernel, where the pressure belongs.
+        let Ok(permit) = Arc::clone(&in_flight).acquire_owned().await else {
+            return Ok(()); // The semaphore is closed, so this worker is done.
+        };
+
         let (len, client) = match socket.recv_from(&mut query).await {
             Ok(received) => received,
-            // A receive error says nothing about the next datagram. Linux
-            // reports ECONNREFUSED here when an earlier answer bounced off a
-            // closed port, so an unreachable peer must not remove this worker.
+            // ICMP from an earlier reply, reported on the next receive. It says
+            // nothing about the next datagram, so the worker keeps going.
             Err(error) if is_transient(&error) => {
-                debug!(%error, "ignoring a transient UDP receive error");
+                debug!(%error, "ignored a transient UDP receive error");
                 continue;
             }
             Err(error) => return Err(error),
         };
 
-        // The kernel dropped the rest of this datagram, so what we hold is not
-        // what the peer sent.
         if len > MAX_DATAGRAM {
-            debug!(%client, "dropped an oversized datagram");
+            debug!(%client, len, "dropped an oversized datagram");
             continue;
         }
 
@@ -192,31 +218,49 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
             received_at: std::time::Instant::now(),
         };
 
-        answer.clear();
+        // The query is copied because the task outlives this iteration and the
+        // read buffer is reused by the next one. One allocation per query is
+        // the price of not blocking the worker, and a pool would remove it once
+        // a measurement says it matters.
+        let bytes = query[..len].to_vec();
+        let socket = Arc::clone(&socket);
+        let service = service.clone();
 
         // A span, not a log line. One line per query is a denial of service this
         // server performs on itself, so the detail sits at trace level and the
         // numbers live in metrics. The span follows the query across every await
         // point inside the pipeline.
-        let outcome = service
-            .handle(&query[..len], context, &mut answer)
-            .instrument(trace_span!("query", %client, transport = "udp"))
-            .await;
+        // Finished tasks are reaped here rather than awaited. Without this the
+        // set grows for the life of the worker, which is the leak a `JoinSet`
+        // introduces if nothing ever takes from it.
+        while queries.try_join_next().is_some() {}
 
-        // Silence is the whole response to a packet we cannot read. A reply to a
-        // forged source address turns this server into an amplifier.
-        if outcome == Response::Drop {
-            debug!(%client, "dropped an unreadable datagram");
-            continue;
-        }
+        queries.spawn(
+            async move {
+                let mut answer = Vec::with_capacity(MAX_DATAGRAM);
+                let outcome = service.handle(&bytes, context, &mut answer).await;
 
-        match tokio::time::timeout(SEND_TIMEOUT, socket.send_to(&answer, client)).await {
-            Ok(Ok(_)) => {}
-            // One failed send says nothing about the next one, so the worker
-            // keeps going.
-            Ok(Err(error)) => warn!(%client, %error, "could not send a UDP response"),
-            Err(_) => warn!(%client, "gave up sending a UDP response"),
-        }
+                // Silence is the whole response to a packet we cannot read. A
+                // reply to a forged source address turns this server into an
+                // amplifier.
+                if outcome == Response::Drop {
+                    debug!(%client, "dropped an unreadable datagram");
+                    return;
+                }
+
+                match tokio::time::timeout(SEND_TIMEOUT, socket.send_to(&answer, client)).await {
+                    Ok(Ok(_)) => {}
+                    // One failed send says nothing about the next one.
+                    Ok(Err(error)) => warn!(%client, %error, "could not send a UDP response"),
+                    Err(_) => warn!(%client, "gave up sending a UDP response"),
+                }
+
+                // Held until the answer is sent, so the bound covers the whole
+                // query rather than only the part before the reply.
+                drop(permit);
+            }
+            .instrument(trace_span!("query", %client, transport = "udp")),
+        );
     }
 }
 
@@ -225,7 +269,9 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
 mod tests {
     use super::*;
     use dns_proto::{Class, Message, Rcode, RecordType};
+    use pipeline::Upstream;
     use std::time::Duration;
+    use tokio::task::JoinHandle;
 
     fn query_bytes(name: &[u8]) -> Vec<u8> {
         let mut bytes = vec![0x12, 0x34, 0x01, 0x00];
@@ -240,12 +286,98 @@ mod tests {
     /// Start a worker on an ephemeral port and return a client socket plus the
     /// address to send to.
     async fn running_worker() -> (UdpSocket, SocketAddr) {
+        let (client, address, _) = worker_with(DnsService::new()).await;
+        (client, address)
+    }
+
+    /// The same, with a service the caller built, and the worker's handle so a
+    /// test can cancel it.
+    async fn worker_with(service: DnsService) -> (UdpSocket, SocketAddr, JoinHandle<()>) {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let address = server.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = worker(server, DnsService::new(), 1232).await;
+        let running = tokio::spawn(async move {
+            let _ = worker(server, service, 1232).await;
         });
-        (UdpSocket::bind("127.0.0.1:0").await.unwrap(), address)
+        (
+            UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+            address,
+            running,
+        )
+    }
+
+    /// One slow query must not hold up the next one.
+    ///
+    /// The service forwards `slow.example.` to a socket that never answers, so
+    /// that query occupies its whole deadline. A worker that answered inline
+    /// would make the local query wait behind it. This test fails by timing
+    /// out, not by a wrong answer.
+    #[tokio::test]
+    async fn a_stalled_query_does_not_block_the_next_one() {
+        // Bound but never read from, so every datagram sent here disappears.
+        let black_hole = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let service = DnsService::new()
+            .with_upstreams(vec![Upstream::udp([black_hole.local_addr().unwrap()])])
+            .with_deadline(Duration::from_secs(30));
+        let (client, address, _running) = worker_with(service).await;
+
+        client
+            .send_to(&query_bytes(b"\x04slow\x07example\x00"), address)
+            .await
+            .unwrap();
+
+        // A short pause, so the stalled query is in the worker's hands before
+        // the second one arrives. Without it the test can pass for the wrong
+        // reason: the local query overtaking a forward not yet started.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        client
+            .send_to(&query_bytes(b"\x07example\x04test\x00"), address)
+            .await
+            .unwrap();
+
+        let mut buffer = [0u8; MAX_DATAGRAM];
+        let (len, _) = tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buffer))
+            .await
+            .expect("the local query is answered while the forward waits")
+            .unwrap();
+
+        let message = Message::parse(&buffer[..len]).unwrap();
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert!(
+            message.flags.authoritative(),
+            "the answer that arrived is the local one, not the forward"
+        );
+    }
+
+    /// A cancelled worker takes its queries with it.
+    ///
+    /// The query below is waiting on an upstream that never answers, and the
+    /// pipeline will turn that into SERVFAIL when its deadline expires. A
+    /// detached task would send that SERVFAIL after the server was told to
+    /// stop, because it holds the socket through its `Arc`.
+    #[tokio::test]
+    async fn cancelling_the_worker_cancels_its_queries() {
+        let black_hole = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let service = DnsService::new()
+            .with_upstreams(vec![Upstream::udp([black_hole.local_addr().unwrap()])])
+            .with_deadline(Duration::from_millis(200));
+        let (client, address, running) = worker_with(service).await;
+
+        client
+            .send_to(&query_bytes(b"\x04slow\x07example\x00"), address)
+            .await
+            .unwrap();
+        // Long enough for the worker to have spawned the query, short enough
+        // that the pipeline deadline has not expired yet.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        running.abort();
+
+        let mut buffer = [0u8; MAX_DATAGRAM];
+        let late =
+            tokio::time::timeout(Duration::from_millis(500), client.recv_from(&mut buffer)).await;
+        assert!(
+            late.is_err(),
+            "a cancelled worker answered a query it should have dropped"
+        );
     }
 
     #[tokio::test]

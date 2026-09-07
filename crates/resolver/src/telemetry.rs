@@ -37,6 +37,14 @@ pub const TCP_FALLBACKS: &str = "dns_upstream_tcp_fallbacks_total";
 /// EDNS, which is what a modern deployment looks like.
 pub const EDNS_FALLBACKS: &str = "dns_upstream_edns_fallbacks_total";
 
+/// Replies whose response code says the upstream failed rather than answered,
+/// so the resolver asked the next one. Labelled by that code.
+///
+/// This one separates a broken upstream from a broken name. SERVFAIL against
+/// one resolver and NOERROR against the next is a resolver problem, and the
+/// number here is what shows it.
+pub const UPSTREAM_REJECTIONS: &str = "dns_upstream_rejections_total";
+
 /// Retries after a first attempt failed. Not labelled: the reason for the
 /// retry is already on [`UPSTREAM_FAILURES`], and this counts how often the
 /// deadline had room for another try.
@@ -62,6 +70,7 @@ mod tests {
         TCP_FALLBACKS,
         UPSTREAM_RETRIES,
         EDNS_FALLBACKS,
+        UPSTREAM_REJECTIONS,
     ];
     const ALL: &[&str] = &[
         UPSTREAM_QUERIES,
@@ -71,6 +80,7 @@ mod tests {
         TCP_FALLBACKS,
         UPSTREAM_RETRIES,
         EDNS_FALLBACKS,
+        UPSTREAM_REJECTIONS,
         UPSTREAM_DURATION,
     ];
 
@@ -112,6 +122,7 @@ mod tests {
         assert_eq!(TCP_FALLBACKS, "dns_upstream_tcp_fallbacks_total");
         assert_eq!(UPSTREAM_RETRIES, "dns_upstream_retries_total");
         assert_eq!(EDNS_FALLBACKS, "dns_upstream_edns_fallbacks_total");
+        assert_eq!(UPSTREAM_REJECTIONS, "dns_upstream_rejections_total");
         assert_eq!(UPSTREAM_DURATION, "dns_upstream_duration_seconds");
     }
 }

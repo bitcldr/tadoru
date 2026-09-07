@@ -73,6 +73,9 @@ pub async fn serve(
             continue;
         };
 
+        // The service is cheap to clone and its clones share one socket
+        // budget, which is what makes a per-connection copy safe.
+        let service = service.clone();
         tokio::spawn(async move {
             gauge!(telemetry::TCP_CONNECTIONS).increment(1.0);
             if let Err(error) = serve_connection(stream, client, service, max_udp_payload).await {
@@ -165,6 +168,7 @@ where
             Ok(Err(_)) | Err(_) => break,
         }
 
+        let service = service.clone();
         queries.spawn(async move {
             let context = QueryContext {
                 client,

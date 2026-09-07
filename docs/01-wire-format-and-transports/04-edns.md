@@ -132,6 +132,10 @@ it signs the bytes including OPT, but the wire format no longer depends on that 
 - [x] BADVERS for a version we do not implement, advertising the version we do.
       Applied in `Message::response_to`, so the default response to an unsupported
       version is correct rather than depending on every caller remembering a policy.
+      The pipeline refuses such a query before routing it, because the routing stage
+      sets the response code and would otherwise write over the BADVERS. Phase 02
+      found this: without the refusal the query was forwarded, and the upstream's
+      answer came back in a response the client had no agreed way to read.
 - [x] Truncation: `Message::write_within` drops records until the message fits the
       budget and sets TC. It drops from the end (additional, then authority, then
       answer), keeps the question and the OPT record, and removes a record set whole

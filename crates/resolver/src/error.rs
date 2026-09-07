@@ -35,6 +35,18 @@ pub enum UpstreamError {
         source: dns_proto::ProtoError,
     },
 
+    /// A stream reply arrived with the truncation bit set. TCP has no size
+    /// limit worth truncating for, so the bit says the upstream cut the answer
+    /// and there is nowhere further to ask it (RFC 7766 section 8). Passing a
+    /// cut answer on as a whole one is worse than failing over.
+    #[error("truncated reply over a stream from {address}")]
+    TruncatedOverStream { address: SocketAddr },
+
+    /// The upstream answered with a delegation rather than an answer, so it is
+    /// not the recursive resolver this server was told it was.
+    #[error("{address} answered with a referral, so it is not a recursive resolver")]
+    Referral { address: SocketAddr },
+
     /// The upstream speaks a protocol this phase does not.
     #[error("{protocol} upstreams are not supported until phase 08")]
     UnsupportedProtocol { protocol: &'static str },
@@ -68,6 +80,8 @@ impl UpstreamError {
             Self::TimedOut { .. } => "timeout",
             Self::Socket { .. } => "socket",
             Self::Unparsable { .. } => "unparsable",
+            Self::TruncatedOverStream { .. } => "truncated_over_stream",
+            Self::Referral { .. } => "referral",
             Self::UnsupportedProtocol { .. } => "unsupported_protocol",
             Self::NoAddresses => "no_addresses",
             Self::NoSocketsLeft { .. } => "no_sockets_left",

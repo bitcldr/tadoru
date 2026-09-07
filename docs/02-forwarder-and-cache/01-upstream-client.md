@@ -325,7 +325,7 @@ is a task below rather than an assumption.
 
 ## Tasks
 
-- [ ] `resolver` crate, depending on `dns-proto` and `core` only.
+- [x] `resolver` crate, depending on `dns-proto` and `core` only.
 - [x] `Upstream` with its protocol, its addresses, and the certificate name each
       address carries. Only the UDP and TCP arms are reachable in this phase, and
       `only_the_plain_protocols_are_supported_yet` fails when phase 08 widens
@@ -383,27 +383,75 @@ is a task below rather than an assumption.
 - [x] Flags toward the upstream, in `Request`: RD always, DO and CD as the
       client set them, never AD. The flags on the answer to the **client** are
       the pipeline's job and stay with phase 01's response template.
-- [ ] Wire `Request` into the pipeline, so the DO and CD bits reach the resolver
+- [x] Wire `Request` into the pipeline, so the DO and CD bits reach the resolver
       from a real query rather than from a test.
 - [ ] Remember which upstreams are EDNS-blind. Today every query to one pays two
       round trips, because nothing records that the first one failed. A bounded
       cache per address and transport, expiring, would pay it once. Found by
       review; it needs the failure state from `03-negative-caching.md`.
-- [ ] `Request::from_query` accepts a message the pipeline should already have
+- [x] `Request::from_query` accepts a message the pipeline should already have
       rejected: several questions, a response, an opcode we do not serve, an
-      EDNS version above zero. Decide whether it validates or documents the
-      caller's obligation, once the pipeline calls it.
-- [ ] Refuse a query with RD unset rather than forwarding it.
+      EDNS version above zero. Decided: it documents the caller's obligation and
+      the pipeline answers all four before calling it. Checking twice puts the
+      rule in two places, and the second copy is the one that goes stale.
+- [x] Refuse a query with RD unset rather than forwarding it.
 - [ ] A CD query bypasses the cache in both directions until phase 07.
 - [ ] A `fetched_with_do` flag on the cached value, separate from `validation`.
       A DO answer serves a non-DO query with the signatures stripped; a non-DO
       answer never serves a DO query.
-- [ ] The DO bit on the answer follows the client's query (RFC 3225 section 3).
+- [x] The DO bit on the answer follows the client's query (RFC 3225 section 3).
+      `Message::response_to` copies it, so every answer this server composes has
+      it right and no caller has to remember. Tested in `dns-proto`.
+- [x] A failure code from one upstream moves the question to the next one.
+      SERVFAIL and REFUSED say the resolver could not answer, not that the name
+      has no records, so a second upstream can still answer. NOERROR and
+      NXDOMAIN end the resolution, an empty NOERROR included: that is a real
+      answer, and asking everybody for every AAAA of an IPv4-only name would
+      multiply the traffic. When every upstream fails, the client gets the last
+      upstream's own code rather than an invented SERVFAIL, because REFUSED and
+      SERVFAIL tell an operator different things.
+- [x] FORMERR and NOTIMP fail over as well, and a transmission count per
+      address is what keeps that inside RFC 9520 section 3.1. Those two codes
+      cost two queries in one attempt, because the client asks again without an
+      OPT record, so three attempts against one address would be six queries.
+      The resolution counts what each address has cost and stops asking it at
+      three. It also remembers which addresses rejected the OPT record, and asks
+      those plainly next time, so the fallback is not bought twice. Two review
+      rounds shaped this: the first version failed over and broke the bound, the
+      second kept the bound by not failing over, which left one FORMERR upstream
+      able to end a DNSSEC query, because a query with DO set gets no fallback.
+- [x] A referral is caught in both of its shapes. RFC 2308 section 2.1 shows the
+      second one: the alias is answered, its target is in another zone, and the
+      authority section delegates to that zone. So the test is "no record of the
+      type asked for" rather than "no records at all". A query type that matches
+      many types is its own case: no record has type ANY, so for those any
+      answer record at all counts as an answer (RFC 8482 section 4).
+- [ ] A referral can still pass as an answer for QTYPE=DNAME. An ancestor DNAME
+      with its synthesized CNAME satisfies the type test while the authority
+      section delegates the unresolved target (RFC 6672 section 3.2). Catching
+      it needs the end of the alias chain, which is recursion logic rather than
+      a shape test. Found by review; nobody sends that query type, so it waits
+      for the recursive resolver in phase 06.
+- [x] A referral is refused rather than returned. An upstream that answers with
+      a delegation is an authoritative server, not the recursive resolver it was
+      configured as, and passing its answer section on would tell the client the
+      name has no records of this type. NODATA looks the same from the answer
+      section, so the SOA is what separates them (RFC 2308 section 2.2).
+- [x] A stream reply with TC set fails the attempt. Over TCP the frame limit is
+      65535 bytes, so RFC 7766 section 8 expects no truncation, and asking the
+      same upstream again returns the same cut answer. Handing a client part of
+      an answer is worse than asking somebody else.
+- [ ] Spread the attempts over more than three upstreams. The attempt count
+      bounds how many are reached, so a list of four never reaches the fourth.
+      Where an attempt goes belongs to `05-latency-based-selection.md`, which is
+      what this waits for.
 - [x] Metrics in `resolver::telemetry`, following the naming rules from
       `09-observability-skeleton.md`: queries, answers, failures by reason,
-      mismatched replies, TCP fallbacks, and a duration histogram. The mismatch
-      counter is the one that shows a spoofing attempt, and the fallback counter
-      is what tests the assumption that TCP is the uncommon path.
+      mismatched replies, TCP fallbacks, rejections by response code, and a
+      duration histogram. The mismatch counter is the one that shows a spoofing
+      attempt, the fallback counter is what tests the assumption that TCP is the
+      uncommon path, and the rejection counter separates a broken upstream from
+      a broken name.
 
 ## Testing
 
