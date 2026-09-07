@@ -24,6 +24,8 @@ dependencies = [
 name = "ariadne"
 version = "0.1.0"
 dependencies = [
+ "cache",
+ "metrics",
  "metrics-exporter-prometheus",
  "pipeline",
  "resolver",
@@ -490,6 +492,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "ariadne-core",
+ "cache",
  "dns-proto",
  "metrics",
  "resolver",
@@ -637,6 +640,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 name = "resolver"
 version = "0.1.0"
 dependencies = [
+ "ariadne-core",
  "dns-proto",
  "metrics",
  "rand",

@@ -27,22 +27,39 @@ pub const EVICTIONS: &str = "dns_cache_evictions_total";
 /// would have displaced, which is the flood arriving and being turned away.
 pub const REFUSED: &str = "dns_cache_refused_total";
 
+/// Names held right now.
+pub const ENTRIES: &str = "dns_cache_entries";
+
+/// Bytes the entries and the shards' own tables account for.
+///
+/// The **accounted** number, which undercounts: it counts what the entries
+/// point at and not the allocator's own overhead. `02-l1-cache.md` names it
+/// apart from the resident bytes an operating system reports.
+pub const BYTES: &str = "dns_cache_accounted_bytes";
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
-    const ALL: &[&str] = &[HITS, MISSES, EVICTIONS, REFUSED];
+    const COUNTERS: &[&str] = &[HITS, MISSES, EVICTIONS, REFUSED];
+    const ALL: &[&str] = &[HITS, MISSES, EVICTIONS, REFUSED, ENTRIES, BYTES];
 
     #[test]
     fn every_name_follows_the_convention() {
         for name in ALL {
             assert!(name.starts_with("dns_cache_"), "{name} lacks the prefix");
-            assert!(name.ends_with("_total"), "{name} is a counter");
             assert!(
                 name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
                 "{name} is not lowercase with underscores"
             );
+        }
+        for name in COUNTERS {
+            assert!(name.ends_with("_total"), "{name} is a counter");
+        }
+        // A gauge is a number that goes up and down, so it carries no `_total`.
+        for name in [ENTRIES, BYTES] {
+            assert!(!name.ends_with("_total"), "{name} is a gauge");
         }
     }
 
@@ -64,5 +81,7 @@ mod tests {
         assert_eq!(MISSES, "dns_cache_misses_total");
         assert_eq!(EVICTIONS, "dns_cache_evictions_total");
         assert_eq!(REFUSED, "dns_cache_refused_total");
+        assert_eq!(ENTRIES, "dns_cache_entries");
+        assert_eq!(BYTES, "dns_cache_accounted_bytes");
     }
 }

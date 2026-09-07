@@ -11,6 +11,8 @@ path = "src/main.rs"
 [dependencies]
 server.workspace = true
 pipeline.workspace = true
+cache.workspace = true
+metrics.workspace = true
 resolver.workspace = true
 tokio.workspace = true
 tracing.workspace = true

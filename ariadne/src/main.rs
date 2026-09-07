@@ -5,6 +5,8 @@
 
 use std::net::{IpAddr, SocketAddr};
 
+use cache::telemetry as cache_telemetry;
+use metrics::gauge;
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder};
 use pipeline::{DnsService, telemetry};
 use resolver::Upstream;
@@ -83,6 +85,27 @@ fn parse_upstreams(raw: &str) -> Result<Vec<Upstream>, String> {
     Ok(addresses.into_iter().map(|a| Upstream::udp([a])).collect())
 }
 
+/// Publish how much the cache holds, every ten seconds.
+///
+/// A gauge is a number sampled rather than counted, and reading it costs a read
+/// lock on every shard. Doing that on the query path would put the cost of
+/// reporting on the thing being reported, so a task does it on its own clock.
+/// Ten seconds is shorter than any dashboard's refresh and long enough that the
+/// cost does not matter.
+fn report_cache_size(cache: std::sync::Arc<cache::Cache>) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(10));
+        loop {
+            every.tick().await;
+            #[allow(clippy::cast_precision_loss)]
+            {
+                gauge!(cache_telemetry::ENTRIES).set(cache.len() as f64);
+                gauge!(cache_telemetry::BYTES).set(cache.accounted_bytes() as f64);
+            }
+        }
+    });
+}
+
 async fn run(
     address: SocketAddr,
     upstreams: Vec<Upstream>,
@@ -101,6 +124,8 @@ async fn run(
         upstreams = forwarding,
         "ariadne starting"
     );
+
+    report_cache_size(service.cache().clone());
 
     let udp = tokio::spawn(server::udp::serve(
         address,
