@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use dns_proto::{Edns, Message, MessageKind, Opcode, Question, Rcode};
+use dns_proto::{Edns, Message, MessageKind, Opcode, Question, Rcode, RecordType};
 use metrics::{counter, histogram};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
@@ -159,9 +159,12 @@ impl UpstreamClient {
         self.payload_size
     }
 
-    /// Ask without an OPT record. Used for the single retry against an
-    /// upstream that answered FORMERR or NOTIMP.
-    fn without_edns(mut self) -> Self {
+    /// Ask without an OPT record.
+    ///
+    /// Used for the single retry against an upstream that answered FORMERR or
+    /// NOTIMP, and by `resolution` when an address has already answered that
+    /// way once in this resolution.
+    pub(crate) fn without_edns(mut self) -> Self {
         self.edns = false;
         self
     }
@@ -231,6 +234,19 @@ impl UpstreamClient {
                 .without_edns()
                 .attempt(request, upstream, address, deadline)
                 .await;
+        }
+
+        // A referral is what an authoritative server sends when it holds the
+        // delegation but not the data. Following one is recursion, which this
+        // server does not do, so an upstream that sends one is not the
+        // recursive resolver it was configured as. Reporting the delegation as
+        // the answer would tell the client the name has no records.
+        if let Ok(reply) = &outcome
+            && is_referral(reply, &request.question)
+        {
+            outcome = Err(UpstreamError::Referral {
+                address: address.socket,
+            });
         }
 
         counter!(UPSTREAM_QUERIES, "protocol" => protocol).increment(1);
@@ -413,6 +429,17 @@ impl UpstreamClient {
                 },
             });
         }
+
+        // TC over a stream has no next step. RFC 7766 section 8 says a stream
+        // response does not need the bit, because 65535 bytes is the frame
+        // limit, so an upstream that sets it has cut the answer and asking
+        // again over the same transport returns the same cut answer. Failing
+        // the attempt sends the question to somebody else, which is better than
+        // handing a client part of an answer with no sign that part is missing.
+        if reply.flags.truncated() {
+            return Err(UpstreamError::TruncatedOverStream { address: target });
+        }
+
         Ok(reply.into_owned())
     }
 }
@@ -470,6 +497,46 @@ fn answers(reply: &Message<'_>, id: u16, question: &Question<'_>) -> bool {
 /// implement it. Both are the documented answers from a resolver that predates
 /// EDNS (RFC 6891 section 6.2.2). Anything else is about the question rather
 /// than about the OPT record.
+/// Whether a reply is a delegation rather than an answer.
+///
+/// The shape is RFC 1034 section 4.3.2: NOERROR, no record of the type asked
+/// for, and NS records naming the servers for a zone below the question.
+///
+/// "No record of the type asked for" rather than "no records at all", because
+/// RFC 2308 section 2.1 shows the other referral: an alias is answered, the
+/// target lives in another zone, and the authority section delegates to it. The
+/// answer section is not empty there, and nothing in it answers the question.
+///
+/// A NODATA reply also has no record of the type asked for. The SOA is what
+/// separates the two (RFC 2308 section 2.2), so a reply carrying one is an
+/// answer whatever else it holds.
+///
+/// A query type that matches many types is its own case. No record has type
+/// ANY, so comparing types would call every answered ANY query a referral
+/// (RFC 8482 section 4 describes what those answers look like). For those, any
+/// answer record at all is an answer.
+fn is_referral(reply: &Message<'_>, question: &Question<'_>) -> bool {
+    let answered = if question.qtype.is_query_only() {
+        !reply.answers.is_empty()
+    } else {
+        reply
+            .answers
+            .iter()
+            .any(|record| record.record_type() == question.qtype)
+    };
+
+    reply.rcode() == Rcode::NOERROR
+        && !answered
+        && !reply
+            .authorities
+            .iter()
+            .any(|record| record.record_type() == RecordType::SOA)
+        && reply
+            .authorities
+            .iter()
+            .any(|record| record.record_type() == RecordType::NS)
+}
+
 fn refuses_edns(outcome: &Result<Message<'static>, UpstreamError>) -> bool {
     // The OPT record has to be absent. A FORMERR that carries one comes from a
     // resolver that read our OPT record and disliked something else, so asking
@@ -581,6 +648,40 @@ mod tests {
             RData::A(address.into()),
         ));
         response
+    }
+
+    /// A delegation record, for the authority section.
+    fn ns_record() -> Record<'static> {
+        Record::new(
+            name(b"\x03com\x00"),
+            Class::IN,
+            Ttl::new(172800).unwrap(),
+            RData::Ns(name(b"\x01a\x0cgtld-servers\x03net\x00")),
+        )
+    }
+
+    /// The record that makes an empty answer a denial rather than a referral.
+    fn soa_record() -> Record<'static> {
+        Record::new(
+            name(b"\x07example\x03com\x00"),
+            Class::IN,
+            Ttl::new(3600).unwrap(),
+            RData::Soa(dns_proto::Soa {
+                mname: name(b"\x03ns1\x07example\x03com\x00"),
+                rname: name(b"\x04root\x07example\x03com\x00"),
+                serial: 1,
+                refresh: 7200,
+                retry: 3600,
+                expire: 604800,
+                minimum: 3600,
+            }),
+        )
+    }
+
+    /// An owned name from its wire form. `Name` has no way to be built from
+    /// text yet, so tests spell names as the wire spells them.
+    fn name(wire: &[u8]) -> Name<'static> {
+        Name::parse(wire, 0).unwrap().0.into_owned()
     }
 
     fn encode(message: &Message<'_>) -> Vec<u8> {
@@ -831,6 +932,177 @@ mod tests {
             .await
             .expect_err("an answer to another question is not our answer");
         assert_eq!(error.label(), "unparsable", "got {error}");
+    }
+
+    /// A stream reply with TC set is a cut answer with nowhere left to ask.
+    /// Returning it would hand the client part of an answer with no sign that
+    /// part is missing, because the response this server composes carries its
+    /// own flags.
+    #[tokio::test]
+    async fn a_truncated_stream_reply_is_refused() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut prefix = [0u8; 2];
+            stream.read_exact(&mut prefix).await.unwrap();
+            let mut body = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+            stream.read_exact(&mut body).await.unwrap();
+
+            let query = Message::parse(&body).unwrap();
+            let mut reply = answer_with(&query, POISON);
+            reply.flags = reply.flags.with_truncated(true);
+            let bytes = encode(&reply);
+            let length = u16::try_from(bytes.len()).unwrap();
+            stream.write_all(&length.to_be_bytes()).await.unwrap();
+            stream.write_all(&bytes).await.unwrap();
+        });
+
+        let upstream = Upstream {
+            protocol: UpstreamProtocol::Tcp,
+            addresses: vec![UpstreamAddress::plain(address)],
+        };
+        let error = UpstreamClient::new()
+            .resolve(&Request::new(question()), &upstream)
+            .await
+            .expect_err("a cut answer is not an answer");
+        assert_eq!(error.label(), "truncated_over_stream", "got {error}");
+    }
+
+    /// A delegation is not an answer. An upstream that sends one is not the
+    /// recursive resolver it was configured as, and passing the empty answer
+    /// section on would tell the client the name has no records of this type.
+    #[tokio::test]
+    async fn a_referral_is_refused() {
+        let upstream = FakeUpstream::bind().await;
+        upstream.answer_once(|query| {
+            let mut reply = Message::response_to(&query, 1232).into_owned();
+            reply.set_rcode(Rcode::NOERROR);
+            reply.authorities.push(ns_record());
+            Some(encode(&reply))
+        });
+
+        let error = UpstreamClient::new()
+            .resolve(&Request::new(question()), &upstream.upstream())
+            .await
+            .expect_err("a referral is not an answer");
+        assert_eq!(error.label(), "referral", "got {error}");
+    }
+
+    /// No record has type ANY, so comparing the answer's types against the
+    /// question's would call every answered ANY query a referral. A minimal ANY
+    /// answer (RFC 8482 section 4) carries one record of some other type.
+    #[tokio::test]
+    async fn an_any_answer_is_not_mistaken_for_a_referral() {
+        let upstream = FakeUpstream::bind().await;
+        upstream.answer_once(|query| {
+            let mut reply = Message::response_to(&query, 1232).into_owned();
+            reply.set_rcode(Rcode::NOERROR);
+            reply.answers.push(Record::new(
+                query.questions[0].name.clone().into_owned(),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::A(REAL.into()),
+            ));
+            reply.authorities.push(ns_record());
+            Some(encode(&reply))
+        });
+
+        let mut asking_for_any = question();
+        asking_for_any.qtype = RecordType::ANY;
+        let answer = UpstreamClient::new()
+            .resolve(&Request::new(asking_for_any), &upstream.upstream())
+            .await
+            .expect("an ANY answer is an answer");
+        assert_eq!(answer.answers.len(), 1);
+    }
+
+    /// NODATA has no record of the type asked for, exactly like a referral, and
+    /// is a real answer. The SOA is what separates them (RFC 2308 section 2.2).
+    ///
+    /// The authority section here carries an NS record as well as the SOA, so
+    /// the test fails if the SOA stops being what decides. A resolver that
+    /// rejected both shapes would fail every AAAA lookup of a name that has
+    /// only an address.
+    #[tokio::test]
+    async fn a_nodata_answer_is_not_mistaken_for_a_referral() {
+        let upstream = FakeUpstream::bind().await;
+        upstream.answer_once(|query| {
+            let mut reply = Message::response_to(&query, 1232).into_owned();
+            reply.set_rcode(Rcode::NOERROR);
+            reply.authorities.push(soa_record());
+            reply.authorities.push(ns_record());
+            Some(encode(&reply))
+        });
+
+        let answer = UpstreamClient::new()
+            .resolve(&Request::new(question()), &upstream.upstream())
+            .await
+            .expect("NODATA is an answer");
+        assert!(answer.answers.is_empty());
+        assert_eq!(answer.rcode(), Rcode::NOERROR);
+    }
+
+    /// The other referral shape from RFC 2308 section 2.1: the alias is
+    /// answered, its target lives in another zone, and the authority section
+    /// delegates to that zone. The answer section is not empty, and nothing in
+    /// it answers the question, so this is still a delegation.
+    #[tokio::test]
+    async fn a_referral_after_an_alias_is_refused() {
+        let upstream = FakeUpstream::bind().await;
+        upstream.answer_once(|query| {
+            let mut reply = Message::response_to(&query, 1232).into_owned();
+            reply.set_rcode(Rcode::NOERROR);
+            reply.answers.push(Record::new(
+                query.questions[0].name.clone().into_owned(),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Cname(name(b"\x03www\x05other\x03com\x00")),
+            ));
+            reply.authorities.push(ns_record());
+            Some(encode(&reply))
+        });
+
+        let error = UpstreamClient::new()
+            .resolve(&Request::new(question()), &upstream.upstream())
+            .await
+            .expect_err("a delegation after an alias is not an answer");
+        assert_eq!(error.label(), "referral", "got {error}");
+    }
+
+    /// An alias chain that reaches the address is a complete answer, whatever
+    /// else the reply carries. Rejecting it would break every name behind a
+    /// content network.
+    #[tokio::test]
+    async fn a_finished_alias_chain_is_an_answer() {
+        let upstream = FakeUpstream::bind().await;
+        upstream.answer_once(|query| {
+            let mut reply = Message::response_to(&query, 1232).into_owned();
+            reply.set_rcode(Rcode::NOERROR);
+            let target = name(b"\x03www\x05other\x03com\x00");
+            reply.answers.push(Record::new(
+                query.questions[0].name.clone().into_owned(),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Cname(target.clone()),
+            ));
+            reply.answers.push(Record::new(
+                target,
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::A(REAL.into()),
+            ));
+            reply.authorities.push(ns_record());
+            Some(encode(&reply))
+        });
+
+        let answer = UpstreamClient::new()
+            .resolve(&Request::new(question()), &upstream.upstream())
+            .await
+            .expect("the chain reached an address");
+        assert_eq!(answer.answers.len(), 2);
     }
 
     /// An upstream that predates EDNS answers FORMERR or NOTIMP. One retry

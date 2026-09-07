@@ -26,6 +26,7 @@ version = "0.1.0"
 dependencies = [
  "metrics-exporter-prometheus",
  "pipeline",
+ "resolver",
  "server",
  "tokio",
  "tracing",
@@ -482,6 +483,7 @@ dependencies = [
  "ariadne-core",
  "dns-proto",
  "metrics",
+ "resolver",
  "tokio",
  "tracing",
 ]
