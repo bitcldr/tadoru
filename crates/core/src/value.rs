@@ -122,21 +122,88 @@ impl RecordSet {
 
 /// What a cache entry holds.
 ///
-/// One variant today. The negative answers and the failure state arrive with
-/// `03-negative-caching.md`, which is where the rules that make them different
-/// from a positive answer are written.
+/// The negative variants are why this is an enum and not a list of records. A
+/// name that does not exist and a name that holds nothing of one type are both
+/// answers worth keeping, and neither is a record.
+///
+/// The denials are boxed. A `Denial` holds a whole SOA record, which is the
+/// largest thing the DNS puts in one payload, and an enum is as large as its
+/// largest variant. Inlining it made **every** cache entry that much larger,
+/// which the memory bound then paid for in evictions: the flood test slowed by
+/// a factor of eight and the cache held fewer names for the same budget.
+/// Denials are the rarer half of the traffic, so they carry the indirection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     /// Records, with the set semantics above.
     Positive(RecordSet),
+    /// The name does not exist, for any type (RFC 2308 section 2.1). Stored
+    /// beside the per-type entries rather than under a type, because it answers
+    /// a question about any of them.
+    NameDoesNotExist(Box<Denial>),
+    /// The name exists and holds nothing of this type (RFC 2308 section 2.2).
+    /// Stored under the type it denies, because it says nothing about the rest.
+    NoRecordsOfThisType(Box<Denial>),
 }
 
 impl Value {
     pub fn heap_size(&self) -> usize {
         match self {
             Self::Positive(set) => set.heap_size(),
+            Self::NameDoesNotExist(denial) | Self::NoRecordsOfThisType(denial) => {
+                size_of::<Denial>() + denial.heap_size()
+            }
         }
     }
+}
+
+/// What a negative answer has to carry to be served again.
+///
+/// The SOA and nothing else. RFC 2308 section 6 requires a cached negative
+/// reply to carry the SOA, and it is also where the lifetime came from.
+///
+/// The alias chain that reached this name is **not** here, although the plan in
+/// `03-negative-caching.md` put it here. Two aliases can reach one missing
+/// name, and a direct query for that name must receive neither of their chains.
+/// The chain a query travelled is the one the lookup walked to arrive, so the
+/// lookup already knows it and storing a second copy could only disagree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Denial {
+    /// The SOA from the authority section of the reply that denied the name.
+    pub soa: Record<'static>,
+}
+
+impl Denial {
+    pub fn new(soa: Record<'static>) -> Self {
+        Self { soa }
+    }
+
+    pub fn heap_size(&self) -> usize {
+        self.soa.name.wire_len() + self.soa.rdata.heap_size()
+    }
+}
+
+/// A negative answer and where it belongs.
+///
+/// In `core` because both the resolver that recognizes one and the cache that
+/// stores it need the same shape, and neither may depend on the other
+/// (`00-project/01-architecture.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NegativeAnswer {
+    /// The **terminal** name of the alias chain, which is the name the reply
+    /// actually denied. An upstream asked for `alias.example` can answer with a
+    /// CNAME to `missing.example` and NXDOMAIN, and reading that as
+    /// "`alias.example` does not exist" is wrong twice over: that name plainly
+    /// exists, because it has an alias, and the name that does not is the one
+    /// the alias points at.
+    pub name: Name<'static>,
+    pub class: Class,
+    /// `None` for an NXDOMAIN, which denies every type at the name. `Some` for
+    /// a NODATA, which denies one and says nothing about the rest.
+    pub rtype: Option<RecordType>,
+    pub denial: Denial,
+    /// The lifetime from RFC 2308 section 5: the smaller of the SOA record's
+    /// own time to live and the MINIMUM field inside it.
+    pub ttl: Ttl,
 }
 
 /// Whether the records were proved genuine (ADR-009).

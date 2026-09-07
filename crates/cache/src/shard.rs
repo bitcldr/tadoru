@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ariadne_core::{CacheKey, RecordSet};
+use ariadne_core::{CacheKey, Denial, RecordSet};
 use dns_proto::{RecordType, Ttl};
 use metrics::counter;
 
@@ -70,6 +70,17 @@ pub(crate) struct Incoming {
     pub(crate) expires_at: Instant,
 }
 
+/// A negative answer, and what the shard needs to file it.
+pub(crate) struct Denied {
+    pub(crate) key: CacheKey,
+    pub(crate) hash: u64,
+    /// `None` denies every type at the name; `Some` denies one of them.
+    pub(crate) rtype: Option<RecordType>,
+    pub(crate) denial: Denial,
+    pub(crate) ttl: Ttl,
+    pub(crate) expires_at: Instant,
+}
+
 /// One name, and where its key sits in the sample list.
 ///
 /// The two must agree at all times. A list that could name an entry the map no
@@ -105,8 +116,9 @@ impl Shard {
 
     /// Store a set, then bring the shard back inside its budget.
     ///
-    /// Returns false when the name was refused for being too large. The answer
-    /// is still served to the client; it is simply not remembered.
+    /// Returns false when the name was refused for being too large or for not
+    /// having been asked for. The answer is still served to the client; it is
+    /// simply not remembered.
     pub(crate) fn insert(&mut self, incoming: Incoming, now: Instant, tick: u64) -> bool {
         let Incoming {
             key,
@@ -115,6 +127,54 @@ impl Shard {
             ttl,
             expires_at,
         } = incoming;
+        let cost = Self::cost_of(set.heap_size(), key.heap_size());
+        self.store(key, hash, cost, now, tick, |entry| {
+            entry.insert(set, ttl, expires_at, tick);
+        })
+    }
+
+    /// Store a negative answer, under the same rules as any other.
+    ///
+    /// The size limit, the admission policy and the eviction that follow are
+    /// the same: a denial is an entry, and a flood of names that do not exist
+    /// is exactly the flood the bound exists to survive. It goes through the
+    /// same function for that reason. Two copies of these rules drifted apart
+    /// once already: the denial's copy left out the check that measures the
+    /// whole entry after the write, so a name could grow past the limit one
+    /// NODATA at a time.
+    pub(crate) fn deny(&mut self, denied: Denied, now: Instant, tick: u64) -> bool {
+        let Denied {
+            key,
+            hash,
+            rtype,
+            denial,
+            ttl,
+            expires_at,
+        } = denied;
+        let cost = Self::cost_of(denial.heap_size(), key.heap_size());
+        self.store(key, hash, cost, now, tick, |entry| match rtype {
+            Some(rtype) => entry.put(
+                rtype,
+                ariadne_core::Value::NoRecordsOfThisType(Box::new(denial)),
+                ttl,
+                expires_at,
+                tick,
+            ),
+            None => entry.deny(denial, ttl, expires_at, tick),
+        })
+    }
+
+    /// The one path into this shard: check the rules, write, then check the
+    /// rule that can only be checked afterwards.
+    fn store(
+        &mut self,
+        key: CacheKey,
+        hash: u64,
+        cost: usize,
+        now: Instant,
+        tick: u64,
+        write: impl FnOnce(&mut NameEntry),
+    ) -> bool {
         let key_bytes = key.heap_size();
         // The key is shared with the sample list, so a name already held keeps
         // the one copy of itself that exists.
@@ -123,19 +183,16 @@ impl Shard {
             None => (Arc::new(key), true),
         };
 
-        let cost = Self::cost_of(&set, key_bytes);
-
         // The size limit first, and before anything is evicted. Asking
         // admission first lets a name too large to keep evict a resident on its
         // way to being refused, and a client asking for it over and over drains
-        // the shard while nothing is ever stored. Found by review.
+        // the shard while nothing is ever stored.
         if fresh && cost > self.largest_entry() {
             counter!(telemetry::REFUSED, "reason" => "too_large").increment(1);
             return false;
         }
 
         if fresh && !self.admit(hash, cost, tick) {
-            // Served to the client, and not remembered.
             counter!(telemetry::REFUSED, "reason" => "not_wanted").increment(1);
             return false;
         }
@@ -163,13 +220,12 @@ impl Shard {
         // square of its size. What reclaims the dead entries of other names is
         // eviction, below.
         held.entry.expire(now);
-        held.entry.insert(set, ttl, expires_at, tick);
+        write(&mut held.entry);
         let after = held.entry.heap_size();
 
-        // The **whole** name entry is measured, not the set that was just
-        // added. A name already in the cache can grow past the limit one type
-        // at a time, and a rule that looked only at newcomers would never see
-        // it happen.
+        // The **whole** name entry is measured, not what was just added. A name
+        // already in the cache can grow past the limit one type at a time, and
+        // a rule that looked only at newcomers would never see it happen.
         if after + key_bytes > self.largest_entry() {
             if !fresh {
                 self.entry_bytes = self.entry_bytes.saturating_sub(before + key_bytes);
@@ -229,7 +285,7 @@ impl Shard {
             + self.asked.heap_size()
     }
 
-    /// What a name is about to occupy: its records, its key, and the slot each
+    /// What a name is about to occupy: its value, its key, and the slot each
     /// table keeps for it.
     ///
     /// This must never come out **under** the truth. It decides whether a
@@ -238,10 +294,10 @@ impl Shard {
     /// pay for it. So the type map is counted at a capacity of four, which is
     /// more than one record set needs, and the outer tables are counted as
     /// though they grow for every name.
-    fn cost_of(set: &RecordSet, key_bytes: usize) -> usize {
+    fn cost_of(value_bytes: usize, key_bytes: usize) -> usize {
         const TYPES: usize = 4;
         key_bytes
-            + set.heap_size()
+            + value_bytes
             + size_of::<Held>()
             + size_of::<Arc<CacheKey>>() * 2
             + TYPES * (size_of::<RecordType>() + size_of::<Cached>())
