@@ -35,16 +35,16 @@ and [RFC 2181](https://datatracker.ietf.org/doc/html/rfc2181) section 8.
   with a TTL of 300 and served 100 seconds later goes out with 200. This is the
   rule that makes every downstream cache expire in step with ours. Serving the
   original 300 would let a client hold the answer 100 seconds past the point the
-  zone owner allowed, and a chain of resolvers each doing it would keep an answer
-  alive indefinitely.
+  zone owner allowed, and a chain of resolvers each doing it would keep an
+  answer alive indefinitely.
 - The remaining TTL is rounded down for the answer. Expiry is a separate test,
   `now >= expires_at`, so an entry with a one second TTL lives for a second
   rather than expiring the moment it is stored.
 - A TTL of zero on arrival means use this answer for the transaction in hand and
   do not store it.
-- The top bit is reserved. A value with it set is treated as zero
-  (RFC 2181 section 8). `dns-proto` already does this in `Ttl::from_wire`, so
-  the cache never sees one.
+- The top bit is reserved. A value with it set is treated as zero (RFC 2181
+  section 8). `dns-proto` already does this in `Ttl::from_wire`, so the cache
+  never sees one.
 
 ### A record set is the unit
 
@@ -86,8 +86,8 @@ Operational practice rather than a rule from an RFC.
   address for `bank.example`.
 
 That last rule needs care, because the obvious version of it is wrong. "Only
-records at or under the queried name" breaks an ordinary alias: `www.example`
-is a CNAME to `cdn.other`, and the address that answers the question lives under
+records at or under the queried name" breaks an ordinary alias: `www.example` is
+a CNAME to `cdn.other`, and the address that answers the question lives under
 `cdn.other`, outside the queried name. Refusing it throws away the answer.
 
 The rule that works follows the chain the upstream itself returned:
@@ -132,10 +132,11 @@ pub struct CacheKey {
 ```
 
 **The key has no record type.** Every type for one name lives in one value, so a
-name-wide denial and a per-type answer cannot be written independently and cannot
-disagree. `03-negative-caching.md` has the interleaving that forced this. Both
-the key and the value live in `core`, because `01-architecture.md` puts cache
-keys and results there so `resolver` can depend on `cache` and never the reverse.
+name-wide denial and a per-type answer cannot be written independently and
+cannot disagree. `03-negative-caching.md` has the interleaving that forced this.
+Both the key and the value live in `core`, because `01-architecture.md` puts
+cache keys and results there so `resolver` can depend on `cache` and never the
+reverse.
 
 ```rust
 pub struct NameEntry {
@@ -163,13 +164,12 @@ misses. A field added later would be a field every lookup has to be taught
 about.
 
 The validation state does **not** belong in the key. ADR-009 says DNSSEC state
-infects cache entries, and it does: a validated answer and an unvalidated one are
-different things. But it
-describes a result, and a lookup does not know the result before it finds the
-entry. Keying on it would mean
-asking for a validated answer and missing the unvalidated one that is there.
-It belongs on the **value**, with the question of how a client that sets CD
-(checking disabled) selects between them deferred to phase 07.
+infects cache entries, and it does: a validated answer and an unvalidated one
+are different things. But it describes a result, and a lookup does not know the
+result before it finds the entry. Keying on it would mean asking for a validated
+answer and missing the unvalidated one that is there. It belongs on the
+**value**, with the question of how a client that sets CD (checking disabled)
+selects between them deferred to phase 07.
 
 ADR-011 warns against speculative generality, and one of these two is exactly
 that. Carrying the generation is a decision ADR-004 already made. Carrying a
@@ -303,8 +303,8 @@ needs a reason from a measurement.
 - [ ] `heap_size` on every cached type, accumulated per entry and per shard.
 - [ ] Take the current time as an argument rather than reading the clock, so
       expiry is testable.
-- [ ] Sampled least-recently-used eviction: an atomic timestamp per entry
-      stored on a hit, evicting the oldest of a sample of eight.
+- [ ] Sampled least-recently-used eviction: an atomic timestamp per entry stored
+      on a hit, evicting the oldest of a sample of eight.
 - [ ] Count-min sketch per shard, incremented on every lookup, halved every ten
       shard-capacities of lookups.
 - [ ] Admission: a newcomer displaces a sampled victim only when it has been
@@ -326,10 +326,10 @@ needs a reason from a measurement.
 
 ## Testing
 
-- **An alias chain survives the cache.** Store `www.example CNAME cdn.other`
-  and `cdn.other A ...` from one reply, then ask for `www.example A` and get
-  both records back. This is the test the first draft of this file would have
-  failed, because its rule threw the address away.
+- **An alias chain survives the cache.** Store `www.example CNAME cdn.other` and
+  `cdn.other A ...` from one reply, then ask for `www.example A` and get both
+  records back. This is the test the first draft of this file would have failed,
+  because its rule threw the address away.
 - **A volunteered record is still refused.** A reply to `example.com` that also
   carries `bank.example A` stores the first and not the second.
 - **The bound is the test that matters.** Insert a million distinct names and
@@ -347,8 +347,8 @@ needs a reason from a measurement.
 - **A set expires whole.** Insert a set of four addresses, expire it, and assert
   no lookup returns two of them.
 - **The served TTL counts down.** Insert with 300, advance 100, and assert the
-  answer carries 200. Then advance past 300 and assert a miss rather than a zero.
-  This is the test that keeps every downstream cache in step with ours.
+  answer carries 200. Then advance past 300 and assert a miss rather than a
+  zero. This is the test that keeps every downstream cache in step with ours.
 - **Case.** `EXAMPLE.com` and `example.COM` are one entry.
 - Concurrency: readers on many threads while a writer inserts, under
   `cargo test` and again under a thread sanitizer if one is available.
@@ -358,7 +358,8 @@ needs a reason from a measurement.
 - [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) section 3.2.1 - TTL.
 - [RFC 2181](https://datatracker.ietf.org/doc/html/rfc2181) sections 5 and 8 -
   record sets and TTL rules.
-- [RFC 4343](https://datatracker.ietf.org/doc/html/rfc4343) - case insensitivity.
+- [RFC 4343](https://datatracker.ietf.org/doc/html/rfc4343) - case
+  insensitivity.
 - ADR-003 (concrete and synchronous), ADR-004 (generations), ADR-009 (DNSSEC
   state) in `00-project/02-decisions.md`.
 - `03-negative-caching.md` - the other half of what this stores.

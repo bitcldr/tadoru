@@ -31,8 +31,8 @@ Source: [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 2.
 - **NODATA**: the name exists, but holds no record of the type asked for. The
   name is from RFC 2308 rather than the wire; there is no response code for it.
   Response code 0 with an empty answer section. There is no response code for
-  it, which is why it has to be recognized by shape: NOERROR, no answer
-  records, and a Start of Authority (SOA) record in the authority section.
+  it, which is why it has to be recognized by shape: NOERROR, no answer records,
+  and a Start of Authority (SOA) record in the authority section.
 
 Both are cached. They are not the same entry: a name with a NODATA for AAAA can
 still have an A record.
@@ -41,9 +41,8 @@ still have an A record.
 
 Source: [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 5.
 
-- The lifetime is the **smaller** of the SOA record's own time to live (TTL)
-  and the MINIMUM
-  field inside that SOA record.
+- The lifetime is the **smaller** of the SOA record's own time to live (TTL) and
+  the MINIMUM field inside that SOA record.
 - The MINIMUM field used to mean something else. RFC 2308 section 4 redefined it
   as the negative caching lifetime, and that is what it means now.
 - RFC 2308 section 5 says a negative answer with no SOA record **should not** be
@@ -63,8 +62,8 @@ the rules below are all from section 3.2:
 - A resolver **must** cache a resolution failure, and must suppress the repeat
   queries that would otherwise follow. Retrying without a cache is a denial of
   service against both the upstream and ourselves.
-- The lifetime is **at least 1 second and at most 5 minutes**. Our default is
-  60 seconds.
+- The lifetime is **at least 1 second and at most 5 minutes**. Our default is 60
+  seconds.
 - Section 3.1 separately bounds retries per server address and transport, which
   `01-upstream-client.md` implements.
 - The cache entry is per upstream and per question. One upstream failing does
@@ -118,14 +117,15 @@ pub struct Denial {
 
 ### The denial belongs at the end of the chain
 
-An upstream asked for `alias.example A` can answer with `alias.example CNAME
-missing.example` and rcode NXDOMAIN. Reading that as "`alias.example` does not
-exist" is wrong twice over: `alias.example` plainly does exist, because it has a
-CNAME, and the name that does not exist is `missing.example`.
+An upstream asked for `alias.example A` can answer with
+`alias.example CNAME missing.example` and rcode NXDOMAIN. Reading that as
+"`alias.example` does not exist" is wrong twice over: `alias.example` plainly
+does exist, because it has a CNAME, and the name that does not exist is
+`missing.example`.
 
 So the negative entry is stored under the **terminal** name of the chain, and
-the chain itself is stored with it. A later query for `alias.example` follows the
-cached CNAME, reaches the cached denial, and rebuilds the same answer the
+the chain itself is stored with it. A later query for `alias.example` follows
+the cached CNAME, reaches the cached denial, and rebuilds the same answer the
 upstream gave: the chain in the answer section, the SOA in the authority
 section, and the original rcode.
 
@@ -136,25 +136,26 @@ so a hit reconstructs the reply rather than inventing one.
 ### NXDOMAIN covers every type, and one entry per name gives that for free
 
 An NXDOMAIN says the name does not exist at all, so it answers a later question
-about any type at that name. An earlier draft of this file put the record type in
-the cache key, which made that awkward: a stored NXDOMAIN for A did not match a
-lookup for AAAA, and the fix on offer was a reserved type value that "no query
+about any type at that name. An earlier draft of this file put the record type
+in the cache key, which made that awkward: a stored NXDOMAIN for A did not match
+a lookup for AAAA, and the fix on offer was a reserved type value that "no query
 can ask for". ADR-011 rejects that, because a reserved wire value is still
 representable and a crafted question collides with it.
 
 Keying by name alone removes the problem rather than working around it. The
-denial sits beside the per-type entries in one value, so any lookup for that name
-sees it.
+denial sits beside the per-type entries in one value, so any lookup for that
+name sees it.
 
 ### Which entry wins
 
 Two entries can exist for one name: a positive or NODATA entry under a type, and
-a name-wide NXDOMAIN. They can disagree, because they arrived at different times.
+a name-wide NXDOMAIN. They can disagree, because they arrived at different
+times.
 
 The problem is that they live in different shards. The shard comes from the hash
 of the whole key, so `(name, A)` and `(name, NameError)` are not under one lock,
-and no sequence of per-shard operations makes a write to both atomic. Codex found
-an interleaving that defeats an ordered pair of writes: an NXDOMAIN writer
+and no sequence of per-shard operations makes a write to both atomic. Codex
+found an interleaving that defeats an ordered pair of writes: an NXDOMAIN writer
 deletes the exact entries, a positive writer deletes the NXDOMAIN and inserts an
 A record, and then the NXDOMAIN writer inserts its own entry. Both survive.
 
@@ -213,13 +214,13 @@ answer is in the cache, so the work on that shard is a read under a read lock.
 word without saying what it meant. One resolution attempt against one upstream
 ends in exactly one of these:
 
-| Outcome                                   | Is it an answer? | What happens next            |
-| ----------------------------------------- | ---------------- | ---------------------------- |
-| NOERROR, NXDOMAIN, or NODATA              | Yes              | Cache it, answer the client  |
-| REFUSED, SERVFAIL, NOTIMP from upstream   | No               | Try the next upstream        |
-| FORMERR                                   | No               | Retry once without EDNS, then next upstream |
-| Timeout, or a network error               | No               | Try the next upstream        |
-| A reply that fails the RFC 5452 match     | Not even a reply | Keep waiting on this attempt |
+| Outcome                                 | Is it an answer? | What happens next                           |
+| --------------------------------------- | ---------------- | ------------------------------------------- |
+| NOERROR, NXDOMAIN, or NODATA            | Yes              | Cache it, answer the client                 |
+| REFUSED, SERVFAIL, NOTIMP from upstream | No               | Try the next upstream                       |
+| FORMERR                                 | No               | Retry once without EDNS, then next upstream |
+| Timeout, or a network error             | No               | Try the next upstream                       |
+| A reply that fails the RFC 5452 match   | Not even a reply | Keep waiting on this attempt                |
 
 A rcode-bearing rejection is not a resolution. REFUSED means that upstream will
 not serve us, and passing it to the client hides a working answer that another
@@ -264,9 +265,9 @@ budget, with the same eviction. A separate unbounded map beside a bounded cache
 would defeat the bound the phase exists to prove.
 
 **Repeated failure backs off.** An upstream that fails again while its entry is
-live gets a longer entry: 60 seconds, then 120, then 240, capped at the 5 minutes
-RFC 9520 allows. One success clears it. Without the backoff, a long outage is a
-query every 60 seconds per name, forever.
+live gets a longer entry: 60 seconds, then 120, then 240, capped at the 5
+minutes RFC 9520 allows. One success clears it. Without the backoff, a long
+outage is a query every 60 seconds per name, forever.
 
 ## Tasks
 
@@ -290,8 +291,8 @@ query every 60 seconds per name, forever.
       spent. A fast SERVFAIL must not beat a slower real answer.
 - [ ] Failure entries live in the same sharded structure and byte budget as
       cached answers, so the flood test covers them too.
-- [ ] Per-upstream failure entries, consulted when choosing an upstream:
-      60 seconds, doubling on repeat, capped at the 5 minutes RFC 9520 allows,
+- [ ] Per-upstream failure entries, consulted when choosing an upstream: 60
+      seconds, doubling on repeat, capped at the 5 minutes RFC 9520 allows,
       cleared by one success.
 - [ ] A per-question failure entry, written only when the whole resolution
       failed, served as SERVFAIL.
@@ -322,8 +323,9 @@ query every 60 seconds per name, forever.
   and the answer still arrives.
 - **A REFUSED does not reach the client.** One upstream answers REFUSED and the
   other answers properly. The client gets the answer.
-- **A fast rejection does not beat a slow answer.** One upstream returns SERVFAIL
-  in 1 millisecond, the other a real answer in 100. The client gets the answer.
+- **A fast rejection does not beat a slow answer.** One upstream returns
+  SERVFAIL in 1 millisecond, the other a real answer in 100. The client gets the
+  answer.
 - **Backoff lengthens.** An upstream that keeps failing produces entries of 60,
   120 and 240 seconds, and one success returns it to 60.
 - **The failure lifetime bounds the retry rate.** On a paused clock, a hundred
