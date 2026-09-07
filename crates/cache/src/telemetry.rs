@@ -20,8 +20,11 @@ pub const MISSES: &str = "dns_cache_misses_total";
 /// which is an operator's decision to make and needs the number to make it.
 pub const EVICTIONS: &str = "dns_cache_evictions_total";
 
-/// Answers that were served but not stored, because one name may not take more
-/// than a sixteenth of a shard.
+/// Answers that were served but not stored, labelled by the reason.
+///
+/// `too_large` means the name would have taken more than a sixteenth of a
+/// shard. `not_wanted` means it had not been asked for as often as the entry it
+/// would have displaced, which is the flood arriving and being turned away.
 pub const REFUSED: &str = "dns_cache_refused_total";
 
 #[cfg(test)]

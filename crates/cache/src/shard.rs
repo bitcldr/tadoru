@@ -13,6 +13,7 @@ use ariadne_core::{CacheKey, RecordSet};
 use dns_proto::{RecordType, Ttl};
 use metrics::counter;
 
+use crate::sketch::Sketch;
 use crate::{Cached, NameEntry, telemetry};
 
 /// How many entries an eviction looks at before choosing one.
@@ -48,6 +49,25 @@ pub(crate) struct Shard {
     /// added in [`Shard::accounted_bytes`].
     entry_bytes: usize,
     budget: usize,
+    /// How often each name has been asked for. Read to decide whether a
+    /// newcomer deserves the place of the entry it would displace.
+    asked: Sketch,
+}
+
+/// One name's worth of new data, and what the shard needs to file it.
+///
+/// A struct rather than six arguments. The last two of the six were an
+/// expiry time and a hash, which are easy to pass in the wrong order and
+/// impossible to notice.
+pub(crate) struct Incoming {
+    pub(crate) key: CacheKey,
+    pub(crate) set: RecordSet,
+    /// The hash of the name, computed once by the cache and used both to pick
+    /// this shard and to find the name's counters in the sketch.
+    pub(crate) hash: u64,
+    /// The time to live after clamping, which is what the entry is stored with.
+    pub(crate) ttl: Ttl,
+    pub(crate) expires_at: Instant,
 }
 
 /// One name, and where its key sits in the sample list.
@@ -59,6 +79,9 @@ pub(crate) struct Shard {
 struct Held {
     entry: NameEntry,
     slot: usize,
+    /// The hash this name was filed under. Kept so that eviction can ask the
+    /// sketch about a victim without hashing its name again.
+    hash: u64,
 }
 
 impl Shard {
@@ -68,22 +91,30 @@ impl Shard {
             sample: Vec::new(),
             entry_bytes: 0,
             budget,
+            asked: Sketch::for_budget(budget),
         }
+    }
+
+    /// Record that a name was asked for, hit or miss.
+    ///
+    /// A miss is the interesting one: it is how a name that is not in the cache
+    /// earns its way in. Takes `&self`, so a lookup stays on the read lock.
+    pub(crate) fn record(&self, hash: u64) {
+        self.asked.record(hash);
     }
 
     /// Store a set, then bring the shard back inside its budget.
     ///
     /// Returns false when the name was refused for being too large. The answer
     /// is still served to the client; it is simply not remembered.
-    pub(crate) fn insert(
-        &mut self,
-        key: CacheKey,
-        set: RecordSet,
-        ttl: Ttl,
-        expires_at: Instant,
-        now: Instant,
-        tick: u64,
-    ) -> bool {
+    pub(crate) fn insert(&mut self, incoming: Incoming, now: Instant, tick: u64) -> bool {
+        let Incoming {
+            key,
+            set,
+            hash,
+            ttl,
+            expires_at,
+        } = incoming;
         let key_bytes = key.heap_size();
         // The key is shared with the sample list, so a name already held keeps
         // the one copy of itself that exists.
@@ -91,6 +122,23 @@ impl Shard {
             Some((held, _)) => (Arc::clone(held), false),
             None => (Arc::new(key), true),
         };
+
+        let cost = Self::cost_of(&set, key_bytes);
+
+        // The size limit first, and before anything is evicted. Asking
+        // admission first lets a name too large to keep evict a resident on its
+        // way to being refused, and a client asking for it over and over drains
+        // the shard while nothing is ever stored. Found by review.
+        if fresh && cost > self.largest_entry() {
+            counter!(telemetry::REFUSED, "reason" => "too_large").increment(1);
+            return false;
+        }
+
+        if fresh && !self.admit(hash, cost, tick) {
+            // Served to the client, and not remembered.
+            counter!(telemetry::REFUSED, "reason" => "not_wanted").increment(1);
+            return false;
+        }
 
         if fresh {
             // Pushed before the entry exists, so the slot is known when the
@@ -106,6 +154,7 @@ impl Shard {
         let held = self.names.entry(Arc::clone(&key)).or_insert_with(|| Held {
             entry: NameEntry::default(),
             slot,
+            hash,
         });
         let before = held.entry.heap_size();
 
@@ -126,7 +175,7 @@ impl Shard {
                 self.entry_bytes = self.entry_bytes.saturating_sub(before + key_bytes);
             }
             self.forget(&key);
-            counter!(telemetry::REFUSED).increment(1);
+            counter!(telemetry::REFUSED, "reason" => "too_large").increment(1);
             return false;
         }
 
@@ -173,6 +222,25 @@ impl Shard {
     fn table_bytes(&self) -> usize {
         self.names.capacity() * (size_of::<Arc<CacheKey>>() + size_of::<Held>())
             + self.sample.capacity() * size_of::<Arc<CacheKey>>()
+            + self.asked.heap_size()
+    }
+
+    /// What a name is about to occupy: its records, its key, and the slot each
+    /// table keeps for it.
+    ///
+    /// This must never come out **under** the truth. It decides whether a
+    /// newcomer is compared against a resident or waved through, and one that
+    /// is waved through and then does not fit makes the shard evict somebody to
+    /// pay for it. So the type map is counted at a capacity of four, which is
+    /// more than one record set needs, and the outer tables are counted as
+    /// though they grow for every name.
+    fn cost_of(set: &RecordSet, key_bytes: usize) -> usize {
+        const TYPES: usize = 4;
+        key_bytes
+            + set.heap_size()
+            + size_of::<Held>()
+            + size_of::<Arc<CacheKey>>() * 2
+            + TYPES * (size_of::<RecordType>() + size_of::<Cached>())
     }
 
     /// The largest a single name entry may be.
@@ -180,10 +248,66 @@ impl Shard {
         (self.budget / LARGEST_SHARE).max(1)
     }
 
-    /// Drop names until the shard fits, the oldest of a sample first.
+    /// Decide whether a newcomer has earned a place, and free one if it has.
+    ///
+    /// Eviction alone loses under a flood: every newcomer displaces something,
+    /// so a stream of names nobody will ask for again empties the cache of the
+    /// entries answering real traffic. A newcomer therefore takes an entry's
+    /// place only when it has been asked for **more** often than that entry. A
+    /// name seen once cannot displace a name seen twice, and a flood is a
+    /// million names seen once.
+    ///
+    /// The entry it is compared against is the entry it replaces. Comparing
+    /// against one sample and then evicting from another decides nothing: a
+    /// newcomer can beat some cold name and cost a name in constant use its
+    /// place, which is the flood winning by a longer route. Found by review of
+    /// the first version, which did exactly that.
+    ///
+    /// Asked before the entry is built, not after. Building it first grows the
+    /// map and the sample list, and those allocations survive the newcomer's
+    /// removal, so a refused name could still make the shard evict to pay for
+    /// the room it took on its way through.
+    ///
+    /// `cost` is what the newcomer is about to occupy, so the question is
+    /// whether the shard has room for **this** name rather than whether it is
+    /// full at this instant. Asking the second question admits everything,
+    /// because eviction leaves the shard just under its budget and the next
+    /// newcomer always looks free.
+    fn admit(&mut self, hash: u64, cost: usize, tick: u64) -> bool {
+        // A loop and not one comparison. A newcomer larger than the entry it
+        // displaces needs more than one place cleared, and freeing the rest
+        // afterwards without comparing them would let a name that beat one cold
+        // entry take several warm ones with it. Found by review.
+        //
+        // No test reaches the second turn of this loop, and the reason is worth
+        // recording: a newcomer that won the first comparison beat the coldest
+        // resident, and anything colder than the newcomer has already been
+        // displaced by the same rule, so the second candidate is rarely warmer
+        // than the first. The loop is here because the cost is nothing and the
+        // alternative depends on that argument staying true.
+        while self.accounted_bytes().saturating_add(cost) > self.budget {
+            let Some(victim) = self.coldest(tick) else {
+                return true; // Nothing here to lose to.
+            };
+            if self.asked.estimate(hash) <= self.estimate(&victim) {
+                return false;
+            }
+
+            self.remove(&victim);
+            counter!(telemetry::EVICTIONS).increment(1);
+        }
+        true
+    }
+
+    fn estimate(&self, key: &Arc<CacheKey>) -> u8 {
+        self.asked
+            .estimate(self.names.get(key).map_or(0, |held| held.hash))
+    }
+
+    /// Drop names until the shard fits, the least valuable of a sample first.
     fn evict_to_budget(&mut self, tick: u64) {
         while self.accounted_bytes() > self.budget {
-            let Some(victim) = self.victim(tick) else {
+            let Some(victim) = self.coldest(tick) else {
                 // Nothing left to drop, so what is over the budget is the
                 // tables' own allocation. Dropping entries cannot shrink it.
                 return;
@@ -193,19 +317,27 @@ impl Shard {
         }
     }
 
-    /// The least recently used of a sample of names.
+    /// The least valuable of a sample of names: the one asked for least often,
+    /// and the least recently used of those.
+    ///
+    /// Recency alone is not enough, which the flood test showed. A name in
+    /// constant use is still less recent than a name inserted a moment ago, so
+    /// under a flood of new names the working set is the oldest thing in the
+    /// cache and pure recency hands it to the flood. Frequency first, recency
+    /// as the tie-break, is what keeps it. `02-l1-cache.md` said "lowest recent
+    /// use", and this is where that turned out to be too little.
     ///
     /// Every key in the list names an entry that is there, so a draw always
     /// lands on something. Eight draws can collide, which makes the sample
     /// smaller than eight and the choice slightly worse; it never makes it
     /// wrong, and paying for distinct draws would cost more than the accuracy
     /// is worth.
-    fn victim(&self, tick: u64) -> Option<Arc<CacheKey>> {
+    fn coldest(&self, tick: u64) -> Option<Arc<CacheKey>> {
         if self.sample.is_empty() {
             return None;
         }
 
-        let mut oldest: Option<(u64, &Arc<CacheKey>)> = None;
+        let mut worst: Option<((u8, u64), &Arc<CacheKey>)> = None;
         for draw in 0..SAMPLE {
             let index = self.draw(tick, draw) % self.sample.len();
             let key = &self.sample[index];
@@ -213,13 +345,13 @@ impl Shard {
                 continue; // Cannot happen: the two are kept in step.
             };
 
-            let used = held.entry.last_used();
-            if oldest.as_ref().is_none_or(|(seen, _)| used < *seen) {
-                oldest = Some((used, key));
+            let value = (self.asked.estimate(held.hash), held.entry.last_used());
+            if worst.as_ref().is_none_or(|(seen, _)| value < *seen) {
+                worst = Some((value, key));
             }
         }
 
-        oldest.map(|(_, key)| Arc::clone(key))
+        worst.map(|(_, key)| Arc::clone(key))
     }
 
     /// A number to index the sample list with.
