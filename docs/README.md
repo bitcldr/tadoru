@@ -12,7 +12,7 @@ means the phase's exit criteria in its `00-phase.md` are met.
 | Phase                                    | Status      | Notes                                                                                                          |
 | ---------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------- |
 | 01 wire format and transports            | done        | All four exit criteria met 2026-09-06. Open tasks remain in the feature files; they are phase 02 work or later |
-| 02 forwarder and cache                   | not started |                                                                                                                |
+| 02 forwarder and cache                   | docs written | Five feature files written 2026-09-07; no code yet                                                            |
 | 03 config files, state stores, API       | not started | Plan rewritten 2026-08-28 (ADR-012)                                                                            |
 | 04 blocking, client groups, first deploy | not started | First homelab deployment milestone                                                                             |
 | 05 recursive resolver                    | not started |                                                                                                                |
