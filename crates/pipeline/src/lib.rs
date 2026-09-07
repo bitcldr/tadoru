@@ -19,7 +19,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ariadne_core::{Generation, RecordSet};
+use ariadne_core::{Generation, NegativeAnswer, RecordSet};
 use cache::{Cache, TtlLimits};
 use metrics::{counter, histogram};
 use resolver::{Request, Resolution, assemble, cacheable};
@@ -388,17 +388,20 @@ impl DnsService {
                 Generation::INITIAL,
                 Instant::now(),
             ) {
-                Some(records) => {
+                Some(cached) => {
                     counter!(cache::telemetry::HITS).increment(1);
                     // The records carry what is left of their time to live,
                     // not what arrived (RFC 2181 section 8), so every cache
-                    // downstream expires in step with this one.
+                    // downstream expires in step with this one. A denial comes
+                    // back with its own response code and the SOA that says how
+                    // long it is good for.
                     return Answer {
-                        rcode: Rcode::NOERROR,
-                        records,
+                        rcode: cached.rcode,
+                        records: cached.records,
+                        authorities: cached.authorities,
                         // Already remembered, which is how it came to be here.
                         cacheable: Vec::new(),
-                        authorities: Vec::new(),
+                        denial: None,
                         authoritative: false,
                     };
                 }
@@ -417,6 +420,9 @@ impl DnsService {
         if !bypass {
             for set in &answer.cacheable {
                 self.cache.insert(Generation::INITIAL, set.clone(), arrived);
+            }
+            if let Some(denial) = &answer.denial {
+                self.cache.deny(Generation::INITIAL, denial, arrived);
             }
         }
         answer
@@ -466,9 +472,11 @@ impl Forwarder {
                 if resolver::is_failure_code(reply.rcode()) {
                     counter!(telemetry::FORWARD_FAILURES, "reason" => "rejected").increment(1);
                 }
+                let kept = cacheable(&reply, &request.question);
                 Answer {
                     rcode: reply.rcode(),
-                    cacheable: cacheable(&reply, &request.question),
+                    cacheable: kept.sets,
+                    denial: kept.denial,
                     records: reply.answers,
                     authorities: reply.authorities,
                     // Never. We are repeating somebody else's answer, and AA
@@ -493,6 +501,8 @@ struct Answer<'a> {
     /// A reply carries what the upstream chose to include; this is what the
     /// question actually reached (`resolver::cacheable`).
     cacheable: Vec<RecordSet>,
+    /// The negative answer worth remembering, when the reply was one.
+    denial: Option<NegativeAnswer>,
     /// The authority section. Empty for anything this server answers itself,
     /// and carrying the SOA of a negative answer when the answer was forwarded.
     /// Dropping it would make a forwarded NXDOMAIN uncacheable downstream, which
@@ -507,6 +517,7 @@ impl<'a> Answer<'a> {
             rcode,
             records: Vec::new(),
             cacheable: Vec::new(),
+            denial: None,
             authorities: Vec::new(),
             authoritative: false,
         }
@@ -519,6 +530,7 @@ impl<'a> Answer<'a> {
             // This server owns the name, so there is nothing to remember: the
             // answer is already as close to hand as a cached one would be.
             cacheable: Vec::new(),
+            denial: None,
             authorities: Vec::new(),
             authoritative: true,
         }
@@ -853,6 +865,48 @@ mod tests {
         (Upstream::udp([local]), asked)
     }
 
+    /// An upstream that denies every name it is asked about, and counts the
+    /// asking. `rcode` chooses which denial: NXDOMAIN, or NOERROR for a NODATA.
+    async fn denying_upstream(rcode: Rcode) -> (Upstream, Arc<AtomicUsize>) {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.set_rcode(rcode);
+                reply.authorities.push(Record {
+                    name: query.questions[0].name.clone().into_owned(),
+                    class: Class::IN,
+                    ttl: Ttl::new(3_600).unwrap(),
+                    rdata: RData::Soa(dns_proto::Soa {
+                        mname: Name::parse(b"\x03ns1\x03com\x00", 0)
+                            .unwrap()
+                            .0
+                            .into_owned(),
+                        rname: Name::parse(b"\x04root\x03com\x00", 0)
+                            .unwrap()
+                            .0
+                            .into_owned(),
+                        serial: 1,
+                        refresh: 7_200,
+                        retry: 3_600,
+                        expire: 604_800,
+                        minimum: 300,
+                    }),
+                });
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        (Upstream::udp([local]), asked)
+    }
+
     /// An upstream that answers with `address` and counts what it was asked.
     async fn counting_upstream(address: [u8; 4]) -> (Upstream, Arc<AtomicUsize>) {
         let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
@@ -1110,6 +1164,84 @@ mod tests {
             asked.load(Ordering::Relaxed),
             1,
             "an aliased name was fetched twice"
+        );
+    }
+
+    /// A name that does not exist is an answer, and asking again must not go
+    /// back out on the wire. A network generates a surprising amount of traffic
+    /// for names that do not exist.
+    #[tokio::test]
+    async fn an_nxdomain_is_answered_from_the_cache() {
+        let (upstream, asked) = denying_upstream(Rcode::NXDOMAIN).await;
+        let query = query_for(b"\x07missing\x03com\x00", RecordType::A);
+
+        let (first, second) = answer_twice(&query, vec![upstream]).await;
+
+        for bytes in [&first, &second] {
+            let reply = Message::parse(bytes).unwrap();
+            assert_eq!(reply.rcode(), Rcode::NXDOMAIN);
+            assert_eq!(
+                reply.authorities.len(),
+                1,
+                "RFC 2308 section 6 wants the SOA with a cached denial"
+            );
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "the denial was not kept");
+    }
+
+    /// An NXDOMAIN denies every type at the name, so a question about another
+    /// type is answered from the same entry.
+    #[tokio::test]
+    async fn a_cached_nxdomain_answers_another_type() {
+        let (upstream, asked) = denying_upstream(Rcode::NXDOMAIN).await;
+        let service = DnsService::new().with_upstreams(vec![upstream]);
+        let mut out = Vec::new();
+
+        let addresses = query_for(b"\x07missing\x03com\x00", RecordType::A);
+        service
+            .handle(&addresses, context(Transport::Udp), &mut out)
+            .await;
+        out.clear();
+        let mail = query_for(b"\x07missing\x03com\x00", RecordType::MX);
+        service
+            .handle(&mail, context(Transport::Udp), &mut out)
+            .await;
+
+        let reply = Message::parse(&out).unwrap();
+        assert_eq!(reply.rcode(), Rcode::NXDOMAIN);
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "one denial, every type");
+    }
+
+    /// A NODATA denies one type and says nothing about the others, so a
+    /// question about another type still goes upstream.
+    #[tokio::test]
+    async fn a_cached_nodata_denies_one_type_only() {
+        let (upstream, asked) = denying_upstream(Rcode::NOERROR).await;
+        let service = DnsService::new().with_upstreams(vec![upstream]);
+        let mut out = Vec::new();
+
+        let six = query_for(b"\x07example\x03com\x00", RecordType::AAAA);
+        service
+            .handle(&six, context(Transport::Udp), &mut out)
+            .await;
+        out.clear();
+        service
+            .handle(&six, context(Transport::Udp), &mut out)
+            .await;
+        let reply = Message::parse(&out).unwrap();
+        assert_eq!(reply.rcode(), Rcode::NOERROR);
+        assert!(reply.answers.is_empty());
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "the NODATA was not kept");
+
+        out.clear();
+        let four = query_for(b"\x07example\x03com\x00", RecordType::A);
+        service
+            .handle(&four, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            2,
+            "a NODATA for one type answered a question about another"
         );
     }
 
