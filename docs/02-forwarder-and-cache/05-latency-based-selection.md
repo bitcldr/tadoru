@@ -212,6 +212,15 @@ cost us a socket and a task. It is already paid for, which is a different thing.
 
 ## Tasks
 
+- [ ] Per-upstream failure entries, consulted when choosing where to send a
+      query: 60 seconds, doubling on repeat, capped at the 5 minutes RFC 9520
+      section 3.2 allows, cleared by one success. Moved here from
+      `03-negative-caching.md`, which argues it belongs with the choosing rather
+      than with the cache: it is health state, read at the same moment as the
+      latency this file measures. The keying is the open question, because
+      `CacheKey` has nowhere for an address and widening it would cost every key
+      in the cache.
+
 - [ ] `UpstreamHealth` in `resolver`, one rolling average per address and
       protocol, not per upstream.
 - [ ] Record a timeout as a sample at the timeout value.

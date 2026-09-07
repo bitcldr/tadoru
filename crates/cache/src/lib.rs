@@ -24,9 +24,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ariadne_core::{CacheKey, Denial, Generation, NegativeAnswer, RecordSet, Validation, Value};
-use dns_proto::{RecordType, Ttl};
+use dns_proto::{Class, Name, RecordType, Ttl};
 
-use shard::{Denied, Incoming, Shard};
+use shard::{Denied, Failure, Incoming, Shard};
 
 /// The bounds an operator puts on a TTL, and what happens to one outside them.
 ///
@@ -200,6 +200,25 @@ impl NameEntry {
         );
     }
 
+    /// Store the fact that one question could not be answered.
+    ///
+    /// It clears nothing, which is what separates it from every other write
+    /// here. A failure says the asking did not work, not that the name changed:
+    /// erasing a cached alias or a cached denial would throw away real
+    /// knowledge to record the absence of some. Found by review.
+    fn fail(&mut self, rtype: RecordType, ttl: Ttl, expires_at: Instant, tick: u64) {
+        self.types.insert(
+            rtype,
+            Cached {
+                value: Value::Failed,
+                expires_at,
+                ttl,
+                validation: Validation::default(),
+                last_used: AtomicU64::new(tick),
+            },
+        );
+    }
+
     /// Store the fact that this name does not exist, for any type.
     ///
     /// Every per-type entry goes with it. The name has ceased to exist, so
@@ -307,6 +326,16 @@ pub struct Cache {
 impl Cache {
     /// The shard count when the machine cannot say how many cores it has.
     const FALLBACK_SHARDS: usize = 8;
+
+    /// What RFC 9520 section 3.2 allows a cached failure to live for.
+    const MIN_FAILURE: Ttl = match Ttl::new(1) {
+        Some(ttl) => ttl,
+        None => Ttl::ZERO,
+    };
+    const MAX_FAILURE: Ttl = match Ttl::new(300) {
+        Some(ttl) => ttl,
+        None => Ttl::ZERO,
+    };
 
     /// The smallest budget a shard is given.
     ///
@@ -480,6 +509,53 @@ impl Cache {
                 key,
                 rtype: answer.rtype,
                 denial: answer.denial.clone(),
+                ttl,
+                expires_at,
+            },
+            now,
+            self.tick(now),
+        )
+    }
+
+    /// Store the fact that a question could not be answered at all.
+    ///
+    /// RFC 9520 section 3.2 requires a resolver to cache a resolution failure
+    /// and to suppress the queries that would otherwise repeat it. Without
+    /// that, an upstream outage becomes a flood this server aims at itself:
+    /// every client retries, every retry becomes an upstream query with its own
+    /// timeout, and the queue of waiting queries grows until the sockets or the
+    /// memory run out.
+    ///
+    /// Stored under the type asked for, because it is that question that could
+    /// not be answered. It is not a denial: nothing here says the name does or
+    /// does not exist.
+    pub fn fail(
+        &self,
+        generation: Generation,
+        name: Name<'static>,
+        class: Class,
+        rtype: RecordType,
+        ttl: Ttl,
+        now: Instant,
+    ) -> bool {
+        // RFC 9520 section 3.2 bounds this one, not the operator's ceiling on
+        // answers. Those bounds are about how long a **fact** may be reused; a
+        // failure is not a fact about the name, and the RFC gives it its own
+        // range. Passing it through the answer limits let a floor push it past
+        // five minutes and a low ceiling collapse it to nothing.
+        let ttl = ttl.max(Self::MIN_FAILURE).min(Self::MAX_FAILURE);
+        let expires_at = now + Duration::from_secs(u64::from(ttl.seconds()));
+        let key = CacheKey::new(name, class, generation);
+
+        let mut shard = match self.shard_for(&key).write() {
+            Ok(shard) => shard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        shard.fail(
+            Failure {
+                hash: self.counted(&key),
+                key,
+                rtype,
                 ttl,
                 expires_at,
             },
@@ -1616,6 +1692,97 @@ mod tests {
         let now = Instant::now();
         assert!(!deny_name(&cache, EXAMPLE, 0, now));
         assert!(cache.is_empty());
+    }
+
+    fn fail(cache: &Cache, wire: &[u8], rtype: RecordType, ttl: u32, now: Instant) -> bool {
+        cache.fail(
+            Generation::INITIAL,
+            name(wire),
+            Class::IN,
+            rtype,
+            Ttl::new(ttl).unwrap(),
+            now,
+        )
+    }
+
+    /// A failure says the asking did not work, not that the name changed.
+    /// Erasing a cached alias to record it would throw away real knowledge to
+    /// record the absence of some.
+    #[test]
+    fn a_failure_does_not_clear_what_is_known_about_the_name() {
+        let cache = cache();
+        let now = Instant::now();
+        cache.insert(Generation::INITIAL, alias(EXAMPLE, 300), now);
+        assert!(fail(&cache, EXAMPLE, RecordType::A, 60, now));
+
+        assert!(
+            cache.get(&key(EXAMPLE), RecordType::CNAME, now).is_some(),
+            "a failure erased a cached alias"
+        );
+        let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
+        assert!(matches!(hit.value, Value::Failed));
+    }
+
+    /// And it does not erase a denial either, which is knowledge of the same
+    /// kind: the name does not exist, whatever this one question did.
+    #[test]
+    fn a_failure_does_not_clear_a_denial() {
+        let cache = cache();
+        let now = Instant::now();
+        assert!(deny_name(&cache, EXAMPLE, 300, now));
+        assert!(fail(&cache, EXAMPLE, RecordType::A, 60, now));
+
+        let hit = cache
+            .get(&key(EXAMPLE), RecordType::MX, now)
+            .expect("a hit");
+        assert!(
+            matches!(hit.value, Value::NameDoesNotExist(_)),
+            "a failure erased the denial that answered every other type"
+        );
+    }
+
+    /// RFC 9520 section 3.2 bounds a cached failure between one second and five
+    /// minutes. The operator's ceiling on answers is about how long a fact may
+    /// be reused, and a failure is not a fact about the name.
+    #[test]
+    fn a_failure_is_bounded_by_its_own_rule() {
+        let now = Instant::now();
+
+        // A floor on answers must not push a failure past five minutes.
+        let floored = Cache::with_shards(
+            1,
+            TtlLimits {
+                minimum: Ttl::new(3_600).unwrap(),
+                ..TtlLimits::default()
+            },
+            Cache::DEFAULT_BYTES,
+        );
+        assert!(fail(&floored, EXAMPLE, RecordType::A, 60, now));
+        let hit = floored
+            .get(&key(EXAMPLE), RecordType::A, now)
+            .expect("a hit");
+        assert_eq!(hit.ttl.seconds(), 60);
+
+        // And a ceiling on answers must not collapse one to nothing.
+        let capped = Cache::with_shards(
+            1,
+            TtlLimits {
+                maximum: Ttl::ZERO,
+                ..TtlLimits::default()
+            },
+            Cache::DEFAULT_BYTES,
+        );
+        assert!(fail(&capped, EXAMPLE, RecordType::A, 60, now));
+        assert!(
+            capped.get(&key(EXAMPLE), RecordType::A, now).is_some(),
+            "a zero ceiling on answers deleted a failure"
+        );
+
+        // The RFC's own bounds still apply.
+        let cache = cache();
+        assert!(fail(&cache, EXAMPLE, RecordType::A, 86_400, now));
+        let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
+        assert_eq!(hit.ttl.seconds(), 300, "five minutes is the most allowed");
     }
 
     /// RFC 4343: `EXAMPLE.com` and `example.COM` are one name.

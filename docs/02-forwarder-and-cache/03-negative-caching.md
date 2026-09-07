@@ -311,18 +311,34 @@ outage is a query every 60 seconds per name, forever.
       the lookup walked, so the lookup already knows it and a stored copy could
       only disagree. This is the "alias chain replay" gap `00-phase.md` listed,
       and it is answered.
-- [ ] Classify every attempt outcome by the table above, so a REFUSED moves to
-      the next upstream instead of reaching the client.
-- [ ] Fail the resolution only when every upstream is tried or the deadline is
-      spent. A fast SERVFAIL must not beat a slower real answer.
-- [ ] Failure entries live in the same sharded structure and byte budget as
-      cached answers, so the flood test covers them too.
+- [x] Classify every attempt outcome by the table above, so a REFUSED moves to
+      the next upstream instead of reaching the client. Built with the
+      forwarder; `01-upstream-client.md` carries the reasoning, including why
+      FORMERR and NOTIMP are handled differently from the rest.
+- [x] Fail the resolution only when every upstream is tried or the deadline is
+      spent. A fast SERVFAIL must not beat a slower real answer, and it cannot:
+      the failure is written after the resolution gives up, not after an
+      attempt does.
+- [x] Failure entries live in the same sharded structure and byte budget as
+      cached answers, through the same function, so a flood of names nobody can
+      resolve is bounded exactly as a flood of names nobody wants is.
 - [ ] Per-upstream failure entries, consulted when choosing an upstream: 60
       seconds, doubling on repeat, capped at the 5 minutes RFC 9520 allows,
-      cleared by one success.
-- [ ] A per-question failure entry, written only when the whole resolution
-      failed, served as SERVFAIL.
-- [ ] Metrics: negative hits by kind, and failure entries created. A rising
+      cleared by one success. Deferred to `05-latency-based-selection.md`, for
+      the reason this file already gives: it is health state read when choosing
+      where to send, not a cached answer, and that file owns the choosing. The
+      per-question entry above is the half RFC 9520 requires, and it is done.
+      The key is also the open question: `CacheKey` is a name, a class and a
+      generation, with nowhere for an address, and widening it for this would
+      cost every key in the cache.
+- [x] A per-question failure entry, written only when the whole resolution
+      failed, served as SERVFAIL. Sixty seconds, inside the one second to five
+      minutes RFC 9520 section 3.2 allows. It is keyed by the question and not
+      by the name: another type at that name is a different question and
+      nothing has been learned about it. An upstream answering SERVFAIL counts
+      as a failed resolution the same as silence does, because no answer was
+      obtained either way.
+- [x] Metrics: negative hits by kind, and failure entries created. A rising
       failure count is the first sign an upstream is unwell.
 
 ## Testing
