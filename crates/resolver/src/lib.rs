@@ -8,5 +8,5 @@ pub mod upstream;
 pub use client::UpstreamClient;
 pub use error::UpstreamError;
 pub use request::Request;
-pub use resolution::{Resolution, RetryPolicy};
+pub use resolution::{Resolution, RetryPolicy, is_failure_code};
 pub use upstream::{Upstream, UpstreamAddress, UpstreamProtocol};

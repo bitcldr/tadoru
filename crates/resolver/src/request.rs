@@ -40,6 +40,12 @@ impl<'a> Request<'a> {
     /// can receive from an upstream has nothing to do with what the client can
     /// receive from us, and the writer from phase 01 re-fits the answer to the
     /// client's budget afterwards.
+    ///
+    /// Only the first question is read, and nothing else about the message is
+    /// checked. The caller owes those checks: `pipeline::DnsService` answers a
+    /// message with more than one question, an opcode it does not serve, or an
+    /// EDNS version above zero before it gets here. Checking again would put
+    /// the rule in two places, and the second copy is the one that goes stale.
     pub fn from_query(query: &Message<'a>) -> Option<Self> {
         let question = query.questions.first()?.clone();
         Some(Self {

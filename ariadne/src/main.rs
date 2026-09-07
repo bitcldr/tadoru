@@ -3,16 +3,20 @@
 //! This binary stays thin. It reads the bootstrap configuration in phase 03,
 //! wires the crates together, and runs. See `docs/00-project/01-architecture.md`.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder};
 use pipeline::{DnsService, telemetry};
+use resolver::Upstream;
 
 /// Where to listen until phase 03 reads a configuration file.
 ///
 /// Port 5300 rather than 53, because 53 needs privilege that a development run
 /// does not have. Phase 04 binds 53 and then drops privilege.
 const DEFAULT_ADDRESS: &str = "127.0.0.1:5300";
+
+/// The port an upstream listens on when the entry names no port.
+const DNS_PORT: u16 = 53;
 
 /// The largest UDP answer we send. 1232 is the DNS Flag Day 2020 value.
 const MAX_UDP_PAYLOAD: u16 = 1232;
@@ -35,17 +39,58 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .unwrap_or_else(|| DEFAULT_ADDRESS.to_string())
         .parse()?;
+    let upstreams = upstreams_from_env()?;
 
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(run(address))
+        .block_on(run(address, upstreams))
 }
 
-async fn run(address: SocketAddr) -> Result<(), Box<dyn std::error::Error>> {
+/// Upstream resolvers, from `ARIADNE_UPSTREAMS`, comma separated.
+///
+/// An environment variable and not a file, because `config` does not exist
+/// until phase 03. `01-upstream-client.md` says the list is passed in for now,
+/// and this is the passing in.
+///
+/// Unset means no forwarding, which is what the server did before this existed.
+fn upstreams_from_env() -> Result<Vec<Upstream>, Box<dyn std::error::Error>> {
+    let Ok(raw) = std::env::var("ARIADNE_UPSTREAMS") else {
+        return Ok(Vec::new());
+    };
+    Ok(parse_upstreams(&raw)?)
+}
+
+/// Parse the list itself. An entry is an address, with the port after it or
+/// left to default to 53.
+fn parse_upstreams(raw: &str) -> Result<Vec<Upstream>, String> {
+    let mut addresses = Vec::new();
+    for entry in raw.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        // A bare address first. An IPv6 address is full of colons, so looking
+        // for a colon to decide whether a port is present reads `2001:db8::1`
+        // as an address with a port on it and rejects the whole entry.
+        let address = match entry.parse::<IpAddr>() {
+            Ok(ip) => SocketAddr::new(ip, DNS_PORT),
+            Err(_) => entry.parse::<SocketAddr>().map_err(|error| {
+                format!("ARIADNE_UPSTREAMS entry {entry:?} is not an address: {error}")
+            })?,
+        };
+        addresses.push(address);
+    }
+    // One upstream per address rather than one holding them all. They are
+    // separate operators as far as this server knows, and phase 03 is where a
+    // configuration file can say otherwise.
+    Ok(addresses.into_iter().map(|a| Upstream::udp([a])).collect())
+}
+
+async fn run(
+    address: SocketAddr,
+    upstreams: Vec<Upstream>,
+) -> Result<(), Box<dyn std::error::Error>> {
     install_metrics()?;
 
-    let service = DnsService::new();
+    let forwarding = upstreams.len();
+    let service = DnsService::new().with_upstreams(upstreams);
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
 
     tracing::info!(
@@ -53,12 +98,13 @@ async fn run(address: SocketAddr) -> Result<(), Box<dyn std::error::Error>> {
         %address,
         metrics = METRICS_ADDRESS,
         workers,
+        upstreams = forwarding,
         "ariadne starting"
     );
 
     let udp = tokio::spawn(server::udp::serve(
         address,
-        service,
+        service.clone(),
         MAX_UDP_PAYLOAD,
         workers,
     ));
@@ -94,4 +140,59 @@ fn install_metrics() -> Result<(), Box<dyn std::error::Error>> {
         )?
         .install()?;
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// The addresses `parse_upstreams` found, in order.
+    fn addresses(raw: &str) -> Vec<SocketAddr> {
+        parse_upstreams(raw)
+            .unwrap()
+            .iter()
+            .map(|upstream| upstream.addresses[0].socket)
+            .collect()
+    }
+
+    #[test]
+    fn a_bare_address_gets_the_default_port() {
+        assert_eq!(addresses("1.1.1.1"), ["1.1.1.1:53".parse().unwrap()]);
+    }
+
+    /// An IPv6 address is full of colons. Deciding "this entry has a port" by
+    /// looking for one rejects every bare IPv6 upstream.
+    #[test]
+    fn a_bare_ipv6_address_gets_the_default_port() {
+        assert_eq!(
+            addresses("2606:4700:4700::1111"),
+            ["[2606:4700:4700::1111]:53".parse::<SocketAddr>().unwrap()]
+        );
+    }
+
+    #[test]
+    fn a_port_that_is_given_is_kept() {
+        assert_eq!(
+            addresses("1.1.1.1:5353, [::1]:5354"),
+            [
+                "1.1.1.1:5353".parse::<SocketAddr>().unwrap(),
+                "[::1]:5354".parse().unwrap(),
+            ]
+        );
+    }
+
+    /// Names need a resolver to turn into addresses, which is the thing this
+    /// list configures. Phase 03 accepts them for DNS-over-TLS, where the name
+    /// is what the certificate is checked against.
+    #[test]
+    fn a_name_that_is_not_an_address_is_an_error() {
+        assert!(parse_upstreams("dns.example.com").is_err());
+    }
+
+    #[test]
+    fn an_empty_list_forwards_nowhere() {
+        assert!(parse_upstreams("").unwrap().is_empty());
+        assert!(parse_upstreams(" , ").unwrap().is_empty());
+    }
 }

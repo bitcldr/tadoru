@@ -31,6 +31,12 @@ pub const MALFORMED: &str = "dns_malformed_packets_total";
 /// Answers that did not fit the budget and carry the TC bit.
 pub const TRUNCATED: &str = "dns_truncated_responses_total";
 
+/// Questions we could not forward, labelled by the reason. The upstream side
+/// counts its own attempts; this counts the ones that reached the client as a
+/// failure. The reason is `rejected` when every upstream answered SERVFAIL or
+/// REFUSED, and the error's own label when nobody answered at all.
+pub const FORWARD_FAILURES: &str = "dns_forward_failures_total";
+
 /// TCP connections open right now.
 pub const TCP_CONNECTIONS: &str = "dns_tcp_connections_open";
 
@@ -64,10 +70,18 @@ mod tests {
         TRUNCATED,
         TCP_CONNECTIONS,
         TCP_REFUSED,
+        FORWARD_FAILURES,
     ];
 
     /// Counters, named apart from the rest because only they end in `_total`.
-    const COUNTERS: &[&str] = &[QUERIES, RESPONSES, MALFORMED, TRUNCATED, TCP_REFUSED];
+    const COUNTERS: &[&str] = &[
+        QUERIES,
+        RESPONSES,
+        MALFORMED,
+        TRUNCATED,
+        TCP_REFUSED,
+        FORWARD_FAILURES,
+    ];
 
     /// A dashboard breaks when a metric is renamed, so the names follow one rule
     /// and a test holds them to it.

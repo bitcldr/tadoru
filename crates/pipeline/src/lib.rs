@@ -16,13 +16,20 @@
 pub mod telemetry;
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use metrics::{counter, histogram};
+use resolver::{Request, Resolution};
+
+// `with_upstreams` takes this type, so a caller that cannot name it cannot call
+// the function. Re-exported rather than duplicated, so there stays one
+// definition of an upstream in the workspace.
+pub use resolver::Upstream;
 
 use dns_proto::{
-    Class, MAX_MESSAGE_LEN, Message, MessageKind, Name, Opcode, RData, Rcode, Record, RecordType,
-    Ttl,
+    Class, Edns, MAX_MESSAGE_LEN, Message, MessageKind, Name, Opcode, RData, Rcode, Record,
+    RecordType, Ttl,
 };
 
 /// How the query reached us.
@@ -88,9 +95,22 @@ pub enum Response {
 /// Cheap to clone, so every transport worker holds its own copy. It holds only
 /// settings today. When it gains real state, such as a cache handle or a
 /// configuration snapshot, that state goes behind an `Arc` and this stays cheap.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct DnsService {
     deadline: Duration,
+    /// Where to send a question this server cannot answer itself.
+    ///
+    /// `None` means no recursion is offered, which is what the transports get
+    /// until an upstream list is configured. Behind an `Arc` so every transport
+    /// worker's clone shares one socket budget.
+    forwarder: Option<Arc<Forwarder>>,
+}
+
+/// The upstream list and the policy for spending it.
+#[derive(Debug)]
+struct Forwarder {
+    resolution: Resolution,
+    upstreams: Vec<Upstream>,
 }
 
 impl Default for DnsService {
@@ -109,7 +129,22 @@ impl DnsService {
     pub fn new() -> Self {
         Self {
             deadline: Self::DEFAULT_DEADLINE,
+            forwarder: None,
         }
+    }
+
+    /// Forward what this server cannot answer to these upstreams.
+    ///
+    /// An empty list is the same as none: there is nowhere to forward to, so
+    /// the server does not claim recursion it cannot provide.
+    pub fn with_upstreams(mut self, upstreams: Vec<Upstream>) -> Self {
+        self.forwarder = (!upstreams.is_empty()).then(|| {
+            Arc::new(Forwarder {
+                resolution: Resolution::default(),
+                upstreams,
+            })
+        });
+        self
     }
 
     pub fn with_deadline(mut self, deadline: Duration) -> Self {
@@ -155,7 +190,13 @@ impl DnsService {
         let mut response = Message::response_to(&request, ctx.max_udp_payload);
         response.set_rcode(answer.rcode);
         response.answers = answer.records;
-        response.flags = response.flags.with_authoritative(answer.authoritative);
+        response.authorities = answer.authorities;
+        response.flags = response
+            .flags
+            .with_authoritative(answer.authoritative)
+            // We offer recursion when a forwarder is configured, and saying so
+            // is what tells a client it can ask us for names we do not own.
+            .with_recursion_available(self.forwarder.is_some());
 
         // Finalize. A message we cannot serialize is a bug on our side, so the
         // client gets SERVFAIL rather than silence.
@@ -166,7 +207,22 @@ impl DnsService {
                 }
                 Response::Answered
             }
-            Err(_) => Self::write_failure(&request, ctx, out, budget),
+            Err(error) => {
+                tracing::warn!(%error, "could not serialize a response");
+                // The records are what failed to write, so the failure reply
+                // replaces the whole message rather than only its code. It is
+                // assigned back to `response` so the counter below records the
+                // code the client received.
+                response = self.failure(&request, &ctx);
+                out.clear();
+                match response.write_within(out, budget) {
+                    Ok(_) => Response::Answered,
+                    Err(_) => {
+                        out.clear();
+                        Response::Drop
+                    }
+                }
+            }
         };
 
         if outcome == Response::Answered {
@@ -207,6 +263,19 @@ impl DnsService {
     /// datagram. Phase 02 puts the cache and the forwarder here; phase 04 puts
     /// the zone lookup here.
     async fn route<'a>(&self, request: &Message<'a>, _ctx: &QueryContext) -> Answer<'a> {
+        // An EDNS version we do not implement is answered with BADVERS and
+        // nothing else (RFC 6891 section 6.1.3). The response advertises
+        // version 0, which is the only one ever defined. Forwarding such a
+        // query would ask an upstream a question whose answer this server has
+        // no agreed way to return.
+        if request
+            .edns
+            .as_ref()
+            .is_some_and(|edns| edns.version > Edns::SUPPORTED_VERSION)
+        {
+            return Answer::code(Rcode::BADVERS);
+        }
+
         // Exactly one question. Every major server refuses anything else,
         // because the response format cannot express two answers cleanly.
         if request.questions.len() != 1 {
@@ -235,7 +304,23 @@ impl DnsService {
         // business, not this function's.
         let is_big_name = question.name == big;
         if question.name != name && !is_big_name {
-            return Answer::code(Rcode::NXDOMAIN);
+            // Not a name we hold. Ask somebody who might, if we were given
+            // anybody to ask.
+            let Some(forwarder) = self.forwarder.as_deref() else {
+                return Answer::code(Rcode::NXDOMAIN);
+            };
+
+            // RD clear means the client wants an answer only from our own data,
+            // and we have none for this name. Forwarding anyway would recurse
+            // on behalf of a client that asked us not to.
+            if !request.flags.recursion_desired() {
+                return Answer::code(Rcode::REFUSED);
+            }
+
+            let Some(forward) = Request::from_query(request) else {
+                return Answer::code(Rcode::FORMERR);
+            };
+            return forwarder.forward(&forward).await;
         }
 
         if question.qtype != RecordType::A {
@@ -268,20 +353,51 @@ impl DnsService {
     ///
     /// When even the failure does not fit, silence is all that is left. The
     /// client asked for an answer it cannot receive.
-    fn write_failure(
-        request: &Message<'_>,
-        ctx: QueryContext,
-        out: &mut Vec<u8>,
-        budget: usize,
-    ) -> Response {
-        out.clear();
+    fn failure<'a>(&self, request: &Message<'a>, ctx: &QueryContext) -> Message<'a> {
         let mut response = Message::response_to(request, ctx.max_udp_payload);
         response.set_rcode(Rcode::SERVFAIL);
-        match response.write_within(out, budget) {
-            Ok(_) => Response::Answered,
-            Err(_) => {
-                out.clear();
-                Response::Drop
+        // The same recursion flag the successful path sets. A client that reads
+        // RA from this reply must not conclude the server stopped offering
+        // recursion because one answer failed to serialize.
+        response.flags = response
+            .flags
+            .with_recursion_available(self.forwarder.is_some());
+        response
+    }
+}
+
+impl Forwarder {
+    /// Ask upstream, and turn what comes back into an answer for the client.
+    ///
+    /// The upstream's answer is not passed through whole. Its identifier,
+    /// question section, and OPT record belong to the exchange between us and
+    /// that upstream, and the response template rebuilds all three for the
+    /// client. What crosses over is the data: the response code, the answer
+    /// records, and the authority section a negative answer needs.
+    async fn forward(&self, request: &Request<'_>) -> Answer<'static> {
+        match self.resolution.resolve(request, &self.upstreams).await {
+            Ok(reply) => {
+                // A reply arrived, and it can still be a failure: every upstream
+                // answered SERVFAIL or REFUSED, and the last of those codes is
+                // what the client gets. That is a failed forward from the
+                // client's side, so it is counted as one. The per-code
+                // breakdown is on the resolver's own rejection counter.
+                if resolver::is_failure_code(reply.rcode()) {
+                    counter!(telemetry::FORWARD_FAILURES, "reason" => "rejected").increment(1);
+                }
+                Answer {
+                    rcode: reply.rcode(),
+                    records: reply.answers,
+                    authorities: reply.authorities,
+                    // Never. We are repeating somebody else's answer, and AA
+                    // would claim this server owns the zone.
+                    authoritative: false,
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, "forwarding failed");
+                counter!(telemetry::FORWARD_FAILURES, "reason" => error.label()).increment(1);
+                Answer::code(Rcode::SERVFAIL)
             }
         }
     }
@@ -291,6 +407,11 @@ impl DnsService {
 struct Answer<'a> {
     rcode: Rcode,
     records: Vec<Record<'a>>,
+    /// The authority section. Empty for anything this server answers itself,
+    /// and carrying the SOA of a negative answer when the answer was forwarded.
+    /// Dropping it would make a forwarded NXDOMAIN uncacheable downstream, which
+    /// RFC 2308 section 5 says needs that record.
+    authorities: Vec<Record<'a>>,
     authoritative: bool,
 }
 
@@ -299,6 +420,7 @@ impl<'a> Answer<'a> {
         Self {
             rcode,
             records: Vec::new(),
+            authorities: Vec::new(),
             authoritative: false,
         }
     }
@@ -307,6 +429,7 @@ impl<'a> Answer<'a> {
         Self {
             rcode: Rcode::NOERROR,
             records,
+            authorities: Vec::new(),
             authoritative: true,
         }
     }
@@ -393,6 +516,16 @@ mod tests {
         bytes.extend_from_slice(&payload.to_be_bytes()); // the advertised size
         bytes.extend_from_slice(&0u32.to_be_bytes()); // version, flags
         bytes.extend_from_slice(&0u16.to_be_bytes()); // no options
+        bytes
+    }
+
+    /// The same, with an EDNS version number the caller chooses. The OPT
+    /// record's TTL field carries the extended response code, then the
+    /// version, then the flags.
+    fn query_with_edns_version(name: &[u8], qtype: RecordType, version: u8) -> Vec<u8> {
+        let mut bytes = query_with_edns(name, qtype, 1232);
+        let ttl = bytes.len() - 6;
+        bytes[ttl + 1] = version;
         bytes
     }
 
@@ -562,6 +695,200 @@ mod tests {
         assert_eq!(message.rcode(), Rcode::NOERROR);
         assert_eq!(message.answers.len(), 1);
         assert_eq!(message.questions, Message::parse(&query).unwrap().questions);
+    }
+
+    /// A fake upstream in the test process, so forwarding can be tested
+    /// without the network.
+    /// An upstream that answers with one response code and no records.
+    async fn fake_upstream_with_code(rcode: Rcode) -> Upstream {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.set_rcode(rcode);
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        Upstream::udp([local])
+    }
+
+    async fn fake_upstream(address: [u8; 4]) -> Upstream {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.answers.push(Record {
+                    name: query.questions[0].name.clone().into_owned(),
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::A(address.into()),
+                });
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        Upstream::udp([local])
+    }
+
+    async fn answer_forwarding(query: &[u8], upstreams: Vec<Upstream>) -> (Response, Vec<u8>) {
+        let mut out = Vec::new();
+        let response = DnsService::new()
+            .with_upstreams(upstreams)
+            .handle(query, context(Transport::Udp), &mut out)
+            .await;
+        (response, out)
+    }
+
+    /// The phase goal: a name this server does not hold is answered by asking
+    /// somebody who does.
+    #[tokio::test]
+    async fn a_name_we_do_not_hold_is_forwarded() {
+        let upstream = fake_upstream([203, 0, 113, 7]).await;
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        let (response, out) = answer_forwarding(&query, vec![upstream]).await;
+
+        assert_eq!(response, Response::Answered);
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(
+            message.id, 0x1234,
+            "the client's identifier, not the upstream's"
+        );
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(message.answers.len(), 1);
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A([203, 0, 113, 7].into()),
+            "the upstream's answer reached the client"
+        );
+        assert!(
+            !message.flags.authoritative(),
+            "repeating somebody else's answer is not authority"
+        );
+        assert!(
+            message.flags.recursion_available(),
+            "a forwarding server offers recursion and must say so"
+        );
+    }
+
+    /// Without an upstream list there is nothing to forward to, so the server
+    /// must not claim recursion it cannot provide.
+    #[tokio::test]
+    async fn without_upstreams_nothing_is_forwarded() {
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+        let (_, out) = answer(&query, Transport::Udp).await;
+
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+        assert!(!message.flags.recursion_available());
+    }
+
+    /// A name this server does hold is answered from its own data, not
+    /// forwarded, even when a forwarder is configured.
+    #[tokio::test]
+    async fn a_local_name_is_not_forwarded() {
+        let upstream = fake_upstream([203, 0, 113, 7]).await;
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+
+        let (_, out) = answer_forwarding(&query, vec![upstream]).await;
+
+        let message = Message::parse(&out).unwrap();
+        assert!(message.flags.authoritative(), "this one is ours");
+        assert_eq!(message.answers[0].rdata, RData::A([127, 0, 0, 1].into()));
+    }
+
+    /// RD clear asks for an answer from our own data only. Forwarding anyway
+    /// would recurse on behalf of a client that asked us not to.
+    #[tokio::test]
+    async fn a_query_that_forbids_recursion_is_refused_rather_than_forwarded() {
+        let upstream = fake_upstream([203, 0, 113, 7]).await;
+        let mut query = query_for(b"\x07example\x03com\x00", RecordType::A);
+        query[2] &= !0x01; // clear RD
+
+        let (_, out) = answer_forwarding(&query, vec![upstream]).await;
+
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.rcode(), Rcode::REFUSED);
+        assert!(message.answers.is_empty());
+    }
+
+    /// An upstream that never answers becomes SERVFAIL, not silence. Silence
+    /// would make the client wait out its own timeout for nothing.
+    #[tokio::test]
+    async fn a_dead_upstream_becomes_servfail() {
+        // A bound socket that never replies.
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let dead = Upstream::udp([socket.local_addr().unwrap()]);
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        let mut out = Vec::new();
+        let service = DnsService::new()
+            .with_upstreams(vec![dead])
+            .with_deadline(Duration::from_millis(300));
+        let response = service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+
+        assert_eq!(response, Response::Answered);
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
+    }
+
+    /// RFC 6891 section 6.1.3: an EDNS version this server does not implement
+    /// is answered with BADVERS. Forwarding it instead would ask an upstream a
+    /// question whose answer has no agreed way back to the client.
+    #[tokio::test]
+    async fn an_unsupported_edns_version_is_badvers_and_is_not_forwarded() {
+        let upstream = fake_upstream([203, 0, 113, 9]).await;
+        let query = query_with_edns_version(b"\x07example\x03com\x00", RecordType::A, 1);
+
+        let (outcome, bytes) = answer_forwarding(&query, vec![upstream]).await;
+
+        assert_eq!(outcome, Response::Answered);
+        let reply = Message::parse(&bytes).unwrap();
+        assert_eq!(reply.rcode(), Rcode::BADVERS);
+        assert!(
+            reply.answers.is_empty(),
+            "the query was forwarded and the upstream's answer came back"
+        );
+        // The response says which version this server does implement.
+        assert_eq!(reply.edns.as_ref().map(|edns| edns.version), Some(0));
+    }
+
+    /// A response this server cannot serialize becomes SERVFAIL, and that
+    /// SERVFAIL carries the same flags as any other answer.
+    ///
+    /// The path is reached by a client that did not ask for EDNS and an
+    /// upstream that answered with an extended response code. The code needs an
+    /// OPT record to carry its upper bits, the response to this client has
+    /// none, so the write fails. The replacement has no such code and fits.
+    #[tokio::test]
+    async fn a_response_that_will_not_serialize_becomes_servfail() {
+        let upstream = fake_upstream_with_code(Rcode::BADVERS).await;
+        // No OPT record in the query, so there is none in the response either.
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        let (outcome, out) = answer_forwarding(&query, vec![upstream]).await;
+
+        assert_eq!(outcome, Response::Answered);
+        let reply = Message::parse(&out).unwrap();
+        assert_eq!(
+            reply.rcode(),
+            Rcode::SERVFAIL,
+            "an extended code reached a client that cannot read one"
+        );
+        assert!(
+            reply.flags.recursion_available(),
+            "the failure reply dropped RA"
+        );
     }
 
     #[tokio::test]
