@@ -14,12 +14,13 @@
 
 use std::time::Duration;
 
-use dns_proto::{Message, Question};
+use dns_proto::Message;
 use metrics::counter;
 use tokio::time::Instant;
 
 use crate::client::UpstreamClient;
 use crate::error::UpstreamError;
+use crate::request::Request;
 use crate::telemetry::UPSTREAM_RETRIES;
 use crate::upstream::Upstream;
 
@@ -51,14 +52,14 @@ impl Default for RetryPolicy {
 }
 
 /// Resolves a question by asking upstreams until one answers.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Resolution {
     client: UpstreamClient,
     policy: RetryPolicy,
 }
 
 impl Resolution {
-    pub const fn new(client: UpstreamClient, policy: RetryPolicy) -> Self {
+    pub fn new(client: UpstreamClient, policy: RetryPolicy) -> Self {
         Self { client, policy }
     }
 
@@ -84,7 +85,7 @@ impl Resolution {
     /// returned are still visible.
     pub async fn resolve(
         &self,
-        question: &Question<'_>,
+        request: &Request<'_>,
         upstreams: &[Upstream],
     ) -> Result<Message<'static>, UpstreamError> {
         if upstreams.is_empty() {
@@ -133,12 +134,12 @@ impl Resolution {
 
             // Each attempt draws a new identifier and binds a new socket, so an
             // attacker who guessed one does not get a second chance at it.
-            match self
-                .client
-                .resolve_until(question, &rotated, deadline)
-                .await
-            {
+            match self.client.resolve_until(request, &rotated, deadline).await {
                 Ok(answer) => return Ok(answer),
+                // A full socket budget is ours, not the upstream's. Another
+                // address cannot relieve it, so retrying would spend the
+                // backoff and the deadline to reach the same answer.
+                Err(error @ UpstreamError::NoSocketsLeft { .. }) => return Err(error),
                 Err(error) => last = Some(error),
             }
         }
@@ -155,7 +156,7 @@ impl Resolution {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use dns_proto::{Class, Name, RData, Rcode, Record, RecordType, Ttl};
+    use dns_proto::{Class, Name, Question, RData, Rcode, Record, RecordType, Ttl};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -238,7 +239,10 @@ mod tests {
         let spare = Counting::bind(Some([2, 2, 2, 2])).await;
 
         let answer = quick()
-            .resolve(&question(), &[good.upstream(), spare.upstream()])
+            .resolve(
+                &Request::new(question()),
+                &[good.upstream(), spare.upstream()],
+            )
             .await
             .expect("the first one answered");
 
@@ -259,7 +263,10 @@ mod tests {
         let alive = Counting::bind(Some([2, 2, 2, 2])).await;
 
         let answer = quick()
-            .resolve(&question(), &[dead.upstream(), alive.upstream()])
+            .resolve(
+                &Request::new(question()),
+                &[dead.upstream(), alive.upstream()],
+            )
             .await
             .expect("the second one answered");
 
@@ -286,7 +293,7 @@ mod tests {
 
         let started = Instant::now();
         let error = resolution
-            .resolve(&question(), &[dead.upstream()])
+            .resolve(&Request::new(question()), &[dead.upstream()])
             .await
             .expect_err("nobody answered");
 
@@ -319,7 +326,7 @@ mod tests {
         );
 
         let error = resolution
-            .resolve(&question(), &[dead.upstream()])
+            .resolve(&Request::new(question()), &[dead.upstream()])
             .await
             .expect_err("nobody answered");
 
@@ -370,7 +377,7 @@ mod tests {
 
         let started = Instant::now();
         let error = resolution
-            .resolve(&question(), &[Upstream::udp([shared])])
+            .resolve(&Request::new(question()), &[Upstream::udp([shared])])
             .await
             .expect_err("the stream never answered");
 
@@ -386,10 +393,50 @@ mod tests {
         );
     }
 
+    /// A full socket budget is our limit, not the upstream's. Retrying spends
+    /// the backoff and the deadline to arrive at the same refusal.
+    #[tokio::test]
+    async fn a_full_socket_budget_is_not_retried() {
+        let dead = Counting::bind(None).await;
+        let client = UpstreamClient::new()
+            .with_max_sockets(1)
+            .with_timeout(Duration::from_millis(300));
+
+        // Hold the only permit.
+        let held = tokio::spawn({
+            let client = client.clone();
+            let upstream = dead.upstream();
+            async move { client.resolve(&Request::new(question()), &upstream).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let resolution = Resolution::new(
+            client,
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                max_retries: 2,
+                backoff: Duration::from_millis(50),
+            },
+        );
+        let started = Instant::now();
+        let error = resolution
+            .resolve(&Request::new(question()), &[dead.upstream()])
+            .await
+            .expect_err("no socket to send it from");
+
+        assert_eq!(error.label(), "no_sockets_left", "got {error}");
+        assert!(
+            started.elapsed() < Duration::from_millis(50),
+            "the refusal waited out a backoff: {:?}",
+            started.elapsed()
+        );
+        let _ = held.await;
+    }
+
     #[tokio::test]
     async fn no_upstreams_is_refused_rather_than_waited_on() {
         let error = quick()
-            .resolve(&question(), &[])
+            .resolve(&Request::new(question()), &[])
             .await
             .expect_err("nowhere to send it");
         assert_eq!(error.label(), "no_addresses");
@@ -420,7 +467,7 @@ mod tests {
             },
         );
         let _ = resolution
-            .resolve(&question(), &[Upstream::udp([address])])
+            .resolve(&Request::new(question()), &[Upstream::udp([address])])
             .await;
 
         let ids = seen.lock().unwrap().clone();
@@ -452,7 +499,7 @@ mod tests {
         );
 
         let error = resolution
-            .resolve(&question(), &[dead.upstream()])
+            .resolve(&Request::new(question()), &[dead.upstream()])
             .await
             .expect_err("nobody answered");
 
@@ -479,7 +526,7 @@ mod tests {
         );
 
         let error = resolution
-            .resolve(&question(), &[dead.upstream()])
+            .resolve(&Request::new(question()), &[dead.upstream()])
             .await
             .expect_err("no time to ask");
 
@@ -496,7 +543,7 @@ mod tests {
         let one_operator = Upstream::udp([dead.address, alive.address]);
 
         let answer = quick()
-            .resolve(&question(), &[one_operator])
+            .resolve(&Request::new(question()), &[one_operator])
             .await
             .expect("the secondary answered");
 
@@ -520,7 +567,7 @@ mod tests {
         );
 
         let error = resolution
-            .resolve(&question(), &[dead.upstream()])
+            .resolve(&Request::new(question()), &[dead.upstream()])
             .await
             .expect_err("nobody answered");
         assert_eq!(error.label(), "timeout", "got {error}");
@@ -537,7 +584,7 @@ mod tests {
             )],
         };
         let error = quick()
-            .resolve(&question(), &[unsupported])
+            .resolve(&Request::new(question()), &[unsupported])
             .await
             .expect_err("phase 08 has not happened");
         assert_eq!(error.label(), "unsupported_protocol");
