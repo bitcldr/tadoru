@@ -395,7 +395,11 @@ is a task below rather than an assumption.
       the pipeline answers all four before calling it. Checking twice puts the
       rule in two places, and the second copy is the one that goes stale.
 - [x] Refuse a query with RD unset rather than forwarding it.
-- [ ] A CD query bypasses the cache in both directions until phase 07.
+- [x] A CD query bypasses the cache in both directions until phase 07. A DO
+      query does too, and for a reason the plan did not have: nothing stores
+      signatures yet, so a cached answer would be an unsigned copy of a signed
+      name, which a validating client has to treat as an attack. Found by
+      review when the cache was wired in.
 - [ ] A `fetched_with_do` flag on the cached value, separate from `validation`.
       A DO answer serves a non-DO query with the signatures stripped; a non-DO
       answer never serves a DO query.

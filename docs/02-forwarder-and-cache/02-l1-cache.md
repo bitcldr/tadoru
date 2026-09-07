@@ -494,19 +494,32 @@ needs a reason from a measurement.
       between them in `99-reference/benchmarks.md`. The accounted number exists
       and covers the entries and the shard tables; nothing measures the resident
       one yet.
-- [ ] Accept a record only at the queried name or a name the answer section
-      reached by a CNAME from it. Drop the rest of the answer section, the whole
-      additional section, and the authority section except a negative SOA.
+- [x] Accept a record only at the queried name or a name the answer section
+      reached by a CNAME from it, and only of the type that was asked for. A
+      name the chain reached is not an invitation to store everything there: an
+      upstream that answers an address query with an address and a mail record
+      has volunteered the second one. Drop the rest of the answer section and
+      the whole additional section. The authority section is not read at all
+      here; the SOA of a negative answer is `03-negative-caching.md`'s to store.
+      The class travels with the question, so an alias in one class cannot carry
+      a query in another to a name it could not otherwise reach, and two aliases
+      at one name are refused rather than guessed between. `resolver::cacheable`
+      holds the rule, because it reads an upstream's answer in the light of a
+      question, which is the resolver's business and not the cache's.
 - [ ] Assemble an answer by following a cached CNAME chain, with a hop limit of
-      16 and a check that a hop does not point at itself.
-- [ ] Forward every ANY query and store nothing from its response, neither the
+      16 and a check that a hop does not point at itself. Until this exists, a
+      name whose answer is an alias is stored as a chain and then missed on the
+      next lookup, which asks for the type at the name rather than following the
+      alias. The cost is a forward that could have been avoided, not a wrong
+      answer.
+- [x] Forward every ANY query and store nothing from its response, neither the
       response nor the records inside it.
-- [ ] Metrics: hits, misses, evictions, admissions refused, bytes per shard, and
-      entry count. The hit ratio is a phase exit criterion. Hits, misses,
-      evictions and refusals are counted; a refusal carries the reason, which is
-      either that the name was too large or that it had not been asked for
-      enough. Bytes and entry count are gauges and need a reporting point, which
-      arrives when the cache is wired into the pipeline.
+- [x] Metrics: hits, misses, evictions, admissions refused, accounted bytes and
+      entry count. The hit ratio is a phase exit criterion. A refusal carries
+      the reason, which is either that the name was too large or that it had not
+      been asked for enough. The two gauges are sampled by a task in the binary
+      every ten seconds, because reading them takes a read lock on every shard
+      and the query path should not pay for its own reporting.
 - [x] Flood test with random names under one domain, asserting the memory bound
       holds and that entries answering real traffic survive. Also a phase exit
       criterion. Twenty thousand junk names against a working set of a hundred:

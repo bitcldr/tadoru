@@ -7,6 +7,7 @@ license.workspace = true
 # Rule: knows nothing about sockets. Transports adapt bytes onto DnsService.
 [dependencies]
 dns-proto.workspace = true
+cache.workspace = true
 resolver.workspace = true
 ariadne-core.workspace = true
 tokio = { workspace = true, features = ["time", "sync"] }

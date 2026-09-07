@@ -19,8 +19,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ariadne_core::{CacheKey, Generation, RecordSet};
+use cache::{Cache, TtlLimits};
 use metrics::{counter, histogram};
-use resolver::{Request, Resolution};
+use resolver::{Request, Resolution, cacheable};
 
 // `with_upstreams` takes this type, so a caller that cannot name it cannot call
 // the function. Re-exported rather than duplicated, so there stays one
@@ -98,6 +100,11 @@ pub enum Response {
 #[derive(Debug, Clone)]
 pub struct DnsService {
     deadline: Duration,
+    /// Answers already known, so the same question is not asked upstream twice.
+    ///
+    /// Shared by every clone, because a cache per transport worker would divide
+    /// the hit ratio by the number of workers.
+    cache: Arc<Cache>,
     /// Where to send a question this server cannot answer itself.
     ///
     /// `None` means no recursion is offered, which is what the transports get
@@ -129,8 +136,14 @@ impl DnsService {
     pub fn new() -> Self {
         Self {
             deadline: Self::DEFAULT_DEADLINE,
+            cache: Arc::new(Cache::new(TtlLimits::default(), Cache::DEFAULT_BYTES)),
             forwarder: None,
         }
+    }
+
+    /// The cache this service answers from, for whoever reports its numbers.
+    pub fn cache(&self) -> &Arc<Cache> {
+        &self.cache
     }
 
     /// Forward what this server cannot answer to these upstreams.
@@ -320,7 +333,7 @@ impl DnsService {
             let Some(forward) = Request::from_query(request) else {
                 return Answer::code(Rcode::FORMERR);
             };
-            return forwarder.forward(&forward).await;
+            return self.resolve(forwarder, &forward).await;
         }
 
         if question.qtype != RecordType::A {
@@ -339,6 +352,65 @@ impl DnsService {
             ttl: Ttl::new(300).unwrap_or(Ttl::ZERO),
             rdata: RData::A([127, 0, 0, 1].into()),
         }])
+    }
+
+    /// Answer from the cache, or ask upstream and remember what comes back.
+    ///
+    /// `now` is when the query arrived, so an answer's remaining time to live
+    /// is measured from the moment the client started waiting rather than from
+    /// the moment this function reached it.
+    async fn resolve(&self, forwarder: &Forwarder, request: &Request<'_>) -> Answer<'static> {
+        // Two kinds of query go past the cache in both directions, and both
+        // stay that way until phase 07 gives the cache a DNSSEC story.
+        //
+        // A query with checking disabled asks the upstream to return data it
+        // would otherwise refuse. Storing that data would serve it to the next
+        // client, who did not ask for it and would be told NOERROR for
+        // something the upstream calls SERVFAIL. Reading from the cache is
+        // wrong the same way round: the client asked to see what validation
+        // hides, and a cached answer cannot say whether it was hidden.
+        //
+        // A query with DNSSEC OK wants the signatures, and nothing here stores
+        // them. Serving a cached answer would hand back an unsigned copy of a
+        // signed name, which a validating client would then have to treat as
+        // an attack. `02-l1-cache.md` tracks the flag on the value that lets
+        // these share the cache later.
+        let bypass = request.checking_disabled || request.dnssec_ok;
+
+        let key = CacheKey::new(
+            request.question.name.clone().into_owned(),
+            request.question.qclass,
+            // Phase 03 owns the write path that moves this on.
+            Generation::INITIAL,
+        );
+
+        if !bypass && let Some(hit) = self.cache.get(&key, request.question.qtype, Instant::now()) {
+            // The remaining time to live, not the one that arrived (RFC 2181
+            // section 8). Every cache downstream expires in step with this one.
+            return Answer {
+                rcode: Rcode::NOERROR,
+                records: hit.set.to_records(hit.ttl),
+                // Already remembered, which is how it came to be here.
+                cacheable: Vec::new(),
+                authorities: Vec::new(),
+                authoritative: false,
+            };
+        }
+
+        let answer = forwarder.forward(request).await;
+
+        // The time the answer arrived, taken after the wait rather than before
+        // it. A time to live counts down from when the answer was received
+        // (RFC 1035 section 3.2.1), so measuring from when the query arrived
+        // would enter a one second answer into the cache already expired after
+        // a two second upstream.
+        let arrived = Instant::now();
+        if !bypass {
+            for set in &answer.cacheable {
+                self.cache.insert(Generation::INITIAL, set.clone(), arrived);
+            }
+        }
+        answer
     }
 
     /// Answer SERVFAIL when the real response cannot be written.
@@ -387,6 +459,7 @@ impl Forwarder {
                 }
                 Answer {
                     rcode: reply.rcode(),
+                    cacheable: cacheable(&reply, &request.question),
                     records: reply.answers,
                     authorities: reply.authorities,
                     // Never. We are repeating somebody else's answer, and AA
@@ -407,6 +480,10 @@ impl Forwarder {
 struct Answer<'a> {
     rcode: Rcode,
     records: Vec<Record<'a>>,
+    /// The record sets worth remembering, which are not the records being sent.
+    /// A reply carries what the upstream chose to include; this is what the
+    /// question actually reached (`resolver::cacheable`).
+    cacheable: Vec<RecordSet>,
     /// The authority section. Empty for anything this server answers itself,
     /// and carrying the SOA of a negative answer when the answer was forwarded.
     /// Dropping it would make a forwarded NXDOMAIN uncacheable downstream, which
@@ -420,6 +497,7 @@ impl<'a> Answer<'a> {
         Self {
             rcode,
             records: Vec::new(),
+            cacheable: Vec::new(),
             authorities: Vec::new(),
             authoritative: false,
         }
@@ -429,6 +507,9 @@ impl<'a> Answer<'a> {
         Self {
             rcode: Rcode::NOERROR,
             records,
+            // This server owns the name, so there is nothing to remember: the
+            // answer is already as close to hand as a cached one would be.
+            cacheable: Vec::new(),
             authorities: Vec::new(),
             authoritative: true,
         }
@@ -482,6 +563,7 @@ fn big_answer(owner: Name<'static>) -> Vec<Record<'static>> {
 mod tests {
     use super::*;
     use dns_proto::Edns;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn context(transport: Transport) -> QueryContext {
         QueryContext {
@@ -526,6 +608,16 @@ mod tests {
         let mut bytes = query_with_edns(name, qtype, 1232);
         let ttl = bytes.len() - 6;
         bytes[ttl + 1] = version;
+        bytes
+    }
+
+    /// A query whose OPT record asks for DNSSEC records.
+    fn query_with_dnssec(name: &[u8], qtype: RecordType) -> Vec<u8> {
+        let mut bytes = query_with_edns(name, qtype, 1232);
+        // The DO bit is the top bit of the OPT record's flags, which are the
+        // last two bytes of its TTL field.
+        let flags = bytes.len() - 4;
+        bytes[flags] |= 0b1000_0000;
         bytes
     }
 
@@ -717,6 +809,46 @@ mod tests {
         Upstream::udp([local])
     }
 
+    /// An upstream that answers with `address` and counts what it was asked.
+    async fn counting_upstream(address: [u8; 4]) -> (Upstream, Arc<AtomicUsize>) {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.answers.push(Record {
+                    name: query.questions[0].name.clone().into_owned(),
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::A(address.into()),
+                });
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        (Upstream::udp([local]), asked)
+    }
+
+    /// Answer twice through one service, so the second query meets the cache.
+    async fn answer_twice(query: &[u8], upstreams: Vec<Upstream>) -> (Vec<u8>, Vec<u8>) {
+        let service = DnsService::new().with_upstreams(upstreams);
+        let mut first = Vec::new();
+        service
+            .handle(query, context(Transport::Udp), &mut first)
+            .await;
+        let mut second = Vec::new();
+        service
+            .handle(query, context(Transport::Udp), &mut second)
+            .await;
+        (first, second)
+    }
+
     async fn fake_upstream(address: [u8; 4]) -> Upstream {
         let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
         let local = socket.local_addr().unwrap();
@@ -889,6 +1021,179 @@ mod tests {
             reply.flags.recursion_available(),
             "the failure reply dropped RA"
         );
+    }
+
+    /// The point of the cache: the same question is not asked upstream twice.
+    #[tokio::test]
+    async fn a_second_query_is_answered_from_the_cache() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 20]).await;
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        let (first, second) = answer_twice(&query, vec![upstream]).await;
+
+        for bytes in [&first, &second] {
+            let reply = Message::parse(bytes).unwrap();
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(reply.answers.len(), 1);
+            assert_eq!(reply.answers[0].rdata, RData::A([203, 0, 113, 20].into()));
+        }
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the upstream was asked twice"
+        );
+    }
+
+    /// A cached answer is never authoritative and always offers recursion. It
+    /// is somebody else's answer, repeated.
+    #[tokio::test]
+    async fn a_cached_answer_carries_the_right_flags() {
+        let (upstream, _) = counting_upstream([203, 0, 113, 21]).await;
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        let (_, second) = answer_twice(&query, vec![upstream]).await;
+
+        let reply = Message::parse(&second).unwrap();
+        assert!(
+            !reply.flags.authoritative(),
+            "a repeated answer claimed the zone"
+        );
+        assert!(reply.flags.recursion_available());
+    }
+
+    /// A cache is per service and not per query, so two services do not share
+    /// one. This is the test that fails if the cache is built inside `handle`.
+    #[tokio::test]
+    async fn each_service_has_its_own_cache() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 22]).await;
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        let mut out = Vec::new();
+        DnsService::new()
+            .with_upstreams(vec![upstream.clone()])
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        DnsService::new()
+            .with_upstreams(vec![upstream])
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+
+        assert_eq!(asked.load(Ordering::Relaxed), 2);
+    }
+
+    /// Clones share one cache, because every transport worker holds a clone and
+    /// a cache per worker would divide the hit ratio by the number of workers.
+    #[tokio::test]
+    async fn clones_of_one_service_share_a_cache() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 23]).await;
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+        let service = DnsService::new().with_upstreams(vec![upstream]);
+
+        let mut out = Vec::new();
+        service
+            .clone()
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        service
+            .clone()
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the clones cached separately"
+        );
+    }
+
+    /// An ANY query is forwarded every time, and nothing from its response is
+    /// stored: not the response, and not the records inside it. A cached ANY
+    /// answer cannot say whether it held every type at the name, and an ANY
+    /// response is not a statement that the absent types are absent.
+    #[tokio::test]
+    async fn an_any_query_is_never_answered_from_the_cache() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 24]).await;
+        let any = query_for(b"\x07example\x03com\x00", RecordType::ANY);
+
+        let _ = answer_twice(&any, vec![upstream.clone()]).await;
+        assert_eq!(asked.load(Ordering::Relaxed), 2, "an ANY answer was reused");
+
+        // And the records inside it are not filed under their own types. The
+        // fake upstream answers every question with an address, so an ANY
+        // response holds an A record; a later A query must still be forwarded.
+        let service = DnsService::new().with_upstreams(vec![upstream]);
+        let mut out = Vec::new();
+        service
+            .handle(&any, context(Transport::Udp), &mut out)
+            .await;
+        let addresses = query_for(b"\x07example\x03com\x00", RecordType::A);
+        service
+            .handle(&addresses, context(Transport::Udp), &mut out)
+            .await;
+
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            4,
+            "the records inside an ANY response were filed under their own type"
+        );
+    }
+
+    /// A name this server holds itself is answered from its own data, so the
+    /// cache never sees it and the answer stays authoritative.
+    #[tokio::test]
+    async fn a_local_name_does_not_go_through_the_cache() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 25]).await;
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+
+        let (_, second) = answer_twice(&query, vec![upstream]).await;
+
+        let reply = Message::parse(&second).unwrap();
+        assert!(reply.flags.authoritative());
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+    }
+
+    /// A query with checking disabled asks the upstream for data it would
+    /// otherwise refuse, so its answer must not become everybody's answer, and
+    /// it must not be answered from a cache that cannot say what was hidden.
+    #[tokio::test]
+    async fn a_checking_disabled_query_goes_past_the_cache() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 30]).await;
+        let mut query = query_for(b"\x07example\x03com\x00", RecordType::A);
+        // The CD bit, in the second flags byte.
+        query[3] |= 0b0001_0000;
+
+        let _ = answer_twice(&query, vec![upstream.clone()]).await;
+        assert_eq!(asked.load(Ordering::Relaxed), 2, "a CD answer was reused");
+
+        // And the other direction: what a CD query fetched is not served to an
+        // ordinary one.
+        let plain = query_for(b"\x07example\x03com\x00", RecordType::A);
+        let service = DnsService::new().with_upstreams(vec![upstream]);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        service
+            .handle(&plain, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            4,
+            "an ordinary query was answered with what a CD query fetched"
+        );
+    }
+
+    /// A query that wants DNSSEC records wants the signatures, and nothing here
+    /// stores them. A cached answer would be an unsigned copy of a signed name,
+    /// which a validating client has to treat as an attack.
+    #[tokio::test]
+    async fn a_dnssec_query_goes_past_the_cache() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 31]).await;
+        let query = query_with_dnssec(b"\x07example\x03com\x00", RecordType::A);
+
+        let _ = answer_twice(&query, vec![upstream]).await;
+
+        assert_eq!(asked.load(Ordering::Relaxed), 2, "a DO answer was reused");
     }
 
     #[tokio::test]
