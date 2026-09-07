@@ -6,8 +6,10 @@ use crate::upstream::UpstreamProtocol;
 
 /// One attempt against one address failed.
 ///
-/// Every variant is a reason to try somewhere else, which is why none of them
-/// carries an answer. A reply that failed the RFC 5452 match is not here: that
+/// Most variants are a reason to try somewhere else, which is why none of them
+/// carries an answer. [`UpstreamError::NoSocketsLeft`] is the exception: it is
+/// our own limit, so another address cannot relieve it and `resolution` returns
+/// it rather than retrying. A reply that failed the RFC 5452 match is not here: that
 /// is not a failed attempt, it is a packet to ignore while the attempt
 /// continues.
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +43,11 @@ pub enum UpstreamError {
     #[error("upstream has no addresses")]
     NoAddresses,
 
+    /// The socket budget is full. Refused rather than queued, because a queue
+    /// is memory whose size a client chooses.
+    #[error("all {limit} query sockets are in use")]
+    NoSocketsLeft { limit: usize },
+
     /// The whole-resolution deadline was spent before any attempt could run.
     /// Distinct from a timeout, which is one attempt running out of time.
     #[error("the {deadline:?} resolution deadline was spent before any attempt")]
@@ -63,6 +70,7 @@ impl UpstreamError {
             Self::Unparsable { .. } => "unparsable",
             Self::UnsupportedProtocol { .. } => "unsupported_protocol",
             Self::NoAddresses => "no_addresses",
+            Self::NoSocketsLeft { .. } => "no_sockets_left",
             Self::DeadlineSpent { .. } => "deadline_spent",
         }
     }

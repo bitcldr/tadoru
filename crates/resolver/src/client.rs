@@ -8,20 +8,71 @@
 //! See `docs/02-forwarder-and-cache/01-upstream-client.md`.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use dns_proto::{Message, MessageKind, Opcode, Question};
+use dns_proto::{Edns, Message, MessageKind, Opcode, Question, Rcode};
 use metrics::{counter, histogram};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::Instant;
 
 use crate::error::UpstreamError;
+use crate::request::Request;
 use crate::telemetry::{
-    TCP_FALLBACKS, UPSTREAM_ANSWERS, UPSTREAM_DURATION, UPSTREAM_FAILURES, UPSTREAM_MISMATCHES,
-    UPSTREAM_QUERIES,
+    EDNS_FALLBACKS, TCP_FALLBACKS, UPSTREAM_ANSWERS, UPSTREAM_DURATION, UPSTREAM_FAILURES,
+    UPSTREAM_MISMATCHES, UPSTREAM_QUERIES,
 };
 use crate::upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
+
+/// How many query sockets may exist at once.
+///
+/// A socket per query makes the port unpredictable, and it makes sockets a
+/// resource a client can spend. Dnsmasq and Unbound both cap this for the same
+/// reason. Past the ceiling a query is refused rather than queued: a queue here
+/// is memory an attacker chooses the size of, and the coalescing in
+/// `04-request-coalescing.md` is what keeps the real number far below it.
+pub const DEFAULT_MAX_SOCKETS: usize = 1024;
+
+/// How many query sockets are in flight, and the ceiling they share.
+///
+/// Shared state rather than a global, so two servers in one process do not
+/// spend each other's budget and a test does not spend another test's. Clones
+/// of a client share one budget, which is the point: the limit is on sockets,
+/// and a clone does not create more file descriptors.
+#[derive(Debug)]
+struct SocketBudget {
+    in_flight: AtomicUsize,
+    limit: usize,
+}
+
+/// Holds one socket's place in the budget and gives it back on drop.
+///
+/// A guard rather than a pair of counter calls, because every early return in
+/// an attempt would otherwise have to remember to decrement, and one that
+/// forgets leaks the budget until a restart.
+struct SocketPermit<'a>(&'a SocketBudget);
+
+impl SocketBudget {
+    fn acquire(&self) -> Option<SocketPermit<'_>> {
+        // Increment only when there is room, rather than incrementing and
+        // rolling back. A rollback leaves the count briefly above the limit,
+        // and a query arriving in that window is refused even though a socket
+        // has just been freed.
+        self.in_flight
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
+                (taken < self.limit).then_some(taken + 1)
+            })
+            .ok()
+            .map(|_| SocketPermit(self))
+    }
+}
+
+impl Drop for SocketPermit<'_> {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// The largest reply we will read from a datagram.
 ///
@@ -34,9 +85,19 @@ const MAX_DATAGRAM: usize = 4096;
 ///
 /// Concrete, not a trait: there is one implementation, and ADR-006 says a trait
 /// waits for the second.
-#[derive(Debug, Clone, Copy)]
+///
+/// Cloning shares the socket budget, because the budget is about file
+/// descriptors and a clone does not create any.
+#[derive(Debug, Clone)]
 pub struct UpstreamClient {
     timeout: Duration,
+    /// What we tell an upstream we can receive. Ours, not the client's: the
+    /// writer from phase 01 re-fits the answer to the client's budget.
+    payload_size: u16,
+    /// False on the one retry against an upstream that did not understand
+    /// EDNS.
+    edns: bool,
+    sockets: std::sync::Arc<SocketBudget>,
 }
 
 impl Default for UpstreamClient {
@@ -53,13 +114,59 @@ impl UpstreamClient {
     /// gets less than that or a single dead upstream spends the budget.
     pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
 
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             timeout: Self::DEFAULT_TIMEOUT,
+            payload_size: Edns::DEFAULT_PAYLOAD_SIZE,
+            edns: true,
+            sockets: std::sync::Arc::new(SocketBudget {
+                in_flight: AtomicUsize::new(0),
+                limit: DEFAULT_MAX_SOCKETS,
+            }),
         }
     }
 
-    pub const fn with_timeout(mut self, timeout: Duration) -> Self {
+    /// How many query sockets this client and its clones may hold at once.
+    ///
+    /// This creates a **new** budget, so it belongs at construction. Calling it
+    /// on a clone gives that clone an allowance of its own, which is two
+    /// budgets rather than a smaller one.
+    pub fn with_max_sockets(mut self, max_sockets: usize) -> Self {
+        self.sockets = std::sync::Arc::new(SocketBudget {
+            in_flight: AtomicUsize::new(0),
+            limit: max_sockets,
+        });
+        self
+    }
+
+    /// What to advertise to an upstream. `Edns::DEFAULT_PAYLOAD_SIZE` by
+    /// default, which is the size RFC 6891 and common practice settled on for
+    /// avoiding fragmentation.
+    ///
+    /// Clamped to what a datagram read actually returns. Advertising more than
+    /// [`MAX_DATAGRAM`] invites an answer whose tail the kernel discards, which
+    /// arrives as a parse failure and then as a timeout, with no TC bit to
+    /// trigger the stream fallback. The floor is the 512 bytes every resolver
+    /// must accept (RFC 6891 section 6.2.5).
+    pub fn with_payload_size(mut self, payload_size: u16) -> Self {
+        let ceiling = u16::try_from(MAX_DATAGRAM).unwrap_or(u16::MAX);
+        self.payload_size = payload_size.clamp(Edns::MIN_PAYLOAD_SIZE, ceiling);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn payload_size_for_test(&self) -> u16 {
+        self.payload_size
+    }
+
+    /// Ask without an OPT record. Used for the single retry against an
+    /// upstream that answered FORMERR or NOTIMP.
+    fn without_edns(mut self) -> Self {
+        self.edns = false;
+        self
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
@@ -76,10 +183,10 @@ impl UpstreamClient {
     /// returns.
     pub async fn resolve(
         &self,
-        question: &Question<'_>,
+        request: &Request<'_>,
         upstream: &Upstream,
     ) -> Result<Message<'static>, UpstreamError> {
-        self.resolve_until(question, upstream, Instant::now() + self.timeout)
+        self.resolve_until(request, upstream, Instant::now() + self.timeout)
             .await
     }
 
@@ -91,7 +198,7 @@ impl UpstreamClient {
     /// followed by a stalled stream is otherwise two timeouts long.
     pub async fn resolve_until(
         &self,
-        question: &Question<'_>,
+        request: &Request<'_>,
         upstream: &Upstream,
         deadline: Instant,
     ) -> Result<Message<'static>, UpstreamError> {
@@ -105,7 +212,26 @@ impl UpstreamClient {
 
         let protocol = upstream.protocol.label();
         let started = std::time::Instant::now();
-        let outcome = self.attempt(question, upstream, address, deadline).await;
+        let mut outcome = self.attempt(request, upstream, address, deadline).await;
+
+        // An upstream that does not understand EDNS answers FORMERR or NOTIMP
+        // (RFC 6891 section 6.2.2). One retry without an OPT record tells the
+        // two apart: a resolver that dislikes our question answers the same way
+        // twice, and one that dislikes EDNS answers the second time.
+        //
+        // Never for a query that asked for DNSSEC. Dropping the OPT record
+        // drops the DO bit with it, so the answer comes back unsigned and the
+        // caller cannot tell. That is a silent downgrade of exactly the request
+        // that asked not to be downgraded, and RFC 6891 section 6.2.2 says not
+        // to fall back when DNSSEC is required.
+        if self.edns && !request.dnssec_ok && refuses_edns(&outcome) {
+            counter!(EDNS_FALLBACKS, "protocol" => protocol).increment(1);
+            outcome = self
+                .clone()
+                .without_edns()
+                .attempt(request, upstream, address, deadline)
+                .await;
+        }
 
         counter!(UPSTREAM_QUERIES, "protocol" => protocol).increment(1);
         match &outcome {
@@ -124,14 +250,14 @@ impl UpstreamClient {
 
     async fn attempt(
         &self,
-        question: &Question<'_>,
+        request: &Request<'_>,
         upstream: &Upstream,
         address: &UpstreamAddress,
         deadline: Instant,
     ) -> Result<Message<'static>, UpstreamError> {
         match upstream.protocol {
             UpstreamProtocol::Udp => {
-                let answer = self.query_udp(question, address, deadline).await?;
+                let answer = self.query_udp(request, address, deadline).await?;
                 if !answer.flags.truncated() {
                     return Ok(answer);
                 }
@@ -141,20 +267,23 @@ impl UpstreamClient {
                 // rule. The truncated reply is discarded rather than returned:
                 // it is an instruction to ask again, not a partial answer.
                 counter!(TCP_FALLBACKS).increment(1);
-                self.query_tcp(question, address, deadline).await
+                self.query_tcp(request, address, deadline).await
             }
-            UpstreamProtocol::Tcp => self.query_tcp(question, address, deadline).await,
+            UpstreamProtocol::Tcp => self.query_tcp(request, address, deadline).await,
             other => Err(UpstreamError::unsupported(other)),
         }
     }
 
     async fn query_udp(
         &self,
-        question: &Question<'_>,
+        request: &Request<'_>,
         address: &UpstreamAddress,
         deadline: Instant,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket;
+        let _permit = self.sockets.acquire().ok_or(UpstreamError::NoSocketsLeft {
+            limit: self.sockets.limit,
+        })?;
         let socket = bind_ephemeral(target).await?;
 
         // Connecting a datagram socket makes the kernel drop anything that did
@@ -167,7 +296,7 @@ impl UpstreamClient {
             .map_err(|source| socket_error(target, source))?;
 
         let id = transaction_id();
-        let query = Message::query(id, Opcode::QUERY, question.clone().into_owned());
+        let query = request.to_query(id, self.payload_size, self.edns);
         let mut wire = Vec::new();
         query
             .write(&mut wire)
@@ -198,7 +327,7 @@ impl UpstreamClient {
                         counter!(UPSTREAM_MISMATCHES).increment(1);
                         continue;
                     };
-                    if !answers(&reply, id, question) {
+                    if !answers(&reply, id, &request.question) {
                         counter!(UPSTREAM_MISMATCHES).increment(1);
                         continue;
                     }
@@ -219,13 +348,16 @@ impl UpstreamClient {
     /// building it twice.
     async fn query_tcp(
         &self,
-        question: &Question<'_>,
+        request: &Request<'_>,
         address: &UpstreamAddress,
         deadline: Instant,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket;
+        let _permit = self.sockets.acquire().ok_or(UpstreamError::NoSocketsLeft {
+            limit: self.sockets.limit,
+        })?;
         let id = transaction_id();
-        let query = Message::query(id, Opcode::QUERY, question.clone().into_owned());
+        let query = request.to_query(id, self.payload_size, self.edns);
         let mut body = Vec::new();
         query
             .write(&mut body)
@@ -272,7 +404,7 @@ impl UpstreamClient {
         // A stream carries one reply from one peer, so a mismatch here is a
         // broken or hostile upstream rather than an injected packet. There is
         // nothing to keep waiting for, so it is an error rather than a discard.
-        if !answers(&reply, id, question) {
+        if !answers(&reply, id, &request.question) {
             return Err(UpstreamError::Unparsable {
                 address: target,
                 source: dns_proto::ProtoError::TrailingBytes {
@@ -332,6 +464,24 @@ fn answers(reply: &Message<'_>, id: u16, question: &Question<'_>) -> bool {
         && reply.questions[0].name == question.name
 }
 
+/// Did the upstream reject the query in the way an EDNS-blind resolver does?
+///
+/// FORMERR means it could not read what we sent, and NOTIMP means it does not
+/// implement it. Both are the documented answers from a resolver that predates
+/// EDNS (RFC 6891 section 6.2.2). Anything else is about the question rather
+/// than about the OPT record.
+fn refuses_edns(outcome: &Result<Message<'static>, UpstreamError>) -> bool {
+    // The OPT record has to be absent. A FORMERR that carries one comes from a
+    // resolver that read our OPT record and disliked something else, so asking
+    // again without it only wastes a round trip.
+    matches!(
+        outcome,
+        Ok(reply)
+            if reply.edns.is_none()
+                && matches!(reply.rcode(), Rcode::FORMERR | Rcode::NOTIMP)
+    )
+}
+
 fn socket_error(address: SocketAddr, source: std::io::Error) -> UpstreamError {
     UpstreamError::Socket { address, source }
 }
@@ -342,6 +492,7 @@ mod tests {
     use super::*;
     use dns_proto::{Class, Name, RData, Rcode, Record, RecordType, Ttl};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A resolver we control, in the test process.
     ///
@@ -449,7 +600,7 @@ mod tests {
         upstream.answer_once(|query| Some(good_answer(&query)));
 
         let answer = UpstreamClient::new()
-            .resolve(&question(), &upstream.upstream())
+            .resolve(&Request::new(question()), &upstream.upstream())
             .await
             .expect("the fake upstream answered");
 
@@ -465,7 +616,7 @@ mod tests {
         upstream.answer_once(|query| Some(good_answer(&query)));
 
         let answer: Message<'static> = UpstreamClient::new()
-            .resolve(&question(), &upstream.upstream())
+            .resolve(&Request::new(question()), &upstream.upstream())
             .await
             .unwrap();
 
@@ -537,7 +688,7 @@ mod tests {
             });
 
             let answer = UpstreamClient::new()
-                .resolve(&question(), &upstream.upstream())
+                .resolve(&Request::new(question()), &upstream.upstream())
                 .await
                 .unwrap_or_else(|error| panic!("{label}: {error}"));
 
@@ -595,7 +746,7 @@ mod tests {
         let upstream = FakeStreamUpstream::bind(REAL).await;
 
         let answer = UpstreamClient::new()
-            .resolve(&question(), &upstream.upstream())
+            .resolve(&Request::new(question()), &upstream.upstream())
             .await
             .expect("the fake stream upstream answered");
 
@@ -628,7 +779,7 @@ mod tests {
         });
 
         let answer = UpstreamClient::new()
-            .resolve(&question(), &Upstream::udp([shared]))
+            .resolve(&Request::new(question()), &Upstream::udp([shared]))
             .await
             .expect("the stream reply answers it");
 
@@ -676,10 +827,223 @@ mod tests {
             addresses: vec![UpstreamAddress::plain(address)],
         };
         let error = UpstreamClient::new()
-            .resolve(&question(), &upstream)
+            .resolve(&Request::new(question()), &upstream)
             .await
             .expect_err("an answer to another question is not our answer");
         assert_eq!(error.label(), "unparsable", "got {error}");
+    }
+
+    /// An upstream that predates EDNS answers FORMERR or NOTIMP. One retry
+    /// without an OPT record tells that apart from a resolver that simply
+    /// dislikes the question.
+    #[tokio::test]
+    async fn a_formerr_is_asked_again_without_edns() {
+        for rejection in [Rcode::FORMERR, Rcode::NOTIMP] {
+            let upstream = FakeUpstream::bind().await;
+            let seen: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+            let recorder = Arc::clone(&seen);
+            let socket = Arc::clone(&upstream.socket);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; MAX_DATAGRAM];
+                loop {
+                    let Ok((len, from)) = socket.recv_from(&mut buffer).await else {
+                        return;
+                    };
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let had_edns = query.edns.is_some();
+                    recorder.lock().unwrap().push(had_edns);
+
+                    let bytes = if had_edns {
+                        // Pretend not to understand the OPT record.
+                        let mut reply = Message::response_to(&query, 512).into_owned();
+                        reply.edns = None;
+                        reply.set_rcode(rejection);
+                        encode(&reply)
+                    } else {
+                        encode(&answer_with(&query, REAL))
+                    };
+                    let _ = socket.send_to(&bytes, from).await;
+                }
+            });
+
+            let answer = UpstreamClient::new()
+                .resolve(&Request::new(question()), &upstream.upstream())
+                .await
+                .unwrap_or_else(|error| panic!("{rejection:?}: {error}"));
+
+            assert_eq!(answer.answers[0].rdata, RData::A(REAL.into()));
+            assert_eq!(
+                *seen.lock().unwrap(),
+                vec![true, false],
+                "{rejection:?}: the retry must drop the OPT record"
+            );
+        }
+    }
+
+    /// A rejection that is not about EDNS is not retried. Asking twice for
+    /// every REFUSED would double the traffic to an upstream that is already
+    /// saying no.
+    #[tokio::test]
+    async fn a_refused_answer_is_not_asked_again() {
+        let upstream = FakeUpstream::bind().await;
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        let socket = Arc::clone(&upstream.socket);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; MAX_DATAGRAM];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.set_rcode(Rcode::REFUSED);
+                let _ = socket.send_to(&encode(&reply), from).await;
+            }
+        });
+
+        let answer = UpstreamClient::new()
+            .resolve(&Request::new(question()), &upstream.upstream())
+            .await
+            .expect("REFUSED is an answer, even if not a useful one");
+
+        assert_eq!(answer.rcode(), Rcode::REFUSED);
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "REFUSED was retried");
+    }
+
+    /// Dropping the OPT record drops the DO bit with it, so a query that asked
+    /// for DNSSEC would come back unsigned and the caller could not tell. That
+    /// is a silent downgrade of the one request that asked not to be
+    /// downgraded.
+    #[tokio::test]
+    async fn a_dnssec_query_is_never_downgraded_by_the_edns_fallback() {
+        let upstream = FakeUpstream::bind().await;
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        let socket = Arc::clone(&upstream.socket);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; MAX_DATAGRAM];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 512).into_owned();
+                reply.edns = None;
+                reply.set_rcode(Rcode::FORMERR);
+                let _ = socket.send_to(&encode(&reply), from).await;
+            }
+        });
+
+        let request = Request {
+            question: question(),
+            dnssec_ok: true,
+            checking_disabled: false,
+        };
+        let answer = UpstreamClient::new()
+            .resolve(&request, &upstream.upstream())
+            .await
+            .expect("FORMERR is an answer");
+
+        assert_eq!(answer.rcode(), Rcode::FORMERR, "the rejection stands");
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "a DNSSEC query was retried without its DO bit"
+        );
+    }
+
+    /// A FORMERR carrying an OPT record comes from a resolver that read our
+    /// OPT record and disliked something else. Asking again without it only
+    /// wastes a round trip.
+    #[tokio::test]
+    async fn a_formerr_carrying_opt_is_not_asked_again() {
+        let upstream = FakeUpstream::bind().await;
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        let socket = Arc::clone(&upstream.socket);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; MAX_DATAGRAM];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let query = Message::parse(&buffer[..len]).unwrap();
+                // `response_to` keeps an OPT record, which is the difference.
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.set_rcode(Rcode::FORMERR);
+                assert!(reply.edns.is_some());
+                let _ = socket.send_to(&encode(&reply), from).await;
+            }
+        });
+
+        let answer = UpstreamClient::new()
+            .resolve(&Request::new(question()), &upstream.upstream())
+            .await
+            .expect("FORMERR is an answer");
+
+        assert_eq!(answer.rcode(), Rcode::FORMERR);
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "an EDNS-aware FORMERR was retried"
+        );
+    }
+
+    /// Advertising more than a datagram read returns invites an answer whose
+    /// tail the kernel discards. That arrives as a parse failure and then as a
+    /// timeout, with no TC bit to trigger the stream fallback.
+    #[test]
+    fn the_advertised_payload_never_exceeds_what_we_read() {
+        let ceiling = u16::try_from(MAX_DATAGRAM).unwrap();
+        for asked in [0u16, 128, 512, 1232, 4096, 8192, u16::MAX] {
+            let client = UpstreamClient::new().with_payload_size(asked);
+            let advertised = client.payload_size_for_test();
+            assert!(
+                advertised <= ceiling,
+                "advertised {advertised} but only read {ceiling}"
+            );
+            assert!(
+                advertised >= Edns::MIN_PAYLOAD_SIZE,
+                "advertised {advertised}, below the 512 floor"
+            );
+        }
+        // And an ordinary value is left alone.
+        assert_eq!(
+            UpstreamClient::new()
+                .with_payload_size(1232)
+                .payload_size_for_test(),
+            1232
+        );
+    }
+
+    /// Sockets are a bounded resource, so a query past the ceiling is refused
+    /// rather than queued. A queue here is memory a client chooses the size of.
+    #[tokio::test]
+    async fn the_socket_budget_refuses_rather_than_queues() {
+        let upstream = FakeUpstream::bind().await;
+        // Nothing answers, so the first query holds its socket for its timeout.
+        let client = UpstreamClient::new()
+            .with_max_sockets(1)
+            .with_timeout(Duration::from_millis(300));
+
+        let held = tokio::spawn({
+            let client = client.clone();
+            let upstream = upstream.upstream();
+            // A clone shares the budget, which is the property under test.
+            async move { client.resolve(&Request::new(question()), &upstream).await }
+        });
+        // Give the first query time to take the only permit.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let refused = client
+            .resolve(&Request::new(question()), &upstream.upstream())
+            .await
+            .expect_err("the budget is spent");
+        assert_eq!(refused.label(), "no_sockets_left", "got {refused}");
+
+        // And the permit comes back when the first query gives up.
+        let _ = held.await;
+        let after = client
+            .with_timeout(Duration::from_millis(50))
+            .resolve(&Request::new(question()), &upstream.upstream())
+            .await
+            .expect_err("still nobody answering");
+        assert_eq!(after.label(), "timeout", "the permit leaked: {after}");
     }
 
     /// An upstream that never answers must not hold the query forever.
@@ -690,7 +1054,7 @@ mod tests {
 
         let client = UpstreamClient::new().with_timeout(Duration::from_millis(50));
         let error = client
-            .resolve(&question(), &upstream.upstream())
+            .resolve(&Request::new(question()), &upstream.upstream())
             .await
             .expect_err("silence is not an answer");
 
@@ -711,7 +1075,7 @@ mod tests {
                 addresses: vec![UpstreamAddress::plain("1.1.1.1:853".parse().unwrap())],
             };
             let error = UpstreamClient::new()
-                .resolve(&question(), &upstream)
+                .resolve(&Request::new(question()), &upstream)
                 .await
                 .expect_err("phase 08 has not happened");
             assert_eq!(error.label(), "unsupported_protocol");
@@ -725,7 +1089,7 @@ mod tests {
             addresses: Vec::new(),
         };
         let error = UpstreamClient::new()
-            .resolve(&question(), &upstream)
+            .resolve(&Request::new(question()), &upstream)
             .await
             .expect_err("nowhere to send it");
         assert_eq!(error.label(), "no_addresses");
