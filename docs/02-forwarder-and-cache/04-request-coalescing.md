@@ -27,10 +27,10 @@ queries in flight has a ceiling and reaching it is an answer, not a wait.
 There is no RFC for this. It is a property we choose, so the rules are ours and
 have to be stated exactly.
 
-A request is **the same** as another when the question matches and the flags that
-change the answer match: name compared without case (RFC 4343 section 2), type,
-class, and the DO and CD bits (`01-upstream-client.md`). It is the cache key from
-`02-l1-cache.md` less the fields that do not vary within a moment.
+A request is **the same** as another when the question matches and the flags
+that change the answer match: name compared without case (RFC 4343 section 2),
+type, class, and the DO and CD bits (`01-upstream-client.md`). It is the cache
+key from `02-l1-cache.md` less the fields that do not vary within a moment.
 
 That equality holds only while every query carries the same options. The Client
 Subnet option of EDNS, the Extension Mechanisms for DNS
@@ -139,15 +139,15 @@ match tx.send(answer) {
 ```
 
 `Ok(n)` is the coalescing ratio this feature exists to produce. A climbing
-abandoned count means our resolution latency is passing client timeouts, which is
-visible no other way. The value inside the `Err` is not needed, because the
+abandoned count means our resolution latency is passing client timeouts, which
+is visible no other way. The value inside the `Err` is not needed, because the
 leader holds its own `Arc` and the cache write already happened.
 
 The leader is not a task of its own. It is the caller that happened to be first,
 which means a client disconnecting can cancel a query several other clients are
 waiting for. So the query runs in a task with its own lifetime, and the leader
-waits on the same channel as everybody else. That costs a task spawn per distinct
-question and removes a whole class of surprise.
+waits on the same channel as everybody else. That costs a task spawn per
+distinct question and removes a whole class of surprise.
 
 ## Tasks
 
@@ -180,9 +180,9 @@ question and removes a whole class of surprise.
   the cache is filled anyway.
 - **The bound holds.** More distinct questions than the limit, and the excess is
   refused rather than queued. Assert the memory used stays flat.
-- **The interleaving that produces a duplicate is a test, not a surprise.** Force
-  the ordering with a paused clock and assert the second query happens and the
-  answer is still correct. A known duplicate is fine; an unknown one is not.
+- **The interleaving that produces a duplicate is a test, not a surprise.**
+  Force the ordering with a paused clock and assert the second query happens and
+  the answer is still correct. A known duplicate is fine; an unknown one is not.
 - **A waiter that subscribes after the send still gets an answer.** Force that
   order and assert the waiter returns the cached answer rather than waiting for
   its deadline. Without the re-check this test hangs, which is the point.
