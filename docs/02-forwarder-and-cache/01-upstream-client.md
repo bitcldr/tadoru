@@ -188,9 +188,61 @@ equality; this is where the fields come from.
 
 Crate: `resolver`. It depends on `dns-proto` and `core`, and never the reverse.
 
+### What an upstream is
+
+Not an address. Technitium's built-in forwarder list has 53 entries over 6
+operators, and its shape says what the type has to hold:
+
+```json
+{ "name": "Cloudflare (DNS-over-TLS)",
+  "protocol": "TLS",
+  "addresses": ["cloudflare-dns.com (1.1.1.1:853)",
+                "cloudflare-dns.com (1.0.0.1:853)"] }
+```
+
+Three things follow, and all three change the type rather than the code that
+uses it:
+
+- **The protocol is a field, not a guess.** The same operator appears once per
+  protocol, and the address format follows from it: a bare IP for UDP and TCP, a
+  hostname with a port for TLS, a URL for HTTPS. Phase 02 implements UDP and TCP
+  only, and phase 08 adds the rest. The type accommodates them now, because a
+  protocol added later means rewriting everything that holds an `Upstream`.
+- **One upstream has several addresses.** They are alternates for one operator,
+  usually a primary and a secondary and an IPv6 pair. Latency is measured per
+  **address**, not per entry, because `1.1.1.1` and `1.0.0.1` are different
+  machines that can fail separately.
+- **An encrypted upstream carries a bootstrap address.** `cloudflare-dns.com
+  (1.1.1.1:853)` gives the hostname for the certificate and the IP to reach it
+  at. Without the IP, connecting to the resolver needs a resolver, which is the
+  problem the server is there to solve. The field exists now even though nothing
+  reads it until phase 08.
+
 ```rust
-/// One upstream resolver, by address.
-pub struct Upstream { /* address, and later a transport choice */ }
+/// One upstream resolver: how to speak to it, and where it lives.
+pub struct Upstream {
+    pub protocol: UpstreamProtocol,
+    /// Alternates for one operator. Tried in latency order, measured
+    /// separately.
+    pub addresses: Vec<UpstreamAddress>,
+}
+
+pub enum UpstreamProtocol {
+    Udp,
+    Tcp,
+    /// Phase 08. Present so that adding it is a new arm, not a new field on
+    /// every caller.
+    Tls,
+    Https,
+    Quic,
+}
+
+pub struct UpstreamAddress {
+    pub socket: SocketAddr,
+    /// The name on the certificate, for the encrypted protocols. `None` for
+    /// UDP and TCP, which authenticate nothing.
+    pub server_name: Option<String>,
+}
 
 /// Sends queries and matches answers. Concrete, not a trait: there is one
 /// implementation, and ADR-006 says a trait waits for the second.
@@ -253,9 +305,14 @@ is a task below rather than an assumption.
 ## Tasks
 
 - [ ] `resolver` crate, depending on `dns-proto` and `core` only.
-- [ ] `Upstream` and a configured list of them, read from a snapshot rather than
-      from a file: `config` does not exist until phase 03, so the list is passed
-      in for now.
+- [ ] `Upstream` with its protocol, its addresses, and the certificate name each
+      address carries. Only the UDP and TCP arms are reachable in this phase.
+- [ ] A configured list of upstreams, read from a snapshot rather than from a
+      file: `config` does not exist until phase 03, so the list is passed in for
+      now. A built-in list of well-known operators belongs to phase 03, and the
+      picker that presents it to phase 04.
+- [ ] Measure latency per address rather than per upstream, because the
+      alternates for one operator fail separately.
 - [ ] `into_owned` for `Record`, `RData` and `Message`, so an answer can outlive
       the buffer it was parsed from. `Name::into_owned` already exists.
 - [ ] Identifier from `rand::rngs::OsRng`, which reads the operating system's
@@ -302,8 +359,9 @@ is a task below rather than an assumption.
   proves the wait ends without the test taking that long.
 - **Truncation.** The fake upstream sets TC, and the test proves the client asks
   again over TCP and returns the larger answer.
-- Against a real resolver, once by hand: `dig @localhost -p 5300 example.com A`
-  answers what `dig @1.1.1.1 example.com A` answers.
+- Against a real resolver, once by hand, with whichever upstream is configured:
+  `dig @localhost -p 5300 example.com A` answers what the upstream answers for
+  the same question.
 
 ## References
 
