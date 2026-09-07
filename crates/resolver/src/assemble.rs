@@ -32,6 +32,25 @@ pub struct CachedAnswer {
     pub authorities: Vec<Record<'static>>,
 }
 
+impl CachedAnswer {
+    /// Which kind of negative answer this is, for the metric that counts them
+    /// apart. `None` when the cache answered with records.
+    pub fn negative(&self) -> Option<&'static str> {
+        match (
+            self.rcode,
+            self.records.is_empty(),
+            self.authorities.is_empty(),
+        ) {
+            (Rcode::NXDOMAIN, _, _) => Some("nxdomain"),
+            (Rcode::SERVFAIL, _, _) => Some("failed"),
+            // NOERROR with an SOA and nothing of the type asked for. The SOA is
+            // what makes it a denial rather than an answer.
+            (Rcode::NOERROR, _, false) => Some("nodata"),
+            _ => None,
+        }
+    }
+}
+
 /// The answer to `question` from the cache, or nothing.
 ///
 /// All of it or none of it. A chain whose end is not cached is a miss, even
@@ -88,6 +107,15 @@ pub fn assemble(
                     rcode: Rcode::NOERROR,
                     records,
                     authorities: vec![with_ttl(denial.soa, hit.ttl)],
+                },
+                // Nobody answered last time, and RFC 9520 section 3.2 says to
+                // suppress the query that would ask again. The chain that
+                // reached here is dropped: a failure is not an answer, and
+                // records beside a SERVFAIL would claim more than is known.
+                Value::Failed => CachedAnswer {
+                    rcode: Rcode::SERVFAIL,
+                    records: Vec::new(),
+                    authorities: Vec::new(),
                 },
             });
         }

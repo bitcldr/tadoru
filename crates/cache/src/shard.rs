@@ -81,6 +81,15 @@ pub(crate) struct Denied {
     pub(crate) expires_at: Instant,
 }
 
+/// A question that could not be answered, and what the shard needs to file it.
+pub(crate) struct Failure {
+    pub(crate) key: CacheKey,
+    pub(crate) hash: u64,
+    pub(crate) rtype: RecordType,
+    pub(crate) ttl: Ttl,
+    pub(crate) expires_at: Instant,
+}
+
 /// One name, and where its key sits in the sample list.
 ///
 /// The two must agree at all times. A list that could name an entry the map no
@@ -161,6 +170,24 @@ impl Shard {
                 tick,
             ),
             None => entry.deny(denial, ttl, expires_at, tick),
+        })
+    }
+
+    /// Store the fact that a question could not be answered at all.
+    ///
+    /// The same path as everything else, so a flood of names nobody can resolve
+    /// is bounded exactly as a flood of names nobody wants is.
+    pub(crate) fn fail(&mut self, failure: Failure, now: Instant, tick: u64) -> bool {
+        let Failure {
+            key,
+            hash,
+            rtype,
+            ttl,
+            expires_at,
+        } = failure;
+        let cost = Self::cost_of(0, key.heap_size());
+        self.store(key, hash, cost, now, tick, |entry| {
+            entry.fail(rtype, ttl, expires_at, tick);
         })
     }
 
