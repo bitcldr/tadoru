@@ -1,0 +1,99 @@
+//! Metric names for the upstream client.
+//!
+//! Same two rules as `pipeline::telemetry`, and for the same reasons: a name
+//! reads `dns_<subsystem>_<name>_<unit>`, a counter ends in `_total`, and the
+//! `dns_` prefix names the domain rather than this program. See
+//! `docs/01-wire-format-and-transports/09-observability-skeleton.md`.
+//!
+//! The names live here rather than at each call site so a typo cannot quietly
+//! create a second metric that looks like the first.
+
+/// Queries sent to an upstream. Labelled by protocol.
+pub const UPSTREAM_QUERIES: &str = "dns_upstream_queries_total";
+
+/// Answers accepted from an upstream. Labelled by protocol.
+pub const UPSTREAM_ANSWERS: &str = "dns_upstream_answers_total";
+
+/// Attempts that failed. Labelled by protocol and by the reason.
+pub const UPSTREAM_FAILURES: &str = "dns_upstream_failures_total";
+
+/// Replies discarded because they did not match the query we sent.
+///
+/// This is the one that shows a spoofing attempt. A reply that fails the
+/// RFC 5452 section 9.1 checks is not a failed attempt, so it is counted here
+/// rather than in [`UPSTREAM_FAILURES`].
+pub const UPSTREAM_MISMATCHES: &str = "dns_upstream_mismatched_replies_total";
+
+/// Answers that arrived truncated over UDP and were asked for again over TCP.
+///
+/// `01-upstream-client.md` defers connection reuse on the assumption that this
+/// is the uncommon path. This counter is what tests that assumption.
+pub const TCP_FALLBACKS: &str = "dns_upstream_tcp_fallbacks_total";
+
+/// How long an upstream took to answer, in seconds. Labelled by protocol.
+///
+/// Per address rather than per upstream is a decision for
+/// `05-latency-based-selection.md`. This histogram is the operator's view, and
+/// a label per address would give a time series per resolver in the world.
+pub const UPSTREAM_DURATION: &str = "dns_upstream_duration_seconds";
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    const COUNTERS: &[&str] = &[
+        UPSTREAM_QUERIES,
+        UPSTREAM_ANSWERS,
+        UPSTREAM_FAILURES,
+        UPSTREAM_MISMATCHES,
+        TCP_FALLBACKS,
+    ];
+    const ALL: &[&str] = &[
+        UPSTREAM_QUERIES,
+        UPSTREAM_ANSWERS,
+        UPSTREAM_FAILURES,
+        UPSTREAM_MISMATCHES,
+        TCP_FALLBACKS,
+        UPSTREAM_DURATION,
+    ];
+
+    #[test]
+    fn every_name_follows_the_convention() {
+        for name in ALL {
+            assert!(name.starts_with("dns_"), "{name} lacks the prefix");
+            assert!(
+                name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{name} is not lowercase with underscores"
+            );
+        }
+        for name in COUNTERS {
+            assert!(name.ends_with("_total"), "{name} is a counter");
+        }
+        // A histogram carries its unit instead of `_total`.
+        assert!(UPSTREAM_DURATION.ends_with("_seconds"));
+    }
+
+    /// Two metrics sharing a name silently add their values together, and the
+    /// graph is then wrong rather than missing.
+    #[test]
+    fn no_two_metrics_share_a_name() {
+        let mut seen = ALL.to_vec();
+        seen.sort_unstable();
+        let before = seen.len();
+        seen.dedup();
+        assert_eq!(seen.len(), before, "two metrics share a name");
+    }
+
+    /// These names go into dashboards and alerts, so they are asserted against
+    /// literals rather than against each other.
+    #[test]
+    fn the_names_are_what_a_dashboard_expects() {
+        assert_eq!(UPSTREAM_QUERIES, "dns_upstream_queries_total");
+        assert_eq!(UPSTREAM_ANSWERS, "dns_upstream_answers_total");
+        assert_eq!(UPSTREAM_FAILURES, "dns_upstream_failures_total");
+        assert_eq!(UPSTREAM_MISMATCHES, "dns_upstream_mismatched_replies_total");
+        assert_eq!(TCP_FALLBACKS, "dns_upstream_tcp_fallbacks_total");
+        assert_eq!(UPSTREAM_DURATION, "dns_upstream_duration_seconds");
+    }
+}
