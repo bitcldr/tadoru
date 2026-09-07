@@ -1,0 +1,340 @@
+# Negative Caching
+
+## What
+
+Remember that a name does not exist, and remember that an upstream resolver
+failed to answer. Both are answers worth keeping: without them, every lookup of
+a misspelled domain and every query during an upstream outage goes back out on
+the wire.
+
+## Why
+
+A network generates a surprising amount of traffic for names that do not exist.
+Search-domain suffixes, a typo in a configuration file, a laptop probing for a
+work domain on a home network: each of these repeats, and each one costs a full
+round trip if the answer is thrown away.
+
+Failure caching matters for a different reason. When an upstream stops
+answering, every client retries, and each retry becomes a new upstream query
+with its own timeout. The queue of waiting queries grows until the server runs
+out of the memory or the sockets holding them. Remembering the failure for a
+minute turns a self-inflicted flood into one query a minute.
+
+## Spec
+
+### The two kinds of negative answer
+
+Source: [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 2.
+
+- **NXDOMAIN**, a name error: the name does not exist, for any type. Response
+  code 3.
+- **NODATA**: the name exists, but holds no record of the type asked for. The
+  name is from RFC 2308 rather than the wire; there is no response code for it.
+  Response code 0 with an empty answer section. There is no response code for
+  it, which is why it has to be recognized by shape: NOERROR, no answer
+  records, and a Start of Authority (SOA) record in the authority section.
+
+Both are cached. They are not the same entry: a name with a NODATA for AAAA can
+still have an A record.
+
+### How long to keep it
+
+Source: [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 5.
+
+- The lifetime is the **smaller** of the SOA record's own time to live (TTL)
+  and the MINIMUM
+  field inside that SOA record.
+- The MINIMUM field used to mean something else. RFC 2308 section 4 redefined it
+  as the negative caching lifetime, and that is what it means now.
+- RFC 2308 section 5 says a negative answer with no SOA record **should not** be
+  cached. We treat that as a rule and do not cache it: there is nothing to say
+  how long it is good for, and inventing a lifetime is inventing an answer.
+- A cap applies, as it does for positive answers. RFC 2308 section 5 suggests
+  one to three hours; ours is configuration with a default of 15 minutes,
+  because a name that did not exist an hour ago often exists now.
+
+### Caching a failure is not the same thing
+
+Source: [RFC 9520](https://datatracker.ietf.org/doc/html/rfc9520).
+
+A timeout is not an answer, so RFC 2308 does not apply. RFC 9520 covers it, and
+the rules below are all from section 3.2:
+
+- A resolver **must** cache a resolution failure, and must suppress the repeat
+  queries that would otherwise follow. Retrying without a cache is a denial of
+  service against both the upstream and ourselves.
+- The lifetime is **at least 1 second and at most 5 minutes**. Our default is
+  60 seconds.
+- Section 3.1 separately bounds retries per server address and transport, which
+  `01-upstream-client.md` implements.
+- The cache entry is per upstream and per question. One upstream failing does
+  not mean the answer is unobtainable.
+
+RFC 9520 requires the caching and the suppression. It does not say what response
+code to send while a failure is cached. We send SERVFAIL, which is what a
+resolver that could not resolve says, and it is our choice rather than a rule.
+
+### What a negative entry must not do
+
+- It must not hide a positive answer that arrives later from another upstream in
+  the same query. Failure caching happens after the query gives up, not after
+  the first upstream fails.
+- It must not be created from a response we would not otherwise trust. Every
+  matching rule in `01-upstream-client.md` applies first.
+
+## Design
+
+The negative entries live in the same cache as the positive ones. They are the
+same shape of thing: a key, a lifetime, and a size. Two caches would mean two
+sets of locks, two eviction policies, and two ways to be wrong about the bound.
+
+`Value` lives in `core` alongside `CacheKey`, because `01-architecture.md` puts
+cache keys and results there.
+
+```rust
+/// What the cache holds for a key. The negative variants are why this is an
+/// enum and not a `Vec<Record>`.
+pub enum Value {
+    /// Records, with the set semantics of `02-l1-cache.md`.
+    Positive(RecordSet),
+    /// The name does not exist, for any type (RFC 2308 section 2.1).
+    NameDoesNotExist(Denial),
+    /// The name exists and holds nothing of this type (RFC 2308 section 2.2).
+    NoRecordsOfThisType(Denial),
+    /// Nobody answered. Served as SERVFAIL (RFC 9520).
+    Failed,
+}
+
+/// What a negative answer has to carry to be re-served.
+pub struct Denial {
+    /// The SOA from the authority section. RFC 2308 section 6 requires a cached
+    /// negative reply to carry it, and it is also where the lifetime came from.
+    pub soa: Record<'static>,
+    /// The alias chain the upstream returned, if any. A NODATA answer can carry
+    /// CNAME records, and dropping them turns a valid answer into a wrong one.
+    pub chain: Vec<Record<'static>>,
+}
+```
+
+### The denial belongs at the end of the chain
+
+An upstream asked for `alias.example A` can answer with `alias.example CNAME
+missing.example` and rcode NXDOMAIN. Reading that as "`alias.example` does not
+exist" is wrong twice over: `alias.example` plainly does exist, because it has a
+CNAME, and the name that does not exist is `missing.example`.
+
+So the negative entry is stored under the **terminal** name of the chain, and
+the chain itself is stored with it. A later query for `alias.example` follows the
+cached CNAME, reaches the cached denial, and rebuilds the same answer the
+upstream gave: the chain in the answer section, the SOA in the authority
+section, and the original rcode.
+
+This is how the reference server does it. Its cached negative is a record whose payload
+keeps the response code, the answer section, and the authority section together,
+so a hit reconstructs the reply rather than inventing one.
+
+### NXDOMAIN covers every type, and one entry per name gives that for free
+
+An NXDOMAIN says the name does not exist at all, so it answers a later question
+about any type at that name. An earlier draft of this file put the record type in
+the cache key, which made that awkward: a stored NXDOMAIN for A did not match a
+lookup for AAAA, and the fix on offer was a reserved type value that "no query
+can ask for". ADR-011 rejects that, because a reserved wire value is still
+representable and a crafted question collides with it.
+
+Keying by name alone removes the problem rather than working around it. The
+denial sits beside the per-type entries in one value, so any lookup for that name
+sees it.
+
+### Which entry wins
+
+Two entries can exist for one name: a positive or NODATA entry under a type, and
+a name-wide NXDOMAIN. They can disagree, because they arrived at different times.
+
+The problem is that they live in different shards. The shard comes from the hash
+of the whole key, so `(name, A)` and `(name, NameError)` are not under one lock,
+and no sequence of per-shard operations makes a write to both atomic. Codex found
+an interleaving that defeats an ordered pair of writes: an NXDOMAIN writer
+deletes the exact entries, a positive writer deletes the NXDOMAIN and inserts an
+A record, and then the NXDOMAIN writer inserts its own entry. Both survive.
+
+Two ways to fix it, and the second is the choice.
+
+**Shard by name alone.** Every entry for one name lands in one shard, so a write
+across types is one locked operation and the rules become a sequence anybody can
+execute. The cost is that a popular name concentrates on one shard, and the
+whole point of sharding was to spread the load.
+
+**Make the pair unrepresentable.** One key per `(name, class, generation)`,
+holding all types for that name:
+
+```rust
+/// Everything cached for one name. A name-wide denial and a per-type entry are
+/// fields of one value, so they cannot be written independently and cannot
+/// disagree.
+pub struct NameEntry {
+    pub types: HashMap<RecordType, (Value, Instant)>,
+    /// Set by an NXDOMAIN. Setting it clears `types` in the same mutation.
+    pub denial: Option<(Denial, Instant)>,
+}
+```
+
+Now writing an NXDOMAIN and clearing the per-type entries is one mutation under
+one lock, because they are one value. Writing a positive answer clears `denial`
+in the same mutation. There is no interleaving, because there is no pair.
+
+The lookup rules follow from the shape rather than needing to be enforced:
+
+1. An unexpired entry in `types` for the queried type answers.
+2. Otherwise, an unexpired CNAME in `types` answers, and the lookup continues at
+   its target. A query for CNAME itself stops at step 1 instead.
+3. Otherwise an unexpired `denial` answers, for any type.
+4. Neither is a miss.
+
+Three writes clear something else, and all three are one mutation because they
+touch one value:
+
+- An NXDOMAIN clears every entry in `types`. The name has ceased to exist.
+- A positive or NODATA answer clears `denial`. The name exists after all.
+- A CNAME clears every other type, and any other type clears a CNAME. RFC 1034
+  section 3.6.2 says a name with a CNAME has no other data, so keeping both
+  would let one lookup say alias and another say address.
+
+This also removes the second lookup the earlier draft described, and the
+insertion timestamp it needed. The cost is that the shard is chosen by name, so
+this is the first option wearing the second option's clothes. That is the honest
+summary: **the cache shards by name, not by name and type**, and a name that is
+hot is hot on one shard. A name hot enough for that to matter is a name whose
+answer is in the cache, so the work on that shard is a read under a read lock.
+
+### What counts as a failure
+
+"Failure" needs defining before it can be cached, and the earlier draft used the
+word without saying what it meant. One resolution attempt against one upstream
+ends in exactly one of these:
+
+| Outcome                                   | Is it an answer? | What happens next            |
+| ----------------------------------------- | ---------------- | ---------------------------- |
+| NOERROR, NXDOMAIN, or NODATA              | Yes              | Cache it, answer the client  |
+| REFUSED, SERVFAIL, NOTIMP from upstream   | No               | Try the next upstream        |
+| FORMERR                                   | No               | Retry once without EDNS, then next upstream |
+| Timeout, or a network error               | No               | Try the next upstream        |
+| A reply that fails the RFC 5452 match     | Not even a reply | Keep waiting on this attempt |
+
+A rcode-bearing rejection is not a resolution. REFUSED means that upstream will
+not serve us, and passing it to the client hides a working answer that another
+upstream would have given.
+
+**A failure of the whole resolution** is different from a failure of one
+attempt. It happens when every upstream has been tried, or when the deadline is
+spent. Only then does the client get SERVFAIL, and only then does anything go
+into the failure cache.
+
+That ordering matters: a fast SERVFAIL from one upstream must never beat a
+slower real answer from another. The resolution waits for the answer it can get.
+
+### The failure entry is keyed per upstream
+
+A failure is a property of an upstream, not of a name. Two upstreams are
+configured and one is down: the question is answerable, so a failure keyed by
+question alone would deny an answer that exists.
+
+RFC 9520 section 3.2 does not require this keying. It requires caching the
+failure and suppressing the repeat queries, and per-upstream keying is our
+choice, because it is the one that keeps the second upstream usable.
+
+So there are two entries with two jobs:
+
+- **Per upstream and question**, consulted when choosing where to send a query.
+  An upstream with a live failure entry for this question is skipped. This is
+  the one RFC 9520 is about.
+- **Per question**, written only when the whole resolution failed, and served as
+  SERVFAIL. This is what stops a client retrying in a loop.
+
+The first is closer to the health state in `05-latency-based-selection.md` than
+to a cached answer, and both are read when choosing an upstream. They stay
+separate because they answer different questions: one is "is this upstream
+usable for this name", the other is "how fast is this upstream". Merging them
+would put a name-keyed map inside a per-upstream statistic.
+
+**The failure state is bounded like everything else.** It is keyed by question
+and upstream, so a flood of random names fills it exactly as it would fill the
+cache. It therefore lives in the same sharded structure under the same byte
+budget, with the same eviction. A separate unbounded map beside a bounded cache
+would defeat the bound the phase exists to prove.
+
+**Repeated failure backs off.** An upstream that fails again while its entry is
+live gets a longer entry: 60 seconds, then 120, then 240, capped at the 5 minutes
+RFC 9520 allows. One success clears it. Without the backoff, a long outage is a
+query every 60 seconds per name, forever.
+
+## Tasks
+
+- [ ] `Value` enum in `core`, replacing the record-set-only value.
+- [ ] `NameEntry` in `core`: every type for one name in one value, with the
+      name-wide denial beside them, so the two cannot be written independently.
+- [ ] Recognize NXDOMAIN and NODATA from a response, including the NODATA shape
+      that has no response code of its own.
+- [ ] Lifetime from the smaller of the SOA TTL and the SOA MINIMUM field.
+- [ ] Refuse to cache a negative answer with no SOA in the authority section.
+- [ ] Cap the negative lifetime, from configuration.
+- [ ] Serve a cached denial for a question of any type at that name, rebuilding
+      the reply the upstream gave: the chain, the SOA, and the original rcode.
+- [ ] Writing a denial clears the per-type entries in the same mutation, and
+      writing a positive answer clears the denial. One lock, no interleaving.
+- [ ] `Denial` carries the SOA and the alias chain, stored at the terminal name
+      of that chain.
+- [ ] Classify every attempt outcome by the table above, so a REFUSED moves to
+      the next upstream instead of reaching the client.
+- [ ] Fail the resolution only when every upstream is tried or the deadline is
+      spent. A fast SERVFAIL must not beat a slower real answer.
+- [ ] Failure entries live in the same sharded structure and byte budget as
+      cached answers, so the flood test covers them too.
+- [ ] Per-upstream failure entries, consulted when choosing an upstream:
+      60 seconds, doubling on repeat, capped at the 5 minutes RFC 9520 allows,
+      cleared by one success.
+- [ ] A per-question failure entry, written only when the whole resolution
+      failed, served as SERVFAIL.
+- [ ] Metrics: negative hits by kind, and failure entries created. A rising
+      failure count is the first sign an upstream is unwell.
+
+## Testing
+
+- **The shape of NODATA**, which has no response code of its own and so has to
+  be recognized by shape. A NOERROR with no answers and an SOA is NODATA; a
+  NOERROR with no answers and no SOA is not cacheable; a NOERROR with answers is
+  positive.
+- **The lifetime is the smaller of two numbers.** Test both orders: SOA TTL 300
+  with MINIMUM 60 gives 60, and SOA TTL 60 with MINIMUM 300 gives 60.
+- **NXDOMAIN answers a different type.** Cache an NXDOMAIN from an A query, then
+  ask for AAAA and MX at the same name and get the cached answer, not a query.
+- **NODATA does not.** Cache a NODATA for AAAA, then ask for A and see a miss.
+- **The precedence rules, both directions.** Cache an A record, then an
+  NXDOMAIN, and assert the A record is gone rather than still answering. Then
+  the reverse.
+- **The denial keeps its SOA.** Cache an NXDOMAIN, serve it, and assert the
+  authority section carries the same SOA the upstream sent (RFC 2308 section 6).
+- **An alias to a missing name.** `alias.example CNAME missing.example` with
+  NXDOMAIN. Assert the denial is stored at `missing.example`, that a later query
+  for `alias.example` gets the CNAME plus the denial, and that a query for
+  `alias.example` does not report `alias.example` as non-existent.
+- **A failure does not hide a working upstream.** Two upstreams, one timing out,
+  and the answer still arrives.
+- **A REFUSED does not reach the client.** One upstream answers REFUSED and the
+  other answers properly. The client gets the answer.
+- **A fast rejection does not beat a slow answer.** One upstream returns SERVFAIL
+  in 1 millisecond, the other a real answer in 100. The client gets the answer.
+- **Backoff lengthens.** An upstream that keeps failing produces entries of 60,
+  120 and 240 seconds, and one success returns it to 60.
+- **The failure lifetime bounds the retry rate.** On a paused clock, a hundred
+  queries during one failure lifetime produce one upstream query.
+
+## References
+
+- [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) - negative caching.
+  Short, and sections 2 and 5 are the whole of it for our purposes.
+- [RFC 9520](https://datatracker.ietf.org/doc/html/rfc9520) - caching resolution
+  failures. Published 2023, and the reason failure caching is a requirement
+  rather than an optimization.
+- `02-l1-cache.md` - the cache these entries live in.
+- `01-upstream-client.md` - what has to be true before an answer gets this far.

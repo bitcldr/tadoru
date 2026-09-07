@@ -1,0 +1,317 @@
+# Upstream Client
+
+## What
+
+Send a query to another resolver and bring back the answer. This is the
+outbound half of forwarding: a User Datagram Protocol (UDP) socket, a
+Transmission Control Protocol (TCP) fallback, a timeout, a retry, and the
+checks that decide whether the reply is genuine. It lives in the `resolver`
+crate.
+
+## Why
+
+Until this exists, Ariadne answers from one compiled-in record. With it, the
+server answers the public internet by asking someone who already knows.
+
+It is also the first code that trusts bytes from a machine we did not choose.
+The parser in phase 01 assumes every packet is hostile; this code has to decide
+which hostile packet is pretending to be the answer we asked for. An off-path
+attacker who guesses the identifier and the port can put whatever they like into
+the cache, and it stays there for the lifetime of its own time to live (TTL).
+That attack is the reason most of the rules below exist.
+
+## Spec
+
+### Matching a reply to a query
+
+Source: [RFC 5452](https://datatracker.ietf.org/doc/html/rfc5452), which
+collects the rules that make blind spoofing hard.
+
+Section 9.1 lists what a reply must agree with before it is considered at all:
+
+- The source and destination addresses of the packet.
+- The destination port, which is the port we sent from.
+- The 16-bit identifier in the header.
+- The question: name, class, and type.
+
+The list names the reply's source **address** and the **destination** port,
+which is the port we sent from. It does not name the reply's source port. We
+constrain that anyway by connecting the socket to the upstream address and port,
+so the kernel drops anything from elsewhere before it reaches us.
+
+The client also requires these of the reply itself:
+
+- The QR (query or response) bit says response.
+- The opcode is the one we sent.
+
+The client discards anything else without a reply and without ending the wait. A
+mismatched packet is an attempt, not an answer, so the query keeps waiting for
+the real one until its timeout runs out.
+
+### Making a reply hard to forge
+
+Source: [RFC 5452](https://datatracker.ietf.org/doc/html/rfc5452) section 9.2,
+which covers both the identifier and the port.
+
+- **Randomize the source port.** A fixed port leaves only the 16-bit identifier
+  to guess.
+- **Randomize the identifier**, from a cryptographically strong generator, not a
+  counter and not a fast generator seeded once at startup.
+- Section 9.2 also asks for queries to be spread over **many** ports rather than
+  reusing one unpredictable port, which is what the socket-per-query design in
+  the Design section gives.
+
+Together these raise the work for a blind attacker by the size of the ephemeral
+port range. They do not make forgery impossible, and they do nothing at all
+against an attacker who can see the query. Phase 08 adds encrypted transports,
+which is the real answer.
+
+### Falling back to TCP
+
+Sources: [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) sections
+4.2.1 and 4.2.2, [RFC 1123](https://datatracker.ietf.org/doc/html/rfc1123)
+section 6.1.3.2, [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766).
+
+- A reply with the TC (truncated) bit set means the answer did not fit
+  (RFC 1035 section 4.2.1). RFC 1123 section 6.1.3.2 says a client **should**
+  ask again over TCP, and recommends rather than requires TCP support. We
+  treat the recommendation as a rule, because an answer we cannot read is no
+  answer.
+- RFC 1035 section 4.2.2 defines the two-byte length prefix TCP uses. RFC 7766
+  section 8 **recommends** sending the prefix and the message together, so they
+  land in one segment rather than two.
+- RFC 7766 section 6.2.1 recommends that a client keep a connection open for
+  reuse. We do not, in this phase. See the Design section.
+
+### Timeouts and retries
+
+Sources: [RFC 1123](https://datatracker.ietf.org/doc/html/rfc1123) section
+6.1.3.3 for retry limits and backoff, and
+[RFC 9520](https://datatracker.ietf.org/doc/html/rfc9520) section 3.1, which
+bounds retries per server address and transport.
+
+- A query gets a timeout, not an unbounded wait. The default is 2 seconds.
+- A whole resolution gets a deadline across all its attempts. The pipeline
+  deadline from phase 01 is 4 seconds (`DnsService::DEFAULT_DEADLINE`), and this
+  has to finish inside it with room to write the answer, so the default is 3
+  seconds. Two attempts at 2 seconds would exceed that, which is why the retry
+  budget is a deadline and not a count: attempts stop when the deadline is
+  spent, whichever number they have reached.
+- Backoff between attempts, which RFC 1123 section 6.1.3.3 asks for. The first
+  retry waits 100 milliseconds and each further one doubles. Inside a 3 second
+  deadline that is a small share of the budget, and it stops a burst of retries
+  arriving at an upstream that is already struggling.
+- At most 2 retries within that deadline, and a retry goes to a **different**
+  upstream where one is
+  available. Retrying the address that just failed to answer usually fails
+  again, and RFC 9520 section 3.1 exists because retrying without a bound is how
+  a resolver attacks its own upstreams.
+- A retry uses a **new identifier and a new source port**. Reusing either gives
+  an attacker a second guess at the same target.
+
+### EDNS toward the upstream
+
+EDNS is the Extension Mechanisms for DNS, the OPT pseudo-record that carries
+a payload size and flags. Source:
+[RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891).
+
+We advertise our own payload size, not the client's. The upstream answers us,
+and what we can receive has nothing to do with what the client can receive. The
+writer from phase 01 re-fits the answer to the client's budget.
+
+The OPT record belongs to one transaction between us and one upstream
+(RFC 6891 sections 6.2.1 to 6.2.3). It is not part of the answer, so it never
+reaches the cache: the payload size, the DO bit, and any option in it describe
+that hop and nothing else. `Message` already lifts OPT out of the additional
+section, so this falls out of the phase 01 design rather than needing a rule.
+
+An upstream that does not understand EDNS answers FORMERR or NOTIMP. The client
+retries that upstream once without an OPT record before deciding it has failed.
+
+### The flags we send, and the flags we return
+
+Deferring DNSSEC validation to phase 07 does not defer the flags. They change
+what an upstream returns and what we can reuse, so they are decided here.
+
+Sources: [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891) section 6.1.3
+for DO, [RFC 4035](https://datatracker.ietf.org/doc/html/rfc4035) sections 3.2.1
+and 3.2.2 for CD and AD, and
+[RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) section 4.1.1 for RD
+and RA.
+
+| Flag | Outgoing                       | On the answer to the client                |
+| ---- | ------------------------------ | ------------------------------------------ |
+| RD   | Always set. We want recursion. | Copied from the query, as phase 01 does.   |
+| RA   | Not ours to send.              | Always set. We do offer recursion.         |
+| DO   | Set only if the client set it. | Follows what the upstream returned.        |
+| CD   | Copied from the client.        | Copied from the query.                     |
+| AD   | Not ours to send.              | Always cleared. See below.                 |
+
+**DO changes the answer, so it changes the cache key's usefulness.** An upstream
+asked with DO returns signature records that an upstream asked without it does
+not. Serving a DO answer to a client that did not ask for one is harmless but
+wasteful; serving a non-DO answer to a client that did ask breaks the client. So
+this phase sends DO only when the client did.
+
+Reuse goes one way. An answer fetched **with** DO carries the signature records,
+so it can serve a query without DO after those records are stripped. An answer
+fetched **without** DO is missing them and can never serve a query with DO. So
+the value carries a `fetched_with_do` flag of its own. That is not the
+`validation` field from ADR-009: one says what we asked for, the other says what
+we proved, and phase 07 needs both.
+
+The DO bit on the answer to the client follows the client's query
+([RFC 3225](https://datatracker.ietf.org/doc/html/rfc3225) section 3), not
+whatever the upstream happened to set.
+
+**CD can turn a SERVFAIL into data**, because it tells the upstream to skip
+validation. A CD query and a non-CD query are therefore different questions with
+possibly different answers, and their results must not be shared. In this phase
+a CD query bypasses the cache in both directions: it is not answered from cache
+and its answer is not stored. That is the conservative choice, it costs a cache
+miss on a rare query, and phase 07 replaces it when validation exists here.
+
+**AD is always cleared.** It means this server validated the answer. We do not
+validate anything yet, so setting it would be a lie, and a client that trusts it
+would be wrong. Phase 01 already clears it and the test
+`response_template_does_not_reflect_client_bits` holds that.
+
+**A query with RD unset** is asking for an answer only from our own data. We have
+none to give in this phase, so it is answered REFUSED rather than forwarded.
+Forwarding it would recurse on behalf of a client that asked us not to.
+
+**Coalescing sees these flags.** Two queries are the same request only when DO
+and CD match as well as the question. `04-request-coalescing.md` states the
+equality; this is where the fields come from.
+
+## Design
+
+Crate: `resolver`. It depends on `dns-proto` and `core`, and never the reverse.
+
+```rust
+/// One upstream resolver, by address.
+pub struct Upstream { /* address, and later a transport choice */ }
+
+/// Sends queries and matches answers. Concrete, not a trait: there is one
+/// implementation, and ADR-006 says a trait waits for the second.
+pub struct UpstreamClient { /* sockets, timeouts, identifier source */ }
+
+impl UpstreamClient {
+    pub async fn resolve(&self, question: &Question<'_>, upstream: &Upstream)
+        -> Result<Message<'static>, UpstreamError>;
+}
+```
+
+### A socket per query, with a budget
+
+The obvious design is one long-lived socket per upstream. RFC 5452 section 9.2
+rules it out: one socket has one port, so every query to that upstream shares
+it, and guessing it once is guessing it for all of them. The section asks for
+queries to be spread over many ports.
+
+A socket per query gives that, and two things follow. A late reply to a finished
+query arrives at a closed port rather than into the matching logic. And the port
+comes from the kernel's ephemeral allocator, which on Linux and the BSDs is
+randomized, though that is a property of the host rather than something this
+code can assert. The client therefore does not claim a number of bits of
+entropy. It claims that it does not reuse a port, which is what it controls.
+
+Real resolvers do not choose between these two extremes. Dnsmasq randomizes
+ports and lets an operator cap the range; Unbound has an outgoing port budget
+with permitted ranges. Both exist because sockets are a bounded resource, so
+ours is bounded too: a configured ceiling on sockets in flight, defaulting to
+1024, and reaching it is a SERVFAIL rather than a wait. The coalescing in
+`04-request-coalescing.md` is what keeps the number far below that in normal
+traffic.
+
+### No connection reuse yet
+
+RFC 7766 section 6.2.1 recommends that clients reuse TCP connections. We open
+one per truncated answer and close it. Reuse needs a pool with idle timeouts and
+per-upstream limits, and phase 08 adds DNS over TLS (Transport Layer Security),
+which needs a real pool for its own reasons. Building it there, where it is
+load-bearing, beats building it here.
+
+The assumption behind deferring it is that TCP is the uncommon path. That is
+untested. A zone signed with DNSSEC (Domain Name System Security
+Extensions) or a large TXT record forces it, and an upstream
+can set TC whenever it likes. So the TCP fallback counter is a metric, and if it
+turns out to be a common path the pool moves earlier.
+
+### The answer is owned
+
+`Message<'a>` borrows the packet buffer it was parsed from, and that buffer is a
+local read buffer that dies when `resolve` returns. So the answer is converted
+to `Message<'static>` before it leaves.
+
+That is not one allocation. A message owns its section vectors, and every name
+and payload inside them borrows separately, so the conversion walks the whole
+message and each borrowed piece becomes owned. `Name::into_owned` already exists
+from phase 01; `Record`, `RData` and `Message` need the same, and writing them
+is a task below rather than an assumption.
+
+## Tasks
+
+- [ ] `resolver` crate, depending on `dns-proto` and `core` only.
+- [ ] `Upstream` and a configured list of them, read from a snapshot rather than
+      from a file: `config` does not exist until phase 03, so the list is passed
+      in for now.
+- [ ] `into_owned` for `Record`, `RData` and `Message`, so an answer can outlive
+      the buffer it was parsed from. `Name::into_owned` already exists.
+- [ ] Identifier from `rand::rngs::OsRng`, which reads the operating system's
+      generator. Name the generator in the code, because the test cannot prove
+      unpredictability and the choice of source is the whole guarantee.
+- [ ] UDP query on a socket per query, connected to the upstream address so the
+      kernel drops replies from anywhere else.
+- [ ] A ceiling on sockets in flight, default 1024, refusing past it.
+- [ ] Reply matching per RFC 5452 section 9.1: addresses, destination port,
+      identifier, question, plus the QR bit and opcode. A mismatch is discarded
+      and the wait continues.
+- [ ] Per-query timeout, default 2 seconds, and a whole-resolution deadline,
+      default 3 seconds, inside the 4 second pipeline deadline from phase 01.
+      Attempts stop when the deadline is spent, not when a count is reached.
+- [ ] At most 2 retries, each on a different upstream, with a new identifier and
+      a new port, and 100 millisecond backoff doubling between attempts.
+- [ ] TCP fallback when TC is set: the two-byte length prefix from RFC 1035
+      section 4.2.2, sent together with the message.
+- [ ] Advertise our own EDNS payload size, not the client's, and retry once
+      without EDNS against an upstream that answers FORMERR or NOTIMP.
+- [ ] Flags: send RD always, send DO and CD as the client set them, and never
+      send AD. On the answer set RA, clear AD, and copy RD and CD from the query.
+- [ ] Refuse a query with RD unset rather than forwarding it.
+- [ ] A CD query bypasses the cache in both directions until phase 07.
+- [ ] A `fetched_with_do` flag on the cached value, separate from `validation`.
+      A DO answer serves a non-DO query with the signatures stripped; a non-DO
+      answer never serves a DO query.
+- [ ] The DO bit on the answer follows the client's query (RFC 3225 section 3).
+- [ ] Metrics: queries and answers per upstream, timeouts, mismatches
+      discarded, and TCP fallbacks. The mismatch counter is the one that shows
+      a spoofing attempt.
+
+## Testing
+
+- **A fake upstream in the tests.** A UDP socket in the test process that
+  answers whatever the test tells it to. It is faster than a real resolver, it
+  does not depend on the network, and it can send the malformed and mismatched
+  replies a real one never will.
+- **Every mismatch is its own test**: wrong identifier, wrong port, wrong source
+  address, wrong question, a query instead of a response, and the right answer
+  arriving after a wrong one. Each must be discarded, and the last must still
+  produce the answer.
+- **The timeout is a test, not a hope.** `tokio::time` with `start_paused`
+  proves the wait ends without the test taking that long.
+- **Truncation.** The fake upstream sets TC, and the test proves the client asks
+  again over TCP and returns the larger answer.
+- Against a real resolver, once by hand: `dig @localhost -p 5300 example.com A`
+  answers what `dig @1.1.1.1 example.com A` answers.
+
+## References
+
+- [RFC 5452](https://datatracker.ietf.org/doc/html/rfc5452) - resilience against
+  forged answers. The whole document is short and every section applies here.
+- [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766) - DNS over TCP.
+- [RFC 8085](https://datatracker.ietf.org/doc/html/rfc8085) - UDP usage
+  guidelines, for the retry and timeout behavior.
+- `01-wire-format-and-transports/07-request-pipeline.md` - where the answer
+  goes next.
+- `04-request-coalescing.md` - what bounds the number of queries in flight.

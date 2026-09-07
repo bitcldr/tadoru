@@ -1,0 +1,216 @@
+# Latency-Based Upstream Selection
+
+## What
+
+Choose which upstream resolver to ask, using how fast each one has been
+answering over User Datagram Protocol (UDP) or Transmission Control Protocol
+(TCP). A slow or dead upstream stops receiving queries without anybody editing a
+configuration file.
+
+## Why
+
+A configured list of upstreams is a list of equals until one of them is not.
+Resolvers go slow before they go down, and a fixed order sends every query to a
+resolver that takes 400 milliseconds while a healthy one sits idle. Round-robin
+is no better: it spreads the damage evenly instead of avoiding it.
+
+The failure caching in `03-negative-caching.md` handles an upstream that is
+plainly broken. This handles the more common case, where an upstream still
+answers but is now the slowest path to an answer.
+
+## Spec
+
+There is no RFC here either. These are our rules.
+
+### What is measured
+
+- Round-trip time per upstream, from sending the query to accepting a matching
+  reply.
+- A timeout is recorded as a sample at the timeout value, not skipped. An
+  upstream that never answers must look slow, and skipping the sample makes it
+  look like it has no history.
+- A discarded reply, the mismatches from `01-upstream-client.md`, is not a
+  sample. It says nothing about the upstream's speed.
+
+### How it is summarized
+
+- A rolling average, so old measurements fade. A plain mean over all time means
+  an upstream that was slow an hour ago is still being punished.
+- The average is per upstream and per transport. UDP and TCP to the same address
+  have different costs, and mixing them makes both numbers wrong.
+
+### How the choice is made
+
+- A new upstream, with no history, is tried. Otherwise the list can never
+  change, because an upstream with no samples would never be chosen and so would
+  never get any.
+- The fastest is preferred, but not exclusively. Sending everything to the
+  current winner means the others have no fresh samples, and their averages
+  become stale rather than wrong.
+- The phase goal names concurrent forwarding: ask more than one upstream at
+  once and take the first answer. That trades upstream traffic for latency, so
+  it is configuration, off by default, and bounded to two.
+
+## Design
+
+Crate: `resolver`.
+
+```rust
+/// What we know about how each upstream has been behaving.
+pub struct UpstreamHealth { /* per upstream: rolling latency, sample count */ }
+
+impl UpstreamHealth {
+    /// The order to try upstreams in for this query.
+    pub fn order(&self) -> impl Iterator<Item = &Upstream>;
+    pub fn record(&self, upstream: &Upstream, outcome: Outcome);
+}
+```
+
+### An exponentially weighted average, not a window
+
+A window of the last N samples needs a ring buffer per upstream and a walk over
+it to get the average. An exponentially weighted moving average needs one
+number:
+
+```
+average = average + alpha * (sample - average)
+```
+
+Old samples fade geometrically rather than falling off a cliff, which is the
+behavior we want anyway, and `alpha` says how fast. It is one multiply and one
+add per sample, and one word of state per upstream.
+
+The number to keep is the smoothed round-trip time, not the raw last one. A
+single slow answer from a healthy resolver is normal and must not move the
+choice.
+
+### The policy, with numbers
+
+Naming explore-and-exploit describes the problem and decides nothing. The
+constants below are the starting policy. They are a guess, and the tests measure
+them rather than assume them.
+
+- `alpha` is 0.2. Each sample moves the average a fifth of the way toward it.
+- A new upstream starts with **no** average rather than an optimistic one, and is
+  tried once before it can be compared. An invented starting value is a guess
+  that takes several samples to undo.
+- The fastest upstream gets 90 percent of queries. The remaining 10 percent is
+  split evenly over the others. With one alternative that alternative gets 10
+  percent; with three it is 3.3 percent each.
+
+**What `alpha` of 0.2 actually does.** A single sample moves the average a long
+way, and the earlier draft of this file claimed the opposite:
+
+| Before | Sample | After |
+| ------ | ------ | ----- |
+| 20 ms  | 200 ms answer | 56 ms |
+| 1 ms   | 2000 ms timeout | 400.8 ms |
+
+One timeout therefore removes an upstream from first place immediately. That is
+deliberate: an upstream that just failed to answer is not the one to ask next.
+It also means a single packet loss costs an upstream its position for a while, so
+`alpha` is configuration and 0.2 is the starting value, not a conclusion.
+
+**How long recovery takes.** The average approaches its target geometrically:
+
+```
+average after n samples = recovered + (initial - recovered) * 0.8^n
+```
+
+An upstream going from 2000 ms to 1 ms, against an incumbent at 20 ms, needs 21
+samples to overtake. At a 10 percent share that is **210 queries on average**,
+and at 5 percent it is 420. These are expectations and not guarantees, because
+the share is a probability: no finite number of queries is certain to produce a
+sample.
+
+### The average is not a timer
+
+An exponentially weighted average moves when samples arrive, and not otherwise.
+An upstream that stops being chosen keeps its last average forever, however
+stale.
+
+That is why the exploration share is load-bearing rather than a refinement: it is
+the only thing that produces samples for an upstream that is losing. Without it
+the averages freeze and the system cannot notice a recovery at all.
+
+It also bounds the worst case. An upstream that has gone bad still receives its
+share of queries, and each one pays its latency. That is the price of finding
+out, and it is why the share is small.
+
+### State is shared and hot
+
+Every query reads this and every answer writes it, from every worker. The read
+path must not take a lock, or every query in the server queues behind one mutex.
+
+The first version is an atomic per upstream: the smoothed latency as an
+`AtomicU32` of microseconds, read with `Relaxed` ordering and updated with a
+compare-and-swap. A lost update under contention loses one sample, which an
+exponentially weighted average does not care about.
+
+`arc_swap` is the wrong tool here and the earlier draft of this file reached for
+it out of habit. It publishes an immutable snapshot cheaply, which suits
+configuration that changes rarely. This changes on every answer. If the atomic
+per upstream turns out to be contended, the fix is a periodic publisher that
+aggregates samples and swaps a snapshot on an interval, and that is when
+`arc_swap` earns its place.
+
+### Concurrent forwarding is off by default
+
+Asking two upstreams and taking the first answer lowers the tail latency and
+doubles the upstream traffic. How much it lowers it depends on how the two
+upstreams fail, and the phrase "halves the tail" would be a claim this design
+cannot support. For a home network the trade is usually bad; for a network with
+an unreliable link it is good. So it is configuration, and the default is one.
+
+When it is on, the loser's answer still updates its latency before being
+discarded. That sample is not free: the query cost an upstream a lookup, and
+cost us a socket and a task. It is already paid for, which is a different
+thing.
+
+## Tasks
+
+- [ ] `UpstreamHealth` in `resolver`, one rolling average per upstream and
+      transport.
+- [ ] Record a timeout as a sample at the timeout value.
+- [ ] Do not record a discarded reply as a sample.
+- [ ] Try an upstream with no history, so a new one can earn its place.
+- [ ] Weighted choice: 90 percent to the fastest, 10 percent split evenly over
+      the others, so a losing upstream keeps producing samples.
+- [ ] `alpha` from configuration, defaulting to 0.2.
+- [ ] Lock-free read path: an atomic per upstream, not `arc_swap`.
+- [ ] Concurrent forwarding to two upstreams, off by default, with the loser's
+      answer used as a sample and discarded.
+- [ ] Metrics: latency per upstream as a histogram, queries per upstream, and
+      timeouts per upstream. Per-upstream latency is a phase exit criterion.
+
+## Testing
+
+- **A slow upstream loses traffic.** Two fake upstreams, one answering in 1
+  millisecond and one in 200. After a warm-up, most queries go to the fast one.
+  Assert a share, not all of them: all of them would be the bug in the next
+  test.
+- **A losing upstream keeps being sampled.** After a thousand queries, the slow
+  upstream has a recent sample. Without this, the system cannot notice it
+  recovering.
+- **Recovery is noticed, within a bound the policy sets.** With one alternative
+  at a 10 percent share and `alpha` at 0.2, an upstream returning from 2000 ms
+  to 1 ms against a 20 ms incumbent needs 21 samples, so about 210 queries. The
+  test asserts recovery inside 1000, which is generous because the share is a
+  probability rather than a schedule. The number comes from the constants, not
+  from a hope.
+- **A timeout counts against an upstream.** One upstream never answers, and it
+  stops being chosen without ever having returned an error.
+- **A mismatch does not.** Discarded replies leave the average untouched.
+- **Concurrent forwarding.** With it on, both upstreams see the query and the
+  faster answer is the one returned. With it off, one query goes out.
+- All of it on a paused clock, so a test that reasons about 200 milliseconds
+  does not take 200 milliseconds.
+
+## References
+
+- `01-upstream-client.md` - what makes a sample, and what does not.
+- `03-negative-caching.md` - failure caching, which handles the upstream that
+  has stopped answering entirely.
+- [arc_swap](https://docs.rs/arc-swap/latest/arc_swap/) - already a workspace
+  dependency, and the tool for the aggregated snapshot if the atomic per
+  upstream turns out to be contended. Not what the first version uses.
