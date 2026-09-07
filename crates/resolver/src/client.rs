@@ -14,6 +14,7 @@ use dns_proto::{Message, MessageKind, Opcode, Question};
 use metrics::{counter, histogram};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
+use tokio::time::Instant;
 
 use crate::error::UpstreamError;
 use crate::telemetry::{
@@ -63,7 +64,13 @@ impl UpstreamClient {
         self
     }
 
-    /// Ask one upstream one question.
+    /// How long one attempt waits. `resolution` reads it to give an attempt
+    /// the smaller of this and what is left of the whole deadline.
+    pub const fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// Ask one upstream one question, within this client's own timeout.
     ///
     /// The answer owns its bytes, because the read buffer dies when this
     /// returns.
@@ -71,6 +78,22 @@ impl UpstreamClient {
         &self,
         question: &Question<'_>,
         upstream: &Upstream,
+    ) -> Result<Message<'static>, UpstreamError> {
+        self.resolve_until(question, upstream, Instant::now() + self.timeout)
+            .await
+    }
+
+    /// Ask one upstream one question, finishing by `deadline`.
+    ///
+    /// The deadline covers the **whole** attempt, including a fallback from a
+    /// truncated datagram to a stream. Giving each transport its own timeout
+    /// would let one attempt take both of them: a truncated reply arriving late
+    /// followed by a stalled stream is otherwise two timeouts long.
+    pub async fn resolve_until(
+        &self,
+        question: &Question<'_>,
+        upstream: &Upstream,
+        deadline: Instant,
     ) -> Result<Message<'static>, UpstreamError> {
         if !upstream.protocol.is_supported() {
             return Err(UpstreamError::unsupported(upstream.protocol));
@@ -82,7 +105,7 @@ impl UpstreamClient {
 
         let protocol = upstream.protocol.label();
         let started = std::time::Instant::now();
-        let outcome = self.attempt(question, upstream, address).await;
+        let outcome = self.attempt(question, upstream, address, deadline).await;
 
         counter!(UPSTREAM_QUERIES, "protocol" => protocol).increment(1);
         match &outcome {
@@ -104,10 +127,11 @@ impl UpstreamClient {
         question: &Question<'_>,
         upstream: &Upstream,
         address: &UpstreamAddress,
+        deadline: Instant,
     ) -> Result<Message<'static>, UpstreamError> {
         match upstream.protocol {
             UpstreamProtocol::Udp => {
-                let answer = self.query_udp(question, address).await?;
+                let answer = self.query_udp(question, address, deadline).await?;
                 if !answer.flags.truncated() {
                     return Ok(answer);
                 }
@@ -117,9 +141,9 @@ impl UpstreamClient {
                 // rule. The truncated reply is discarded rather than returned:
                 // it is an instruction to ask again, not a partial answer.
                 counter!(TCP_FALLBACKS).increment(1);
-                self.query_tcp(question, address).await
+                self.query_tcp(question, address, deadline).await
             }
-            UpstreamProtocol::Tcp => self.query_tcp(question, address).await,
+            UpstreamProtocol::Tcp => self.query_tcp(question, address, deadline).await,
             other => Err(UpstreamError::unsupported(other)),
         }
     }
@@ -128,6 +152,7 @@ impl UpstreamClient {
         &self,
         question: &Question<'_>,
         address: &UpstreamAddress,
+        deadline: Instant,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket;
         let socket = bind_ephemeral(target).await?;
@@ -157,13 +182,15 @@ impl UpstreamClient {
 
         // A reply that does not match is discarded and the wait continues. It
         // is an attempt at spoofing, not an answer, so it must not end the
-        // wait or the attacker only has to be fast rather than right.
-        let deadline = tokio::time::sleep(self.timeout);
-        tokio::pin!(deadline);
+        // wait or the attacker only has to be fast rather than right. The
+        // deadline does not restart, so a flood of mismatches costs the
+        // attempt its budget and no more.
+        let sleep = tokio::time::sleep_until(deadline);
+        tokio::pin!(sleep);
         let mut buffer = vec![0u8; MAX_DATAGRAM];
         loop {
             tokio::select! {
-                () = &mut deadline => return Err(UpstreamError::TimedOut { address: target }),
+                () = &mut sleep => return Err(UpstreamError::TimedOut { address: target }),
                 read = socket.recv(&mut buffer) => {
                     let len = read.map_err(|source| socket_error(target, source))?;
                     let Ok(reply) = Message::parse(&buffer[..len]) else {
@@ -194,6 +221,7 @@ impl UpstreamClient {
         &self,
         question: &Question<'_>,
         address: &UpstreamAddress,
+        deadline: Instant,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket;
         let id = transaction_id();
@@ -230,7 +258,7 @@ impl UpstreamClient {
             Ok::<_, std::io::Error>(reply)
         };
 
-        let bytes = match tokio::time::timeout(self.timeout, exchange).await {
+        let bytes = match tokio::time::timeout_at(deadline, exchange).await {
             Err(_) => return Err(UpstreamError::TimedOut { address: target }),
             Ok(Err(source)) => return Err(socket_error(target, source)),
             Ok(Ok(bytes)) => bytes,

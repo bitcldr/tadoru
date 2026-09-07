@@ -40,6 +40,11 @@ pub enum UpstreamError {
     /// The upstream has no addresses to try.
     #[error("upstream has no addresses")]
     NoAddresses,
+
+    /// The whole-resolution deadline was spent before any attempt could run.
+    /// Distinct from a timeout, which is one attempt running out of time.
+    #[error("the {deadline:?} resolution deadline was spent before any attempt")]
+    DeadlineSpent { deadline: std::time::Duration },
 }
 
 impl UpstreamError {
@@ -58,6 +63,7 @@ impl UpstreamError {
             Self::Unparsable { .. } => "unparsable",
             Self::UnsupportedProtocol { .. } => "unsupported_protocol",
             Self::NoAddresses => "no_addresses",
+            Self::DeadlineSpent { .. } => "deadline_spent",
         }
     }
 }
