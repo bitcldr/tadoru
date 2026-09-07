@@ -12,16 +12,17 @@
 //!
 //! See `docs/02-forwarder-and-cache/01-upstream-client.md`.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
-use dns_proto::Message;
+use dns_proto::{Message, Rcode};
 use metrics::counter;
 use tokio::time::Instant;
 
 use crate::client::UpstreamClient;
 use crate::error::UpstreamError;
 use crate::request::Request;
-use crate::telemetry::UPSTREAM_RETRIES;
+use crate::telemetry::{UPSTREAM_REJECTIONS, UPSTREAM_RETRIES};
 use crate::upstream::Upstream;
 
 /// How the retry budget is spent.
@@ -49,6 +50,40 @@ impl Default for RetryPolicy {
             backoff: Duration::from_millis(100),
         }
     }
+}
+
+/// Whether a response code says the upstream failed rather than answered.
+///
+/// A resolver that fails, refuses, or cannot read the query has told us nothing
+/// about the name, so the next upstream can still answer it. NOERROR and
+/// NXDOMAIN are answers wherever they come from, including an empty NOERROR, so
+/// they end the resolution.
+///
+/// Public because the pipeline counts a forward that ends this way as a
+/// failure, and one definition of the set is what keeps the two in step.
+pub fn is_failure_code(rcode: Rcode) -> bool {
+    matches!(
+        rcode,
+        Rcode::SERVFAIL | Rcode::REFUSED | Rcode::NOTIMP | Rcode::FORMERR
+    )
+}
+
+/// The most queries one resolution sends to one address, RFC 9520 section 3.1.
+///
+/// Attempts alone do not bound this. An upstream that dislikes our OPT record
+/// costs two queries in one attempt, so three attempts against one address
+/// would be six queries without a count of its own.
+const MAX_TRANSMISSIONS: u32 = 3;
+
+/// The subset of those codes that an upstream sends when it dislikes our OPT
+/// record (RFC 6891 section 6.2.2).
+///
+/// [`crate::UpstreamClient`] answers one of these with a second query that
+/// carries no OPT record. An address that has already spent that pair is asked
+/// plainly the next time, so one lookup sends it three queries at most, which
+/// is what RFC 9520 section 3.1 bounds.
+fn refuses_edns(rcode: Rcode) -> bool {
+    matches!(rcode, Rcode::NOTIMP | Rcode::FORMERR)
 }
 
 /// Resolves a question by asking upstreams until one answers.
@@ -83,6 +118,11 @@ impl Resolution {
     /// The error returned is the **last** one, which is the most recent thing
     /// that went wrong. Every attempt is counted, so the ones that are not
     /// returned are still visible.
+    ///
+    /// A reply carrying a failure code is not an answer, so it does not
+    /// stop the loop. It is kept, and returned only when nobody does better.
+    /// Passing the upstream's own code on beats synthesizing SERVFAIL over it,
+    /// because REFUSED and SERVFAIL tell an operator different things.
     pub async fn resolve(
         &self,
         request: &Request<'_>,
@@ -94,6 +134,14 @@ impl Resolution {
 
         let started = Instant::now();
         let mut last = None;
+        // The best of the failure replies seen so far, kept so a run where
+        // every upstream fails still answers with a real response code.
+        let mut rejected: Option<Message<'static>> = None;
+        // Addresses that answered FORMERR or NOTIMP in this resolution, and
+        // what each address has cost so far. At most one entry per attempt, so
+        // both are a handful of addresses and a scan beats a hash.
+        let mut edns_blind: Vec<SocketAddr> = Vec::new();
+        let mut spent: Vec<(SocketAddr, u32)> = Vec::new();
         // Doubling carried forward, so no shift can overflow however large the
         // retry count is set.
         let mut backoff = self.policy.backoff;
@@ -132,9 +180,58 @@ impl Resolution {
                 counter!(UPSTREAM_RETRIES).increment(1);
             }
 
-            // Each attempt draws a new identifier and binds a new socket, so an
-            // attacker who guessed one does not get a second chance at it.
-            match self.client.resolve_until(request, &rotated, deadline).await {
+            // An address with its budget spent is skipped rather than asked
+            // again. The rotation can come back to it, and RFC 9520 section 3.1
+            // counts transmissions to one server, not attempts by us.
+            let target = rotated.addresses[0].socket;
+            let already = spent.iter().find(|(address, _)| *address == target);
+            let sent = already.map_or(0, |(_, count)| *count);
+            if sent >= MAX_TRANSMISSIONS {
+                continue;
+            }
+
+            // An address that already rejected our OPT record is asked without
+            // one. The client would otherwise spend the fallback query on it
+            // again, which is a transmission that has already bought its answer.
+            let blind = edns_blind.contains(&target);
+            let outcome = if blind {
+                self.client
+                    .clone()
+                    .without_edns()
+                    .resolve_until(request, &rotated, deadline)
+                    .await
+            } else {
+                // Each attempt draws a new identifier and binds a new socket,
+                // so an attacker who guessed one does not get a second chance.
+                self.client.resolve_until(request, &rotated, deadline).await
+            };
+
+            // What that attempt cost the address. An EDNS rejection means the
+            // client asked twice: once with an OPT record and once without.
+            // Counted as two even when the fallback did not run, because
+            // over-counting keeps us inside the bound and under-counting does
+            // not.
+            let cost = match &outcome {
+                Ok(reply) if !blind && refuses_edns(reply.rcode()) => 2,
+                _ => 1,
+            };
+            match spent.iter_mut().find(|(address, _)| *address == target) {
+                Some((_, count)) => *count += cost,
+                None => spent.push((target, cost)),
+            }
+
+            match outcome {
+                // A failure code is the upstream saying it could not answer, so
+                // the next one gets the question. Without this, one resolver
+                // returning SERVFAIL hides a second that works.
+                Ok(reply) if is_failure_code(reply.rcode()) => {
+                    counter!(UPSTREAM_REJECTIONS, "rcode" => reply.rcode().to_string())
+                        .increment(1);
+                    if refuses_edns(reply.rcode()) {
+                        edns_blind.push(target);
+                    }
+                    rejected = Some(reply);
+                }
                 Ok(answer) => return Ok(answer),
                 // A full socket budget is ours, not the upstream's. Another
                 // address cannot relieve it, so retrying would spend the
@@ -142,6 +239,13 @@ impl Resolution {
                 Err(error @ UpstreamError::NoSocketsLeft { .. }) => return Err(error),
                 Err(error) => last = Some(error),
             }
+        }
+
+        // Everybody failed, but somebody said so in a real response. That code
+        // is more truthful than an error we invent, and it carries the reply's
+        // authority section and its extended error, if it has one.
+        if let Some(reply) = rejected {
+            return Ok(reply);
         }
 
         // No attempt ran, so the deadline was already spent when we started.
@@ -162,6 +266,17 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::net::UdpSocket;
 
+    /// What a test upstream does with a query.
+    #[derive(Clone, Copy)]
+    enum Reply {
+        /// Answer NOERROR with this address.
+        Address([u8; 4]),
+        /// Answer with this response code and nothing else.
+        Code(Rcode),
+        /// Say nothing, so the attempt times out.
+        Silence,
+    }
+
     /// An upstream that answers, or does not, and counts what it was asked.
     struct Counting {
         // The address is read by tests that build a multi-address upstream.
@@ -170,9 +285,7 @@ mod tests {
     }
 
     impl Counting {
-        /// `answer` decides what to do with each query: `Some` replies with
-        /// that address, `None` stays silent.
-        async fn bind(answer: Option<[u8; 4]>) -> Self {
+        async fn bind(answer: Reply) -> Self {
             let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
             let address = socket.local_addr().unwrap();
             let asked = Arc::new(AtomicUsize::new(0));
@@ -184,16 +297,21 @@ mod tests {
                         return;
                     };
                     counter.fetch_add(1, Ordering::Relaxed);
-                    let Some(address) = answer else { continue };
                     let query = Message::parse(&buffer[..len]).unwrap();
                     let mut reply = Message::response_to(&query, 1232).into_owned();
-                    reply.set_rcode(Rcode::NOERROR);
-                    reply.answers.push(Record::new(
-                        query.questions[0].name.clone().into_owned(),
-                        Class::IN,
-                        Ttl::new(300).unwrap(),
-                        RData::A(address.into()),
-                    ));
+                    match answer {
+                        Reply::Silence => continue,
+                        Reply::Code(code) => reply.set_rcode(code),
+                        Reply::Address(address) => {
+                            reply.set_rcode(Rcode::NOERROR);
+                            reply.answers.push(Record::new(
+                                query.questions[0].name.clone().into_owned(),
+                                Class::IN,
+                                Ttl::new(300).unwrap(),
+                                RData::A(address.into()),
+                            ));
+                        }
+                    }
                     let mut out = Vec::new();
                     reply.write(&mut out).unwrap();
                     let _ = socket.send_to(&out, from).await;
@@ -235,8 +353,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_first_upstream_answers_and_the_rest_are_untouched() {
-        let good = Counting::bind(Some([1, 1, 1, 1])).await;
-        let spare = Counting::bind(Some([2, 2, 2, 2])).await;
+        let good = Counting::bind(Reply::Address([1, 1, 1, 1])).await;
+        let spare = Counting::bind(Reply::Address([2, 2, 2, 2])).await;
 
         let answer = quick()
             .resolve(
@@ -259,8 +377,8 @@ mod tests {
     /// answer.
     #[tokio::test]
     async fn a_retry_goes_to_a_different_upstream() {
-        let dead = Counting::bind(None).await;
-        let alive = Counting::bind(Some([2, 2, 2, 2])).await;
+        let dead = Counting::bind(Reply::Silence).await;
+        let alive = Counting::bind(Reply::Address([2, 2, 2, 2])).await;
 
         let answer = quick()
             .resolve(
@@ -280,7 +398,7 @@ mod tests {
     /// at 60 milliseconds would fit, but the deadline here does not allow it.
     #[tokio::test]
     async fn the_deadline_stops_the_attempts() {
-        let dead = Counting::bind(None).await;
+        let dead = Counting::bind(Reply::Silence).await;
         let resolution = Resolution::new(
             UpstreamClient::new().with_timeout(Duration::from_millis(100)),
             RetryPolicy {
@@ -315,7 +433,7 @@ mod tests {
     /// how a resolver attacks its own upstreams.
     #[tokio::test]
     async fn the_retry_count_bounds_a_generous_deadline() {
-        let dead = Counting::bind(None).await;
+        let dead = Counting::bind(Reply::Silence).await;
         let resolution = Resolution::new(
             UpstreamClient::new().with_timeout(Duration::from_millis(20)),
             RetryPolicy {
@@ -397,7 +515,7 @@ mod tests {
     /// the backoff and the deadline to arrive at the same refusal.
     #[tokio::test]
     async fn a_full_socket_budget_is_not_retried() {
-        let dead = Counting::bind(None).await;
+        let dead = Counting::bind(Reply::Silence).await;
         let client = UpstreamClient::new()
             .with_max_sockets(1)
             .with_timeout(Duration::from_millis(300));
@@ -431,6 +549,186 @@ mod tests {
             started.elapsed()
         );
         let _ = held.await;
+    }
+
+    /// A resolver that answers SERVFAIL has not answered the question, so the
+    /// next one gets it. Without this, one broken upstream hides a working one.
+    #[tokio::test]
+    async fn a_servfail_moves_to_the_next_upstream() {
+        let broken = Counting::bind(Reply::Code(Rcode::SERVFAIL)).await;
+        let working = Counting::bind(Reply::Address([4, 4, 4, 4])).await;
+
+        let answer = quick()
+            .resolve(
+                &Request::new(question()),
+                &[broken.upstream(), working.upstream()],
+            )
+            .await
+            .expect("the second one answered");
+
+        assert_eq!(answer.rcode(), Rcode::NOERROR);
+        assert_eq!(answer.answers[0].rdata, RData::A([4, 4, 4, 4].into()));
+        assert_eq!(broken.asked(), 1);
+        assert_eq!(working.asked(), 1);
+    }
+
+    /// REFUSED is the other one that means "not from me". A resolver refuses a
+    /// client outside its access list, and the next upstream can still serve us.
+    #[tokio::test]
+    async fn a_refused_moves_to_the_next_upstream() {
+        let refusing = Counting::bind(Reply::Code(Rcode::REFUSED)).await;
+        let working = Counting::bind(Reply::Address([5, 5, 5, 5])).await;
+
+        let answer = quick()
+            .resolve(
+                &Request::new(question()),
+                &[refusing.upstream(), working.upstream()],
+            )
+            .await
+            .expect("the second one answered");
+
+        assert_eq!(answer.answers[0].rdata, RData::A([5, 5, 5, 5].into()));
+    }
+
+    /// When every upstream fails, the client gets the code they sent rather
+    /// than one we invented. REFUSED and SERVFAIL mean different things to an
+    /// operator, so replacing one with the other loses the diagnosis.
+    ///
+    /// The two upstreams answer differently, so keeping the first rejection
+    /// instead of the last is a different result and this test sees it.
+    #[tokio::test]
+    async fn the_failure_code_of_the_last_upstream_is_returned() {
+        let failing = Counting::bind(Reply::Code(Rcode::SERVFAIL)).await;
+        let refusing = Counting::bind(Reply::Code(Rcode::REFUSED)).await;
+        let resolution = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_millis(60)),
+            RetryPolicy {
+                deadline: Duration::from_millis(500),
+                // One attempt each, so the second upstream is the last one.
+                max_retries: 1,
+                backoff: Duration::from_millis(10),
+            },
+        );
+
+        let answer = resolution
+            .resolve(
+                &Request::new(question()),
+                &[failing.upstream(), refusing.upstream()],
+            )
+            .await
+            .expect("a reply arrived, even though it is a refusal");
+
+        assert_eq!(answer.rcode(), Rcode::REFUSED);
+        assert_eq!(failing.asked(), 1);
+        assert_eq!(refusing.asked(), 1);
+    }
+
+    /// An upstream that cannot read our query does not stop the resolution.
+    /// The next one gets the question, which matters most for a DNSSEC query:
+    /// the client's EDNS fallback is skipped there, so without failover one
+    /// FORMERR would end the lookup.
+    #[tokio::test]
+    async fn an_edns_rejection_moves_to_the_next_upstream() {
+        for rejection in [Rcode::FORMERR, Rcode::NOTIMP] {
+            let stubborn = Counting::bind(Reply::Code(rejection)).await;
+            let working = Counting::bind(Reply::Address([8, 8, 8, 8])).await;
+
+            let answer = quick()
+                .resolve(
+                    &Request::new(question()),
+                    &[stubborn.upstream(), working.upstream()],
+                )
+                .await
+                .expect("the second one answered");
+
+            assert_eq!(answer.answers[0].rdata, RData::A([8, 8, 8, 8].into()));
+            assert_eq!(working.asked(), 1, "{rejection}");
+        }
+    }
+
+    /// RFC 9520 section 3.1 bounds what one lookup sends to one server. An
+    /// address that rejected our OPT record has already cost two queries, the
+    /// fallback included, so the next attempt against it carries no OPT record
+    /// and costs one. Three transmissions, and no more.
+    #[tokio::test]
+    async fn an_edns_blind_address_is_not_asked_with_edns_twice() {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let seen: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+        let recorder = Arc::clone(&seen);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                recorder.lock().unwrap().push(query.edns.is_some());
+                // FORMERR with no OPT record, which is what an upstream that
+                // predates EDNS answers. The client's fallback runs on it.
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.edns = None;
+                reply.set_rcode(Rcode::FORMERR);
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+
+        let resolution = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_millis(100)),
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                max_retries: 2,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let answer = resolution
+            .resolve(&Request::new(question()), &[Upstream::udp([address])])
+            .await
+            .expect("the rejection is the reply");
+
+        assert_eq!(answer.rcode(), Rcode::FORMERR);
+        let asked = seen.lock().unwrap().clone();
+        assert_eq!(
+            asked,
+            vec![true, false, false],
+            "the EDNS query and its fallback, then plain queries only"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_nxdomain_is_an_answer_and_stops_the_loop() {
+        let denying = Counting::bind(Reply::Code(Rcode::NXDOMAIN)).await;
+        let spare = Counting::bind(Reply::Address([6, 6, 6, 6])).await;
+
+        let answer = quick()
+            .resolve(
+                &Request::new(question()),
+                &[denying.upstream(), spare.upstream()],
+            )
+            .await
+            .expect("NXDOMAIN is a reply");
+
+        assert_eq!(answer.rcode(), Rcode::NXDOMAIN);
+        assert_eq!(spare.asked(), 0, "a second opinion was asked for");
+    }
+
+    /// An empty NOERROR is an answer too: the name exists with no record of
+    /// this type. Treating it as a failure would ask every upstream in turn for
+    /// every AAAA lookup of an IPv4-only name.
+    #[tokio::test]
+    async fn an_empty_noerror_is_an_answer_and_stops_the_loop() {
+        let empty = Counting::bind(Reply::Code(Rcode::NOERROR)).await;
+        let spare = Counting::bind(Reply::Address([7, 7, 7, 7])).await;
+
+        let answer = quick()
+            .resolve(
+                &Request::new(question()),
+                &[empty.upstream(), spare.upstream()],
+            )
+            .await
+            .expect("an empty NOERROR is a reply");
+
+        assert!(answer.answers.is_empty());
+        assert_eq!(spare.asked(), 0, "a second opinion was asked for");
     }
 
     #[tokio::test]
@@ -487,7 +785,7 @@ mod tests {
     /// happened, or the metric counts intentions rather than queries.
     #[tokio::test]
     async fn a_backoff_that_spends_the_deadline_starts_no_attempt() {
-        let dead = Counting::bind(None).await;
+        let dead = Counting::bind(Reply::Silence).await;
         let resolution = Resolution::new(
             UpstreamClient::new().with_timeout(Duration::from_millis(30)),
             RetryPolicy {
@@ -515,7 +813,7 @@ mod tests {
     /// query, and saying so names the wrong cause.
     #[tokio::test]
     async fn a_spent_deadline_is_not_reported_as_no_addresses() {
-        let dead = Counting::bind(None).await;
+        let dead = Counting::bind(Reply::Silence).await;
         let resolution = Resolution::new(
             UpstreamClient::new(),
             RetryPolicy {
@@ -538,8 +836,8 @@ mod tests {
     /// without moving to its other address asks the dead machine again.
     #[tokio::test]
     async fn a_retry_moves_to_the_other_address_of_one_upstream() {
-        let dead = Counting::bind(None).await;
-        let alive = Counting::bind(Some([3, 3, 3, 3])).await;
+        let dead = Counting::bind(Reply::Silence).await;
+        let alive = Counting::bind(Reply::Address([3, 3, 3, 3])).await;
         let one_operator = Upstream::udp([dead.address, alive.address]);
 
         let answer = quick()
@@ -556,7 +854,7 @@ mod tests {
     /// computed `1 << (attempt - 1)`, which overflows at attempt 33.
     #[tokio::test]
     async fn a_large_retry_count_does_not_overflow_the_backoff() {
-        let dead = Counting::bind(None).await;
+        let dead = Counting::bind(Reply::Silence).await;
         let resolution = Resolution::new(
             UpstreamClient::new().with_timeout(Duration::from_millis(1)),
             RetryPolicy {

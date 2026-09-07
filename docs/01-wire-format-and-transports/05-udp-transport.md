@@ -41,20 +41,30 @@ Crate: `server` (adapter only; all logic lives in `pipeline`).
   sockets, so there is no user-space accept lock and no shared socket contention.
   On macOS `SO_REUSEPORT` exists with weaker balancing - accepted, it is a dev
   platform; Docker/Linux is the performance target.
-- Each worker: `recv_from` -> parse -> pipeline -> serialize -> `send_to`, in a loop.
-  A query is processed inline in its worker task; no per-query `tokio::spawn` (the
-  spawn cost and cache-miss dance is measurable at this rate; the pipeline is
-  CPU-bound and short).
-- Slow work (a cache miss needing an upstream query, from phase 02 on) does get
-  spawned so it never blocks the worker loop - the fast path stays inline, the slow
-  path detaches. This split is a core performance idea worth benchmarking both ways.
+- Each worker: `recv_from` -> spawn -> parse -> pipeline -> serialize -> `send_to`.
+  Phase 01 ran all of that inline, because nothing in the pipeline waited. Phase 02
+  added forwarding, and a forwarded query waits up to three seconds, so one slow
+  lookup would hold every other query on that socket, including the ones this
+  server answers from its own data.
+- The plan was to spawn only the slow path and keep the fast one inline. The
+  transport cannot make that split: which path a query takes is what routing
+  decides, and routing is in the pipeline. The pipeline could make it, by
+  answering immediately or handing back work to defer, and that is the shape to
+  try. Spawning everything is what phase 02 built, because it is correct and
+  small. Phase 04 benchmarks the two.
+- The number of tasks per worker is bounded (256). Without a bound, a flood spawns
+  a task per datagram, which is memory an attacker chooses the size of. The permit
+  is taken **before** the read, so a worker at the bound stops reading and the
+  datagrams queue in the kernel instead of in this process.
 
 ### Buffers
 
-- Per-worker buffers: one receive buffer and one send buffer, reused for every
-  query, so the transport allocates nothing per query. The pipeline still
-  allocates for the answer it builds, so this is not yet a zero-allocation path.
-  The benchmark phase measures the rest with heaptrack or dhat.
+- One receive buffer per worker, reused for every datagram. It stops there:
+  since phase 02 each query is copied out of that buffer into its task, and each
+  task builds its own answer buffer, so a query costs two allocations in the
+  transport plus whatever the pipeline allocates. Phase 01 allocated nothing
+  here, and the spawn is what changed it. A buffer pool would take both back,
+  and phase 04 measures whether the cost is worth removing (heaptrack or dhat).
 
 `SO_REUSEPORT` also lets another process on the same host, running as the same
 user, join the group and receive some of our traffic. No socket option prevents
@@ -95,8 +105,10 @@ local address.
 - [x] One socket per worker on the same address, using `SO_REUSEPORT` through the
       socket2 crate. A test binds two sockets to one address to prove it works.
 - [x] Reused buffers. Each worker keeps one receive buffer and one send buffer for
-      the life of the process, so the transport allocates nothing per query. The
-      pipeline still allocates for the answer it builds.
+      the life of the process. That held while queries were answered inline. Since
+      phase 02 each query is copied into its own task and each task builds its own
+      answer buffer, so a query costs two allocations here. A pool would take them
+      back, once a measurement says it matters.
 - [x] An oversized datagram is dropped, not answered. The kernel cuts what does
       not fit, so the first bytes can parse as a whole message that the peer never
       sent.
@@ -118,9 +130,12 @@ local address.
 - [ ] Prove the kernel spreads datagrams across the workers. The test shows only
       that the sockets bind. Distribution differs between Linux and macOS and
       belongs with the benchmark work in phase 04.
-- [ ] Move the slow path off the worker. A query is answered inline, so a
-      pipeline that waits blocks that worker. Nothing waits in this phase; phase
-      02 adds upstream queries and needs this.
+- [x] Move the slow path off the worker. Done in phase 02, when forwarding gave
+      the pipeline something to wait for: each query runs in its own task, and
+      256 of them per worker may be in flight at once. The permit is taken
+      before the read rather than after, so a worker at the bound stops reading
+      and the queue stays in the kernel, where an attacker's datagrams cost us
+      nothing. `a_stalled_query_does_not_block_the_next_one` is the test.
 - [x] Metrics by transport: queries received, responses sent, and malformed
       packets. The pipeline records them, because it is the one place that knows
       the opcode and the response code.
