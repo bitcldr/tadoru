@@ -30,6 +30,11 @@ pub const UPSTREAM_MISMATCHES: &str = "dns_upstream_mismatched_replies_total";
 /// is the uncommon path. This counter is what tests that assumption.
 pub const TCP_FALLBACKS: &str = "dns_upstream_tcp_fallbacks_total";
 
+/// Retries after a first attempt failed. Not labelled: the reason for the
+/// retry is already on [`UPSTREAM_FAILURES`], and this counts how often the
+/// deadline had room for another try.
+pub const UPSTREAM_RETRIES: &str = "dns_upstream_retries_total";
+
 /// How long an upstream took to answer, in seconds. Labelled by protocol.
 ///
 /// Per address rather than per upstream is a decision for
@@ -48,6 +53,7 @@ mod tests {
         UPSTREAM_FAILURES,
         UPSTREAM_MISMATCHES,
         TCP_FALLBACKS,
+        UPSTREAM_RETRIES,
     ];
     const ALL: &[&str] = &[
         UPSTREAM_QUERIES,
@@ -55,6 +61,7 @@ mod tests {
         UPSTREAM_FAILURES,
         UPSTREAM_MISMATCHES,
         TCP_FALLBACKS,
+        UPSTREAM_RETRIES,
         UPSTREAM_DURATION,
     ];
 
@@ -94,6 +101,7 @@ mod tests {
         assert_eq!(UPSTREAM_FAILURES, "dns_upstream_failures_total");
         assert_eq!(UPSTREAM_MISMATCHES, "dns_upstream_mismatched_replies_total");
         assert_eq!(TCP_FALLBACKS, "dns_upstream_tcp_fallbacks_total");
+        assert_eq!(UPSTREAM_RETRIES, "dns_upstream_retries_total");
         assert_eq!(UPSTREAM_DURATION, "dns_upstream_duration_seconds");
     }
 }

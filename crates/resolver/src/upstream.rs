@@ -103,6 +103,24 @@ pub struct Upstream {
 }
 
 impl Upstream {
+    /// The same upstream with its addresses rotated by `by`.
+    ///
+    /// A retry against one operator has to move to that operator's other
+    /// address. The addresses are separate machines, so asking the same one
+    /// again asks the machine we already have evidence against.
+    pub fn rotated(&self, by: usize) -> Self {
+        if self.addresses.len() < 2 {
+            return self.clone();
+        }
+        let start = by % self.addresses.len();
+        let mut addresses = self.addresses[start..].to_vec();
+        addresses.extend_from_slice(&self.addresses[..start]);
+        Self {
+            protocol: self.protocol,
+            addresses,
+        }
+    }
+
     /// An upstream reached over plain UDP at these addresses.
     pub fn udp(addresses: impl IntoIterator<Item = SocketAddr>) -> Self {
         Self {

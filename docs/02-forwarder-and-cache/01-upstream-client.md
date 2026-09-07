@@ -335,11 +335,16 @@ is a task below rather than an assumption.
       the connected socket. A mismatch is discarded and the wait continues.
       Each of the seven rules is checked by mutation: removing any one of them
       fails `a_mismatched_reply_is_discarded_and_the_wait_continues`.
-- [ ] Per-query timeout, default 2 seconds, and a whole-resolution deadline,
+- [x] Per-query timeout, default 2 seconds, and a whole-resolution deadline,
       default 3 seconds, inside the 4 second pipeline deadline from phase 01.
-      Attempts stop when the deadline is spent, not when a count is reached.
-- [ ] At most 2 retries, each on a different upstream, with a new identifier and
-      a new port, and 100 millisecond backoff doubling between attempts.
+      Attempts stop when the deadline is spent, not when a count is reached, and
+      each attempt gets the smaller of its own timeout and what is left. The
+      deadline arithmetic lives in one function called twice, because a second
+      copy of it is how a deadline quietly stops being enforced.
+- [x] At most 2 retries, each on a different upstream, with a new identifier and
+      a new port, and 100 millisecond backoff doubling between attempts. The
+      backoff never outlasts what is left, because a wait with no attempt after
+      it is only a delay.
 - [x] TCP fallback when TC is set: the two-byte length prefix from RFC 1035
       section 4.2.2, sent together with the message in one write. The truncated
       reply is discarded rather than returned, because TC means ask again, not
