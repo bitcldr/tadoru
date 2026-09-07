@@ -7,4 +7,4 @@ pub mod key;
 pub mod value;
 
 pub use key::{CacheKey, Generation};
-pub use value::{RecordSet, Validation, Value};
+pub use value::{Denial, NegativeAnswer, RecordSet, Validation, Value};

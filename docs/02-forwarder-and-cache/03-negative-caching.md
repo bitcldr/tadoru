@@ -271,20 +271,46 @@ outage is a query every 60 seconds per name, forever.
 
 ## Tasks
 
-- [ ] `Value` enum in `core`, replacing the record-set-only value.
-- [ ] `NameEntry` in `core`: every type for one name in one value, with the
-      name-wide denial beside them, so the two cannot be written independently.
-- [ ] Recognize NXDOMAIN and NODATA from a response, including the NODATA shape
-      that has no response code of its own.
-- [ ] Lifetime from the smaller of the SOA TTL and the SOA MINIMUM field.
-- [ ] Refuse to cache a negative answer with no SOA in the authority section.
-- [ ] Cap the negative lifetime, from configuration.
-- [ ] Serve a cached denial for a question of any type at that name, rebuilding
+- [x] `Value` enum in `core`, replacing the record-set-only value. The denials
+      are boxed. An enum is as large as its largest variant, and a `Denial`
+      holds a whole SOA, so inlining it made **every** entry that much larger
+      and the memory bound paid for it in evictions: the flood test slowed by a
+      factor of eight and the cache held fewer names for the same budget.
+- [x] `NameEntry`: every type for one name in one value, with the name-wide
+      denial beside them, so the two cannot be written independently. It lives
+      in `cache` rather than in `core` as this file said, because it is how the
+      cache stores things and nothing outside needs its shape. What both crates
+      do need is `NegativeAnswer`, and that is in `core`.
+- [x] Recognize NXDOMAIN and NODATA from a response, including the NODATA shape
+      that has no response code of its own: NOERROR, nothing of the type asked
+      for, and an SOA in the authority section.
+- [x] Lifetime from the smaller of the SOA TTL and the SOA MINIMUM field.
+- [x] Refuse to cache a negative answer with no SOA in the authority section.
+- [x] Cap the negative lifetime. It goes through the same clamp as a positive
+      answer, so an operator's ceiling applies to both. A separate negative cap
+      waits for the configuration file in phase 03; this file's 15 minute
+      default is a number nothing can set yet.
+- [x] Serve a cached denial for a question of any type at that name, rebuilding
       the reply the upstream gave: the chain, the SOA, and the original rcode.
-- [ ] Writing a denial clears the per-type entries in the same mutation, and
+      The chain is the one the lookup walked to arrive, not one stored beside
+      the denial.
+- [x] Writing a denial clears the per-type entries in the same mutation, and
       writing a positive answer clears the denial. One lock, no interleaving.
-- [ ] `Denial` carries the SOA and the alias chain, stored at the terminal name
-      of that chain.
+      A denial and an answer go through **one** function in the shard, not two
+      alike ones: the first version gave the denial its own copy of the size
+      and admission rules, and the copy left out the check that measures the
+      whole entry after the write, so a name could grow past the limit one
+      NODATA at a time. Found by review.
+- [x] An entry that has expired must not hide a denial that has not. Each
+      candidate is tested for life before the next is considered, because the
+      obvious spelling picks one and then tests it.
+- [x] `Denial` carries the SOA, stored at the terminal name of the chain. It
+      does **not** carry the chain, which this file's plan put there. Two
+      aliases can reach one missing name, and a direct query for that name must
+      receive neither of their chains; the chain a query travelled is the one
+      the lookup walked, so the lookup already knows it and a stored copy could
+      only disagree. This is the "alias chain replay" gap `00-phase.md` listed,
+      and it is answered.
 - [ ] Classify every attempt outcome by the table above, so a REFUSED moves to
       the next upstream instead of reaching the client.
 - [ ] Fail the resolution only when every upstream is tried or the deadline is

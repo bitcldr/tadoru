@@ -10,9 +10,9 @@
 
 use std::time::Instant;
 
-use ariadne_core::{CacheKey, Generation};
+use ariadne_core::{CacheKey, Generation, Value};
 use cache::Cache;
-use dns_proto::{Question, RData, Record, RecordType};
+use dns_proto::{Question, RData, Rcode, Record, RecordType, Ttl};
 
 /// The longest alias chain the cache will follow.
 ///
@@ -20,6 +20,17 @@ use dns_proto::{Question, RData, Record, RecordType};
 /// costs a bounded number of lookups. A chain that needs more than this is
 /// either misconfigured or an attempt to make one query cost many.
 const MAX_HOPS: usize = 16;
+
+/// An answer built from what the cache holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedAnswer {
+    pub rcode: Rcode,
+    /// The alias chain, and the records at the end of it when there are any.
+    pub records: Vec<Record<'static>>,
+    /// The SOA of a negative answer. RFC 2308 section 6 requires a cached
+    /// negative reply to carry it, so a client can cache the denial too.
+    pub authorities: Vec<Record<'static>>,
+}
 
 /// The answer to `question` from the cache, or nothing.
 ///
@@ -33,7 +44,7 @@ pub fn assemble(
     question: &Question<'_>,
     generation: Generation,
     now: Instant,
-) -> Option<Vec<Record<'static>>> {
+) -> Option<CachedAnswer> {
     let mut records: Vec<Record<'static>> = Vec::new();
     let mut wanted = question.name.clone().into_owned();
 
@@ -50,10 +61,35 @@ pub fn assemble(
         // newcomer would then beat a resident it should have lost to.
         cache.record(&key);
 
-        // The records that were asked for, at the name the chain has reached.
+        // What the cache says about the type that was asked for, at the name
+        // the chain has reached. A denial answers here as well as records do:
+        // the entry for a name that does not exist stands in for every type.
         if let Some(hit) = cache.get(&key, question.qtype, now) {
-            records.extend(hit.set.to_records(hit.ttl));
-            return Some(records);
+            return Some(match hit.value {
+                Value::Positive(set) => {
+                    records.extend(set.to_records(hit.ttl));
+                    CachedAnswer {
+                        rcode: Rcode::NOERROR,
+                        records,
+                        authorities: Vec::new(),
+                    }
+                }
+                // The chain that reached the denial travels with it, because a
+                // client asking about the alias needs to be told the alias.
+                // The chain is the one this walk took, not one stored beside
+                // the denial: two aliases can reach one missing name, and a
+                // direct query for that name must receive neither of theirs.
+                Value::NameDoesNotExist(denial) => CachedAnswer {
+                    rcode: Rcode::NXDOMAIN,
+                    records,
+                    authorities: vec![with_ttl(denial.soa, hit.ttl)],
+                },
+                Value::NoRecordsOfThisType(denial) => CachedAnswer {
+                    rcode: Rcode::NOERROR,
+                    records,
+                    authorities: vec![with_ttl(denial.soa, hit.ttl)],
+                },
+            });
         }
 
         // Otherwise an alias may carry the question onward. A query **for** an
@@ -62,10 +98,10 @@ pub fn assemble(
         let alias = cache.get(&key, RecordType::CNAME, now)?;
         // One alias or none. A name with two of them is a reply the DNS does
         // not allow, and following one of two would answer half a question.
-        if alias.set.count() != 1 {
-            return None;
-        }
-        let links = alias.set.to_records(alias.ttl);
+        let links = alias
+            .set()
+            .filter(|set| set.count() == 1)?
+            .to_records(alias.ttl);
         let Some(RData::Cname(target)) = links.first().map(|link| &link.rdata) else {
             return None;
         };
@@ -83,6 +119,12 @@ pub fn assemble(
     }
 
     None
+}
+
+/// The same record, with the time to live a client must be told.
+fn with_ttl(mut record: Record<'static>, ttl: Ttl) -> Record<'static> {
+    record.ttl = ttl;
+    record
 }
 
 #[cfg(test)]
@@ -147,19 +189,127 @@ mod tests {
     const CDN: &[u8] = b"\x03cdn\x05other\x03com\x00";
     const EDGE: &[u8] = b"\x04edge\x05other\x03com\x00";
 
+    fn soa_record(ttl: u32) -> Record<'static> {
+        Record::new(
+            name(CDN),
+            Class::IN,
+            Ttl::new(ttl).unwrap(),
+            RData::Soa(dns_proto::Soa {
+                mname: name(b"\x03ns1\x05other\x03com\x00"),
+                rname: name(b"\x04root\x05other\x03com\x00"),
+                serial: 1,
+                refresh: 7_200,
+                retry: 3_600,
+                expire: 604_800,
+                minimum: 300,
+            }),
+        )
+    }
+
+    fn deny(cache: &Cache, wire: &[u8], rtype: Option<RecordType>, ttl: u32, now: Instant) {
+        assert!(cache.deny(
+            Generation::INITIAL,
+            &ariadne_core::NegativeAnswer {
+                name: name(wire),
+                class: Class::IN,
+                rtype,
+                denial: ariadne_core::Denial::new(soa_record(3_600)),
+                ttl: Ttl::new(ttl).unwrap(),
+            },
+            now,
+        ));
+    }
+
+    /// A denial reached through an alias is served with the alias, because a
+    /// client asking about the alias has to be told the alias. The chain is the
+    /// one this walk took: two aliases can reach one missing name, and a direct
+    /// query for that name must receive neither of theirs.
+    #[test]
+    fn a_denial_after_an_alias_is_served_with_the_chain() {
+        let cache = cache();
+        let now = Instant::now();
+        store(&cache, alias(WWW, CDN, 300), now);
+        deny(&cache, CDN, None, 300, now);
+
+        let answer = assemble(
+            &cache,
+            &question(WWW, RecordType::A),
+            Generation::INITIAL,
+            now,
+        )
+        .expect("a denial is an answer");
+
+        assert_eq!(answer.rcode, Rcode::NXDOMAIN);
+        assert_eq!(answer.records.len(), 1, "the alias must travel with it");
+        assert_eq!(answer.records[0].record_type(), RecordType::CNAME);
+        assert_eq!(
+            answer.authorities.len(),
+            1,
+            "RFC 2308 section 6 wants the SOA"
+        );
+        assert_eq!(answer.authorities[0].record_type(), RecordType::SOA);
+    }
+
+    /// The same for a NODATA, which is NOERROR rather than NXDOMAIN.
+    #[test]
+    fn a_nodata_after_an_alias_keeps_its_response_code() {
+        let cache = cache();
+        let now = Instant::now();
+        store(&cache, alias(WWW, CDN, 300), now);
+        deny(&cache, CDN, Some(RecordType::A), 300, now);
+
+        let answer = assemble(
+            &cache,
+            &question(WWW, RecordType::A),
+            Generation::INITIAL,
+            now,
+        )
+        .expect("a denial is an answer");
+
+        assert_eq!(answer.rcode, Rcode::NOERROR);
+        assert_eq!(answer.records.len(), 1);
+        assert_eq!(answer.authorities.len(), 1);
+    }
+
+    /// The SOA carries what is left of the denial's life, not what it was
+    /// stored with. A downstream cache expires the denial in step with this one
+    /// only if it is told the truth (RFC 2308 section 5).
+    #[test]
+    fn the_soa_of_a_denial_counts_down() {
+        let cache = cache();
+        let stored = Instant::now();
+        deny(&cache, WWW, None, 300, stored);
+
+        let later = stored + Duration::from_secs(100);
+        let answer = assemble(
+            &cache,
+            &question(WWW, RecordType::A),
+            Generation::INITIAL,
+            later,
+        )
+        .expect("still denied");
+
+        assert_eq!(
+            answer.authorities[0].ttl.seconds(),
+            200,
+            "the SOA was served with the lifetime it started with"
+        );
+    }
+
     #[test]
     fn a_plain_name_is_answered() {
         let cache = cache();
         let now = Instant::now();
         store(&cache, address(WWW, 1, 300), now);
 
-        let records = assemble(
+        let answer = assemble(
             &cache,
             &question(WWW, RecordType::A),
             Generation::INITIAL,
             now,
         )
         .expect("a hit");
+        let records = answer.records;
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].rdata, RData::A(Ipv4Addr::new(192, 0, 2, 1)));
     }
@@ -174,13 +324,14 @@ mod tests {
         store(&cache, alias(WWW, CDN, 300), now);
         store(&cache, address(CDN, 1, 300), now);
 
-        let records = assemble(
+        let answer = assemble(
             &cache,
             &question(WWW, RecordType::A),
             Generation::INITIAL,
             now,
         )
         .expect("a hit");
+        let records = answer.records;
         assert_eq!(records.len(), 2, "the chain lost a link");
         assert_eq!(records[0].record_type(), RecordType::CNAME);
         assert_eq!(records[1].record_type(), RecordType::A);
@@ -195,13 +346,14 @@ mod tests {
         store(&cache, alias(CDN, EDGE, 300), now);
         store(&cache, address(EDGE, 1, 300), now);
 
-        let records = assemble(
+        let answer = assemble(
             &cache,
             &question(WWW, RecordType::A),
             Generation::INITIAL,
             now,
         )
         .expect("a hit");
+        let records = answer.records;
         assert_eq!(records.len(), 3);
     }
 
@@ -239,13 +391,14 @@ mod tests {
         );
 
         let later = start + Duration::from_secs(80);
-        let records = assemble(
+        let answer = assemble(
             &cache,
             &question(WWW, RecordType::A),
             Generation::INITIAL,
             later,
         )
         .expect("a hit");
+        let records = answer.records;
 
         assert_eq!(records[0].ttl.seconds(), 220, "the alias");
         assert_eq!(records[1].ttl.seconds(), 70, "the address");
@@ -280,13 +433,14 @@ mod tests {
         store(&cache, alias(WWW, CDN, 300), now);
         store(&cache, address(CDN, 1, 300), now);
 
-        let records = assemble(
+        let answer = assemble(
             &cache,
             &question(WWW, RecordType::CNAME),
             Generation::INITIAL,
             now,
         )
         .expect("a hit");
+        let records = answer.records;
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].record_type(), RecordType::CNAME);
     }
@@ -388,13 +542,14 @@ mod tests {
         }
         store(&cache, address(&hop(MAX_HOPS), 1, 300), now);
 
-        let records = assemble(
+        let answer = assemble(
             &cache,
             &question(&hop(0), RecordType::A),
             Generation::INITIAL,
             now,
         )
         .expect("every link was cached");
+        let records = answer.records;
         assert_eq!(records.len(), MAX_HOPS + 1);
     }
 
