@@ -23,10 +23,10 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use ariadne_core::{CacheKey, Generation, RecordSet, Validation, Value};
+use ariadne_core::{CacheKey, Denial, Generation, NegativeAnswer, RecordSet, Validation, Value};
 use dns_proto::{RecordType, Ttl};
 
-use shard::{Incoming, Shard};
+use shard::{Denied, Incoming, Shard};
 
 /// The bounds an operator puts on a TTL, and what happens to one outside them.
 ///
@@ -137,6 +137,11 @@ impl Cached {
 #[derive(Debug, Default)]
 pub struct NameEntry {
     types: HashMap<RecordType, Cached>,
+    /// Set by an NXDOMAIN, and cleared by anything that proves the name exists.
+    /// Beside the per-type entries rather than under a reserved type, so a
+    /// crafted question cannot collide with it and so the two are written
+    /// together under one lock.
+    denial: Option<Cached>,
 }
 
 impl NameEntry {
@@ -154,16 +159,37 @@ impl NameEntry {
     /// and this rule is where the exception will go.
     fn insert(&mut self, set: RecordSet, ttl: Ttl, expires_at: Instant, tick: u64) {
         let rtype = set.rtype();
+        self.put(rtype, Value::Positive(set), ttl, expires_at, tick);
+    }
+
+    /// Store a value under one type, and apply the rules that say what it
+    /// displaces.
+    ///
+    /// One mutation, because the entries it clears are fields of this same
+    /// value. That is what makes an interleaving impossible rather than
+    /// unlikely: there is no pair of writes to order.
+    fn put(&mut self, rtype: RecordType, value: Value, ttl: Ttl, expires_at: Instant, tick: u64) {
+        // A CNAME excludes every other type at the same name (RFC 1034
+        // section 3.6.2, restated in RFC 2181 section 10.1), so storing one
+        // clears the rest and storing anything else clears the CNAME. Without
+        // that, a name that changed from an address to an alias would keep
+        // answering with the old address until the old entry expired. DNSSEC
+        // lets signatures and denial records sit beside a CNAME; nothing stores
+        // those until phase 07, and this rule is where the exception will go.
         if rtype == RecordType::CNAME {
             self.types.clear();
         } else {
             self.types.remove(&RecordType::CNAME);
         }
 
+        // Anything stored under a type says the name exists, so a name-wide
+        // denial cannot stand beside it.
+        self.denial = None;
+
         self.types.insert(
             rtype,
             Cached {
-                value: Value::Positive(set),
+                value,
                 expires_at,
                 ttl,
                 validation: Validation::default(),
@@ -174,8 +200,36 @@ impl NameEntry {
         );
     }
 
+    /// Store the fact that this name does not exist, for any type.
+    ///
+    /// Every per-type entry goes with it. The name has ceased to exist, so
+    /// anything remembered about its types is a statement about a name that is
+    /// not there.
+    fn deny(&mut self, denial: Denial, ttl: Ttl, expires_at: Instant, tick: u64) {
+        self.types.clear();
+        self.denial = Some(Cached {
+            value: Value::NameDoesNotExist(Box::new(denial)),
+            expires_at,
+            ttl,
+            validation: Validation::default(),
+            last_used: AtomicU64::new(tick),
+        });
+    }
+
+    /// What this name says about one type.
+    ///
+    /// The per-type entry first, because it is the more specific answer, and
+    /// the name-wide denial after it. A denial that is still live while a type
+    /// is also stored cannot happen: each write clears the other.
     fn get(&self, rtype: RecordType, now: Instant, tick: u64) -> Option<&Cached> {
-        let entry = self.types.get(&rtype).filter(|entry| entry.is_live(now))?;
+        // Each candidate is tested for life before the next is considered. The
+        // obvious spelling picks one and then tests it, which lets an entry
+        // that has expired hide a denial that has not.
+        let entry = self
+            .types
+            .get(&rtype)
+            .filter(|entry| entry.is_live(now))
+            .or_else(|| self.denial.as_ref().filter(|entry| entry.is_live(now)))?;
         entry.touch(tick);
         Some(entry)
     }
@@ -197,21 +251,37 @@ impl NameEntry {
     /// entry past its TTL is absent to a lookup and gone on the next write.
     fn expire(&mut self, now: Instant) {
         self.types.retain(|_, entry| entry.is_live(now));
+        self.denial.take_if(|entry| !entry.is_live(now));
     }
 
     fn heap_size(&self) -> usize {
         self.types.capacity() * (size_of::<RecordType>() + size_of::<Cached>())
-            + self.types.values().map(Cached::heap_size).sum::<usize>()
+            + self
+                .types
+                .values()
+                .chain(self.denial.as_ref())
+                .map(Cached::heap_size)
+                .sum::<usize>()
     }
 }
 
 /// What a lookup found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
-    pub set: RecordSet,
+    pub value: Value,
     /// What is left, which is what the client must be told.
     pub ttl: Ttl,
     pub validation: Validation,
+}
+
+impl Hit {
+    /// The records, when the answer was a positive one.
+    pub fn set(&self) -> Option<&RecordSet> {
+        match &self.value {
+            Value::Positive(set) => Some(set),
+            _ => None,
+        }
+    }
 }
 
 /// The cache.
@@ -382,6 +452,42 @@ impl Cache {
         shard.times_asked(self.counted(key))
     }
 
+    /// Store a negative answer.
+    ///
+    /// `ttl` is the lifetime RFC 2308 section 5 gives it, which the caller has
+    /// already worked out from the SOA: the smaller of that record's own time
+    /// to live and its MINIMUM field. It is clamped here like any other, so an
+    /// operator's ceiling applies to a denial as it does to an answer.
+    ///
+    /// `rtype` is `None` for an NXDOMAIN, which denies every type at the name,
+    /// and `Some(type)` for a NODATA, which denies one and says nothing about
+    /// the rest.
+    pub fn deny(&self, generation: Generation, answer: &NegativeAnswer, now: Instant) -> bool {
+        if answer.ttl == Ttl::ZERO {
+            return false;
+        }
+        let ttl = self.limits.clamp(answer.ttl);
+        let expires_at = now + Duration::from_secs(u64::from(ttl.seconds()));
+        let key = CacheKey::new(answer.name.clone(), answer.class, generation);
+
+        let mut shard = match self.shard_for(&key).write() {
+            Ok(shard) => shard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        shard.deny(
+            Denied {
+                hash: self.counted(&key),
+                key,
+                rtype: answer.rtype,
+                denial: answer.denial.clone(),
+                ttl,
+                expires_at,
+            },
+            now,
+            self.tick(now),
+        )
+    }
+
     /// Look for the records of one type at one name.
     ///
     /// Counts nothing, neither for admission nor for the metrics. See
@@ -392,13 +498,10 @@ impl Cache {
             Err(poisoned) => poisoned.into_inner(),
         };
 
-        shard.get(key, rtype, now, self.tick(now)).map(|entry| {
-            let Value::Positive(set) = &entry.value;
-            Hit {
-                set: set.clone(),
-                ttl: entry.remaining(now),
-                validation: entry.validation,
-            }
+        shard.get(key, rtype, now, self.tick(now)).map(|entry| Hit {
+            value: entry.value.clone(),
+            ttl: entry.remaining(now),
+            validation: entry.validation,
         })
     }
 
@@ -473,7 +576,7 @@ impl Cache {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use ariadne_core::Generation;
+    use ariadne_core::{Denial, Generation, NegativeAnswer};
     use dns_proto::{Class, Name, RData, Record};
     use std::net::Ipv4Addr;
 
@@ -733,7 +836,9 @@ mod tests {
     /// makes the first half mean anything.
     #[test]
     fn a_name_that_grows_too_large_one_type_at_a_time_is_dropped() {
-        const BUDGET: usize = 32 * 1024;
+        // Large enough that one filler set is well inside the one-sixteenth
+        // limit, so what refuses a later one is the total rather than the set.
+        const BUDGET: usize = 64 * 1024;
         let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
         let now = Instant::now();
         let wire = host(2);
@@ -954,61 +1059,146 @@ mod tests {
         assert!(cache.accounted_bytes() <= BUDGET);
     }
 
+    /// Admission on its own: a name asked for once cannot take the place of a
+    /// name asked for many times, and one asked for more can.
+    ///
+    /// This is the rule the flood test relies on, isolated from the eviction
+    /// order that also protects the working set there.
+    #[test]
+    fn a_name_nobody_asked_for_cannot_enter_a_full_cache() {
+        const BUDGET: usize = Cache::MIN_SHARD_BYTES;
+        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let now = Instant::now();
+
+        // A full cache of names in constant use.
+        for n in 0..200 {
+            let wire = host(n);
+            let k = key(&wire);
+            for _ in 0..30 {
+                let _ = ask(&cache, &k, RecordType::A, now);
+            }
+            cache.insert(Generation::INITIAL, addresses(&wire, 3_600, 1), now);
+        }
+        assert!(!cache.is_empty());
+
+        // Asked once, which is what a flooded name looks like.
+        let once = host(900);
+        let _ = ask(&cache, &key(&once), RecordType::A, now);
+        assert!(
+            !cache.insert(Generation::INITIAL, addresses(&once, 3_600, 1), now),
+            "a name asked for once took the place of one asked for thirty times"
+        );
+
+        // Asked more often than anything here, which is a name becoming real.
+        let wanted = host(901);
+        for _ in 0..60 {
+            let _ = ask(&cache, &key(&wanted), RecordType::A, now);
+        }
+        assert!(
+            cache.insert(Generation::INITIAL, addresses(&wanted, 3_600, 1), now),
+            "a name asked for sixty times could not enter"
+        );
+    }
+
     /// The phase exit criterion: a flood of random names must not evict the
     /// entries answering real traffic.
     ///
-    /// A hundred names are asked for in a loop while a million-name flood
-    /// arrives. Eviction alone loses this: every newcomer displaces something,
-    /// so the working set drains away. Admission is what wins it, because a
-    /// flooded name is asked for once and a real one is asked for constantly.
+    /// A working set of twenty names is asked for on every round while two
+    /// thousand names nobody will ask for again arrive. Eviction alone loses
+    /// this: every newcomer displaces something, so the working set drains
+    /// away. Admission is what wins it, because a flooded name is asked for
+    /// once and a real one is asked for constantly.
+    ///
+    /// This proves the outcome and not either mechanism. Admission and the
+    /// frequency-first victim overlap here: each on its own keeps the working
+    /// set in this scenario, so removing one does not fail this test.
+    /// `a_name_nobody_asked_for_cannot_enter_a_full_cache` is what pins
+    /// admission by itself.
     #[test]
     fn a_flood_does_not_evict_the_working_set() {
-        // Room for about two hundred names, of which the working set is half.
-        // A cache with room to spare survives a flood however it chooses its
-        // victims, so a test with room to spare tests nothing: the numbers
-        // below are measured at this size and are all above ninety when the
-        // cache is twice as large.
         const BUDGET: usize = 128 * 1024;
-        const REAL: usize = 100;
+        const REAL: usize = 20;
         let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
         let start = Instant::now();
 
-        // The working set, asked for and stored the way a real query does.
+        // Built once. Parsing a name is not what this test measures, and doing
+        // it inside the loop below costs more than the cache does.
+        let real: Vec<CacheKey> = (0..REAL).map(|n| key(&host(n))).collect();
         for n in 0..REAL {
             let wire = host(n);
             miss_then_insert(&cache, addresses(&wire, 3_600, 2), start);
         }
 
-        for round in 0..20_000 {
+        for round in 0..2_000usize {
             let at = start + Duration::from_millis(u64::try_from(round).unwrap_or(0));
 
-            // One real question, from a client that keeps asking.
-            let wanted = host(round % REAL);
-            let _ = ask(&cache, &key(&wanted), RecordType::A, at);
+            // One real name per round, so a real name is always **less**
+            // recent than the junk arriving beside it. Asking for all twenty
+            // every round would make them the most recent entries in the cache
+            // as well as the most popular, and then plain recency would keep
+            // them and the test would pass without admission.
+            let _ = ask(&cache, &real[round % REAL], RecordType::A, at);
 
             // And one name nobody will ever ask for again.
             let junk = host(1_000_000 + round);
             miss_then_insert(&cache, addresses(&junk, 3_600, 2), at);
         }
 
-        let end = start + Duration::from_secs(21);
-        let survivors = (0..REAL)
-            .filter(|n| cache.get(&key(&host(*n)), RecordType::A, end).is_some())
+        let end = start + Duration::from_secs(9);
+        let survivors = real
+            .iter()
+            .filter(|key| cache.get(key, RecordType::A, end).is_some())
             .count();
 
-        // Measured at this size: 86 survive as built, 70 with admission
-        // removed, and 77 when the victim is chosen by recency alone. The
-        // threshold sits above both, so removing either half of the policy
-        // fails this test.
-        assert!(
-            survivors >= 80,
-            "the flood took {} of {REAL} names out of the cache",
+        assert_eq!(
+            survivors,
+            REAL,
+            "the flood took {} of {REAL} names in constant use",
             REAL - survivors
         );
         assert!(
             cache.accounted_bytes() <= BUDGET,
             "the flood broke the bound"
         );
+    }
+
+    /// A name grows past the limit one denial at a time as readily as one
+    /// answer at a time, and the rule that catches it is the same rule. It was
+    /// not, once: the denial path had its own copy of these checks and left
+    /// this one out.
+    #[test]
+    fn a_name_that_grows_too_large_with_denials_is_dropped() {
+        const BUDGET: usize = Cache::MIN_SHARD_BYTES;
+        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let now = Instant::now();
+        let wire = host(5);
+
+        // A NODATA under one type after another, until one is refused. The
+        // types are arbitrary numbers: what they mean does not matter here,
+        // only that each is another entry at the same name.
+        let mut refused_at = None;
+        for n in 0..200u16 {
+            let denial = NegativeAnswer {
+                name: name(&wire),
+                class: Class::IN,
+                rtype: Some(RecordType::new(1000 + n)),
+                denial: Denial::new(soa()),
+                ttl: Ttl::new(300).unwrap(),
+            };
+            if !cache.deny(Generation::INITIAL, &denial, now) {
+                refused_at = Some(n);
+                break;
+            }
+            // Each one is small on its own, so the entry grows rather than any
+            // single denial being too large.
+            assert!(cache.accounted_bytes() <= BUDGET);
+        }
+
+        assert!(
+            refused_at.is_some(),
+            "a name grew past the limit one denial at a time"
+        );
+        assert!(cache.accounted_bytes() <= BUDGET);
     }
 
     /// Eviction must not lose the accounting. A shard that forgot to subtract
@@ -1038,7 +1228,11 @@ mod tests {
         cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 3), now);
 
         let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
-        assert_eq!(hit.set.count(), 3, "a set must not be split");
+        assert_eq!(
+            hit.set().map_or(0, ariadne_core::RecordSet::count),
+            3,
+            "a set must not be split"
+        );
         assert_eq!(hit.ttl.seconds(), 300);
     }
 
@@ -1193,7 +1387,11 @@ mod tests {
         cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now);
 
         let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
-        assert_eq!(hit.set.count(), 1, "the old set survived the new one");
+        assert_eq!(
+            hit.set().map_or(0, ariadne_core::RecordSet::count),
+            1,
+            "the old set survived the new one"
+        );
         assert_eq!(cache.len(), 1);
     }
 
@@ -1244,6 +1442,182 @@ mod tests {
         assert!(cache.get(&key(EXAMPLE), RecordType::A, now).is_some());
     }
 
+    fn soa() -> Record<'static> {
+        Record::new(
+            name(EXAMPLE),
+            Class::IN,
+            Ttl::new(3_600).unwrap(),
+            RData::Soa(dns_proto::Soa {
+                mname: name(b"\x03ns1\x07example\x03com\x00"),
+                rname: name(b"\x04root\x07example\x03com\x00"),
+                serial: 1,
+                refresh: 7_200,
+                retry: 3_600,
+                expire: 604_800,
+                minimum: 300,
+            }),
+        )
+    }
+
+    fn negative(wire: &[u8], rtype: Option<RecordType>, ttl: u32) -> NegativeAnswer {
+        NegativeAnswer {
+            name: name(wire),
+            class: Class::IN,
+            rtype,
+            denial: Denial::new(soa()),
+            ttl: Ttl::new(ttl).unwrap(),
+        }
+    }
+
+    fn deny_name(cache: &Cache, wire: &[u8], ttl: u32, now: Instant) -> bool {
+        cache.deny(Generation::INITIAL, &negative(wire, None, ttl), now)
+    }
+
+    fn deny_type(cache: &Cache, wire: &[u8], rtype: RecordType, ttl: u32, now: Instant) -> bool {
+        cache.deny(Generation::INITIAL, &negative(wire, Some(rtype), ttl), now)
+    }
+
+    /// An NXDOMAIN says the name does not exist at all, so it answers a later
+    /// question about any type there. Keying by name alone gives that for free.
+    #[test]
+    fn a_denied_name_answers_every_type() {
+        let cache = cache();
+        let now = Instant::now();
+        assert!(deny_name(&cache, EXAMPLE, 300, now));
+
+        for rtype in [RecordType::A, RecordType::AAAA, RecordType::MX] {
+            let hit = cache.get(&key(EXAMPLE), rtype, now).expect("a denial");
+            assert!(matches!(hit.value, Value::NameDoesNotExist(_)), "{rtype}");
+        }
+    }
+
+    /// A NODATA denies one type and says nothing about the rest. The name
+    /// exists; it simply holds nothing of that type.
+    #[test]
+    fn a_denied_type_leaves_the_other_types_alone() {
+        let cache = cache();
+        let now = Instant::now();
+        assert!(deny_type(&cache, EXAMPLE, RecordType::AAAA, 300, now));
+
+        let hit = cache
+            .get(&key(EXAMPLE), RecordType::AAAA, now)
+            .expect("a denial");
+        assert!(matches!(hit.value, Value::NoRecordsOfThisType(_)));
+        assert!(cache.get(&key(EXAMPLE), RecordType::A, now).is_none());
+    }
+
+    /// The name has ceased to exist, so what was remembered about its types is
+    /// a statement about a name that is not there. One mutation, one lock.
+    #[test]
+    fn a_denied_name_clears_what_was_stored_under_its_types() {
+        let cache = cache();
+        let now = Instant::now();
+        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 2), now);
+        assert!(deny_name(&cache, EXAMPLE, 300, now));
+
+        let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
+        assert!(
+            matches!(hit.value, Value::NameDoesNotExist(_)),
+            "the old address outlived the denial"
+        );
+    }
+
+    /// And the other way. The name exists after all, so the denial goes.
+    #[test]
+    fn an_answer_clears_the_denial() {
+        let cache = cache();
+        let now = Instant::now();
+        assert!(deny_name(&cache, EXAMPLE, 300, now));
+        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now);
+
+        let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
+        assert!(matches!(hit.value, Value::Positive(_)));
+        // And the denial no longer answers for other types either.
+        assert!(cache.get(&key(EXAMPLE), RecordType::MX, now).is_none());
+    }
+
+    /// An entry that has expired must not hide a denial that has not. The two
+    /// have their own lifetimes, so this happens whenever the shorter one is
+    /// the per-type entry.
+    #[test]
+    fn an_expired_type_does_not_hide_a_live_denial() {
+        let cache = cache();
+        let stored = Instant::now();
+        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 60, 1), stored);
+        // The denial arrives later and outlives the address.
+        assert!(deny_name(&cache, EXAMPLE, 3_600, stored));
+        // Which cleared the address, so put one back with a shorter life.
+        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 60, 1), stored);
+
+        let later = stored + Duration::from_secs(120);
+        assert!(
+            cache.get(&key(EXAMPLE), RecordType::A, later).is_none(),
+            "an expired address answered"
+        );
+    }
+
+    /// And a live entry is not hidden by a denial, whichever was written last.
+    /// Writing either clears the other, so this is the shape rather than a
+    /// rule that has to be enforced.
+    #[test]
+    fn a_live_answer_is_not_hidden_by_a_denial() {
+        let cache = cache();
+        let now = Instant::now();
+        assert!(deny_name(&cache, EXAMPLE, 3_600, now));
+        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now);
+
+        let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
+        assert!(matches!(hit.value, Value::Positive(_)));
+    }
+
+    /// A denial expires like anything else, and the name is then unknown rather
+    /// than known not to exist.
+    #[test]
+    fn a_denial_expires() {
+        let cache = cache();
+        let stored = Instant::now();
+        assert!(deny_name(&cache, EXAMPLE, 60, stored));
+
+        let later = stored + Duration::from_secs(120);
+        assert!(cache.get(&key(EXAMPLE), RecordType::A, later).is_none());
+    }
+
+    /// The remaining lifetime counts down, the same as a positive answer's,
+    /// because a client caching a denial must expire it in step with us.
+    #[test]
+    fn a_denial_serves_the_time_it_has_left() {
+        let cache = cache();
+        let stored = Instant::now();
+        assert!(deny_name(&cache, EXAMPLE, 300, stored));
+
+        let later = stored + Duration::from_secs(100);
+        let hit = cache
+            .get(&key(EXAMPLE), RecordType::A, later)
+            .expect("live");
+        assert_eq!(hit.ttl.seconds(), 200);
+    }
+
+    /// The operator's ceiling applies to a denial as it does to an answer.
+    #[test]
+    fn the_maximum_clamps_a_long_denial() {
+        let cache = cache();
+        let now = Instant::now();
+        assert!(deny_name(&cache, EXAMPLE, 7 * 86_400, now));
+
+        let hit = cache.get(&key(EXAMPLE), RecordType::A, now).expect("a hit");
+        assert_eq!(hit.ttl.seconds(), TtlLimits::DAY);
+    }
+
+    /// A denial with no lifetime is not stored, for the same reason a zero TTL
+    /// answer is not: it is an instruction rather than a small number.
+    #[test]
+    fn a_denial_with_no_lifetime_is_not_stored() {
+        let cache = cache();
+        let now = Instant::now();
+        assert!(!deny_name(&cache, EXAMPLE, 0, now));
+        assert!(cache.is_empty());
+    }
+
     /// RFC 4343: `EXAMPLE.com` and `example.COM` are one name.
     #[test]
     fn case_does_not_make_a_second_entry() {
@@ -1292,7 +1666,7 @@ mod tests {
             .get(&key(EXAMPLE), RecordType::A, later)
             .expect("live");
         assert_eq!(
-            hit.set.count(),
+            hit.set().map_or(0, ariadne_core::RecordSet::count),
             1,
             "the expired set was merged with the new one"
         );

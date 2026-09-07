@@ -128,10 +128,10 @@ to a later phase.
   drop them, so a cached negative answer cannot be validated by a downstream
   resolver. That is phase 07 work, and the hook is that `Denial` already holds
   the authority section rather than a flag.
-- **Alias chain replay.** A denial stored at the end of a chain carries the chain
-  that reached it. Two aliases to one missing name, or a direct query for that
-  name, must not be served the wrong chain. The rule needs writing and it will be
-  obvious once the assembly code exists.
+- **Alias chain replay.** Answered when the assembly code was written. The
+  denial carries the SOA and nothing else, and the chain a query is served is
+  the one the lookup walked to reach the denial. Two aliases to one missing name
+  each get their own, and a direct query for that name gets neither.
 - **NameEntry growth.** Answered when eviction was built. Adding a type to a
   name that is already cached re-runs both rules against the **whole** entry:
   the one-sixteenth limit measures the entry after the write, and eviction runs

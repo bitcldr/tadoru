@@ -16,8 +16,8 @@
 //!
 //! See `docs/02-forwarder-and-cache/02-l1-cache.md`.
 
-use ariadne_core::RecordSet;
-use dns_proto::{Class, Message, Name, Question, Rcode, Record, RecordType};
+use ariadne_core::{Denial, NegativeAnswer, RecordSet};
+use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType, Ttl};
 
 /// The longest alias chain a reply may contain.
 ///
@@ -25,6 +25,15 @@ use dns_proto::{Class, Message, Name, Question, Rcode, Record, RecordType};
 /// than the section itself, but a reply that points a name at itself makes a
 /// loop rather than a long chain. Both are bounded here.
 const MAX_CHAIN: usize = 16;
+
+/// What is worth remembering from one reply.
+#[derive(Debug, Default)]
+pub struct Cacheable {
+    /// Record sets, each stored at the name its own records are at.
+    pub sets: Vec<RecordSet>,
+    /// The denial at the end of the chain, when the reply was one.
+    pub denial: Option<NegativeAnswer>,
+}
 
 /// The record sets from `reply` worth remembering for `question`.
 ///
@@ -36,24 +45,30 @@ const MAX_CHAIN: usize = 16;
 /// negative answer, which `03-negative-caching.md` stores under a different
 /// rule, and the additional section is a forwarder's least trustworthy input
 /// and answers nothing it was asked.
-pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Vec<RecordSet> {
+pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
     // ANY asks for every type at a name, and a cached answer to it cannot say
     // whether it held every type or only the ones we happened to fetch. Serving
     // a subset as though it were complete is a wrong answer, so nothing from
     // such a reply is stored: not the reply, and not the records inside it. An
     // ANY response is not a statement that the absent types are absent.
     if question.qtype.is_query_only() {
-        return Vec::new();
+        return Cacheable::default();
     }
 
     // A truncated reply is part of an answer. The client asks again over a
     // stream rather than returning one, so this is a guard rather than a case
     // that happens.
-    if reply.rcode() != Rcode::NOERROR || reply.flags.truncated() {
-        return Vec::new();
+    // A truncated reply is part of an answer. The client asks again over a
+    // stream rather than returning one, so this is a guard rather than a case
+    // that happens.
+    //
+    // NXDOMAIN joins NOERROR here, because it is an answer: the name does not
+    // exist, and remembering that is the point of this file's other half.
+    if reply.flags.truncated() || !matches!(reply.rcode(), Rcode::NOERROR | Rcode::NXDOMAIN) {
+        return Cacheable::default();
     }
 
-    let mut sets = Vec::new();
+    let mut sets: Vec<RecordSet> = Vec::new();
     let mut wanted = question.name.clone();
 
     for _ in 0..MAX_CHAIN {
@@ -68,11 +83,11 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Vec<RecordSet>
                 // between them. This branch is the one way into a set of
                 // aliases, because it is the only place a query asks for them.
                 if set.count() > 1 || points_at_itself(reply, &wanted) {
-                    return sets;
+                    return Cacheable { sets, denial: None };
                 }
             }
             sets.push(set);
-            return sets;
+            return Cacheable { sets, denial: None };
         }
 
         // Otherwise the chain may go on. A CNAME is the only record that can
@@ -91,28 +106,88 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Vec<RecordSet>
         // them the chain follows would be a guess, and a cache that guessed
         // would serve both to whoever asked for the alias next.
         let [alias] = aliases[..] else {
-            return sets;
+            return denied(reply, question, &wanted, sets);
         };
-        let dns_proto::RData::Cname(target) = &alias.rdata else {
-            return sets;
+        let RData::Cname(target) = &alias.rdata else {
+            return denied(reply, question, &wanted, sets);
         };
 
         // A name that points at itself is a loop, and a chain that returns to a
         // name it has already been to is the same thing with more steps.
         if *target == wanted || sets.iter().any(|set: &RecordSet| *set.name() == *target) {
-            return sets;
+            return Cacheable { sets, denial: None };
         }
 
         // One record is always a set, but this code path reads network input
         // and the crate does not panic on network input, whatever it knows.
         let Some(link) = RecordSet::new(vec![alias.clone().into_owned()]) else {
-            return sets;
+            return Cacheable { sets, denial: None };
         };
         sets.push(link);
         wanted = target.clone().into_owned();
     }
 
-    sets
+    Cacheable { sets, denial: None }
+}
+
+/// The denial at the end of a chain that reached no answer.
+///
+/// Two shapes, and only one of them has a response code of its own. NXDOMAIN
+/// says the name does not exist. NODATA has to be recognized by shape (RFC 2308
+/// section 2.2): NOERROR, no answer of the type asked for, and an SOA in the
+/// authority section.
+///
+/// A negative answer with no SOA is not stored. RFC 2308 section 5 says it
+/// should not be cached, and there is nothing to say how long it is good for;
+/// inventing a lifetime would be inventing an answer.
+fn denied(
+    reply: &Message<'_>,
+    question: &Question<'_>,
+    terminal: &Name<'_>,
+    sets: Vec<RecordSet>,
+) -> Cacheable {
+    let rtype = match reply.rcode() {
+        Rcode::NXDOMAIN => None,
+        // NOERROR with nothing of the type asked for. The walk arrived here
+        // because it found no answer, so the shape is already established.
+        Rcode::NOERROR => Some(question.qtype),
+        _ => return Cacheable { sets, denial: None },
+    };
+
+    let Some((soa, ttl)) = authority_soa(reply, question.qclass) else {
+        return Cacheable { sets, denial: None };
+    };
+
+    Cacheable {
+        sets,
+        denial: Some(NegativeAnswer {
+            name: terminal.clone().into_owned(),
+            class: question.qclass,
+            rtype,
+            denial: Denial::new(soa),
+            ttl,
+        }),
+    }
+}
+
+/// The SOA of a negative answer, with the lifetime it gives that answer.
+///
+/// RFC 2308 section 5: the smaller of the record's own time to live and the
+/// MINIMUM field inside it. Section 4 redefined that field as exactly this, so
+/// the two are two statements of the same thing and the smaller is the one to
+/// believe.
+fn authority_soa(reply: &Message<'_>, class: Class) -> Option<(Record<'static>, Ttl)> {
+    let record = reply
+        .authorities
+        .iter()
+        .find(|record| record.record_type() == RecordType::SOA && record.class == class)?;
+    let RData::Soa(soa) = &record.rdata else {
+        return None;
+    };
+
+    let minimum = Ttl::new(soa.minimum)?;
+    let ttl = record.ttl.min(minimum);
+    Some((record.clone().into_owned(), ttl))
 }
 
 /// The records at one name, of one type, as a set.
@@ -205,10 +280,10 @@ mod tests {
         let question = question(WWW, RecordType::A);
         let reply = reply(&question, vec![address(WWW, 1), address(WWW, 2)]);
 
-        let sets = cacheable(&reply, &question);
-        assert_eq!(sets.len(), 1);
-        assert_eq!(sets[0].count(), 2);
-        assert_eq!(sets[0].rtype(), RecordType::A);
+        let kept = cacheable(&reply, &question);
+        assert_eq!(kept.sets.len(), 1);
+        assert_eq!(kept.sets[0].count(), 2);
+        assert_eq!(kept.sets[0].rtype(), RecordType::A);
     }
 
     /// The test the first version of the rule would have failed. The address
@@ -219,12 +294,12 @@ mod tests {
         let question = question(WWW, RecordType::A);
         let reply = reply(&question, vec![alias(WWW, CDN), address(CDN, 1)]);
 
-        let sets = cacheable(&reply, &question);
-        assert_eq!(sets.len(), 2, "the chain lost a link");
-        assert_eq!(sets[0].rtype(), RecordType::CNAME);
-        assert_eq!(*sets[0].name(), name(WWW));
-        assert_eq!(sets[1].rtype(), RecordType::A);
-        assert_eq!(*sets[1].name(), name(CDN));
+        let kept = cacheable(&reply, &question);
+        assert_eq!(kept.sets.len(), 2, "the chain lost a link");
+        assert_eq!(kept.sets[0].rtype(), RecordType::CNAME);
+        assert_eq!(*kept.sets[0].name(), name(WWW));
+        assert_eq!(kept.sets[1].rtype(), RecordType::A);
+        assert_eq!(*kept.sets[1].name(), name(CDN));
     }
 
     /// The poisoning attempt: an answer to one question that also offers a
@@ -234,9 +309,9 @@ mod tests {
         let question = question(WWW, RecordType::A);
         let reply = reply(&question, vec![address(WWW, 1), address(BANK, 66)]);
 
-        let sets = cacheable(&reply, &question);
-        assert_eq!(sets.len(), 1);
-        assert_eq!(*sets[0].name(), name(WWW), "a name nobody asked about");
+        let kept = cacheable(&reply, &question);
+        assert_eq!(kept.sets.len(), 1);
+        assert_eq!(*kept.sets[0].name(), name(WWW), "a name nobody asked about");
     }
 
     /// A name the chain reached is not an invitation to store everything there.
@@ -256,10 +331,10 @@ mod tests {
         );
         let reply = reply(&question, vec![alias(WWW, CDN), address(CDN, 1), mail]);
 
-        let sets = cacheable(&reply, &question);
-        assert_eq!(sets.len(), 2);
+        let kept = cacheable(&reply, &question);
+        assert_eq!(kept.sets.len(), 2);
         assert!(
-            sets.iter().all(|set| set.rtype() != RecordType::MX),
+            kept.sets.iter().all(|set| set.rtype() != RecordType::MX),
             "a type nobody asked for was kept"
         );
     }
@@ -271,9 +346,9 @@ mod tests {
         let question = question(WWW, RecordType::A);
         let reply = reply(&question, vec![alias(WWW, CDN)]);
 
-        let sets = cacheable(&reply, &question);
-        assert_eq!(sets.len(), 1);
-        assert_eq!(sets[0].rtype(), RecordType::CNAME);
+        let kept = cacheable(&reply, &question);
+        assert_eq!(kept.sets.len(), 1);
+        assert_eq!(kept.sets[0].rtype(), RecordType::CNAME);
     }
 
     #[test]
@@ -283,8 +358,8 @@ mod tests {
 
         // The loop is refused rather than stored: an alias to itself answers
         // nothing and following it is what the hop limit exists to stop.
-        let sets = cacheable(&reply, &question);
-        assert!(sets.is_empty(), "a loop was stored as an answer");
+        let kept = cacheable(&reply, &question);
+        assert!(kept.sets.is_empty(), "a loop was stored as an answer");
     }
 
     #[test]
@@ -292,9 +367,9 @@ mod tests {
         let question = question(WWW, RecordType::A);
         let reply = reply(&question, vec![alias(WWW, CDN), alias(CDN, WWW)]);
 
-        let sets = cacheable(&reply, &question);
+        let kept = cacheable(&reply, &question);
         assert!(
-            sets.len() <= 2,
+            kept.sets.len() <= 2,
             "a loop of two names was followed round and round"
         );
     }
@@ -308,9 +383,9 @@ mod tests {
         chaos.class = Class::CH;
         let reply = reply(&question, vec![chaos, address(BANK, 66)]);
 
-        let sets = cacheable(&reply, &question);
+        let kept = cacheable(&reply, &question);
         assert!(
-            sets.is_empty(),
+            kept.sets.is_empty(),
             "a chain in one class reached a name in another"
         );
     }
@@ -323,7 +398,7 @@ mod tests {
         chaos.class = Class::CH;
         let reply = reply(&question, vec![chaos]);
 
-        assert!(cacheable(&reply, &question).is_empty());
+        assert!(cacheable(&reply, &question).sets.is_empty());
     }
 
     /// Two aliases at one name is a reply the DNS does not allow (RFC 1034
@@ -338,7 +413,7 @@ mod tests {
         );
 
         assert!(
-            cacheable(&reply, &question).is_empty(),
+            cacheable(&reply, &question).sets.is_empty(),
             "a reply with two aliases at one name was stored anyway"
         );
     }
@@ -353,7 +428,7 @@ mod tests {
         let answered = reply(&asked, vec![alias(WWW, CDN), alias(WWW, BANK)]);
 
         assert!(
-            cacheable(&answered, &asked).is_empty(),
+            cacheable(&answered, &asked).sets.is_empty(),
             "a name with two aliases was stored"
         );
     }
@@ -363,15 +438,139 @@ mod tests {
     fn an_alias_query_is_answered_but_a_loop_is_not() {
         let asked = question(WWW, RecordType::CNAME);
         let answered = reply(&asked, vec![alias(WWW, CDN)]);
-        let sets = cacheable(&answered, &asked);
-        assert_eq!(sets.len(), 1);
-        assert_eq!(sets[0].rtype(), RecordType::CNAME);
+        let kept = cacheable(&answered, &asked);
+        assert_eq!(kept.sets.len(), 1);
+        assert_eq!(kept.sets[0].rtype(), RecordType::CNAME);
 
         let looping = reply(&asked, vec![alias(WWW, WWW)]);
         assert!(
-            cacheable(&looping, &asked).is_empty(),
+            cacheable(&looping, &asked).sets.is_empty(),
             "a name pointing at itself was stored as an answer"
         );
+    }
+
+    /// An SOA for a negative answer, whose MINIMUM field is the lifetime
+    /// RFC 2308 section 4 redefined it to be.
+    fn soa(ttl: u32, minimum: u32) -> Record<'static> {
+        Record::new(
+            name(b"\x07example\x03com\x00"),
+            Class::IN,
+            Ttl::new(ttl).unwrap(),
+            RData::Soa(dns_proto::Soa {
+                mname: name(b"\x03ns1\x07example\x03com\x00"),
+                rname: name(b"\x04root\x07example\x03com\x00"),
+                serial: 1,
+                refresh: 7_200,
+                retry: 3_600,
+                expire: 604_800,
+                minimum,
+            }),
+        )
+    }
+
+    /// A name that does not exist is an answer worth keeping.
+    #[test]
+    fn an_nxdomain_is_kept() {
+        let asked = question(WWW, RecordType::A);
+        let mut answered = reply(&asked, Vec::new());
+        answered.set_rcode(Rcode::NXDOMAIN);
+        answered.authorities.push(soa(3_600, 300));
+
+        let kept = cacheable(&answered, &asked);
+        let denial = kept.denial.expect("a denial");
+        assert_eq!(denial.name, name(WWW));
+        assert_eq!(denial.rtype, None, "an NXDOMAIN denies every type");
+        assert_eq!(denial.ttl.seconds(), 300, "the smaller of the two");
+    }
+
+    /// NODATA has no response code of its own and is recognized by shape:
+    /// NOERROR, nothing of the type asked for, and an SOA in the authority
+    /// section.
+    #[test]
+    fn a_nodata_is_kept_under_the_type_it_denies() {
+        let asked = question(WWW, RecordType::AAAA);
+        let mut answered = reply(&asked, Vec::new());
+        answered.authorities.push(soa(3_600, 300));
+
+        let kept = cacheable(&answered, &asked);
+        let denial = kept.denial.expect("a denial");
+        assert_eq!(
+            denial.rtype,
+            Some(RecordType::AAAA),
+            "a NODATA says nothing about the other types"
+        );
+    }
+
+    /// RFC 2308 section 5: the lifetime is the smaller of the SOA's own time to
+    /// live and its MINIMUM field. They are two statements of the same thing,
+    /// so the smaller is the one to believe.
+    #[test]
+    fn the_lifetime_is_the_smaller_of_the_two() {
+        let asked = question(WWW, RecordType::A);
+        for (ttl, minimum, expected) in [(3_600u32, 300u32, 300u32), (60, 900, 60)] {
+            let mut answered = reply(&asked, Vec::new());
+            answered.set_rcode(Rcode::NXDOMAIN);
+            answered.authorities.push(soa(ttl, minimum));
+
+            let denial = cacheable(&answered, &asked).denial.expect("a denial");
+            assert_eq!(denial.ttl.seconds(), expected, "{ttl} and {minimum}");
+        }
+    }
+
+    /// A negative answer with no SOA is not kept. There is nothing to say how
+    /// long it is good for, and inventing a lifetime is inventing an answer.
+    #[test]
+    fn a_denial_without_an_soa_is_refused() {
+        let asked = question(WWW, RecordType::A);
+        let mut answered = reply(&asked, Vec::new());
+        answered.set_rcode(Rcode::NXDOMAIN);
+
+        assert!(cacheable(&answered, &asked).denial.is_none());
+    }
+
+    /// The class travels with the question here too. An SOA in another class
+    /// says nothing about a name in this one, and a lifetime taken from it
+    /// would be a lifetime for the wrong zone.
+    #[test]
+    fn an_soa_in_another_class_is_not_a_denial() {
+        let asked = question(WWW, RecordType::A);
+        let mut answered = reply(&asked, Vec::new());
+        answered.set_rcode(Rcode::NXDOMAIN);
+        let mut chaos = soa(3_600, 300);
+        chaos.class = Class::CH;
+        answered.authorities.push(chaos);
+
+        assert!(cacheable(&answered, &asked).denial.is_none());
+    }
+
+    /// The denial belongs at the **end** of the chain. An upstream asked for an
+    /// alias can answer with the alias and NXDOMAIN, and reading that as "the
+    /// alias does not exist" is wrong twice over: it plainly does, because it
+    /// has a CNAME, and the name that does not exist is the target.
+    #[test]
+    fn a_denial_after_an_alias_is_stored_at_the_target() {
+        let asked = question(WWW, RecordType::A);
+        let mut answered = reply(&asked, vec![alias(WWW, CDN)]);
+        answered.set_rcode(Rcode::NXDOMAIN);
+        answered.authorities.push(soa(3_600, 300));
+
+        let kept = cacheable(&answered, &asked);
+        assert_eq!(kept.sets.len(), 1, "the alias itself is worth keeping");
+        let denial = kept.denial.expect("a denial");
+        assert_eq!(denial.name, name(CDN), "the denial named the alias");
+    }
+
+    /// A positive answer carries no denial, whatever its authority section
+    /// holds. An SOA beside an answer is a delegation record, not a denial.
+    #[test]
+    fn an_answer_is_not_read_as_a_denial() {
+        let asked = question(WWW, RecordType::A);
+        let mut answered = reply(&asked, vec![address(WWW, 1)]);
+        answered.authorities.push(soa(3_600, 300));
+
+        let kept = cacheable(&answered, &asked);
+        assert_eq!(kept.sets.len(), 1);
+        assert!(kept.denial.is_none());
     }
 
     /// ANY cannot be cached, and neither can the records inside its response.
@@ -388,7 +587,7 @@ mod tests {
         let reply = reply(&question, vec![alias(WWW, CDN), address(CDN, 1)]);
 
         assert!(
-            cacheable(&reply, &question).is_empty(),
+            cacheable(&reply, &question).sets.is_empty(),
             "an ANY response was harvested through its alias chain"
         );
     }
@@ -399,7 +598,7 @@ mod tests {
         let mut reply = reply(&question, vec![address(WWW, 1)]);
         reply.set_rcode(Rcode::SERVFAIL);
 
-        assert!(cacheable(&reply, &question).is_empty());
+        assert!(cacheable(&reply, &question).sets.is_empty());
     }
 
     /// A truncated reply is part of an answer. The client asks again over a
@@ -410,7 +609,7 @@ mod tests {
         let mut reply = reply(&question, vec![address(WWW, 1)]);
         reply.flags = reply.flags.with_truncated(true);
 
-        assert!(cacheable(&reply, &question).is_empty());
+        assert!(cacheable(&reply, &question).sets.is_empty());
     }
 
     /// The authority and additional sections are not read at all. A forwarder
@@ -423,8 +622,8 @@ mod tests {
         reply.authorities.push(address(BANK, 66));
         reply.additionals.push(address(BANK, 67));
 
-        let sets = cacheable(&reply, &question);
-        assert_eq!(sets.len(), 1);
-        assert_eq!(*sets[0].name(), name(WWW));
+        let kept = cacheable(&reply, &question);
+        assert_eq!(kept.sets.len(), 1);
+        assert_eq!(*kept.sets[0].name(), name(WWW));
     }
 }
