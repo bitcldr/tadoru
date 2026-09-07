@@ -1,3 +1,4 @@
+pub mod assemble;
 pub mod cacheable;
 pub mod client;
 pub mod error;
@@ -6,6 +7,7 @@ pub mod resolution;
 pub mod telemetry;
 pub mod upstream;
 
+pub use assemble::assemble;
 pub use cacheable::cacheable;
 pub use client::UpstreamClient;
 pub use error::UpstreamError;

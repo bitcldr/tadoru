@@ -204,6 +204,10 @@ impl Shard {
         self.names.get(key)?.entry.get(rtype, now, tick)
     }
 
+    pub(crate) fn times_asked(&self, hash: u64) -> u8 {
+        self.asked.estimate(hash)
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.names.len()
     }
