@@ -1,0 +1,21 @@
+[package]
+name = "resolver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Rule: talks to upstream resolvers and nothing else. It depends on `dns-proto`
+# and `ariadne-core`, and never the reverse (`docs/00-project/01-architecture.md`).
+[dependencies]
+dns-proto.workspace = true
+tokio = { workspace = true, features = ["net", "time"] }
+tracing.workspace = true
+metrics.workspace = true
+rand.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+
+[lints]
+workspace = true
