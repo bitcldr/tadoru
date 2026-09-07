@@ -36,10 +36,17 @@ There is no RFC here either. These are our rules.
 
 - A rolling average, so old measurements fade. A plain mean over all time means
   an upstream that was slow an hour ago is still being punished.
-- The average is per upstream and per transport. UDP and TCP to the same address
+- The average is per **address** and per protocol, not per upstream. One
+  upstream holds several addresses, which are separate machines that fail
+  separately (`01-upstream-client.md`). UDP and TCP to the same address also
   have different costs, and mixing them makes both numbers wrong.
 
 ### How the choice is made
+
+**One query goes to one upstream.** Configuring several does not send a query to
+several. This is worth stating because the opposite reading is the natural one,
+and it is wrong: a second upstream is a fallback and a measurement, not a
+duplicate.
 
 - A new upstream, with no history, is tried. Otherwise the list can never
   change, because an upstream with no samples would never be chosen and so would
@@ -47,9 +54,26 @@ There is no RFC here either. These are our rules.
 - The fastest is preferred, but not exclusively. Sending everything to the
   current winner means the others have no fresh samples, and their averages
   become stale rather than wrong.
-- The phase goal names concurrent forwarding: ask more than one upstream at
-  once and take the first answer. That trades upstream traffic for latency, so
-  it is configuration, off by default, and bounded to two.
+- A second query goes out only when the first upstream **failed**. That is the
+  retry in `01-upstream-client.md`, and it costs the failed attempt's timeout
+  before it starts.
+
+Concurrent forwarding is a separate switch, and the phase goal names it: ask more
+than one upstream at once and take the first answer. It is configuration, off by
+default, and bounded to two.
+
+With three upstreams configured and the defaults, one query goes to one place:
+
+| Situation                     | Upstreams queried                          |
+| ----------------------------- | ------------------------------------------ |
+| Ordinary query                | One, the fastest, about 90 percent of them |
+| Exploration                   | One, a slower one, about 10 percent        |
+| The chosen upstream fails     | A second, after the first attempt gave up  |
+| Concurrent forwarding, if on  | Two at once, every query                   |
+
+The difference between the last two rows is the whole argument below. The retry
+sends a second query only when it has to. Concurrency sends one always,
+including on the large majority of queries where the first upstream was fine.
 
 ## Design
 
@@ -91,8 +115,8 @@ constants below are the starting policy. They are a guess, and the tests measure
 them rather than assume them.
 
 - `alpha` is 0.2. Each sample moves the average a fifth of the way toward it.
-- A new upstream starts with **no** average rather than an optimistic one, and is
-  tried once before it can be compared. An invented starting value is a guess
+- A new upstream starts with **no** average rather than an optimistic one, and
+  is tried once before it can be compared. An invented starting value is a guess
   that takes several samples to undo.
 - The fastest upstream gets 90 percent of queries. The remaining 10 percent is
   split evenly over the others. With one alternative that alternative gets 10
@@ -101,15 +125,15 @@ them rather than assume them.
 **What `alpha` of 0.2 actually does.** A single sample moves the average a long
 way, and the earlier draft of this file claimed the opposite:
 
-| Before | Sample | After |
-| ------ | ------ | ----- |
-| 20 ms  | 200 ms answer | 56 ms |
+| Before | Sample          | After    |
+| ------ | --------------- | -------- |
+| 20 ms  | 200 ms answer   | 56 ms    |
 | 1 ms   | 2000 ms timeout | 400.8 ms |
 
 One timeout therefore removes an upstream from first place immediately. That is
 deliberate: an upstream that just failed to answer is not the one to ask next.
-It also means a single packet loss costs an upstream its position for a while, so
-`alpha` is configuration and 0.2 is the starting value, not a conclusion.
+It also means a single packet loss costs an upstream its position for a while,
+so `alpha` is configuration and 0.2 is the starting value, not a conclusion.
 
 **How long recovery takes.** The average approaches its target geometrically:
 
@@ -129,9 +153,9 @@ An exponentially weighted average moves when samples arrive, and not otherwise.
 An upstream that stops being chosen keeps its last average forever, however
 stale.
 
-That is why the exploration share is load-bearing rather than a refinement: it is
-the only thing that produces samples for an upstream that is losing. Without it
-the averages freeze and the system cannot notice a recovery at all.
+That is why the exploration share is load-bearing rather than a refinement: it
+is the only thing that produces samples for an upstream that is losing. Without
+it the averages freeze and the system cannot notice a recovery at all.
 
 It also bounds the worst case. An upstream that has gone bad still receives its
 share of queries, and each one pays its latency. That is the price of finding
@@ -159,18 +183,37 @@ aggregates samples and swaps a snapshot on an interval, and that is when
 Asking two upstreams and taking the first answer lowers the tail latency and
 doubles the upstream traffic. How much it lowers it depends on how the two
 upstreams fail, and the phrase "halves the tail" would be a claim this design
-cannot support. For a home network the trade is usually bad; for a network with
-an unreliable link it is good. So it is configuration, and the default is one.
+cannot support.
+
+It is worth being clear about what it buys, because the two features look
+redundant and are not. Latency selection is good in steady state and blind
+during a transition: its average moves only when samples arrive, so in the
+window after an upstream goes bad it is still confidently choosing that
+upstream. Concurrent forwarding is the opposite. It is waste in steady state and
+immediate during a transition, because it does not need to know which upstream
+is sick. It covers the reaction time the moving average cannot.
+
+Three reasons the default is one, and the third is the strongest:
+
+- **Volume.** Every query costs two upstream queries. Public resolvers rate
+  limit, and a home network forwarding to one has no headroom to spare.
+- **The trade is bad when the link is good.** A working connection rarely hits
+  the tail this fixes, so the cost is paid on every query and the benefit
+  arrives on almost none.
+- **Privacy.** Concurrent forwarding sends every question to two operators. Both
+  then hold the whole browsing history of the network, rather than one of them.
+  A server that exists partly to keep that history off other people's machines
+  must not double the number of people who get it, and must not do so by
+  default.
 
 When it is on, the loser's answer still updates its latency before being
 discarded. That sample is not free: the query cost an upstream a lookup, and
-cost us a socket and a task. It is already paid for, which is a different
-thing.
+cost us a socket and a task. It is already paid for, which is a different thing.
 
 ## Tasks
 
-- [ ] `UpstreamHealth` in `resolver`, one rolling average per upstream and
-      transport.
+- [ ] `UpstreamHealth` in `resolver`, one rolling average per address and
+      protocol, not per upstream.
 - [ ] Record a timeout as a sample at the timeout value.
 - [ ] Do not record a discarded reply as a sample.
 - [ ] Try an upstream with no history, so a new one can earn its place.
