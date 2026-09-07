@@ -111,6 +111,39 @@ Targets in `dns-proto`: `name_parse`, `rdata_parse`, `header_parse`,
 `record_parse`, `message_parse`, `write_within`. In `pipeline`: `pipeline`. See
 `docs/01-wire-format-and-transports/08-fuzzing.md`.
 
+## Commit messages
+
+[Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/):
+`type(scope): description`, all lower case, no trailing period, at most 72
+characters on the subject line.
+
+| Type       | For                                                          |
+| ---------- | ------------------------------------------------------------ |
+| `feat`     | A capability the server did not have                         |
+| `fix`      | A defect in behavior that shipped                            |
+| `refactor` | A change that leaves behavior alone                          |
+| `perf`     | A change made for speed, with a measurement in the body      |
+| `test`     | Tests and fuzz targets                                       |
+| `docs`     | `docs/`, `AGENTS.md`, and code comments                      |
+| `build`    | Cargo manifests, the workspace, dependencies                 |
+| `ci`       | `.github/workflows/`                                         |
+| `chore`    | Everything else, such as `.gitignore` and tooling            |
+
+The scope is the crate: `dns-proto`, `pipeline`, `server`, `core`, `cache`,
+`resolver`. Leave it out when a change spans the workspace or touches no crate,
+which is most `docs`, `ci`, and `chore` commits.
+
+Choose the type from what the commit **changes**, not from what the work felt
+like. A commit that adds a fuzz target is `test` even when finding a bug was the
+point. A commit that fixes the bug the target found is `fix`.
+
+The subject says what changed. The body says why, and what was considered and
+rejected. A commit whose body is a restatement of its subject is a commit whose
+body should have been written.
+
+Nothing goes after the last paragraph: no `Co-Authored-By`, no `Claude-Session`,
+no generated-by line.
+
 ## Keep docs up to date
 
 Docs are the source of truth, so stale docs are bugs. Doc updates belong in the
