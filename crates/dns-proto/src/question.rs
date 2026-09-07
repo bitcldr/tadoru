@@ -9,7 +9,7 @@ use crate::{Class, Name, ProtoError, RecordType};
 /// the record TYPE and CLASS. Values such as AXFR and ANY are legal here and
 /// nowhere else. Nothing in this type rejects them, because the restriction
 /// belongs to records, and `RData::parse` enforces it there.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Question<'a> {
     pub name: Name<'a>,
     pub qtype: RecordType,

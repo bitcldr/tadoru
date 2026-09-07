@@ -50,6 +50,27 @@ pub const UPSTREAM_REJECTIONS: &str = "dns_upstream_rejections_total";
 /// deadline had room for another try.
 pub const UPSTREAM_RETRIES: &str = "dns_upstream_retries_total";
 
+/// Queries that joined a question already in flight, instead of sending one of
+/// their own.
+pub const COALESCED: &str = "dns_coalesced_queries_total";
+
+/// Waiters an answer was handed to, counted when it was sent.
+///
+/// The ratio of this to [`UPSTREAM_QUERIES`] is what shows coalescing working:
+/// one upstream query answering many clients.
+pub const COALESCED_SENT: &str = "dns_coalesced_answers_total";
+
+/// Answers nobody was left to receive. The cache was still written, so the
+/// query paid for itself, but a climbing number means resolution is slower than
+/// the clients' patience.
+pub const ABANDONED: &str = "dns_coalesced_abandoned_total";
+
+/// Questions refused because too many distinct ones are already in flight.
+pub const INFLIGHT_REFUSED: &str = "dns_inflight_refused_total";
+
+/// Distinct questions in flight right now.
+pub const INFLIGHT: &str = "dns_inflight_questions";
+
 /// How long an upstream took to answer, in seconds. Labelled by protocol.
 ///
 /// Per address rather than per upstream is a decision for
@@ -71,6 +92,10 @@ mod tests {
         UPSTREAM_RETRIES,
         EDNS_FALLBACKS,
         UPSTREAM_REJECTIONS,
+        COALESCED,
+        COALESCED_SENT,
+        ABANDONED,
+        INFLIGHT_REFUSED,
     ];
     const ALL: &[&str] = &[
         UPSTREAM_QUERIES,
@@ -81,6 +106,11 @@ mod tests {
         UPSTREAM_RETRIES,
         EDNS_FALLBACKS,
         UPSTREAM_REJECTIONS,
+        COALESCED,
+        COALESCED_SENT,
+        ABANDONED,
+        INFLIGHT_REFUSED,
+        INFLIGHT,
         UPSTREAM_DURATION,
     ];
 
@@ -96,8 +126,10 @@ mod tests {
         for name in COUNTERS {
             assert!(name.ends_with("_total"), "{name} is a counter");
         }
-        // A histogram carries its unit instead of `_total`.
+        // A histogram carries its unit instead of `_total`, and a gauge is a
+        // number that goes up and down so it carries neither.
         assert!(UPSTREAM_DURATION.ends_with("_seconds"));
+        assert!(!INFLIGHT.ends_with("_total"));
     }
 
     /// Two metrics sharing a name silently add their values together, and the
@@ -123,6 +155,11 @@ mod tests {
         assert_eq!(UPSTREAM_RETRIES, "dns_upstream_retries_total");
         assert_eq!(EDNS_FALLBACKS, "dns_upstream_edns_fallbacks_total");
         assert_eq!(UPSTREAM_REJECTIONS, "dns_upstream_rejections_total");
+        assert_eq!(COALESCED, "dns_coalesced_queries_total");
+        assert_eq!(COALESCED_SENT, "dns_coalesced_answers_total");
+        assert_eq!(ABANDONED, "dns_coalesced_abandoned_total");
+        assert_eq!(INFLIGHT_REFUSED, "dns_inflight_refused_total");
+        assert_eq!(INFLIGHT, "dns_inflight_questions");
         assert_eq!(UPSTREAM_DURATION, "dns_upstream_duration_seconds");
     }
 }

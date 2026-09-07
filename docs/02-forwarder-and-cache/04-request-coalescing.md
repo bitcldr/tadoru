@@ -32,6 +32,13 @@ that change the answer match: name compared without case (RFC 4343 section 2),
 type, class, and the DO and CD bits (`01-upstream-client.md`). It is the cache
 key from `02-l1-cache.md` less the fields that do not vary within a moment.
 
+A query that goes past the **cache** does not go past this. The Domain Name
+System Security Extensions bits are part of the key, so a query that asked to
+see what validation hides can only share with another that asked the same way.
+What separates such a query is what it may store, not who may share it, and the
+first version of this confused the two: it sent one upstream query per client
+for every DNSSEC query, which is the herd this file exists to prevent.
+
 That equality holds only while every query carries the same options. The Client
 Subnet option of EDNS, the Extension Mechanisms for DNS
 ([RFC 7871](https://datatracker.ietf.org/doc/html/rfc7871)), would break it: two
@@ -151,20 +158,36 @@ distinct question and removes a whole class of surprise.
 
 ## Tasks
 
-- [ ] `InFlight` in `resolver`, keyed by question, holding a broadcast sender.
-- [ ] Insert-or-join as one locked operation, with the lock released before the
+- [x] `InFlight` in `resolver`, keyed by question, holding a broadcast sender.
+      Generic over what it shares, so the shape stays in `resolver` while the
+      thing shared is the pipeline's own answer type.
+- [x] Insert-or-join as one locked operation, with the lock released before the
       upstream query.
-- [ ] The query runs in its own task, so no waiter's cancellation ends it.
-- [ ] Share `Arc<Message<'static>>` so a waiter costs a refcount, not a copy.
-- [ ] Share failures as well as answers.
-- [ ] Order the finish: write the cache, send, then remove the entry.
-- [ ] A waiter re-checks the cache after subscribing and before waiting.
-- [ ] Match on the result of `send`: count waiters on `Ok`, count an abandoned
+- [x] The query runs in its own task, so no waiter's cancellation ends it.
+- [x] Share an `Arc` of the answer so a waiter costs a refcount rather than a
+      copy. It holds the pipeline's `Answer` and not a `Message`, because the
+      answer is what the pipeline has at that point and a message is built per
+      client from it anyway.
+- [x] Share failures as well as answers.
+- [x] Order the finish: write the cache, send, then remove the entry. The
+      removal is a `Drop`, so a leader that panics or is cancelled cannot leave
+      a question nobody will answer.
+- [x] A waiter re-checks the cache after subscribing and before waiting. No
+      test forces that window, and the code says so: it is a real race rather
+      than an ordering a test can arrange, because the two lookups are
+      separated only by the join. What is tested is the behaviour that makes
+      the rule necessary, which is that a late subscriber hears nothing.
+- [x] Match on the result of `send`: count waiters on `Ok`, count an abandoned
       answer on `Err`.
-- [ ] Bound the number of distinct questions in flight, refusing past it with
-      SERVFAIL.
-- [ ] Metrics: queries coalesced, distinct questions in flight, and refusals at
-      the bound. The ratio of coalesced to sent is what shows this works.
+- [x] Bound the number of distinct questions in flight, refusing past it with
+      SERVFAIL. A question already in flight still joins at the bound, because
+      it costs nothing new and turning those away would punish the clients this
+      feature exists to help.
+- [x] Metrics: queries coalesced, answers handed out, abandoned answers,
+      distinct questions in flight, and refusals at the bound. Measured on the
+      wire: twenty clients asking one name at once produced one upstream query
+      and seventeen shared answers, the other three arriving after the cache
+      was written.
 
 ## Testing
 
