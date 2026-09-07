@@ -125,8 +125,16 @@ reaches the cache: the payload size, the DO bit, and any option in it describe
 that hop and nothing else. `Message` already lifts OPT out of the additional
 section, so this falls out of the phase 01 design rather than needing a rule.
 
-An upstream that does not understand EDNS answers FORMERR or NOTIMP. The client
-retries that upstream once without an OPT record before deciding it has failed.
+An upstream that does not understand EDNS answers FORMERR or NOTIMP with **no
+OPT record of its own**. The client retries that upstream once without an OPT
+record before deciding it has failed. A rejection that carries an OPT record
+came from a resolver that read ours and disliked something else, so asking again
+without it only wastes a round trip.
+
+**Never for a query that asked for DNSSEC.** Dropping the OPT record drops the
+DO bit with it, so the answer comes back unsigned and the caller cannot tell.
+That is a silent downgrade of the one request that asked not to be downgraded,
+and RFC 6891 section 6.2.2 says not to fall back when DNSSEC is required.
 
 ### The flags we send, and the flags we return
 
@@ -143,7 +151,7 @@ and RA.
 | ---- | ------------------------------ | ------------------------------------------ |
 | RD   | Always set. We want recursion. | Copied from the query, as phase 01 does.   |
 | RA   | Not ours to send.              | Always set. We do offer recursion.         |
-| DO   | Set only if the client set it. | Follows what the upstream returned.        |
+| DO   | Set only if the client set it. | Follows the client's query (RFC 3225 section 3), not what the upstream returned. |
 | CD   | Copied from the client.        | Copied from the query.                     |
 | AD   | Not ours to send.              | Always cleared. See below.                 |
 
@@ -249,8 +257,21 @@ pub struct UpstreamAddress {
 pub struct UpstreamClient { /* sockets, timeouts, identifier source */ }
 
 impl UpstreamClient {
-    pub async fn resolve(&self, question: &Question<'_>, upstream: &Upstream)
-        -> Result<Message<'static>, UpstreamError>;
+    /// One attempt against one upstream, finishing by `deadline`.
+    pub async fn resolve_until(
+        &self,
+        request: &Request<'_>,
+        upstream: &Upstream,
+        deadline: Instant,
+    ) -> Result<Message<'static>, UpstreamError>;
+}
+
+/// A question plus the two client bits that change its answer. See the flag
+/// table below.
+pub struct Request<'a> {
+    pub question: Question<'a>,
+    pub dnssec_ok: bool,
+    pub checking_disabled: bool,
 }
 ```
 
@@ -329,7 +350,10 @@ is a task below rather than an assumption.
 - [x] UDP query on a socket per query, connected to the upstream address so the
       kernel drops replies from anywhere else. That is the source address check
       from RFC 5452 section 9.1, done by the operating system.
-- [ ] A ceiling on sockets in flight, default 1024, refusing past it.
+- [x] A ceiling on sockets in flight, default 1024, refusing past it. The
+      budget is shared state held by the client rather than a global, so two
+      servers in one process do not spend each other's, and a permit guard gives
+      the place back on every path out.
 - [x] Reply matching per RFC 5452 section 9.1: identifier, question name, type
       and class, plus the QR bit and the opcode. The address and port come from
       the connected socket. A mismatch is discarded and the wait continues.
@@ -351,10 +375,24 @@ is a task below rather than an assumption.
       here is part of it. A connection per query, closed when it returns.
 - [x] A TCP mismatch is an error, not a discard. A stream carries one reply
       from one peer, so there is nothing to keep waiting for.
-- [ ] Advertise our own EDNS payload size, not the client's, and retry once
-      without EDNS against an upstream that answers FORMERR or NOTIMP.
-- [ ] Flags: send RD always, send DO and CD as the client set them, and never
-      send AD. On the answer set RA, clear AD, and copy RD and CD from the query.
+- [x] Advertise our own EDNS payload size, not the client's, and retry once
+      without EDNS against an upstream that answers FORMERR or NOTIMP
+      (RFC 6891 section 6.2.2). No other response code is retried: asking twice
+      for every REFUSED would double the traffic to an upstream already saying
+      no.
+- [x] Flags toward the upstream, in `Request`: RD always, DO and CD as the
+      client set them, never AD. The flags on the answer to the **client** are
+      the pipeline's job and stay with phase 01's response template.
+- [ ] Wire `Request` into the pipeline, so the DO and CD bits reach the resolver
+      from a real query rather than from a test.
+- [ ] Remember which upstreams are EDNS-blind. Today every query to one pays two
+      round trips, because nothing records that the first one failed. A bounded
+      cache per address and transport, expiring, would pay it once. Found by
+      review; it needs the failure state from `03-negative-caching.md`.
+- [ ] `Request::from_query` accepts a message the pipeline should already have
+      rejected: several questions, a response, an opcode we do not serve, an
+      EDNS version above zero. Decide whether it validates or documents the
+      caller's obligation, once the pipeline calls it.
 - [ ] Refuse a query with RD unset rather than forwarding it.
 - [ ] A CD query bypasses the cache in both directions until phase 07.
 - [ ] A `fetched_with_do` flag on the cached value, separate from `validation`.
@@ -377,8 +415,9 @@ is a task below rather than an assumption.
   address, wrong question, a query instead of a response, and the right answer
   arriving after a wrong one. Each must be discarded, and the last must still
   produce the answer.
-- **The timeout is a test, not a hope.** `tokio::time` with `start_paused`
-  proves the wait ends without the test taking that long.
+- **The timeout is a test, not a hope.** A paused clock cannot drive a real
+  socket, so these use short real waits instead: tens of milliseconds, chosen so
+  that one timeout and two are far enough apart to tell apart.
 - **Truncation.** The fake upstream sets TC, and the test proves the client asks
   again over TCP and returns the larger answer.
 - Against a real resolver, once by hand, with whichever upstream is configured:

@@ -30,6 +30,13 @@ pub const UPSTREAM_MISMATCHES: &str = "dns_upstream_mismatched_replies_total";
 /// is the uncommon path. This counter is what tests that assumption.
 pub const TCP_FALLBACKS: &str = "dns_upstream_tcp_fallbacks_total";
 
+/// Queries asked again without an OPT record, because the upstream answered
+/// FORMERR or NOTIMP. Labelled by protocol.
+///
+/// A number that stays at zero says every configured upstream understands
+/// EDNS, which is what a modern deployment looks like.
+pub const EDNS_FALLBACKS: &str = "dns_upstream_edns_fallbacks_total";
+
 /// Retries after a first attempt failed. Not labelled: the reason for the
 /// retry is already on [`UPSTREAM_FAILURES`], and this counts how often the
 /// deadline had room for another try.
@@ -54,6 +61,7 @@ mod tests {
         UPSTREAM_MISMATCHES,
         TCP_FALLBACKS,
         UPSTREAM_RETRIES,
+        EDNS_FALLBACKS,
     ];
     const ALL: &[&str] = &[
         UPSTREAM_QUERIES,
@@ -62,6 +70,7 @@ mod tests {
         UPSTREAM_MISMATCHES,
         TCP_FALLBACKS,
         UPSTREAM_RETRIES,
+        EDNS_FALLBACKS,
         UPSTREAM_DURATION,
     ];
 
@@ -102,6 +111,7 @@ mod tests {
         assert_eq!(UPSTREAM_MISMATCHES, "dns_upstream_mismatched_replies_total");
         assert_eq!(TCP_FALLBACKS, "dns_upstream_tcp_fallbacks_total");
         assert_eq!(UPSTREAM_RETRIES, "dns_upstream_retries_total");
+        assert_eq!(EDNS_FALLBACKS, "dns_upstream_edns_fallbacks_total");
         assert_eq!(UPSTREAM_DURATION, "dns_upstream_duration_seconds");
     }
 }
