@@ -14,12 +14,22 @@ pub const HITS: &str = "dns_cache_hits_total";
 /// phase 02.
 pub const MISSES: &str = "dns_cache_misses_total";
 
+/// Names dropped to stay inside the memory bound.
+///
+/// A number that climbs steadily says the cache is too small for the traffic,
+/// which is an operator's decision to make and needs the number to make it.
+pub const EVICTIONS: &str = "dns_cache_evictions_total";
+
+/// Answers that were served but not stored, because one name may not take more
+/// than a sixteenth of a shard.
+pub const REFUSED: &str = "dns_cache_refused_total";
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
-    const ALL: &[&str] = &[HITS, MISSES];
+    const ALL: &[&str] = &[HITS, MISSES, EVICTIONS, REFUSED];
 
     #[test]
     fn every_name_follows_the_convention() {
@@ -49,5 +59,7 @@ mod tests {
     fn the_names_are_what_a_dashboard_expects() {
         assert_eq!(HITS, "dns_cache_hits_total");
         assert_eq!(MISSES, "dns_cache_misses_total");
+        assert_eq!(EVICTIONS, "dns_cache_evictions_total");
+        assert_eq!(REFUSED, "dns_cache_refused_total");
     }
 }
