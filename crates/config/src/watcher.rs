@@ -428,7 +428,10 @@ fn run(
         );
     }
 
-    // Once at startup, which is what catches an edit made while stopped.
+    // Once at startup, which is what catches an edit made while stopped. No
+    // quiet period here, because this runs before anything reads the
+    // configuration. A write that is in flight at this moment can be read
+    // halfway, which is the bounded damage any in-place rewrite has.
     reconcile_once(&reconciler, clock);
 
     // Polled rather than waiting out the whole interval, so stopping is prompt.
@@ -520,6 +523,32 @@ mod tests {
 
     fn config(dir: &tempfile::TempDir) -> PathBuf {
         dir.path().join("config")
+    }
+
+    /// Wait until something is true, and fail the test when it never is.
+    ///
+    /// Ten seconds is well past the quiet period and well under the timer, so
+    /// what passes here passed on the event path rather than on the fallback.
+    ///
+    /// A timeout panics, naming what it waited for. Returning quietly let the
+    /// test carry on and fail further down on something unrelated, which is a
+    /// failure that sends the reader to the wrong place. Found by review.
+    fn wait_until(what: &str, condition: impl Fn() -> bool) {
+        let stop = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < stop {
+            if condition() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("waited ten seconds for {what}");
+    }
+
+    /// Wait until this revision is the running one.
+    fn wait_for(manager: &ConfigManager, revision: u64) {
+        wait_until(&format!("revision {revision} to be running"), || {
+            manager.generations().current().unwrap() == Some(revision)
+        });
     }
 
     #[test]
@@ -1025,17 +1054,7 @@ mod tests {
 
         let watcher = Watcher::start(Arc::clone(&manager), || 100);
         std::fs::write(config(&dir).join("server.toml"), "# saved while watching\n").unwrap();
-
-        // Bounded, so a failure is a failed test rather than a hang. Well past
-        // the quiet period and well under the timer, so this proves the event
-        // path rather than the fallback.
-        let stop = std::time::Instant::now() + Duration::from_secs(10);
-        while std::time::Instant::now() < stop {
-            if manager.generations().current().unwrap() == Some(2) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        wait_for(&manager, 2);
         drop(watcher);
 
         assert_eq!(
@@ -1059,13 +1078,7 @@ mod tests {
         std::fs::write(config(&dir).join("server.toml"), "# typed while down\n").unwrap();
 
         let watcher = Watcher::start(Arc::clone(&manager), || 200);
-        let stop = std::time::Instant::now() + Duration::from_secs(10);
-        while std::time::Instant::now() < stop {
-            if manager.generations().current().unwrap() == Some(2) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        wait_for(&manager, 2);
         drop(watcher);
 
         assert_eq!(
@@ -1082,39 +1095,90 @@ mod tests {
 
     /// A file written in two halves settles into one revision holding the
     /// whole of it, rather than one holding half.
+    ///
+    /// The wait before the two writes is what makes this measure the quiet
+    /// period. The pass at startup has no quiet period, deliberately: it runs
+    /// before anything reads the configuration, so an edit made while the
+    /// server was stopped is a revision by the time the server loads it. That
+    /// pass raced the two writes below and read the first of them, so the test
+    /// failed on a race it was never written to measure.
+    ///
+    /// So the pass is given an edit of its own to apply, and the two writes
+    /// wait for it to finish. Finished means the revision is running **and**
+    /// the record names what was projected for this file: the record is written
+    /// as each file lands, so past that point the projection of that revision
+    /// cannot write over `server.toml` again.
+    ///
+    /// There is no sleep between the two writes. What is being measured is two
+    /// writes inside one quiet period, and a sleep only widens the window in
+    /// which this thread can be held off past that period, which would make the
+    /// test flaky rather than realistic. Found by review.
     #[test]
     fn a_file_written_in_two_halves_settles() {
         let (dir, manager, _) = setup();
         first_revision(&manager);
         let target = config(&dir).join("server.toml");
+        let before = "# before it started\n";
 
+        std::fs::write(&target, before).unwrap();
         let watcher = Watcher::start(Arc::clone(&manager), || 100);
-        // Two writes inside the quiet period, which is what an editor that
-        // truncates and rewrites looks like.
-        std::fs::write(&target, "# half").unwrap();
-        std::thread::sleep(QUIET / 4);
-        std::fs::write(&target, "# the whole of it\n").unwrap();
+        wait_until("the pass at startup to apply the edit it was given", || {
+            manager.generations().current().unwrap() == Some(2)
+                && Projection::read(&manager.roots().state.path)
+                    .matches(Path::new("server.toml"), Some(before.as_bytes()))
+        });
 
-        let stop = std::time::Instant::now() + Duration::from_secs(10);
-        while std::time::Instant::now() < stop {
-            if manager.generations().current().unwrap() == Some(2) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        // Two writes inside the quiet period, which is what an editor that
+        // truncates and rewrites in place looks like.
+        std::fs::write(&target, "# half").unwrap();
+        std::fs::write(&target, "# the whole of it\n").unwrap();
+        wait_for(&manager, 3);
         drop(watcher);
 
-        let revision = manager.generations().current().unwrap().unwrap();
         assert_eq!(
-            std::fs::read_to_string(
-                manager
-                    .generations()
-                    .directory(revision)
-                    .join("server.toml")
-            )
-            .unwrap(),
+            manager.generations().current().unwrap(),
+            Some(3),
+            "the two writes became more than one revision"
+        );
+        assert_eq!(
+            std::fs::read_to_string(manager.generations().directory(3).join("server.toml"))
+                .unwrap(),
             "# the whole of it\n",
             "it settled on half a file"
+        );
+    }
+
+    /// Half a file read by one pass is not the end of it: the rest arrives with
+    /// the next pass.
+    ///
+    /// The pass at startup has no quiet period, so this is the sequence an
+    /// editor that truncates and rewrites in place produces there. Review said
+    /// the behaviour was untested rather than absent, and that was right. This
+    /// is the half that converges. `command.rs` covers the other half, where the
+    /// projection writes over the second save and keeps a copy of it.
+    ///
+    /// The reconciler is synchronous, so the two passes are ordered here rather
+    /// than raced.
+    #[test]
+    fn a_half_read_by_one_pass_is_finished_by_the_next() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        let target = config(&dir).join("server.toml");
+
+        // The editor has truncated the file and written half of it. A pass runs
+        // at that moment, which is what a start does.
+        std::fs::write(&target, "# half").unwrap();
+        assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
+        assert_eq!(manager.generations().current().unwrap(), Some(2));
+
+        // The editor finishes, and the next pass takes the whole of it.
+        std::fs::write(&target, "# the whole of it\n").unwrap();
+        assert_eq!(reconciler.reconcile(300).unwrap().applied.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(manager.generations().directory(3).join("server.toml"))
+                .unwrap(),
+            "# the whole of it\n",
+            "the rest of the file never became the configuration"
         );
     }
 
