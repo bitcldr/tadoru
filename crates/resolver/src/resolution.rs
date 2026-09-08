@@ -606,31 +606,114 @@ mod tests {
     /// the deadline, so a late attempt gives up early; recording that as the
     /// measurement would make an upstream that did not answer at all look
     /// faster than one that did.
+    ///
+    /// The deadline is far below the client timeout, so the attempt is cut
+    /// short: it waits 200 milliseconds of a 10 second timeout and must still
+    /// be recorded as 10 seconds.
+    ///
+    /// The first version arranged a cut-short **second** attempt, with a 100
+    /// millisecond timeout inside a 130 millisecond deadline, and asserted that
+    /// two attempts had happened. That left 30 milliseconds for scheduling, so
+    /// a loaded machine spent the whole deadline on the first attempt and the
+    /// test failed for a reason that was not a bug, about one run in three.
+    /// What is asserted here is a gap of fifty times rather than a margin.
     #[tokio::test]
     async fn a_timeout_cut_short_by_the_deadline_is_still_a_timeout() {
         let silent = Counting::bind(Reply::Silence).await;
         let upstreams = [silent.upstream()];
         let health = UpstreamHealth::new(&upstreams);
+
+        let timeout = Duration::from_secs(10);
+        let deadline = Duration::from_millis(200);
         let resolution = Resolution::new(
-            UpstreamClient::new().with_timeout(Duration::from_millis(100)),
+            UpstreamClient::new().with_timeout(timeout),
             RetryPolicy {
-                // Room for one full attempt and a fraction of the next, so the
-                // second one gives up long before its own timeout.
-                deadline: Duration::from_millis(130),
+                deadline,
                 max_retries: 3,
                 backoff: Duration::from_millis(1),
             },
         );
 
+        let started = std::time::Instant::now();
+        let outcome = resolution
+            .resolve(&Request::new(question()), &upstreams, &health)
+            .await;
+        let waited = started.elapsed();
+
+        // It gave up at the deadline and not at its own timeout, which is what
+        // makes this a cut-short attempt. Ten times the deadline, so a loaded
+        // machine does not fail it, and a fiftieth of the timeout, so an
+        // attempt that ran to its own timeout does not pass it.
+        assert!(
+            waited < deadline * 10,
+            "it waited {waited:?}, so the deadline did not cut the attempt short"
+        );
+        assert!(silent.asked() >= 1, "the upstream was never asked");
+        assert!(
+            matches!(outcome, Err(UpstreamError::TimedOut { .. })),
+            "a silent upstream gave {outcome:?}"
+        );
+
+        // And what it recorded is the timeout, not the wait.
+        let sample = health.smoothed(0).expect("a timeout is a sample");
+        assert_eq!(
+            sample, timeout,
+            "a timeout cut short at {waited:?} was recorded as {sample:?}"
+        );
+    }
+
+    /// A **retry** that is cut short records the timeout too.
+    ///
+    /// The first upstream answers at once with a failure code, so it costs
+    /// almost nothing and the whole deadline is left for the retry. The retry
+    /// goes to a silent upstream with a 10 second timeout and about 200
+    /// milliseconds of deadline, so it is cut short, and its own health entry
+    /// must hold 10 seconds.
+    ///
+    /// Two upstreams, so the retry writes an entry the first attempt never
+    /// touched. The first version of this used one silent upstream and asserted
+    /// the shared average, which cannot tell the two apart: every attempt
+    /// against it samples the same number whether the timeout or the clock is
+    /// recorded. Review found that.
+    #[tokio::test]
+    async fn a_retry_cut_short_is_a_sample_at_the_timeout_too() {
+        // Answers immediately, so attempt zero costs no deadline worth naming.
+        let quick = Counting::bind(Reply::Code(Rcode::SERVFAIL)).await;
+        let silent = Counting::bind(Reply::Silence).await;
+        let upstreams = [quick.upstream(), silent.upstream()];
+        let health = UpstreamHealth::new(&upstreams);
+
+        let timeout = Duration::from_secs(10);
+        let deadline = Duration::from_millis(200);
+        let resolution = Resolution::new(
+            UpstreamClient::new().with_timeout(timeout),
+            RetryPolicy {
+                deadline,
+                max_retries: 3,
+                backoff: Duration::from_millis(1),
+            },
+        );
+
+        let started = std::time::Instant::now();
         let _ = resolution
             .resolve(&Request::new(question()), &upstreams, &health)
             .await;
+        let waited = started.elapsed();
 
-        assert!(silent.asked() >= 2, "the deadline allowed a second attempt");
         assert!(
-            health.smoothed(0).expect("a timeout is a sample") >= Duration::from_millis(100),
-            "a timeout cut short measured {:?}",
-            health.smoothed(0)
+            silent.asked() >= 1,
+            "the retry never reached the second one"
+        );
+        assert!(
+            waited < deadline * 10,
+            "it waited {waited:?}, so nothing was cut short"
+        );
+
+        // The silent upstream's own entry, written only by the retry.
+        let sample = health.smoothed(1).expect("the retry is a sample");
+        assert_eq!(
+            sample, timeout,
+            "a retry cut short at {waited:?} was recorded as {sample:?}"
         );
     }
 
