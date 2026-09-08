@@ -36,6 +36,9 @@ rand = "0.9"
 # Hashing a configuration generation's files, so a truncated one is not
 # activated. RustCrypto, which is what ADR-001 allows.
 sha2 = "0.10"
+# State is SQLite (ADR-012). `bundled` compiles SQLite into the binary, so a
+# deployment needs no system library and every install runs one known version.
+rusqlite = { version = "0.37", features = ["bundled"] }
 
 # Internal crates
 dns-proto = { path = "crates/dns-proto" }
@@ -45,6 +48,7 @@ cache = { path = "crates/cache" }
 config = { path = "crates/config" }
 pipeline = { path = "crates/pipeline" }
 resolver = { path = "crates/resolver" }
+state = { path = "crates/state" }
 server = { path = "crates/server" }
 
 [workspace.lints.rust]

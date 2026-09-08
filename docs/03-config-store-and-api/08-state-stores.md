@@ -91,17 +91,89 @@ on `core` for the domain types it persists.
 
 ```rust
 /// Revisions, commands, and the audit trail.
-pub struct ControlStore { conn: Mutex<Connection> }
+pub struct ControlStore { connection: Mutex<Connection>, path: PathBuf }
 
 impl ControlStore {
     /// Record a command and allocate its revision, in one transaction.
-    pub fn record(&self, command: &Command) -> Result<u64, StoreError>;
-    pub fn outcome(&self, id: CommandId, outcome: &Outcome)
-        -> Result<(), StoreError>;
-    pub fn audit(&self, since: Timestamp, limit: usize)
-        -> Result<Vec<AuditRow>, StoreError>;
+    /// A repeated identifier writes nothing and returns what happened before.
+    pub fn record(&self, id: &CommandId, origin: &ChangeOrigin, summary: &str, now: i64)
+        -> Result<Outcome, StoreError>;
+    /// Mark it staged, with what was staged. One call, because a `staged`
+    /// row without that is a command a restart cannot finish.
+    pub fn stage(&self, id: &CommandId, generation: &[u8]) -> Result<(), StoreError>;
+    /// Every other state. `staged` is refused here, so each state has one way
+    /// to be written.
+    pub fn set_state(&self, id: &CommandId, state: CommandState,
+                     problem: Option<&str>, now: i64) -> Result<(), StoreError>;
+    pub fn get(&self, id: &CommandId) -> Result<Option<Recorded>, StoreError>;
+    /// Everything a restart still has something to do about.
+    pub fn unfinished(&self) -> Result<Vec<Recorded>, StoreError>;
+    pub fn audit(&self, since: i64, limit: usize) -> Result<Vec<Recorded>, StoreError>;
 }
 ```
+
+### This store does not know what a configuration file is
+
+The plan had `record(&self, command: &Command)`, and `Command` carries a
+`Payload` that names config files and zones. Taking it here would make `state`
+depend on `config`, so a change to the shape of a TOML file would become a
+change to the database crate.
+
+So a command arrives as three plain things: an identifier, an origin, and a
+summary in words for whoever reads the log. `CommandId`, `ChangeOrigin` and
+`CommandState` live in `core`, which both crates already depend on. What the
+command *meant* stays in `config`, which is the crate that can say it.
+
+### A staged command carries what was staged
+
+`staged` means "the directory is written and verified", and a restart finishes
+it by activating that generation. Activating one needs its manifest, its parent
+and its deletions, and those exist only in memory while the applier is running.
+Recomputing them from the directory afterwards would prove the directory matches
+itself and nothing about what was meant to be in it.
+
+So `stage` takes bytes and stores them beside the state, in one statement. They
+are opaque here: the applier decides what it needs and this keeps it, which is
+how the store records a command without knowing what a configuration file is.
+Review found the gap; the first version stored the state alone, which made the
+recovery rule in `04-command-write-path.md` unimplementable.
+
+### Rows are never deleted, which is what keeps revisions unique
+
+A revision is the highest one in the table plus one. That is safe while rows
+stay: a command discarded at `received` keeps its row, marked `failed`, and its
+number is spent rather than freed.
+
+Deleting rows would break it, and there is no reason to. The audit trail is the
+point of this table, and a discarded command is exactly the kind of thing an
+operator asks about. Pruning it later needs an allocation counter that does not
+depend on what is still there.
+
+### Text from a submitter is bounded
+
+A summary, an actor and a reason are cut to a fixed length rather than stored
+whole, and what was staged is refused past a limit. These arrive from an API
+caller, so the size is theirs to choose and the bound is ours. Losing the end of
+an explanation is better than refusing to record that a change happened, so the
+text is cut and the blob is refused: one is a note, the other is what recovery
+depends on.
+
+### A row this build cannot read is a refusal
+
+Reading a row turns text back into `ChangeOrigin` and `CommandState`, and a
+label this binary does not know is an error rather than a default.
+
+That has to reach the decoder to work. The query for unfinished commands asks
+for everything that is **not** `activated` or `failed`, rather than for the two
+states this build calls unfinished. Naming the wanted states would filter an
+unknown one out in SQL and walk past work left half done. Found by review. A newer build
+that adds an origin writes rows an older one must not read as something else: an
+audit trail that quietly reports the wrong origin is worse than one that stops
+and says why.
+
+That is the same rule as refusing a newer `schema_version`, applied one row at a
+time, because a database can also be made newer by a rolling upgrade rather than
+only by a migration.
 
 A `Mutex<Connection>` rather than a pool. There is one writer per database by
 design, the operations are short, and a pool would add a way for two connections
@@ -136,16 +208,31 @@ to open stops the server only when it is `control` or `auth`; a broken
 `telemetry` disables the query log and logs an error, because losing the log is
 not worth losing DNS.
 
+## What is built
+
+`ControlStore` and the opening, migrating and durability machinery under it.
+`04-command-write-path.md` comes before this file and cannot be written without
+the control database, so that part was built early and the rest waits for the
+phases that fill it.
+
 ## Tasks
 
-- [ ] `state` crate, with `rusqlite` bundled so there is no system dependency.
-- [ ] Open each database under the state root with the modes from
-      `01-storage-roots.md`, and `auth` at 0600.
-- [ ] Write-ahead logging on all four; `FULL` on three and `NORMAL` on
-      `telemetry`.
-- [ ] `schema_version` and forward-only migrations, each in a transaction.
-- [ ] Refuse to start on a schema newer than this binary knows, naming both.
-- [ ] `ControlStore`: revisions, commands, outcomes, audit query.
+- [x] `state` crate, with `rusqlite` bundled so there is no system dependency.
+- [x] Opening a database under the state root, at 0600 and narrowing rather
+      than widening, in one place every store uses. `control` uses it; the
+      other three arrive with the stores below.
+- [x] Write-ahead logging, and a durability per database: `Flush` for the ones
+      where a lost write is a wrong answer, `Relaxed` for the query log. Both
+      are built and tested; only `Flush` has a caller so far, because `control`
+      is the only store there is.
+- [x] `schema_version` and forward-only migrations, each in a transaction.
+- [x] Refuse to start on a schema newer than this binary knows, naming both.
+- [x] `ControlStore`: revisions, commands, outcomes, audit query. Built ahead of
+      its place in this phase, because `04-command-write-path.md` cannot be
+      written without it and comes first.
+- [x] The opening and migrating machinery is private to the crate. It hands out
+      a `rusqlite::Connection`, and a caller holding one is a way past every
+      store, including deleting the rows a revision number comes from.
 - [ ] `AuthStore`: the shape only; `10-auth-tokens.md` fills it.
 - [ ] `LeaseStore`: the shape only; phase 13 fills it.
 - [ ] `TelemetryStore`: the shape only; `11-query-log.md` fills it.
