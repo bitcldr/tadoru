@@ -204,6 +204,7 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     /// Strip the leading `# ` from every setting line, so the file can be
     /// parsed as though every default were set. Parsing it as it ships would
@@ -260,6 +261,127 @@ mod tests {
                 parsed.len()
             );
         }
+    }
+
+    /// The written default is the default the code uses, setting by setting.
+    ///
+    /// This is the test the whole format depends on. The value in the comment
+    /// and the value in the code are two statements of one thing, and a wrong
+    /// comment is worse than no comment: somebody reads it, believes it, and
+    /// tunes against a number the server never had.
+    ///
+    /// It checks both directions. Uncommenting the file and validating it must
+    /// produce exactly `default()`, which catches a comment that disagrees.
+    /// The key set of the file must equal the key set of the type, which
+    /// catches a setting that exists in the code and is documented nowhere.
+    #[test]
+    fn every_written_default_is_the_default_the_code_uses() {
+        use crate::{Node, Server, node, raw, server};
+
+        // node.toml
+        let text = uncomment(ConfigFile::Node.default_text());
+        let written: raw::Node = toml::from_str(&text).expect("node.toml uncommented");
+        assert_eq!(
+            Node::validate(written, Path::new(node::FILE)).expect("node.toml is valid"),
+            Node::default(),
+            "a default written in node.toml is not the default the code uses"
+        );
+        assert_eq!(
+            keys(&text),
+            keys(&to_text(&raw::Node::from(&Node::default()))),
+            "node.toml and the Node type do not name the same settings"
+        );
+
+        // server.toml
+        let text = uncomment(ConfigFile::Server.default_text());
+        let written: raw::Server = toml::from_str(&text).expect("server.toml uncommented");
+        assert_eq!(
+            Server::validate(written, Path::new(server::FILE)).expect("server.toml is valid"),
+            Server::default(),
+            "a default written in server.toml is not the default the code uses"
+        );
+        assert_eq!(
+            keys(&text),
+            keys(&to_text(&raw::Server::from(&Server::default()))),
+            "server.toml and the Server type do not name the same settings"
+        );
+
+        // A tripwire, because the comparison above has one blind spot: a field
+        // added to a raw type and left `None` in `From` never reaches the text,
+        // so it matches a file that never documents it. Counting the settings
+        // makes adding one a deliberate act. Update the numbers when you do.
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 3);
+        assert_eq!(
+            keys(&uncomment(ConfigFile::Server.default_text())).len(),
+            11
+        );
+    }
+
+    /// The settings a piece of TOML names, sorted, so two files can be compared
+    /// without caring what order they were written in.
+    fn keys(text: &str) -> Vec<String> {
+        let table: toml::Table = toml::from_str(text).expect("valid TOML");
+        let mut keys: Vec<String> = table.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    fn to_text<T: serde::Serialize>(value: &T) -> String {
+        toml::to_string(value).expect("the raw type serializes")
+    }
+
+    /// The prose above a setting states the range the code enforces.
+    ///
+    /// The value comparison above cannot see this. A range widened in the code
+    /// and left alone in the prose, or the reverse, leaves a file that documents
+    /// a value the server refuses. Somebody reads "between 0 and 999", writes
+    /// 400, and the server will not start.
+    ///
+    /// The prose is written "Between LOW and HIGH", so both numbers are looked
+    /// for in the paragraph above the setting. It is a text match on purpose:
+    /// the file is documentation for a person, and this checks the person's
+    /// numbers rather than a machine-readable copy of them.
+    #[test]
+    fn the_prose_states_the_range_the_code_enforces() {
+        use crate::{Node, Server};
+
+        let files = [
+            (ConfigFile::Node, Node::DOCUMENTED_RANGES),
+            (ConfigFile::Server, Server::DOCUMENTED_RANGES),
+        ];
+
+        for (file, ranges) in files {
+            for (setting, low, high) in ranges {
+                let prose = prose_above(file.default_text(), setting)
+                    .unwrap_or_else(|| panic!("{}: {setting} has no prose", file.name()));
+                assert!(
+                    prose.contains(&low.to_string()),
+                    "{}: the prose for {setting} never says its lowest value {low}\n{prose}",
+                    file.name()
+                );
+                assert!(
+                    prose.contains(&high.to_string()),
+                    "{}: the prose for {setting} never says its highest value {high}\n{prose}",
+                    file.name()
+                );
+            }
+        }
+    }
+
+    /// The `#:` block above a setting, or `None` when the setting is not there.
+    fn prose_above(text: &str, setting: &str) -> Option<String> {
+        let lines: Vec<&str> = text.lines().collect();
+        let at = lines
+            .iter()
+            .position(|line| is_setting(line) && line.starts_with(&format!("# {setting} =")))?;
+        let block: Vec<&str> = lines[..at]
+            .iter()
+            .rev()
+            .take_while(|above| above.trim().is_empty() || above.starts_with("#:"))
+            .filter(|above| above.starts_with("#:"))
+            .copied()
+            .collect();
+        Some(block.join(" "))
     }
 
     /// Uncommented, it is valid TOML. This is what catches a default value with

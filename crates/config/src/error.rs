@@ -34,11 +34,16 @@ impl ConfigError {
 
     /// The text is not TOML. The line comes from the parser when it has one,
     /// because "line 7" is the whole of what a person needs to fix it.
-    pub fn unparsable(file: &Path, source: &toml::de::Error) -> Self {
+    ///
+    /// `text` is the input that failed, and it is needed rather than convenient.
+    /// The parser reports a **byte offset**, and a person counts lines. The two
+    /// are the same number only in a file with no line breaks, so the offset is
+    /// converted here rather than printed under a field called `line`.
+    pub fn unparsable(file: &Path, source: &toml::de::Error, text: &str) -> Self {
         Self {
             file: file.to_path_buf(),
             setting: None,
-            line: source.span().map(|span| span.start),
+            line: source.span().map(|span| line_at(text, span.start)),
             problem: source.message().to_string(),
         }
     }
@@ -64,6 +69,16 @@ impl ConfigError {
     }
 }
 
+/// Which line an offset falls on, counting from one.
+///
+/// Counting line breaks before the offset. `char_indices` is not needed: a byte
+/// offset inside a multi-byte character still lands after the same number of
+/// line breaks, so the count is right whatever the text holds.
+fn line_at(text: &str, offset: usize) -> usize {
+    let upto = text.get(..offset).unwrap_or(text);
+    upto.bytes().filter(|byte| *byte == b'\n').count() + 1
+}
+
 impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.file.display())?;
@@ -71,7 +86,7 @@ impl std::fmt::Display for ConfigError {
             write!(f, ", setting {setting}")?;
         }
         if let Some(line) = self.line {
-            write!(f, ", at byte {line}")?;
+            write!(f, ", line {line}")?;
         }
         write!(f, ": {}", self.problem)
     }
@@ -99,9 +114,33 @@ mod tests {
 
     #[test]
     fn a_parse_error_carries_the_place_and_no_setting() {
-        let source = toml::from_str::<toml::Value>("a = = 1").expect_err("not TOML");
-        let error = ConfigError::unparsable(Path::new("server.toml"), &source);
+        let text = "a = = 1";
+        let source = toml::from_str::<toml::Value>(text).expect_err("not TOML");
+        let error = ConfigError::unparsable(Path::new("server.toml"), &source, text);
         assert!(error.setting.is_none());
-        assert!(error.line.is_some(), "the parser gave no place");
+        assert_eq!(error.line, Some(1));
+    }
+
+    /// The parser counts bytes and a person counts lines. A file with anything
+    /// above them is where the two stop agreeing, so the test puts some there.
+    #[test]
+    fn the_line_is_a_line_and_not_a_byte_offset() {
+        let text = "# a comment with an em dash \u{2014} and more\n\
+                    # another line, also not ASCII: \u{e9}\u{e9}\u{e9}\n\
+                    a = = 1\n";
+        let source = toml::from_str::<toml::Value>(text).expect_err("not TOML");
+        let error = ConfigError::unparsable(Path::new("server.toml"), &source, text);
+
+        assert_eq!(error.line, Some(3), "the offset was printed as a line");
+        assert!(error.to_string().contains("line 3"), "{error}");
+    }
+
+    #[test]
+    fn an_offset_on_the_first_line_is_line_one() {
+        assert_eq!(line_at("a = 1", 0), 1);
+        assert_eq!(line_at("a = 1", 4), 1);
+        assert_eq!(line_at("a\nb\nc", 4), 3);
+        // Past the end rather than panicking: an offset is not to be trusted.
+        assert_eq!(line_at("a\nb", 99), 2);
     }
 }

@@ -251,11 +251,12 @@ compiled into the code are two statements of one thing, and they drift. The test
 catches a typed value that is not valid TOML. Parsing the file as it ships would
 prove nothing, because as it ships it is entirely comments.
 
-That is half the guard, and the missing half is named here rather than claimed.
-Nothing yet compares the uncommented value with the default the code uses,
-because the types that hold those defaults arrive in `02-config-files.md`. The
-comparison belongs there, against the real types, and inventing types here to
-have something to compare against would be inventing the wrong ones.
+That was half the guard when this file was written, because the types holding
+those defaults arrive in `02-config-files.md`. They are there now, and so is the
+other half: uncommenting the file and validating it must produce exactly the
+compiled-in default, and the settings named in the file must be the settings the
+type has. The second direction catches the case the first cannot, which is a
+setting that exists in the code and is documented nowhere.
 
 ## Tasks
 
@@ -277,9 +278,10 @@ have something to compare against would be inventing the wrong ones.
       filesystem, and a failure removes it.
 - [x] Default file writer, one function per file, with the documentation in the
       text.
-- [ ] Compare every uncommented default with the value the code uses (needs the
-      configuration types from `02-config-files.md`). Uncommenting and parsing
-      is done, and it catches a typo; it cannot catch drift.
+- [x] Compare every uncommented default with the value the code uses. Done in
+      `02-config-files.md`, where the types are, and it checks both directions:
+      no written default disagrees with the code, and no setting exists in the
+      code that the file documents nowhere.
 - [x] The four conventions: `#:` for prose and `#` for settings, every setting
       commented at its default, folding section markers, and a stated range and
       unit for every value.
