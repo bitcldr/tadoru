@@ -54,6 +54,12 @@ Wait for the file to stop changing before reading it: a short quiet period after
 the last event for that path, 200 milliseconds to start with. An editor's
 several writes become one read.
 
+The pass at startup is the exception, and it is one deliberately. The binary runs
+it before it loads the configuration. An edit made while the server was stopped
+is therefore a revision by the time anything reads the files. A write in flight
+at that moment can be read halfway. The rest of it then arrives with the next
+pass. If the projection writes over it first, the rest of it is a kept copy.
+
 ### What the hash cannot prove, said plainly
 
 A hash proves two reads saw the same bytes. It does not prove those bytes are
@@ -311,9 +317,14 @@ timing, and a failure in one file would reject the other.
   assert nothing happened.
 - **A damaged edit is refused and the old configuration keeps serving.** Assert
   the answer to a query is still the old one.
-- **A truncated file caught mid-write settles.** Write half, wait past the
-  debounce, write the rest, and assert exactly one revision with the full
-  content.
+- **A truncated file caught mid-write settles.** Write half, write the rest
+  inside the quiet period, and assert exactly one revision with the whole
+  content. Wait for the pass at startup to finish first. That pass has no quiet
+  period, so it read the first of the two writes. The test then measured a race
+  rather than the debounce.
+- **A half read by one pass is finished by the next.** Read half through one
+  pass, write the rest, and assert the next pass takes the whole of it. This is
+  what an in-place editor produces at startup, where there is no quiet period.
 - **An edit while stopped is caught by the reconcile.** Change the file with the
   watcher not running, start, and assert the revision appears.
 - **Editor droppings are ignored.** Create `server.toml.swp` and assert nothing
