@@ -129,6 +129,15 @@ impl ControlStore {
         &self.path
     }
 
+    /// The connection, for a test that has to write a row this API cannot.
+    ///
+    /// Recovery has to cope with rows an earlier version or an interrupted run
+    /// left behind, and the only way to test that is to write one.
+    #[doc(hidden)]
+    pub fn lock_for_tests(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.lock()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
         // A poisoned lock means a thread panicked holding it. The database is
         // not damaged by that, and refusing every later write would turn one

@@ -13,7 +13,7 @@ means the phase's exit criteria in its `00-phase.md` are met.
 | ---------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------- |
 | 01 wire format and transports            | done        | All four exit criteria met 2026-09-06. Open tasks remain in the feature files; they are phase 02 work or later |
 | 02 forwarder and cache                   | done        | All four exit criteria met 2026-09-08. Open tasks remain in the feature files; they wait on configuration in phase 03 |
-| 03 config files, state stores, API       | in progress  | 2026-09-08: server runs on node.toml and server.toml; generation store built; control.sqlite built early because file 04 needs it |
+| 03 config files, state stores, API       | in progress  | 2026-09-08: the write path runs end to end; Set, ZoneUpdate, Rollback, the remaining file schemas, config-root projection and startup fallback are open |
 | 04 blocking, client groups, first deploy | not started | First homelab deployment milestone                                                                             |
 | 05 recursive resolver                    | not started |                                                                                                                |
 | 06 advanced cache                        | not started |                                                                                                                |

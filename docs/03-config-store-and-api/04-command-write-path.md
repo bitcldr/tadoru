@@ -79,16 +79,26 @@ The order of the writes is what makes those states recoverable:
 2. Stage the file set and validate it (`03-generations.md`).
 3. Mark it `staged`.
 4. Flip the pointer.
-5. Mark it `activated`, or `failed` with the reason.
+5. Mark it `activated`. **Not** `failed`: the pointer has moved by now, so a
+   failure here is a command whose row stays at `staged` for recovery. Only
+   steps 2 to 4 can be written off as failures.
 
 A crash between 4 and 5 leaves a generation active and a command that says
 `staged`. That is why recovery for `staged` is "activate it": the operation is
 idempotent, because activating a generation that is already active is writing
 the pointer it already holds.
 
-A crash between 1 and 3 leaves a revision number allocated and no directory. The
-number is skipped, which costs nothing: revision numbers are identifiers, not a
-count.
+A **failure** between 4 and 5 is the same state and must be treated the same
+way. Writing `failed` there would say the opposite of what the server is doing,
+and recovery would walk past a row it should have finished. So the failure
+handler covers steps 2 to 4 only, and a failure at step 5 leaves the row at
+`staged` for recovery. Review found the first version marking it failed.
+
+A crash between 1 and 2 leaves a revision number allocated and no directory. A
+crash inside 2 leaves a staging directory the next start deletes
+(`03-generations.md`), and one between 2 and 3 leaves a complete generation
+carrying its number that nothing points at. In every case the number is skipped,
+which costs nothing: revision numbers are identifiers, not a count.
 
 Discarding a `received` command means marking it `failed`, not deleting its row.
 The number stays spent, which is what keeps the next allocation unique, and the
@@ -130,7 +140,21 @@ rather than a set.
 
 ## Design
 
-Crate: `config`.
+Crate: `config`, which depends on `state` for the control database. `state`
+never depends on `config`: what they share is in `core`.
+
+### Where the file set comes from
+
+A generation is the whole file set, so applying a payload means reading what is
+running, changing it, and staging the result. What is running is the active
+generation's directory, and on a first boot there is none, so it is the config
+root instead. That is the projection `03-generations.md` describes, and on a
+first boot the projection is all there is.
+
+A file's scope comes from its name, because `02-config-files.md` makes the
+cluster boundary a file rather than a per-setting flag. `node.toml` and
+`bootstrap.toml` are local and everything else is shared, which is a question
+anybody can answer by looking.
 
 ```rust
 /// The one writer of every config file.
@@ -152,6 +176,10 @@ impl ConfigManager {
 looks heavy-handed next to everything else in this server, and it is right here:
 the operation is rare, it is measured in milliseconds, and the alternative is a
 carefully argued interleaving that nobody will re-derive in two years.
+
+It takes the time as an argument rather than reading a clock. Every row this
+writes is stamped by the caller, so a test can say what "now" is and the audit
+trail can be checked without waiting for one.
 
 ### The payload is a change, not a file
 
@@ -219,23 +247,50 @@ original outcome, so a retry gets the same answer as the attempt it is retrying.
 
 ## Tasks
 
-- [ ] `Command`, `CommandId`, `ChangeOrigin`, `Payload`.
-- [ ] `ControlStore` tables: commands, outcomes, revisions
+- [x] `Command`, `CommandId`, `ChangeOrigin`, `Payload`. `Command` and
+      `Payload` are in `config`; `CommandId`, `ChangeOrigin` and `CommandState`
+      are in `core`, because `state` needs those and must not depend on
+      `config`.
+- [x] `ControlStore` tables: commands, outcomes, revisions
       (`08-state-stores.md` owns the schema).
-- [ ] Record and allocate in one SQLite transaction.
-- [ ] The four command states, and the state written at each step.
-- [ ] Startup recovery: finish `staged`, discard `received`.
-- [ ] `ConfigManager::submit`, holding the lock for one whole command.
-- [ ] `Set` through `toml_edit`, preserving comments and layout.
-- [ ] `ReplaceFile`, for what the watcher sends.
-- [ ] `Batch`, validated together and applied as one revision.
-- [ ] `CreateFile` and `DeleteFile`, the second becoming a generation deletion.
-- [ ] `ZoneUpdate`, carrying the journal mark.
-- [ ] `Rollback`, as a new revision copying an old one's content.
-- [ ] Refuse a stale revision, and say which is current.
-- [ ] Recognise a repeated identifier and return the first outcome.
-- [ ] Write an outcome row for a refusal as well as for a success.
-- [ ] Audit query: every command, with origin, time, outcome and revision.
+- [x] Record and allocate in one SQLite transaction.
+- [x] The four command states, and the state written at each step.
+- [x] Startup recovery: finish `staged`, discard `received`. A command that
+      cannot be finished is failed with its reason and the next one is still
+      tried, because a server that will not start over one row is worse. The
+      binary calls it before it reads the configuration, because recovery can
+      change what the configuration is.
+- [x] `ConfigManager::submit`, holding the lock for one whole command.
+- [ ] `Set` through `toml_edit`, preserving comments and layout. Needs the
+      editing half of `02-config-files.md`, which is not built.
+- [x] `ReplaceFile`, for what the watcher sends.
+- [x] `Batch`, validated together and applied as one revision.
+- [x] Refuse a change that would leave a configuration this server cannot read.
+      Staging compares bytes and hashes, which says the directory holds what was
+      meant to be written and nothing about whether it parses.
+- [x] `CreateFile` and `DeleteFile`, the second becoming a generation deletion.
+- [ ] `ZoneUpdate`, carrying the journal mark. Needs the zone engine and its
+      journal, which is phase 09.
+- [ ] `Rollback`, as a new revision copying an old one's content. `Generations`
+      has the operation; what is missing is the manifest of the revision being
+      restored. It lives beside the command in `control.sqlite` and nothing
+      reads it back yet, so the payload refuses and says so.
+- [x] Refuse a stale revision, and say which is current.
+- [x] Recognise a repeated identifier and return the first outcome, whatever
+      that outcome was. A retry of a refused command is refused with the same
+      reason, and one of a command an earlier run left unfinished says so
+      rather than claiming either answer.
+- [x] Write an outcome row for a refusal as well as for a success.
+- [x] Audit query: every command, with origin, time, outcome and revision.
+- [ ] At startup, check that the pointer names the newest `activated` command's
+      revision, and activate it when it does not. Activating a generation flushes
+      the directory entry as a warning rather than a failure
+      (`01-storage-roots.md` says why), so a power failure straight afterwards
+      can lose the rename while the command's row already reads `activated`.
+      Recovery walks past an `activated` row, so nothing puts it right today.
+      The window is small and the repair is one comparison; it is a task rather
+      than a fix here because it belongs with the hot reload that reads the
+      pointer at startup (`07-hot-reload.md`).
 
 ## Testing
 
