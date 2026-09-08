@@ -7,15 +7,21 @@
 //! See `docs/03-config-store-and-api/`.
 
 pub mod atomic;
+pub mod check;
 pub mod defaults;
 pub mod error;
+pub mod node;
+pub mod raw;
 pub mod roots;
+pub mod server;
 
 use std::path::Path;
 
 pub use defaults::ConfigFile;
 pub use error::ConfigError;
+pub use node::{Node, Workers};
 pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
+pub use server::Server;
 
 /// The mode a config file is created with.
 ///
@@ -50,6 +56,25 @@ pub fn prepare(roots: &Roots) -> Result<Prepared, ConfigError> {
     }
 
     Ok(Prepared { written })
+}
+
+/// Read and validate every config file this server runs on.
+///
+/// Call it after [`prepare`], which is what makes the files exist. The first
+/// failure stops the read: a server that starts on half a configuration is
+/// worse than one that does not start, because the half it took is invisible.
+pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
+    Ok(Config {
+        node: Node::read(&roots.config.path.join(node::FILE))?,
+        server: Server::read(&roots.config.path.join(server::FILE))?,
+    })
+}
+
+/// Everything the files said, checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub node: Node,
+    pub server: Server,
 }
 
 /// What `prepare` did.
@@ -319,6 +344,38 @@ mod tests {
             std::fs::read_dir(&elsewhere).unwrap().next().is_none(),
             "it wrote through the link anyway"
         );
+    }
+
+    /// A first boot writes the files, and reading them back gives exactly the
+    /// defaults. This is the pair that matters: the writer and the reader agree.
+    #[test]
+    fn what_a_first_boot_writes_reads_back_as_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        prepare(&roots).unwrap();
+
+        let config = load(&roots).unwrap();
+        assert_eq!(config.node, Node::default());
+        assert_eq!(config.server, Server::default());
+    }
+
+    /// The first failure stops the read. A server running on half a
+    /// configuration took the other half invisibly.
+    #[test]
+    fn a_damaged_file_stops_the_read_and_names_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        prepare(&roots).unwrap();
+        std::fs::write(
+            roots.config.path.join(server::FILE),
+            "failure_ttl = 99999\n",
+        )
+        .unwrap();
+
+        let error = load(&roots).expect_err("99999 seconds is past the range");
+        let text = error.to_string();
+        assert!(text.contains(server::FILE), "{text}");
+        assert!(text.contains("failure_ttl"), "{text}");
     }
 
     #[test]
