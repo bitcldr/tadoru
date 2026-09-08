@@ -46,26 +46,44 @@ The binary lands in `target/release/ariadne`.
 ## Run
 
 ```bash
-# Answer on 127.0.0.1:5300, forwarding what we do not hold to Cloudflare and Google.
-ARIADNE_UPSTREAMS=1.1.1.1,8.8.8.8 cargo run -- 127.0.0.1:5300
+# Write the configuration files, then serve on what they say.
+cargo run -- --data-dir ./data
 ```
 
-The address is the first argument and defaults to `127.0.0.1:5300`. Port 5300 rather
-than 53, because 53 needs privilege a development run does not have. Binding 53 and
-dropping privilege comes later.
+The first run writes `data/config/node.toml` and `data/config/server.toml`, every
+setting commented out at its default with prose above it saying what it does. A run
+after that reads them and changes nothing. Without `--data-dir` the files go to
+`./data/config` in a development build and `/etc/ariadne` on Linux.
 
-`ARIADNE_UPSTREAMS` is a comma separated list of upstream resolvers. An entry is an
-address, with a port after it or left to default to 53. Names are not accepted: a name
-needs a resolver to become an address, which is the thing this list configures.
+Out of the box the server answers on `127.0.0.1:5300` and forwards nothing, so every
+name it does not hold itself gets NXDOMAIN. Port 5300 rather than 53, because 53 needs
+privilege a development run does not have. Binding 53 and dropping privilege comes
+later.
 
-```bash
-ARIADNE_UPSTREAMS=1.1.1.1                       # one upstream, port 53
-ARIADNE_UPSTREAMS=1.1.1.1:5353,9.9.9.9          # a port where you want one
-ARIADNE_UPSTREAMS=2606:4700:4700::1111,[::1]:53 # IPv6, bare or with a port
+To forward, name some upstreams in `data/config/server.toml`:
+
+```toml
+forwarders = ["1.1.1.1", "9.9.9.9"]
 ```
 
-If the variable is unset, Ariadne forwards nothing. It then answers only the two names
-compiled into the pipeline, and every other name gets NXDOMAIN.
+An entry is an address, with a port after it or left to default to 53. Names are not
+accepted: a name needs a resolver to become an address, which is the thing this list
+configures.
+
+To answer somewhere else, or on more than one address, edit `data/config/node.toml`:
+
+```toml
+listen = ["127.0.0.1:5300", "[::1]:5300"]
+udp_workers = 0          # 0 means one per core
+metrics_listen = ""      # empty turns the metrics endpoint off
+```
+
+Every address serves both UDP and TCP. A value the server cannot use stops it starting,
+with a message naming the file, the setting and the problem:
+
+```
+ariadne: data/config/server.toml, setting latency_alpha: 500 hundredths is outside 1 to 100 hundredths
+```
 
 Set `RUST_LOG` to change what is logged. The default is `info`.
 

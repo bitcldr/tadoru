@@ -108,12 +108,42 @@ pub struct DnsService {
     /// Shared by every clone, because a cache per transport worker would divide
     /// the hit ratio by the number of workers.
     cache: Arc<Cache>,
+    /// How long a resolution failure is remembered, so an upstream outage does
+    /// not become a flood this server aims at itself.
+    failure_ttl: Ttl,
     /// Where to send a question this server cannot answer itself.
     ///
     /// `None` means no recursion is offered, which is what the transports get
     /// until an upstream list is configured. Behind an `Arc` so every transport
     /// worker's clone shares one socket budget.
     forwarder: Option<Arc<Forwarder>>,
+}
+
+/// Everything the forwarding path is configured with.
+///
+/// One value rather than a builder method per setting. The upstream list, the
+/// retry policy and the latency alpha are read together when the forwarder is
+/// made, so setting them one at a time would mean whichever call came last
+/// silently rebuilt what the others had decided.
+#[derive(Debug, Clone)]
+pub struct Forwarding {
+    pub upstreams: Vec<Upstream>,
+    /// The client and the retry policy, which carry the upstream timeout, the
+    /// resolution deadline and the retry count.
+    pub resolution: Resolution,
+    /// How far one measurement moves an upstream's average, in hundredths.
+    pub latency_alpha: u32,
+}
+
+impl Forwarding {
+    /// Forward to these upstreams, with the defaults for everything else.
+    pub fn to(upstreams: Vec<Upstream>) -> Self {
+        Self {
+            upstreams,
+            resolution: Resolution::default(),
+            latency_alpha: u32::try_from(resolver::DEFAULT_ALPHA_PERCENT).unwrap_or(20),
+        }
+    }
 }
 
 /// The upstream list and the policy for spending it.
@@ -145,17 +175,18 @@ impl DnsService {
             deadline: Self::DEFAULT_DEADLINE,
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             cache: Arc::new(Cache::new(TtlLimits::default(), Cache::DEFAULT_BYTES)),
+            failure_ttl: Self::DEFAULT_FAILURE_TTL,
             forwarder: None,
         }
     }
 
-    /// How long a resolution failure is remembered.
+    /// How long a resolution failure is remembered when nothing says otherwise.
     ///
     /// RFC 9520 section 3.2 allows one second to five minutes. Sixty seconds is
     /// long enough to turn a retry storm into one query a minute per name, and
     /// short enough that an upstream coming back is noticed quickly.
-    /// Configuration replaces this in phase 03.
-    const FAILURE_LIFETIME: Ttl = match Ttl::new(60) {
+    /// `server.toml` says otherwise through [`DnsService::with_failure_ttl`].
+    pub const DEFAULT_FAILURE_TTL: Ttl = match Ttl::new(60) {
         Some(ttl) => ttl,
         None => Ttl::ZERO,
     };
@@ -165,18 +196,48 @@ impl DnsService {
         &self.cache
     }
 
-    /// Forward what this server cannot answer to these upstreams.
+    /// Forward what this server cannot answer, as `forwarding` describes.
     ///
-    /// An empty list is the same as none: there is nowhere to forward to, so
-    /// the server does not claim recursion it cannot provide.
-    pub fn with_upstreams(mut self, upstreams: Vec<Upstream>) -> Self {
+    /// An empty upstream list is the same as none: there is nowhere to forward
+    /// to, so the server does not claim recursion it cannot provide.
+    #[must_use]
+    pub fn with_forwarding(mut self, forwarding: Forwarding) -> Self {
+        let Forwarding {
+            upstreams,
+            resolution,
+            latency_alpha,
+        } = forwarding;
         self.forwarder = (!upstreams.is_empty()).then(|| {
             Arc::new(Forwarder {
-                resolution: Resolution::default(),
-                health: UpstreamHealth::new(&upstreams),
+                resolution,
+                health: UpstreamHealth::new(&upstreams).with_alpha(latency_alpha),
                 upstreams,
             })
         });
+        self
+    }
+
+    /// Forward to these upstreams, with the defaults for everything else.
+    #[must_use]
+    pub fn with_upstreams(self, upstreams: Vec<Upstream>) -> Self {
+        self.with_forwarding(Forwarding::to(upstreams))
+    }
+
+    /// Answer from this cache, which the caller sized and gave its TTL limits.
+    ///
+    /// The cache arrives built rather than as its settings, because the caller
+    /// already holds it: the binary reports its size on a timer, and building a
+    /// second one here would report the wrong one.
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<Cache>) -> Self {
+        self.cache = cache;
+        self
+    }
+
+    /// How long a resolution failure is remembered.
+    #[must_use]
+    pub fn with_failure_ttl(mut self, ttl: Ttl) -> Self {
+        self.failure_ttl = ttl;
         self
     }
 
@@ -536,7 +597,7 @@ impl DnsService {
                 request.question.name.clone().into_owned(),
                 request.question.qclass,
                 request.question.qtype,
-                Self::FAILURE_LIFETIME,
+                self.failure_ttl,
                 arrived,
             )
         {
@@ -1445,6 +1506,109 @@ mod tests {
             "the failure was asked again: {} attempts",
             asked.load(Ordering::Relaxed)
         );
+    }
+
+    /// The retry policy that came with the forwarding is the one spent.
+    ///
+    /// Counted against an upstream that refuses everything, so the number of
+    /// attempts is the policy made visible. Reading the field back would pass
+    /// if `with_forwarding` threw the policy away and used the default.
+    #[tokio::test]
+    async fn the_configured_retry_policy_is_the_one_spent() {
+        use resolver::{RetryPolicy, UpstreamClient};
+
+        let attempts = |max_retries| async move {
+            let (upstream, asked) = denying_upstream(Rcode::SERVFAIL).await;
+            let service = DnsService::new().with_forwarding(Forwarding {
+                upstreams: vec![upstream],
+                resolution: Resolution::new(
+                    UpstreamClient::new(),
+                    RetryPolicy {
+                        max_retries,
+                        ..RetryPolicy::default()
+                    },
+                ),
+                latency_alpha: 20,
+            });
+            let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+            let mut out = Vec::new();
+            service
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await;
+            asked.load(Ordering::Relaxed)
+        };
+
+        // No retries is one attempt. The default policy allows two more.
+        assert_eq!(attempts(0).await, 1, "a retry was spent that was refused");
+        assert!(
+            attempts(2).await > 1,
+            "the configured retries were not spent"
+        );
+    }
+
+    /// The configured lifetime is the lifetime a remembered failure gets.
+    ///
+    /// One second, then a wait past it, then the upstream is asked again. The
+    /// default is sixty seconds, so this fails if the constant is still in use.
+    /// It costs a real second, which is why there is one of these and not one
+    /// per setting.
+    #[tokio::test]
+    async fn the_configured_failure_lifetime_is_the_one_used() {
+        let (upstream, asked) = denying_upstream(Rcode::SERVFAIL).await;
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        let one_second = Ttl::new(1).expect("1 is a TTL");
+        let service = DnsService::new()
+            .with_upstreams(vec![upstream])
+            .with_failure_ttl(one_second);
+
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let after_first = asked.load(Ordering::Relaxed);
+
+        // Inside the lifetime: remembered, so nothing is asked.
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            after_first,
+            "the failure was not remembered at all"
+        );
+
+        // Past it: forgotten, so the upstream is asked again. Sixty seconds,
+        // the default, would leave this equal.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        assert!(
+            asked.load(Ordering::Relaxed) > after_first,
+            "the failure outlived the one second it was given"
+        );
+    }
+
+    /// The cache the service answers from is the one it was given, so the
+    /// binary can report the size of the cache that is actually serving.
+    #[test]
+    fn the_cache_given_is_the_cache_used() {
+        let mine = Arc::new(Cache::new(TtlLimits::default(), 1 << 20));
+        let service = DnsService::new().with_cache(mine.clone());
+        assert!(
+            Arc::ptr_eq(service.cache(), &mine),
+            "the service built its own cache instead"
+        );
+    }
+
+    /// An empty list is no forwarding, whatever policy came with it.
+    #[test]
+    fn forwarding_to_nowhere_is_not_forwarding() {
+        let empty = Forwarding::to(Vec::new());
+        assert!(DnsService::new().with_forwarding(empty).forwarder.is_none());
     }
 
     /// The other way a resolution fails: the resolver itself reports an error
