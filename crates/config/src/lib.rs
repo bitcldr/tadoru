@@ -1,0 +1,409 @@
+//! Where configuration lives, and what it says.
+//!
+//! This crate owns the two storage roots, the file set, and the reading and
+//! validating of it. It knows nothing about DNS: the types it produces are
+//! handed to whoever needs them (`docs/00-project/01-architecture.md`).
+//!
+//! See `docs/03-config-store-and-api/`.
+
+pub mod atomic;
+pub mod defaults;
+pub mod error;
+pub mod roots;
+
+use std::path::Path;
+
+pub use defaults::ConfigFile;
+pub use error::ConfigError;
+pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
+
+/// The mode a config file is created with.
+///
+/// Readable by the service account and its group, and by nobody else. The
+/// config directory is 0750 for the same reason: what is in it is not secret,
+/// and it is nobody else's business.
+pub const CONFIG_FILE_MODE: u32 = 0o640;
+
+/// The mode a directory this crate creates is given.
+pub const DIRECTORY_MODE: u32 = 0o750;
+
+/// Make the roots, write any config file that is missing, and say what happened.
+///
+/// A **missing** file is written with its documented defaults. An **existing**
+/// file is left exactly as it is, whatever is in it: replacing one that will not
+/// parse would destroy what somebody wrote, and the loss would look like the
+/// server working. Reading and validating happens afterwards, and says which
+/// file and which line.
+pub fn prepare(roots: &Roots) -> Result<Prepared, ConfigError> {
+    create_root(&roots.config)?;
+    create_root(&roots.state)?;
+    create_root(&roots.runtime)?;
+
+    let mut written = Vec::new();
+    for file in ConfigFile::ALL {
+        let path = roots.config.path.join(file.name());
+        if path.exists() {
+            continue;
+        }
+        atomic::write(&path, file.default_text(), CONFIG_FILE_MODE)?;
+        written.push(*file);
+    }
+
+    Ok(Prepared { written })
+}
+
+/// What `prepare` did.
+#[derive(Debug)]
+pub struct Prepared {
+    /// The files that were not there and now are. Empty on every boot after the
+    /// first, which is what makes "this was a first boot" a fact rather than a
+    /// guess.
+    pub written: Vec<ConfigFile>,
+}
+
+impl Prepared {
+    pub fn was_first_boot(&self) -> bool {
+        !self.written.is_empty()
+    }
+}
+
+/// Create a root that is missing, with the mode from the layout.
+///
+/// What is created depends on where the path came from, and the rule is: **we
+/// make what we chose, and we refuse to invent what you named.**
+///
+/// A path this server picked, from the platform defaults or from `--data-dir`,
+/// is made whole, parents and all. The development default is `./data/state`
+/// under the working directory, and refusing it because `./data` is not there
+/// would mean a checkout could not be run.
+///
+/// A path an operator named, in a flag or in `bootstrap.toml`, is created only
+/// when its parent is already there. A missing parent means the path is wrong
+/// rather than that the directory has not been made yet, and quietly building
+/// `/srv/ariadne/config` under a `/srv` that does not exist helps nobody.
+///
+/// A root that is a symbolic link is refused, whoever chose it. Following one
+/// would write the configuration somewhere other than the root this server just
+/// logged, and tighten the modes on that other place instead. Moving the roots
+/// is what `--config-dir` and `bootstrap.toml` are for, and they say where
+/// everything went. Found by review.
+fn create_root(root: &Decided) -> Result<(), ConfigError> {
+    let path = &root.path;
+    refuse_a_symbolic_link(path)?;
+    if path.is_dir() {
+        return narrow_mode(path, DIRECTORY_MODE);
+    }
+
+    let ours = matches!(root.source, Source::Default | Source::DataDir);
+    if ours {
+        std::fs::create_dir_all(path).map_err(|e| ConfigError::unwritable(path, &e))?;
+        return narrow_mode(path, DIRECTORY_MODE);
+    }
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.is_dir()
+    {
+        return Err(ConfigError::invalid(
+            path,
+            "directory",
+            format!(
+                "its parent {} does not exist, so this path is probably a typo",
+                parent.display()
+            ),
+        ));
+    }
+
+    std::fs::create_dir(path).map_err(|e| ConfigError::unwritable(path, &e))?;
+    narrow_mode(path, DIRECTORY_MODE)
+}
+
+/// Refuse a root that is a symbolic link, so nothing is written through one.
+///
+/// This looks at the last component alone, which is the one this server would
+/// create or write into. A symbolic link higher up is the operator's own layout
+/// and none of this crate's business.
+fn refuse_a_symbolic_link(path: &Path) -> Result<(), ConfigError> {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        // Not there at all, which is the ordinary case on a first boot.
+        return Ok(());
+    };
+    if !metadata.file_type().is_symlink() {
+        return Ok(());
+    }
+    Err(ConfigError::invalid(
+        path,
+        "directory",
+        "this root is a symbolic link. Writing through one would put the \
+         configuration somewhere other than the path in the startup log. Name \
+         the real directory with a flag or in bootstrap.toml instead",
+    ))
+}
+
+/// Narrow a mode that is wider than the layout allows, and never widen one.
+///
+/// Narrowing is safe and widening is not: a directory somebody deliberately
+/// made stricter must stay stricter, and one left world-readable by an unset
+/// umask should not stay that way.
+#[cfg(unix)]
+fn narrow_mode(path: &Path, allowed: u32) -> Result<(), ConfigError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let metadata = std::fs::metadata(path).map_err(|e| ConfigError::unreadable(path, &e))?;
+    let current = metadata.permissions().mode() & 0o777;
+    let narrowed = current & allowed;
+    if narrowed == current {
+        return Ok(());
+    }
+
+    tracing::info!(
+        path = %path.display(),
+        from = format!("{current:o}"),
+        to = format!("{narrowed:o}"),
+        "narrowed permissions"
+    );
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(narrowed))
+        .map_err(|e| ConfigError::unwritable(path, &e))
+}
+
+#[cfg(not(unix))]
+fn narrow_mode(_path: &Path, _allowed: u32) -> Result<(), ConfigError> {
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn roots_in(base: &Path) -> Roots {
+        let decided = |name: &str| Decided {
+            path: base.join(name),
+            source: Source::Flag,
+        };
+        Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        }
+    }
+
+    #[test]
+    fn a_first_boot_writes_the_whole_file_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+
+        let prepared = prepare(&roots).unwrap();
+        assert!(prepared.was_first_boot());
+        assert_eq!(prepared.written.len(), ConfigFile::ALL.len());
+
+        for file in ConfigFile::ALL {
+            let path = roots.config.path.join(file.name());
+            assert!(path.is_file(), "{} was not written", file.name());
+        }
+    }
+
+    /// The second boot changes nothing. This is the half that catches a writer
+    /// rewriting on every start, which would undo an operator's edit.
+    #[test]
+    fn a_second_boot_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        prepare(&roots).unwrap();
+
+        let path = roots.config.path.join(ConfigFile::Server.name());
+        std::fs::write(&path, "# mine\nforwarders = [\"9.9.9.9\"]\n").unwrap();
+
+        let prepared = prepare(&roots).unwrap();
+        assert!(!prepared.was_first_boot());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# mine\nforwarders = [\"9.9.9.9\"]\n",
+            "a second boot overwrote an edit"
+        );
+    }
+
+    /// An existing file that will not parse is never replaced. Replacing it
+    /// would destroy what somebody wrote and look like the server working.
+    #[test]
+    fn a_damaged_file_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        prepare(&roots).unwrap();
+
+        let path = roots.config.path.join(ConfigFile::Server.name());
+        std::fs::write(&path, "forwarders = ").unwrap();
+
+        prepare(&roots).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "forwarders = ");
+    }
+
+    #[test]
+    fn the_roots_are_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        prepare(&roots).unwrap();
+
+        assert!(roots.config.path.is_dir());
+        assert!(roots.state.path.is_dir());
+        assert!(roots.runtime.path.is_dir());
+    }
+
+    /// A path this server chose is made whole, parents and all. The
+    /// development default is under the working directory, and refusing it
+    /// because its parent is not there would mean a checkout could not be run.
+    #[test]
+    fn a_root_we_chose_is_created_with_its_parents() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = Roots {
+            config: Decided {
+                path: dir.path().join("data/config"),
+                source: Source::DataDir,
+            },
+            state: Decided {
+                path: dir.path().join("data/state"),
+                source: Source::DataDir,
+            },
+            runtime: Decided {
+                path: dir.path().join("deeper/still/run"),
+                source: Source::Default,
+            },
+        };
+
+        prepare(&roots).unwrap();
+        assert!(roots.config.path.is_dir());
+        assert!(roots.runtime.path.is_dir());
+    }
+
+    /// A path an operator named is not invented. A missing parent means the
+    /// path is wrong rather than unmade.
+    #[test]
+    fn a_missing_parent_is_refused_and_the_message_says_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = Roots {
+            config: Decided {
+                path: dir.path().join("typo/deeper/config"),
+                source: Source::Flag,
+            },
+            state: Decided {
+                path: dir.path().join("state"),
+                source: Source::Flag,
+            },
+            runtime: Decided {
+                path: dir.path().join("run"),
+                source: Source::Flag,
+            },
+        };
+
+        let error = prepare(&roots).expect_err("the parent is not there");
+        let text = error.to_string();
+        assert!(text.contains("typo"), "{text}");
+        assert!(text.contains("does not exist"), "{text}");
+    }
+
+    /// Following a symbolic link would write the configuration somewhere other
+    /// than the root the startup log named, and narrow the modes there too.
+    #[cfg(unix)]
+    #[test]
+    fn a_root_that_is_a_symbolic_link_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let roots = roots_in(dir.path());
+        std::os::unix::fs::symlink(&elsewhere, &roots.config.path).unwrap();
+
+        let error = prepare(&roots).expect_err("a symbolic link root is refused");
+        assert!(error.to_string().contains("symbolic link"), "{error}");
+        assert!(
+            std::fs::read_dir(&elsewhere).unwrap().next().is_none(),
+            "it wrote through the link anyway"
+        );
+    }
+
+    #[test]
+    fn preparing_twice_is_the_same_as_preparing_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        prepare(&roots).unwrap();
+        prepare(&roots).unwrap();
+        assert!(roots.config.path.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_wider_than_the_layout_is_narrowed_and_never_widened() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+
+        // Wider than the layout allows: the world can read it.
+        std::fs::create_dir_all(&roots.config.path).unwrap();
+        std::fs::set_permissions(&roots.config.path, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        prepare(&roots).unwrap();
+        let mode = std::fs::metadata(&roots.config.path)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o750, "a wide directory was not narrowed");
+
+        // Stricter than the layout asks for: somebody meant that, so it stays.
+        std::fs::set_permissions(&roots.state.path, std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        prepare(&roots).unwrap();
+        let mode = std::fs::metadata(&roots.state.path)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700, "a strict directory was widened");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_written_config_file_is_not_world_readable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        prepare(&roots).unwrap();
+
+        let path = roots.config.path.join(ConfigFile::Server.name());
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o007, 0, "the world can read it: {mode:o}");
+    }
+
+    /// The whole point of the format: a fresh installation runs on the
+    /// compiled-in defaults, and the file is documentation until somebody
+    /// changes something.
+    #[test]
+    fn what_a_first_boot_writes_sets_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        prepare(&roots).unwrap();
+
+        for file in ConfigFile::ALL {
+            let text = std::fs::read_to_string(roots.config.path.join(file.name())).unwrap();
+            let parsed: toml::Table = toml::from_str(&text).unwrap();
+            assert!(parsed.is_empty(), "{} sets something", file.name());
+        }
+    }
+
+    #[test]
+    fn a_relative_root_works_for_a_development_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let previous = std::env::current_dir().unwrap();
+        // Serialized against other tests by being the only one that does this.
+        std::env::set_current_dir(dir.path()).unwrap();
+
+        let outcome = std::panic::catch_unwind(|| {
+            let roots = roots_in(&PathBuf::from("."));
+            prepare(&roots).unwrap();
+            assert!(PathBuf::from("./config").is_dir());
+        });
+
+        std::env::set_current_dir(previous).unwrap();
+        outcome.unwrap();
+    }
+}

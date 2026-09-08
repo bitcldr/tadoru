@@ -23,6 +23,13 @@ metrics-exporter-prometheus = { version = "0.17", default-features = false, feat
 arc-swap = "1"
 socket2 = { version = "0.6", features = ["all"] }
 thiserror = "2"
+# Configuration is TOML text and the file set is deserialized into raw types
+# before being validated into domain types (ADR-012).
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+# The command line: `--data-dir` and the `config` subcommands.
+clap = { version = "4", features = ["derive"] }
+tempfile = "3"
 # Transaction identifiers must be unpredictable (RFC 5452 section 9.2), so this
 # is a security dependency rather than a convenience one.
 rand = "0.9"
@@ -32,6 +39,7 @@ dns-proto = { path = "crates/dns-proto" }
 dhcp-proto = { path = "crates/dhcp-proto" }
 ariadne-core = { path = "crates/core" }
 cache = { path = "crates/cache" }
+config = { path = "crates/config" }
 pipeline = { path = "crates/pipeline" }
 resolver = { path = "crates/resolver" }
 server = { path = "crates/server" }
