@@ -3,6 +3,7 @@ name = "ariadne"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "The Ariadne DNS and DHCP server. Reads the configuration, wires the crates together, and runs."
 
 [[bin]]
 name = "ariadne"

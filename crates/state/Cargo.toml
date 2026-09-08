@@ -3,6 +3,7 @@ name = "state"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "The SQLite stores, one concrete type per concern and no shared trait. Holds the command log today; auth, leases and telemetry follow."
 
 # Rule: the SQLite stores, one concrete type per concern. It persists domain
 # types from `ariadne-core` and knows nothing about DNS or about the shape of a
