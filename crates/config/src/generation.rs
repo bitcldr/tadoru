@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::atomic;
@@ -44,7 +45,8 @@ pub const KEEP: usize = 10;
 /// shared files could not describe what this node runs, and one that travelled
 /// whole would carry `node.toml` to a peer and tell it to listen on this node's
 /// addresses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Scope {
     /// Stays on this machine. `node.toml` and `bootstrap.toml`.
     Local,
@@ -53,7 +55,7 @@ pub enum Scope {
 }
 
 /// One file in a generation, with what it takes to know it is intact.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileEntry {
     /// Relative to the generation's directory, so a generation can be moved.
     pub path: PathBuf,
@@ -70,7 +72,7 @@ pub struct FileEntry {
 }
 
 /// Everything one revision of the configuration is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigGeneration {
     pub revision: u64,
     /// What this was derived from, so the chain can be walked back.
@@ -82,6 +84,43 @@ pub struct ConfigGeneration {
     /// Files the parent had and this one does not. An absent file is otherwise
     /// indistinguishable from one that failed to copy.
     pub deletions: Vec<PathBuf>,
+}
+
+impl ConfigGeneration {
+    /// Write this down for a restart to read back.
+    ///
+    /// TOML because this crate already reads and writes it, and because a
+    /// person looking at a stuck command in the database can read what it was
+    /// going to do. `state` keeps these bytes without knowing what they are.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, ConfigError> {
+        toml::to_string(self)
+            .map(String::into_bytes)
+            .map_err(|error| {
+                ConfigError::invalid(
+                    Path::new("generation"),
+                    "generation",
+                    format!("could not be written down: {error}"),
+                )
+            })
+    }
+
+    /// Read one back. A restart does this to finish a command left staged.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ConfigError> {
+        let text = std::str::from_utf8(bytes).map_err(|error| {
+            ConfigError::invalid(
+                Path::new("generation"),
+                "generation",
+                format!("is not text: {error}"),
+            )
+        })?;
+        toml::from_str(text).map_err(|error| {
+            ConfigError::invalid(
+                Path::new("generation"),
+                "generation",
+                format!("could not be read back: {error}"),
+            )
+        })
+    }
 }
 
 /// The files a generation is made from: a relative path, its bytes, its scope.
