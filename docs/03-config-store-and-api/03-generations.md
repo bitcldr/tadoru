@@ -26,6 +26,19 @@ stale by definition, and the lookup misses instead of the cache being walked.
 
 No RFC. ADR-013 decides this; the rules below are what it costs to keep.
 
+### What is built and what is not
+
+The store is here: staging, the pointer, verification, the chain walk, pruning
+and rollback. Nothing calls it yet. What makes a generation is a command
+(`04-command-write-path.md`), and what reads one at startup is the hot reload
+(`07-hot-reload.md`), so this file builds the thing both of those need.
+
+Three parts wait on something that does not exist. Journal marks need the zone
+engine (phase 09). Revision allocation needs `control.sqlite`
+(`08-state-stores.md`). Projecting a generation back into `CONFIG_ROOT` is one
+half of a pair whose other half is the reconcile in `05-file-watcher.md`, and
+building it alone would be building something nothing can check.
+
 ### What a generation is
 
 ```text
@@ -54,7 +67,7 @@ pub struct ConfigGeneration {
 pub struct FileEntry {
     pub path: PathBuf,
     pub bytes: u64,
-    pub blake3: [u8; 32],
+    pub digest: [u8; 32],
     /// Local files travel with the node; shared files travel with the cluster.
     pub scope: Scope,
 }
@@ -67,6 +80,18 @@ would activate it.
 `deletions` exists because a generation is the whole set: removing a zone has to
 be expressible, and an absent file is otherwise indistinguishable from a file
 that failed to copy.
+
+### A file set names paths, and a path is not allowed to leave
+
+Every path in a file set is relative and goes nowhere but down. A `FileSet`
+arrives from a command, and in phase 12 from another node, so it is data rather
+than something this server wrote. An entry called `../current` would write over
+the pointer that decides what is running, and `../1/node.toml` would rewrite a
+generation that is meant to be immutable. Both would then **verify**, because
+the manifest describes what was written wherever it went.
+
+The check runs over the whole set before anything is written, so a set with one
+bad path in it writes nothing rather than half of itself. Review found this one.
 
 ### A generation holds both scopes, and only one of them travels
 
@@ -103,13 +128,22 @@ truncation is a request to it rather than a file operation here.
 ### The order of the steps, and why each one is where it is
 
 1. **Stage.** Write the new file set into `generations/<new>/`, a temporary name
-   first, and `fsync` each file.
-2. **Validate.** Parse and validate every file, and check the whole set for
+   first, `fsync` each file, and then `fsync` each directory that was made,
+   deepest first. Flushing a file does not make its **name** durable, so a
+   generation whose files were all flushed inside a directory that was not can
+   lose entries in a power failure while the pointer that names it survives.
+   A failure here stops the stage, which is honest: nothing points at this yet.
+2. **Read back.** Check every file against the manifest, still under the
+   temporary name. The rename comes after, so the only thing a crash can leave
+   is a directory the next start deletes. Renaming first and checking after left
+   a directory carrying a revision's number that nobody had checked, and since
+   a revision is written once, that number could never be used again.
+3. **Validate.** Parse and validate every file, and check the whole set for
    agreement: a client group naming a blocklist that is not there is valid TOML
    and an invalid configuration.
-3. **Flip.** Write the pointer atomically: a temporary file, `fsync`, rename,
+4. **Flip.** Write the pointer atomically: a temporary file, `fsync`, rename,
    then `fsync` the directory.
-4. **Publish.** Build the runtime snapshot and publish it (`07-hot-reload.md`).
+5. **Publish.** Build the runtime snapshot and publish it (`07-hot-reload.md`).
 
 Validation comes before the flip because the flip is the point of no return for
 this revision. Publishing comes after, because a snapshot that fails to build is
@@ -117,7 +151,16 @@ a bug in the server rather than a fault in the configuration, and the durable
 record already says what the operator asked for.
 
 Staging under a temporary name and renaming means an interrupted stage leaves a
-directory nothing points at, which the next start deletes.
+directory under the staging name, which the next start deletes.
+
+There is one window left, and it is deliberate. A crash **after** the rename and
+before the flip leaves a complete, checked generation carrying its number and
+nothing pointing at it. That is not damage: it is the same state as a stage that
+succeeded and was never activated, which the design already allows, and startup
+must not delete numbered directories on sight because a command that is being
+recovered may be about to activate one. What it costs is that the revision
+number is spent, and since numbers come from the command's transaction rather
+than from counting directories, that is a number nothing will ask for again.
 
 ### The generation is the truth; the config root is a copy of it
 
@@ -143,11 +186,32 @@ That is why the watcher compares against the running generation's manifest
 rather than against what it read last: the manifest is the truth, and the file
 is what somebody typed.
 
+### Nothing in a generation may be a link
+
+A generation's directory must be a directory, every level under it must be a
+directory, and every file must be a regular file. `revisions` lists what to keep
+by reading names and never following links, so anything reached through a link
+is outside what pruning knows to protect.
+
+The costly case is a level in the middle. A revision whose `zones` points into
+an older revision verifies file by file, because the contents it leads to are
+right, and then pruning deletes the older revision and takes the files a newer
+generation still needs. Checking only the last component missed it. Review found
+this one and the two either side of it.
+
+A file set also names each file by a plain relative path, with no leading `.`.
+`./node.toml` and `node.toml` are two keys in a `FileSet` and one file on disk,
+so a set could carry two entries and two hashes for one file, and half the
+manifest would describe something that is not there. Only a **leading** one can
+do that: `Path` compares by components and drops an internal `.`, so
+`zones/./zone.toml` and `zones/zone.toml` are already one key.
+
 ### The pointer is the only thing that decides
 
 Nothing reads "the newest directory". A generation that was staged and never
-activated must not become active because it happens to sort last, and after a
-rollback the newest directory is deliberately not the running one.
+activated must not become active because it happens to sort last, and a stage
+interrupted after its rename leaves a numbered directory that was never anybody's
+configuration.
 
 ### Rollback is a flip, not an undo
 
@@ -155,6 +219,14 @@ Rolling back writes a **new** revision whose content is a copy of an old one,
 and points at that. The history stays append-only, so the audit log can say
 "revision 9 restored the content of revision 6" instead of the number going
 backwards and two different configurations sharing a revision number.
+
+Its deletions are worked out from the generation it **follows**, not copied from
+the one it restores. A generation's deletions describe it against its own
+parent, which is a different transition. Rolling revision 9 back to revision 6:
+a zone revision 9 added and revision 6 never had must be recorded as deleted,
+and a zone revision 6 had and revision 9 dropped comes back as a file, which
+needs no deletion at all. Revision 6's own deletions describe neither of those,
+because they are about revision 5. Review found it.
 
 ### What is kept
 
@@ -168,6 +240,13 @@ watches.
 Read the pointer. Verify the generation it names against its manifest. If it is
 missing or damaged, walk back the parent chain to the newest one that verifies,
 activate that, and say loudly what happened.
+
+The **parent chain**, not the numbers. A revision that was staged and abandoned
+has a number and was never anybody's configuration, so choosing it because it
+sorts below the damaged one would apply work that was thrown away. Review found
+that: the first version walked the numbers downwards. The parent is read from
+the recorded manifest, so damage to the files does not damage the chain, and the
+walk is bounded because a damaged record could otherwise describe a loop.
 
 If none verifies, the server starts on compiled-in defaults and says so. A DNS
 server that will not answer because its configuration history is damaged has
@@ -183,12 +262,22 @@ pub struct Generations {
 }
 
 impl Generations {
-    /// The active revision, or `None` on a first boot.
-    pub fn current(&self) -> Option<u64>;
+    /// The active revision, `None` on a first boot, and an error when the
+    /// pointer is there and cannot be read. Those are three different things:
+    /// treating the third as the first lets pruning run without knowing what is
+    /// running, and delete it.
+    pub fn current(&self) -> Result<Option<u64>, ConfigError>;
 
-    /// Stage a file set, validate it, and return it unactivated.
-    pub fn stage(&self, files: FileSet, parent: Option<u64>)
-        -> Result<Staged, ConfigError>;
+    /// Stage a file set, verify what was written, and return it unactivated.
+    ///
+    /// The revision is supplied rather than allocated here; see below.
+    pub fn stage(
+        &self,
+        revision: u64,
+        parent: Option<u64>,
+        files: &FileSet,
+        deletions: Vec<PathBuf>,
+    ) -> Result<Staged, ConfigError>;
 
     /// Move the pointer. The only function that changes what is running.
     pub fn activate(&self, staged: Staged) -> Result<u64, ConfigError>;
@@ -210,42 +299,97 @@ change that was not recorded.
 The number is not the directory's creation time and not a counter in a file:
 both of those can go backwards after a restore.
 
+That database does not exist yet, so `stage` takes the revision as an argument
+rather than allocating one. Counting the directories instead would be the
+counter this section rules out, and it would be a decision made by the module
+that has the least reason to make it.
+
+The manifest a revision was recorded with lives beside the command, in the same
+database, so `newest_intact` takes a lookup closure rather than reading a
+manifest from the generation's own directory.
+
+The first version of this paragraph said a manifest inside the directory it
+describes cannot say the directory is damaged. That is wrong, and review said
+so: an internal manifest finds a missing file and a changed hash perfectly well,
+and neither location survives corruption that rewrites the manifest and the
+files together. The real reason is that the manifest is already being written
+durably, inside the transaction that records the command, and a second copy
+would be a second thing to keep in step. The cost is that persisting the
+manifest becomes part of the activation protocol rather than a side effect of
+writing the directory.
+
 ### Hashing
 
-BLAKE3 over the file contents, and the manifest holds the hash and the length.
+SHA-256 over the file contents, and the manifest holds the hash and the length.
 The length is not redundant: a truncation that happens to collide is not the
 worry, but a length is cheap to check first and it makes the common failure fast
 to detect.
 
+The plan said BLAKE3 and the code uses SHA-256. ADR-001 allows crypto primitives
+from ring and RustCrypto only, and the reference BLAKE3 crate is neither, so
+taking it would have meant an ADR superseding that rule. The rule is worth more
+than the speed: what this hash does is notice a file that a full disk truncated,
+which any modern hash does, and these files are kilobytes, so the speed BLAKE3
+buys is speed nothing is waiting for. Both digests are 32 bytes, so nothing else
+about the manifest changed.
+
 ## Tasks
 
-- [ ] `generations/` under the state root, created with the mode from
-      `01-storage-roots.md`.
-- [ ] `ConfigGeneration` and `FileEntry`, with the hash, the length and the
+- [x] `generations/` under the state root, created with the mode from
+      `01-storage-roots.md`. Its files and its nested directories too, and not
+      by the umask: review found them being created with whatever the process
+      happened to have.
+- [x] `ConfigGeneration` and `FileEntry`, with the hash, the length and the
       scope per file.
 - [ ] `JournalMark` per zone: the sequence number and the hash of the last
-      transaction.
+      transaction (needs the zone engine, phase 09).
 - [ ] Restoring a generation truncates each journal to its mark, through the
-      zone engine, and refuses when a mark cannot be found.
-- [ ] `stage`: write into a temporary directory, `fsync` each file, rename.
+      zone engine, and refuses when a mark cannot be found (needs the zone
+      engine, phase 09).
+- [x] `stage`: write into a temporary directory, `fsync` each file, rename.
+      It reads every file back against the manifest before returning, because a
+      full disk truncates without saying so and a generation first checked at
+      startup is one found broken at the worst moment.
 - [ ] Validate the whole set, including agreement between files, before the
-      flip.
-- [ ] `activate`: write the pointer atomically and `fsync` the directory.
+      flip. The per-file validation is `02-config-files.md`; agreement between
+      files needs the files that refer to each other, which arrive in phase 04.
+- [x] `activate`: write the pointer atomically and `fsync` the directory. It
+      takes a `Staged` bound to the store that made it, so a generation cannot
+      be staged under one store and activated under another.
 - [ ] Project the activated generation into `CONFIG_ROOT`, file by file,
-      atomically, after the pointer moves.
-- [ ] `Staged` as its own type, consumed by `activate`.
+      atomically, after the pointer moves (paired with the reconcile in
+      `05-file-watcher.md`, and meaningless without it).
+- [x] `Staged` as its own type, consumed by `activate`.
 - [ ] Revision numbers from `control.sqlite`, in the command's transaction.
-- [ ] Rollback as a new revision copying an old one's content.
-- [ ] Keep the last 10, never the active one, and delete the rest.
-- [ ] Delete staged directories nothing points at, on startup.
-- [ ] Startup: verify against the manifest, walk back the parent chain, and fall
-      back to compiled-in defaults with a loud message.
+      `stage` takes the number as an argument until that database exists.
+- [x] Rollback as a new revision copying an old one's content. `rollback` reads
+      the old generation, checks it against what it was recorded as holding, and
+      stages a new revision from it, so a rollback to a damaged generation is
+      refused rather than restoring damage.
+- [x] Keep the last 10, never the active one, and delete the rest.
+- [x] Delete staged directories nothing points at, on startup. The rename is
+      the last step of staging, so a directory carrying a revision's number has
+      been written and checked, and the only thing a crash before that leaves is
+      a staging name. A checked generation that was never activated stays, which
+      is the same state as a stage nobody activated.
+- [x] Walk back the parent chain to the newest generation that verifies, and
+      make it activatable. `newest_intact` walks, `reopen` turns what it found
+      into something `activate` takes.
+- [ ] Startup uses that walk, and falls back to compiled-in defaults with a loud
+      message when nothing verifies. The pieces are here and nothing calls them:
+      what reads a generation at startup is the hot reload in
+      `07-hot-reload.md`, and the fallback is a decision about what the server
+      does, not about what this store offers.
 
 ## Testing
 
 - **A stage that is interrupted leaves nothing running.** Stage, do not
-  activate, restart, and assert the previous generation is still the active one
-  and the staged directory is gone.
+  activate, restart, and assert the previous generation is still the active
+  one. A stage interrupted **before** the rename leaves a staging name, and the
+  restart deletes it. One interrupted after the rename leaves a complete
+  generation carrying its number, and the restart leaves it alone: it is the
+  same state as a stage nobody activated, and a command being recovered may be
+  about to activate it.
 - **A damaged generation is not activated.** Flip a byte in a staged file and
   assert the manifest check catches it, naming the file.
 - **The pointer decides, not the sort order.** Activate revision 5, stage 6 and
@@ -254,17 +398,20 @@ to detect.
   is 10 with the content of 6, and that the audit says so.
 - **Rollback puts the journal back too.** Apply dynamic updates after revision
   6, roll back to it, and assert the journal is truncated to its mark rather
-  than replaying transactions the master never saw.
+  than replaying transactions the master never saw. Waits for the zone engine.
 - **A generation names the scope of every file**, so the shared subset can be
   taken without a second list.
-- **Retention keeps the active one.** Make 15 generations, activate an old one,
-  and assert it survives the pruning.
+- **Retention keeps the active one.** Stage 15 generations and activate an early
+  one, then assert it survives the pruning. Staged and activated are different
+  states, so this is reachable without writing the pointer by hand: a rollback
+  cannot produce it, because a rollback moves the number forward.
 - **A missing pointer is a first boot**, and a pointer naming a directory that
   is not there walks back the chain.
 - **The config root follows the generation.** Activate, and assert the files on
   disk match the generation. Interrupt the projection, restart, and assert the
-  reconcile finishes it.
-- **All of it damaged** starts on defaults and says so, rather than refusing.
+  reconcile finishes it. Waits for `05-file-watcher.md`.
+- **All of it damaged** is reported as nothing intact, so the caller starts on
+  defaults and says so rather than refusing.
 - The atomic pointer write, tested by a reader in another thread that must only
   ever see one of the two values.
 
