@@ -26,9 +26,12 @@ There is no RFC here either. These are our rules.
 
 - Round-trip time per upstream, from sending the query to accepting a matching
   reply.
-- A timeout is recorded as a sample at the timeout value, not skipped. An
-  upstream that never answers must look slow, and skipping the sample makes it
-  look like it has no history.
+- A timeout is recorded as a sample at the timeout value, not skipped, and not
+  at what the clock says either. An upstream that never answers must look slow,
+  and skipping the sample makes it look like it has no history. An attempt gets
+  the smaller of its own timeout and what is left of the deadline, so a late
+  attempt gives up early: recording that elapsed time would make an upstream
+  that did not answer at all look faster than one that did. Found by review.
 - A discarded reply, the mismatches from `01-upstream-client.md`, is not a
   sample. It says nothing about the upstream's speed.
 
@@ -40,6 +43,9 @@ There is no RFC here either. These are our rules.
   upstream holds several addresses, which are separate machines that fail
   separately (`01-upstream-client.md`). UDP and TCP to the same address also
   have different costs, and mixing them makes both numbers wrong.
+- What an **upstream** is worth, for the choosing, is what its best address is
+  worth. A retry moves to the next address of the same upstream, so the one that
+  answers is the one that matters.
 
 ### How the choice is made
 
@@ -58,18 +64,18 @@ duplicate.
   retry in `01-upstream-client.md`, and it costs the failed attempt's timeout
   before it starts.
 
-Concurrent forwarding is a separate switch, and the phase goal names it: ask more
-than one upstream at once and take the first answer. It is configuration, off by
-default, and bounded to two.
+Concurrent forwarding is a separate switch, and the phase goal names it: ask
+more than one upstream at once and take the first answer. It is configuration,
+off by default, and bounded to two.
 
 With three upstreams configured and the defaults, one query goes to one place:
 
-| Situation                     | Upstreams queried                          |
-| ----------------------------- | ------------------------------------------ |
-| Ordinary query                | One, the fastest, about 90 percent of them |
-| Exploration                   | One, a slower one, about 10 percent        |
-| The chosen upstream fails     | A second, after the first attempt gave up  |
-| Concurrent forwarding, if on  | Two at once, every query                   |
+| Situation                    | Upstreams queried                          |
+| ---------------------------- | ------------------------------------------ |
+| Ordinary query               | One, the fastest, about 90 percent of them |
+| Exploration                  | One, a slower one, about 10 percent        |
+| The chosen upstream fails    | A second, after the first attempt gave up  |
+| Concurrent forwarding, if on | Two at once, every query                   |
 
 The difference between the last two rows is the whole argument below. The retry
 sends a second query only when it has to. Concurrency sends one always,
@@ -221,19 +227,38 @@ cost us a socket and a task. It is already paid for, which is a different thing.
       `CacheKey` has nowhere for an address and widening it would cost every key
       in the cache.
 
-- [ ] `UpstreamHealth` in `resolver`, one rolling average per address and
-      protocol, not per upstream.
-- [ ] Record a timeout as a sample at the timeout value.
-- [ ] Do not record a discarded reply as a sample.
-- [ ] Try an upstream with no history, so a new one can earn its place.
-- [ ] Weighted choice: 90 percent to the fastest, 10 percent split evenly over
-      the others, so a losing upstream keeps producing samples.
-- [ ] `alpha` from configuration, defaulting to 0.2.
-- [ ] Lock-free read path: an atomic per upstream, not `arc_swap`.
+- [x] `UpstreamHealth` in `resolver`, one rolling average per address and
+      protocol, not per upstream. The entries are a vector fixed at
+      construction, indexed by position in the configured list, which is what
+      makes the read path an index rather than a lookup behind a lock. A list
+      that changes is a new one, which phase 03 builds when a generation
+      commits.
+- [x] Record a timeout as a sample at the timeout value.
+- [x] Do not record a discarded reply as a sample. Nothing has to enforce it: a
+      discarded reply never ends an attempt, so the only outcomes that reach the
+      recording are an answer and a timeout.
+- [x] Try an upstream with no history, so a new one can earn its place.
+- [x] Weighted choice: 90 percent to the fastest, 10 percent split evenly over
+      the others, so a losing upstream keeps producing samples. A counter and
+      not a random draw: the share is what matters, and a counter gives exactly
+      the share where a generator gives it on average and a test would have to
+      hedge. One query spends one turn of it, which the first version got wrong
+      by choosing twice per query.
+- [ ] `alpha` from configuration, defaulting to 0.2. The value is 0.2 and it is
+      a constant; configuration arrives in phase 03 with everything else.
+- [x] Lock-free read path: an atomic per upstream, not `arc_swap`.
 - [ ] Concurrent forwarding to two upstreams, off by default, with the loser's
-      answer used as a sample and discarded.
-- [ ] Metrics: latency per upstream as a histogram, queries per upstream, and
-      timeouts per upstream. Per-upstream latency is a phase exit criterion.
+      answer used as a sample and discarded. It needs the configuration switch
+      that phase 03 brings, and it is off by default, so nothing is missing from
+      what this phase ships.
+- [x] Metrics: latency per upstream as a histogram, and queries per upstream.
+      Both labelled by the configured address and the protocol. That reverses
+      what `01-upstream-client.md` said, and the reason is in that file: the
+      worry was a time series per resolver in the world, and a configured
+      address is one an operator chose. Timeouts per upstream are visible as the
+      difference between the query counter and the histogram's count, so they
+      are not a third metric. Measured on the wire: three upstreams, and 27, 2
+      and 1 queries.
 
 ## Testing
 

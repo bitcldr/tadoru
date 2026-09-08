@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use dns_proto::{Edns, Message, MessageKind, Opcode, Question, Rcode, RecordType};
-use metrics::{counter, histogram};
+use metrics::counter;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::Instant;
@@ -20,8 +20,8 @@ use tokio::time::Instant;
 use crate::error::UpstreamError;
 use crate::request::Request;
 use crate::telemetry::{
-    EDNS_FALLBACKS, TCP_FALLBACKS, UPSTREAM_ANSWERS, UPSTREAM_DURATION, UPSTREAM_FAILURES,
-    UPSTREAM_MISMATCHES, UPSTREAM_QUERIES,
+    EDNS_FALLBACKS, TCP_FALLBACKS, UPSTREAM_ANSWERS, UPSTREAM_FAILURES, UPSTREAM_MISMATCHES,
+    UPSTREAM_QUERIES,
 };
 use crate::upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
 
@@ -214,7 +214,6 @@ impl UpstreamClient {
             .ok_or(UpstreamError::NoAddresses)?;
 
         let protocol = upstream.protocol.label();
-        let started = std::time::Instant::now();
         let mut outcome = self.attempt(request, upstream, address, deadline).await;
 
         // An upstream that does not understand EDNS answers FORMERR or NOTIMP
@@ -251,11 +250,10 @@ impl UpstreamClient {
 
         counter!(UPSTREAM_QUERIES, "protocol" => protocol).increment(1);
         match &outcome {
-            Ok(_) => {
-                counter!(UPSTREAM_ANSWERS, "protocol" => protocol).increment(1);
-                histogram!(UPSTREAM_DURATION, "protocol" => protocol)
-                    .record(started.elapsed().as_secs_f64());
-            }
+            // The duration is recorded by `health`, which knows which upstream
+            // this was. Recording it here as well put two label sets on one
+            // metric name, and a graph of it then counted every query twice.
+            Ok(_) => counter!(UPSTREAM_ANSWERS, "protocol" => protocol).increment(1),
             Err(error) => {
                 counter!(UPSTREAM_FAILURES, "protocol" => protocol, "reason" => error.label())
                     .increment(1);

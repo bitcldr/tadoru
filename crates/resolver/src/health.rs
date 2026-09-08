@@ -1,0 +1,455 @@
+//! How fast each upstream has been answering, and which one to ask next.
+//!
+//! A configured list of upstreams is a list of equals until one of them is not.
+//! Resolvers go slow before they go down, and a fixed order sends every query
+//! to one taking 400 milliseconds while a healthy one sits idle. Round-robin is
+//! no better: it spreads the damage evenly instead of avoiding it.
+//!
+//! The failure caching in `03-negative-caching.md` handles an upstream that is
+//! plainly broken. This handles the commoner case, where an upstream still
+//! answers but is now the slowest way to an answer.
+//!
+//! See `docs/02-forwarder-and-cache/05-latency-based-selection.md`.
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::Duration;
+
+use metrics::{counter, histogram};
+
+use crate::telemetry;
+use crate::upstream::Upstream;
+
+/// How far one sample moves the average, in hundredths.
+///
+/// A fifth of the way, which is a long way: a single 200 millisecond answer
+/// takes an average of 20 milliseconds to 56, and a single two second timeout
+/// takes one millisecond to 400. That is deliberate, because an upstream that
+/// has just failed to answer is not the one to ask next, and it is also why
+/// this is a starting value rather than a conclusion. Configuration replaces it
+/// in phase 03.
+const ALPHA_PERCENT: u64 = 20;
+
+/// How often the fastest upstream is chosen, in hundredths.
+///
+/// Not all of them. An upstream that stops being chosen stops producing
+/// samples, and an average that receives no samples never moves: it freezes at
+/// whatever it last was, however stale. The remaining share is the only thing
+/// that lets a recovery be noticed, which makes it load-bearing rather than a
+/// refinement.
+const FASTEST_PERCENT: u32 = 90;
+
+/// What we know about how each upstream has been behaving.
+///
+/// One entry per address of every upstream, in the order the upstreams were
+/// given, fixed at construction. That is what makes the read path an index
+/// rather than a lookup behind a lock: every query reads this and every answer
+/// writes it, from every worker, so a mutex here would queue the whole server
+/// behind one lock.
+#[derive(Debug)]
+pub struct UpstreamHealth {
+    /// The smoothed round-trip time of each address, in microseconds. Zero
+    /// means no sample has ever been taken.
+    ///
+    /// Read with `Relaxed` and written with a compare-and-swap. A lost update
+    /// under contention loses one sample, which an average that forgets
+    /// geometrically does not care about.
+    latency: Vec<AtomicU32>,
+    /// Where each upstream's addresses begin in `latency`.
+    starts: Vec<usize>,
+    /// A counter that decides the weighted choice, so a test can reason about
+    /// the shares without a random generator in the way.
+    choices: AtomicU64,
+}
+
+impl UpstreamHealth {
+    /// One entry per address of every upstream, in the order given.
+    pub fn new(upstreams: &[Upstream]) -> Self {
+        let mut starts = Vec::with_capacity(upstreams.len() + 1);
+        let mut total = 0;
+        for upstream in upstreams {
+            starts.push(total);
+            total += upstream.addresses.len();
+        }
+        starts.push(total);
+
+        Self {
+            latency: (0..total).map(|_| AtomicU32::new(0)).collect(),
+            starts,
+            choices: AtomicU64::new(0),
+        }
+    }
+
+    /// How many upstreams this was built for.
+    pub fn len(&self) -> usize {
+        self.starts.len().saturating_sub(1)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Which upstream to ask first.
+    ///
+    /// An upstream with no samples is chosen before any comparison, because an
+    /// upstream that is never chosen never gets samples and so could never be
+    /// compared. Otherwise the fastest most of the time, and one of the others
+    /// the rest of it.
+    pub fn choose(&self, upstreams: &[Upstream]) -> usize {
+        // Built for a different list than the one being asked about. That is a
+        // caller's mistake rather than a state to reason about, and the first
+        // upstream is the answer that cannot be wrong: it is the order the
+        // operator gave.
+        if upstreams.len() <= 1 || upstreams.len() != self.len() {
+            return 0;
+        }
+
+        if let Some(unknown) = (0..self.len()).find(|index| self.smoothed(*index).is_none()) {
+            return unknown;
+        }
+
+        let Some(fastest) = self.fastest() else {
+            return 0;
+        };
+
+        // A counter and not a random draw. The share is what matters, and a
+        // counter gives exactly the share while a generator gives it on
+        // average, which a test would then have to hedge against.
+        let turn = self.choices.fetch_add(1, Ordering::Relaxed);
+        #[allow(clippy::cast_possible_truncation)]
+        let percent = (turn % 100) as u32;
+        if percent < FASTEST_PERCENT {
+            return fastest;
+        }
+
+        // The rest, spread evenly over the upstreams that are not the fastest.
+        let others = self.len() - 1;
+        if others == 0 {
+            return fastest;
+        }
+        // The position **within** the exploring window, so the ten turns of one
+        // block are spread over the losers. Using the block number instead sent
+        // every explore of a block to one loser, which with four upstreams
+        // meant two of them waited a hundred queries for a sample.
+        let nth = (percent - FASTEST_PERCENT) as usize % others;
+        (0..self.len())
+            .filter(|index| *index != fastest)
+            .nth(nth)
+            .unwrap_or(fastest)
+    }
+
+    /// Record how long an answer took.
+    ///
+    /// A timeout is a sample at the timeout value, not a skipped one: an
+    /// upstream that never answers must look slow, and skipping it makes it
+    /// look like it has no history at all. A reply that failed the RFC 5452
+    /// checks is **not** a sample, because it says nothing about the upstream's
+    /// speed; the caller does not offer one.
+    pub fn record(
+        &self,
+        upstream: usize,
+        address: usize,
+        socket: SocketAddr,
+        protocol: &'static str,
+        rtt: Duration,
+    ) {
+        let Some(cell) = self.cell(upstream, address) else {
+            return;
+        };
+
+        #[allow(clippy::cast_possible_truncation)]
+        let sample = u32::try_from(rtt.as_micros()).unwrap_or(u32::MAX).max(1);
+        let _ = cell.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |average| {
+            Some(blend(average, sample))
+        });
+
+        // Both labels on one recording. Two places recording one metric name
+        // with different label sets counted every query twice, which review of
+        // the numbers on the wire made obvious.
+        histogram!(
+            telemetry::UPSTREAM_DURATION,
+            "upstream" => socket.to_string(),
+            "protocol" => protocol,
+        )
+        .record(rtt.as_secs_f64());
+        counter!(
+            telemetry::UPSTREAM_CHOSEN,
+            "upstream" => socket.to_string(),
+            "protocol" => protocol,
+        )
+        .increment(1);
+    }
+
+    /// The smoothed round-trip time of an upstream, or `None` when none of its
+    /// addresses has ever answered.
+    ///
+    /// The **best** of its addresses. One upstream holds several, which are
+    /// separate machines that fail separately, and a retry moves to the next
+    /// one; what an upstream is worth is therefore what its best address is
+    /// worth, not what the first one happens to be.
+    pub fn smoothed(&self, upstream: usize) -> Option<Duration> {
+        let (start, end) = self.range(upstream)?;
+        (start..end)
+            .filter_map(
+                |index| match self.latency.get(index)?.load(Ordering::Relaxed) {
+                    0 => None,
+                    micros => Some(Duration::from_micros(u64::from(micros))),
+                },
+            )
+            .min()
+    }
+
+    /// The cell holding one address of one upstream.
+    fn cell(&self, upstream: usize, address: usize) -> Option<&AtomicU32> {
+        let (start, end) = self.range(upstream)?;
+        let index = start + address;
+        (index < end).then(|| self.latency.get(index))?
+    }
+
+    fn range(&self, upstream: usize) -> Option<(usize, usize)> {
+        Some((*self.starts.get(upstream)?, *self.starts.get(upstream + 1)?))
+    }
+
+    fn fastest(&self) -> Option<usize> {
+        (0..self.len())
+            .filter_map(|index| Some((index, self.smoothed(index)?)))
+            .min_by_key(|(_, latency)| *latency)
+            .map(|(index, _)| index)
+    }
+}
+
+/// One step of the exponentially weighted average.
+///
+/// `average + alpha * (sample - average)`, in integers. Old samples fade
+/// geometrically rather than falling off the end of a window, which is the
+/// behaviour wanted anyway, and it costs one word of state instead of a ring
+/// buffer and a walk over it.
+fn blend(average: u32, sample: u32) -> u32 {
+    if average == 0 {
+        return sample;
+    }
+    let average = u64::from(average);
+    let sample = u64::from(sample);
+    // Rounded, not truncated. Truncating leaves an average of one microsecond
+    // stuck at one for every sample up to four, because a fifth of the way from
+    // 1 to 4 is 1.6 and the fraction is thrown away.
+    let blended = (average * (100 - ALPHA_PERCENT) + sample * ALPHA_PERCENT + 50) / 100;
+    u32::try_from(blended).unwrap_or(u32::MAX).max(1)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    fn upstreams(count: u8) -> Vec<Upstream> {
+        (0..count)
+            .map(|n| Upstream::udp([SocketAddr::from((Ipv4Addr::new(192, 0, 2, n + 1), 53))]))
+            .collect()
+    }
+
+    fn address(n: u8) -> SocketAddr {
+        SocketAddr::from((Ipv4Addr::new(192, 0, 2, n + 1), 53))
+    }
+
+    /// The numbers in `05-latency-based-selection.md`, which the file states as
+    /// the behaviour of an alpha of 0.2 rather than assuming it.
+    #[test]
+    fn one_sample_moves_the_average_a_long_way() {
+        assert_eq!(blend(20_000, 200_000), 56_000, "20 ms then a 200 ms answer");
+        assert_eq!(blend(1_000, 2_000_000), 400_800, "1 ms then a 2 s timeout");
+    }
+
+    #[test]
+    fn the_first_sample_is_the_average() {
+        assert_eq!(blend(0, 1_234), 1_234);
+    }
+
+    /// An upstream that has never answered is chosen before any comparison,
+    /// because one that is never chosen never gets a sample and so could never
+    /// be compared.
+    #[test]
+    fn an_upstream_with_no_history_is_tried() {
+        let health = UpstreamHealth::new(&upstreams(3));
+        let list = upstreams(3);
+
+        assert_eq!(health.choose(&list), 0);
+        health.record(0, 0, address(0), "udp", Duration::from_millis(1));
+        assert_eq!(health.choose(&list), 1, "the next one nobody has tried");
+        health.record(1, 0, address(1), "udp", Duration::from_millis(1));
+        assert_eq!(health.choose(&list), 2);
+    }
+
+    /// The fastest gets most of the queries, and the others get the rest. All
+    /// of them would be the bug: an upstream that receives nothing produces no
+    /// samples, and its average freezes.
+    #[test]
+    fn the_fastest_gets_most_and_the_others_get_some() {
+        let list = upstreams(2);
+        let health = UpstreamHealth::new(&list);
+        health.record(0, 0, address(0), "udp", Duration::from_millis(1));
+        health.record(1, 0, address(1), "udp", Duration::from_millis(200));
+
+        let mut chosen = [0usize; 2];
+        for _ in 0..1_000 {
+            chosen[health.choose(&list)] += 1;
+        }
+
+        assert_eq!(chosen[0], 900, "the fastest takes ninety percent");
+        assert_eq!(chosen[1], 100, "and the slower one keeps being sampled");
+    }
+
+    /// Choosing is a decision with a share attached, so one query spends one
+    /// turn of it. Asking twice per query would halve the share the policy
+    /// says it gives.
+    #[test]
+    fn one_choice_spends_one_turn() {
+        let list = upstreams(2);
+        let health = UpstreamHealth::new(&list);
+        health.record(0, 0, address(0), "udp", Duration::from_millis(1));
+        health.record(1, 0, address(1), "udp", Duration::from_millis(200));
+
+        // Ninety of the first hundred turns go to the fastest, so the
+        // hundredth call is the first that does not.
+        for turn in 0..90 {
+            assert_eq!(health.choose(&list), 0, "turn {turn}");
+        }
+        assert_eq!(health.choose(&list), 1, "the ninety-first turn explores");
+    }
+
+    /// With three upstreams the exploring share is split evenly over the two
+    /// that are not the fastest, rather than all of it going to one.
+    #[test]
+    fn the_exploring_share_is_split_over_the_others() {
+        let list = upstreams(3);
+        let health = UpstreamHealth::new(&list);
+        health.record(0, 0, address(0), "udp", Duration::from_millis(1));
+        health.record(1, 0, address(1), "udp", Duration::from_millis(200));
+        health.record(2, 0, address(2), "udp", Duration::from_millis(300));
+
+        let mut chosen = [0usize; 3];
+        for _ in 0..1_000 {
+            chosen[health.choose(&list)] += 1;
+        }
+
+        assert_eq!(chosen[0], 900);
+        assert_eq!(chosen[1], 50, "half of the exploring share");
+        assert_eq!(chosen[2], 50, "and the other half");
+    }
+
+    /// One upstream holds several addresses, which are separate machines that
+    /// fail separately. Measuring them together would let a dead alternate hide
+    /// behind a healthy primary, or the reverse.
+    #[test]
+    fn each_address_of_an_upstream_is_measured_on_its_own() {
+        let pair = vec![Upstream::udp([address(0), address(1)])];
+        let health = UpstreamHealth::new(&pair);
+
+        health.record(0, 0, address(0), "udp", Duration::from_secs(2));
+        assert_eq!(health.smoothed(0), Some(Duration::from_secs(2)));
+
+        // The second address answers quickly, and the upstream is worth what
+        // its best address is worth, because a retry moves to that one.
+        health.record(0, 1, address(1), "udp", Duration::from_millis(5));
+        assert_eq!(health.smoothed(0), Some(Duration::from_millis(5)));
+    }
+
+    /// An average that truncates cannot rise by less than a whole unit, so a
+    /// small average stays where it is however slow the samples become.
+    #[test]
+    fn a_small_average_can_still_rise() {
+        assert_eq!(blend(1, 4), 2, "a fifth of the way from 1 to 4 is 1.6");
+        assert_eq!(blend(1, 2), 1, "and a fifth of the way to 2 is 1.2");
+    }
+
+    /// The exploring turns of one block are spread over the losers. Sending
+    /// them all to one meant that with four upstreams two of them waited a
+    /// hundred queries for a sample.
+    #[test]
+    fn one_block_of_exploring_reaches_every_loser() {
+        let list = upstreams(4);
+        let health = UpstreamHealth::new(&list);
+        health.record(0, 0, address(0), "udp", Duration::from_millis(1));
+        for n in 1..4u8 {
+            health.record(
+                usize::from(n),
+                0,
+                address(n),
+                "udp",
+                Duration::from_millis(100),
+            );
+        }
+
+        let mut chosen = [0usize; 4];
+        // One block of a hundred, which holds ten exploring turns.
+        for _ in 0..100 {
+            chosen[health.choose(&list)] += 1;
+        }
+
+        assert_eq!(chosen[0], 90);
+        for (n, count) in chosen.iter().enumerate().skip(1) {
+            assert!(*count > 0, "upstream {n} got nothing in a whole block");
+        }
+    }
+
+    /// A timeout is a sample at the timeout value. Skipping it would leave an
+    /// upstream that never answers looking like one with no history, which is
+    /// the one thing that gets chosen first.
+    #[test]
+    fn a_timeout_counts_against_an_upstream() {
+        let list = upstreams(2);
+        let health = UpstreamHealth::new(&list);
+        health.record(0, 0, address(0), "udp", Duration::from_millis(20));
+        health.record(1, 0, address(1), "udp", Duration::from_secs(2));
+
+        assert_eq!(health.fastest(), Some(0));
+        assert!(health.smoothed(1).unwrap() > Duration::from_secs(1));
+    }
+
+    /// The average is the point: one slow answer from a healthy resolver is
+    /// normal and must not hand its place to a slower one for good.
+    #[test]
+    fn one_slow_answer_does_not_settle_the_matter() {
+        let list = upstreams(2);
+        let health = UpstreamHealth::new(&list);
+        for _ in 0..20 {
+            health.record(0, 0, address(0), "udp", Duration::from_millis(10));
+        }
+        health.record(1, 0, address(1), "udp", Duration::from_millis(50));
+
+        // One 200 millisecond answer takes the fast one to 48 milliseconds,
+        // which is still ahead of 50.
+        health.record(0, 0, address(0), "udp", Duration::from_millis(200));
+        assert_eq!(health.fastest(), Some(0), "one slow answer lost its place");
+    }
+
+    /// Recovery, in the number of samples the constants say it takes. The file
+    /// works this out as 21 samples for an upstream returning from 2 seconds
+    /// against a 20 millisecond incumbent.
+    #[test]
+    fn a_recovered_upstream_takes_its_place_back() {
+        let list = upstreams(2);
+        let health = UpstreamHealth::new(&list);
+        health.record(0, 0, address(0), "udp", Duration::from_millis(20));
+        health.record(1, 0, address(1), "udp", Duration::from_secs(2));
+        assert_eq!(health.fastest(), Some(0));
+
+        let mut samples = 0;
+        while health.fastest() != Some(1) {
+            health.record(1, 0, address(1), "udp", Duration::from_millis(1));
+            samples += 1;
+            assert!(samples < 100, "recovery took more than the policy allows");
+        }
+        assert_eq!(samples, 21, "the number the file works out from alpha");
+    }
+
+    #[test]
+    fn one_upstream_is_always_the_choice() {
+        let list = upstreams(1);
+        let health = UpstreamHealth::new(&list);
+        assert_eq!(health.choose(&list), 0);
+        health.record(0, 0, address(0), "udp", Duration::from_secs(5));
+        assert_eq!(health.choose(&list), 0, "there is nowhere else to go");
+    }
+}

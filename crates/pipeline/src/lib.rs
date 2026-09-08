@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use ariadne_core::{Generation, NegativeAnswer, RecordSet};
 use cache::{Cache, TtlLimits};
 use metrics::{counter, histogram};
-use resolver::{InFlight, Joined, Request, Resolution, assemble, cacheable};
+use resolver::{InFlight, Joined, Request, Resolution, UpstreamHealth, assemble, cacheable};
 
 // `with_upstreams` takes this type, so a caller that cannot name it cannot call
 // the function. Re-exported rather than duplicated, so there stays one
@@ -121,6 +121,10 @@ pub struct DnsService {
 struct Forwarder {
     resolution: Resolution,
     upstreams: Vec<Upstream>,
+    /// How fast each of them has been answering. Read on every query and
+    /// written on every answer, so it holds one atomic per upstream rather
+    /// than anything a lock would guard.
+    health: UpstreamHealth,
 }
 
 impl Default for DnsService {
@@ -169,6 +173,7 @@ impl DnsService {
         self.forwarder = (!upstreams.is_empty()).then(|| {
             Arc::new(Forwarder {
                 resolution: Resolution::default(),
+                health: UpstreamHealth::new(&upstreams),
                 upstreams,
             })
         });
@@ -577,7 +582,11 @@ impl Forwarder {
     /// client. What crosses over is the data: the response code, the answer
     /// records, and the authority section a negative answer needs.
     async fn forward(&self, request: &Request<'_>) -> Answer<'static> {
-        match self.resolution.resolve(request, &self.upstreams).await {
+        match self
+            .resolution
+            .resolve(request, &self.upstreams, &self.health)
+            .await
+        {
             Ok(reply) => {
                 // A reply arrived, and it can still be a failure: every upstream
                 // answered SERVFAIL or REFUSED, and the last of those codes is

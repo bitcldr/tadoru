@@ -71,12 +71,23 @@ pub const INFLIGHT_REFUSED: &str = "dns_inflight_refused_total";
 /// Distinct questions in flight right now.
 pub const INFLIGHT: &str = "dns_inflight_questions";
 
-/// How long an upstream took to answer, in seconds. Labelled by protocol.
+/// How long an upstream took to answer, in seconds. Labelled by the configured
+/// address and by protocol.
 ///
-/// Per address rather than per upstream is a decision for
-/// `05-latency-based-selection.md`. This histogram is the operator's view, and
-/// a label per address would give a time series per resolver in the world.
+/// Labelled per address after all, which reverses what this comment said while
+/// `01-upstream-client.md` was the only file writing it. The worry was a time
+/// series per resolver in the world; the label here is a **configured**
+/// address, so the number of series is the size of the upstream list and an
+/// operator chose every one of them. Per-upstream latency is an exit criterion
+/// for phase 02, and it cannot be met without the label.
 pub const UPSTREAM_DURATION: &str = "dns_upstream_duration_seconds";
+
+/// Queries sent to each configured upstream, labelled by its address.
+///
+/// The other half of the picture: the histogram says how fast an upstream is,
+/// and this says how much of the traffic it is getting. A slow upstream whose
+/// share does not fall is a selection that is not working.
+pub const UPSTREAM_CHOSEN: &str = "dns_upstream_chosen_total";
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -96,6 +107,7 @@ mod tests {
         COALESCED_SENT,
         ABANDONED,
         INFLIGHT_REFUSED,
+        UPSTREAM_CHOSEN,
     ];
     const ALL: &[&str] = &[
         UPSTREAM_QUERIES,
@@ -111,6 +123,7 @@ mod tests {
         ABANDONED,
         INFLIGHT_REFUSED,
         INFLIGHT,
+        UPSTREAM_CHOSEN,
         UPSTREAM_DURATION,
     ];
 
@@ -160,6 +173,7 @@ mod tests {
         assert_eq!(ABANDONED, "dns_coalesced_abandoned_total");
         assert_eq!(INFLIGHT_REFUSED, "dns_inflight_refused_total");
         assert_eq!(INFLIGHT, "dns_inflight_questions");
+        assert_eq!(UPSTREAM_CHOSEN, "dns_upstream_chosen_total");
         assert_eq!(UPSTREAM_DURATION, "dns_upstream_duration_seconds");
     }
 }
