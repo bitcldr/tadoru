@@ -21,6 +21,7 @@ use tokio::time::Instant;
 
 use crate::client::UpstreamClient;
 use crate::error::UpstreamError;
+use crate::health::UpstreamHealth;
 use crate::request::Request;
 use crate::telemetry::{UPSTREAM_REJECTIONS, UPSTREAM_RETRIES};
 use crate::upstream::Upstream;
@@ -131,12 +132,21 @@ impl Resolution {
         &self,
         request: &Request<'_>,
         upstreams: &[Upstream],
+        health: &UpstreamHealth,
     ) -> Result<Message<'static>, UpstreamError> {
         if upstreams.is_empty() {
             return Err(UpstreamError::NoAddresses);
         }
 
         let started = Instant::now();
+        // Where the first attempt goes, chosen once. The attempts after it walk
+        // on from there, so a retry still reaches everybody and still starts
+        // somewhere other than the attempt that just failed.
+        //
+        // Once, and not once per attempt: choosing is a decision with a share
+        // attached, and asking twice for one query spends two turns of that
+        // share on a query that only takes one of the answers.
+        let first = health.choose(upstreams);
         let mut last = None;
         // The best of the failure replies seen so far, kept so a run where
         // every upstream fails still answers with a real response code.
@@ -183,8 +193,13 @@ impl Resolution {
             // one operator's primary and secondary are separate machines, so
             // retrying an upstream without moving to its other address asks the
             // dead machine again.
-            let upstream = &upstreams[attempt % upstreams.len()];
-            let rotated = upstream.rotated(attempt / upstreams.len());
+            let chosen = (first + attempt) % upstreams.len();
+            let upstream = &upstreams[chosen];
+            // Which of this upstream's addresses the rotation lands on, so the
+            // measurement goes against the machine that was actually asked.
+            let turn = attempt / upstreams.len();
+            let address = turn % upstream.addresses.len().max(1);
+            let rotated = upstream.rotated(turn);
 
             // Counted here rather than before the wait, so a backoff that
             // consumed the budget does not record a retry that never happened.
@@ -206,6 +221,7 @@ impl Resolution {
             // one. The client would otherwise spend the fallback query on it
             // again, which is a transmission that has already bought its answer.
             let blind = edns_blind.contains(&target);
+            let attempt_started = std::time::Instant::now();
             let outcome = if blind {
                 self.client
                     .clone()
@@ -230,6 +246,37 @@ impl Resolution {
             match spent.iter_mut().find(|(address, _)| *address == target) {
                 Some((_, count)) => *count += cost,
                 None => spent.push((target, cost)),
+            }
+
+            // What that attempt cost, measured around the whole of it: the
+            // EDNS retry and the stream fallback are part of what an answer
+            // from this upstream takes. A timeout is a sample at the timeout
+            // value, because an upstream that never answers must look slow
+            // rather than look like one with no history. A reply that failed
+            // the RFC 5452 checks is not a sample and never reaches here.
+            let target = rotated.addresses[0].socket;
+            match &outcome {
+                Ok(_) => health.record(
+                    chosen,
+                    address,
+                    target,
+                    rotated.protocol.label(),
+                    attempt_started.elapsed(),
+                ),
+                // At the timeout value and not at what the clock says. An
+                // attempt gets the smaller of its own timeout and what is left
+                // of the deadline, so a late attempt gives up early, and
+                // recording that as the measurement would make an upstream that
+                // did not answer at all look faster than one that did.
+                Err(UpstreamError::TimedOut { .. }) => health.record(
+                    chosen,
+                    address,
+                    target,
+                    rotated.protocol.label(),
+                    self.client.timeout(),
+                ),
+                // Everything else says nothing about how fast this upstream is.
+                Err(_) => {}
             }
 
             match outcome {
@@ -283,6 +330,9 @@ mod tests {
     enum Reply {
         /// Answer NOERROR with this address.
         Address([u8; 4]),
+        /// The same, after a wait, so a test can make one upstream slower than
+        /// another without either of them failing.
+        Slow { address: [u8; 4], delay: Duration },
         /// Answer with this response code and nothing else.
         Code(Rcode),
         /// Say nothing, so the attempt times out.
@@ -311,10 +361,13 @@ mod tests {
                     counter.fetch_add(1, Ordering::Relaxed);
                     let query = Message::parse(&buffer[..len]).unwrap();
                     let mut reply = Message::response_to(&query, 1232).into_owned();
+                    if let Reply::Slow { delay, .. } = answer {
+                        tokio::time::sleep(delay).await;
+                    }
                     match answer {
                         Reply::Silence => continue,
                         Reply::Code(code) => reply.set_rcode(code),
-                        Reply::Address(address) => {
+                        Reply::Address(address) | Reply::Slow { address, .. } => {
                             reply.set_rcode(Rcode::NOERROR);
                             reply.answers.push(Record::new(
                                 query.questions[0].name.clone().into_owned(),
@@ -352,6 +405,12 @@ mod tests {
         }
     }
 
+    /// Health with no samples, which is the state every test below assumes:
+    /// an upstream nobody has measured is tried in the order given.
+    fn health() -> UpstreamHealth {
+        UpstreamHealth::new(&[])
+    }
+
     fn quick() -> Resolution {
         Resolution::new(
             UpstreamClient::new().with_timeout(Duration::from_millis(60)),
@@ -372,6 +431,7 @@ mod tests {
             .resolve(
                 &Request::new(question()),
                 &[good.upstream(), spare.upstream()],
+                &health(),
             )
             .await
             .expect("the first one answered");
@@ -396,6 +456,7 @@ mod tests {
             .resolve(
                 &Request::new(question()),
                 &[dead.upstream(), alive.upstream()],
+                &health(),
             )
             .await
             .expect("the second one answered");
@@ -403,6 +464,67 @@ mod tests {
         assert_eq!(answer.answers[0].rdata, RData::A([2, 2, 2, 2].into()));
         assert_eq!(dead.asked(), 1, "the dead one is not asked twice in a row");
         assert_eq!(alive.asked(), 1);
+    }
+
+    /// The point of measuring: a slow upstream loses traffic to a fast one
+    /// without anybody editing a configuration file.
+    ///
+    /// A share and not all of it. An upstream that receives nothing produces no
+    /// samples, and an average that receives no samples never moves, so the
+    /// system could never notice it recovering.
+    #[tokio::test]
+    async fn a_slow_upstream_loses_traffic_to_a_fast_one() {
+        let fast = Counting::bind(Reply::Address([1, 1, 1, 1])).await;
+        let slow = Counting::bind(Reply::Slow {
+            address: [2, 2, 2, 2],
+            delay: Duration::from_millis(60),
+        })
+        .await;
+        let upstreams = [fast.upstream(), slow.upstream()];
+        let health = UpstreamHealth::new(&upstreams);
+        let resolution = quick();
+
+        for _ in 0..100 {
+            let _ = resolution
+                .resolve(&Request::new(question()), &upstreams, &health)
+                .await;
+        }
+
+        assert!(
+            fast.asked() > slow.asked() * 4,
+            "the fast one got {} and the slow one {}",
+            fast.asked(),
+            slow.asked()
+        );
+        assert!(
+            slow.asked() > 0,
+            "the slow one got nothing, so its average can never move again"
+        );
+    }
+
+    /// An upstream that never answers stops being chosen, without ever having
+    /// returned an error. The timeout is the sample.
+    #[tokio::test]
+    async fn a_silent_upstream_stops_being_chosen() {
+        let silent = Counting::bind(Reply::Silence).await;
+        let answering = Counting::bind(Reply::Address([3, 3, 3, 3])).await;
+        // The silent one first, so its position cannot be what saves it.
+        let upstreams = [silent.upstream(), answering.upstream()];
+        let health = UpstreamHealth::new(&upstreams);
+        let resolution = quick();
+
+        for _ in 0..40 {
+            let _ = resolution
+                .resolve(&Request::new(question()), &upstreams, &health)
+                .await;
+        }
+
+        let silence = health.smoothed(0).expect("a timeout is a sample");
+        let answers = health.smoothed(1).expect("an answer is a sample");
+        assert!(
+            silence > answers * 4,
+            "silence measured {silence:?} against {answers:?}"
+        );
     }
 
     /// Attempts stop when the budget is gone, whatever number they reached.
@@ -423,7 +545,7 @@ mod tests {
 
         let started = Instant::now();
         let error = resolution
-            .resolve(&Request::new(question()), &[dead.upstream()])
+            .resolve(&Request::new(question()), &[dead.upstream()], &health())
             .await
             .expect_err("nobody answered");
 
@@ -470,12 +592,46 @@ mod tests {
                     third.upstream(),
                     last.upstream(),
                 ],
+                &health(),
             )
             .await
             .expect("the fourth upstream answered");
 
         assert_eq!(answer.answers[0].rdata, RData::A([9, 9, 9, 9].into()));
         assert_eq!(last.asked(), 1);
+    }
+
+    /// A timeout is a sample at the **timeout value**, not at what the clock
+    /// says. An attempt gets the smaller of its own timeout and what is left of
+    /// the deadline, so a late attempt gives up early; recording that as the
+    /// measurement would make an upstream that did not answer at all look
+    /// faster than one that did.
+    #[tokio::test]
+    async fn a_timeout_cut_short_by_the_deadline_is_still_a_timeout() {
+        let silent = Counting::bind(Reply::Silence).await;
+        let upstreams = [silent.upstream()];
+        let health = UpstreamHealth::new(&upstreams);
+        let resolution = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_millis(100)),
+            RetryPolicy {
+                // Room for one full attempt and a fraction of the next, so the
+                // second one gives up long before its own timeout.
+                deadline: Duration::from_millis(130),
+                max_retries: 3,
+                backoff: Duration::from_millis(1),
+            },
+        );
+
+        let _ = resolution
+            .resolve(&Request::new(question()), &upstreams, &health)
+            .await;
+
+        assert!(silent.asked() >= 2, "the deadline allowed a second attempt");
+        assert!(
+            health.smoothed(0).expect("a timeout is a sample") >= Duration::from_millis(100),
+            "a timeout cut short measured {:?}",
+            health.smoothed(0)
+        );
     }
 
     /// The count bounds it too, when the deadline is generous. RFC 9520
@@ -494,7 +650,7 @@ mod tests {
         );
 
         let error = resolution
-            .resolve(&Request::new(question()), &[dead.upstream()])
+            .resolve(&Request::new(question()), &[dead.upstream()], &health())
             .await
             .expect_err("nobody answered");
 
@@ -545,7 +701,11 @@ mod tests {
 
         let started = Instant::now();
         let error = resolution
-            .resolve(&Request::new(question()), &[Upstream::udp([shared])])
+            .resolve(
+                &Request::new(question()),
+                &[Upstream::udp([shared])],
+                &health(),
+            )
             .await
             .expect_err("the stream never answered");
 
@@ -588,7 +748,7 @@ mod tests {
         );
         let started = Instant::now();
         let error = resolution
-            .resolve(&Request::new(question()), &[dead.upstream()])
+            .resolve(&Request::new(question()), &[dead.upstream()], &health())
             .await
             .expect_err("no socket to send it from");
 
@@ -612,6 +772,7 @@ mod tests {
             .resolve(
                 &Request::new(question()),
                 &[broken.upstream(), working.upstream()],
+                &health(),
             )
             .await
             .expect("the second one answered");
@@ -633,6 +794,7 @@ mod tests {
             .resolve(
                 &Request::new(question()),
                 &[refusing.upstream(), working.upstream()],
+                &health(),
             )
             .await
             .expect("the second one answered");
@@ -664,6 +826,7 @@ mod tests {
             .resolve(
                 &Request::new(question()),
                 &[failing.upstream(), refusing.upstream()],
+                &health(),
             )
             .await
             .expect("a reply arrived, even though it is a refusal");
@@ -687,6 +850,7 @@ mod tests {
                 .resolve(
                     &Request::new(question()),
                     &[stubborn.upstream(), working.upstream()],
+                    &health(),
                 )
                 .await
                 .expect("the second one answered");
@@ -731,7 +895,11 @@ mod tests {
             },
         );
         let answer = resolution
-            .resolve(&Request::new(question()), &[Upstream::udp([address])])
+            .resolve(
+                &Request::new(question()),
+                &[Upstream::udp([address])],
+                &health(),
+            )
             .await
             .expect("the rejection is the reply");
 
@@ -753,6 +921,7 @@ mod tests {
             .resolve(
                 &Request::new(question()),
                 &[denying.upstream(), spare.upstream()],
+                &health(),
             )
             .await
             .expect("NXDOMAIN is a reply");
@@ -773,6 +942,7 @@ mod tests {
             .resolve(
                 &Request::new(question()),
                 &[empty.upstream(), spare.upstream()],
+                &health(),
             )
             .await
             .expect("an empty NOERROR is a reply");
@@ -784,7 +954,7 @@ mod tests {
     #[tokio::test]
     async fn no_upstreams_is_refused_rather_than_waited_on() {
         let error = quick()
-            .resolve(&Request::new(question()), &[])
+            .resolve(&Request::new(question()), &[], &health())
             .await
             .expect_err("nowhere to send it");
         assert_eq!(error.label(), "no_addresses");
@@ -815,7 +985,11 @@ mod tests {
             },
         );
         let _ = resolution
-            .resolve(&Request::new(question()), &[Upstream::udp([address])])
+            .resolve(
+                &Request::new(question()),
+                &[Upstream::udp([address])],
+                &health(),
+            )
             .await;
 
         let ids = seen.lock().unwrap().clone();
@@ -847,7 +1021,7 @@ mod tests {
         );
 
         let error = resolution
-            .resolve(&Request::new(question()), &[dead.upstream()])
+            .resolve(&Request::new(question()), &[dead.upstream()], &health())
             .await
             .expect_err("nobody answered");
 
@@ -874,7 +1048,7 @@ mod tests {
         );
 
         let error = resolution
-            .resolve(&Request::new(question()), &[dead.upstream()])
+            .resolve(&Request::new(question()), &[dead.upstream()], &health())
             .await
             .expect_err("no time to ask");
 
@@ -891,7 +1065,7 @@ mod tests {
         let one_operator = Upstream::udp([dead.address, alive.address]);
 
         let answer = quick()
-            .resolve(&Request::new(question()), &[one_operator])
+            .resolve(&Request::new(question()), &[one_operator], &health())
             .await
             .expect("the secondary answered");
 
@@ -915,7 +1089,7 @@ mod tests {
         );
 
         let error = resolution
-            .resolve(&Request::new(question()), &[dead.upstream()])
+            .resolve(&Request::new(question()), &[dead.upstream()], &health())
             .await
             .expect_err("nobody answered");
         assert_eq!(error.label(), "timeout", "got {error}");
@@ -932,7 +1106,7 @@ mod tests {
             )],
         };
         let error = quick()
-            .resolve(&Request::new(question()), &[unsupported])
+            .resolve(&Request::new(question()), &[unsupported], &health())
             .await
             .expect_err("phase 08 has not happened");
         assert_eq!(error.label(), "unsupported_protocol");
