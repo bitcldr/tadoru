@@ -1,5 +1,7 @@
 .idea
 /target
+# A development run's storage roots, when nothing moves them elsewhere.
+/data
 **/*.rs.bk
 CLAUDE.local.md
 /fuzz/target
