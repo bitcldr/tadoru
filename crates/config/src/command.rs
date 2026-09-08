@@ -17,10 +17,13 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use ariadne_core::{ChangeOrigin, CommandId, CommandState};
+use sha2::Digest;
 use state::{ControlStore, StoreError};
 
+use crate::atomic;
 use crate::error::ConfigError;
 use crate::generation::{ConfigGeneration, FileSet, Generations, Scope};
+use crate::projected::Projection;
 use crate::roots::Roots;
 
 /// One change, as it was asked for.
@@ -147,12 +150,53 @@ impl ConfigManager {
         generations.prepare()?;
         let control = ControlStore::open(&roots.state.path)?;
 
-        Ok(Self {
+        let manager = Self {
             roots: roots.clone(),
             generations,
             control,
             applying: Mutex::new(()),
-        })
+        };
+        manager.record_a_first_boot()?;
+        Ok(manager)
+    }
+
+    /// On a first boot, take the config root as the starting point.
+    ///
+    /// Everything in it is recorded, not only what `prepare` wrote: a config
+    /// root somebody filled in before the first start is the configuration they
+    /// meant, and there is no earlier state for it to be an edit against.
+    /// Without this the record is empty, every file looks like somebody's, and
+    /// the first command keeps a copy of every one of them. Found by review:
+    /// the first generation had no baseline at all.
+    ///
+    /// An empty record with a generation already running is a different thing:
+    /// the record was lost. Everything then looks edited, which leaves it alone
+    /// and hands the question to the reconcile. That is the cautious direction,
+    /// and it is deliberate.
+    fn record_a_first_boot(&self) -> Result<(), CommandError> {
+        let state = &self.roots.state.path;
+        if !Projection::read(state).is_empty() {
+            return Ok(());
+        }
+        if self
+            .generations
+            .current()
+            .map_err(CommandError::Invalid)?
+            .is_some()
+        {
+            tracing::warn!(
+                "there is no record of what was written into the config root, so \
+                 every file in it is treated as an edit"
+            );
+            return Ok(());
+        }
+
+        let mut written = Projection::default();
+        for (path, (contents, _)) in read_set(&self.roots.config.path)? {
+            written.set(&path, &contents);
+        }
+        written.write(state)?;
+        Ok(())
     }
 
     pub fn generations(&self) -> &Generations {
@@ -225,9 +269,29 @@ impl ConfigManager {
                 );
                 Err(error)
             }
-            Ok(()) => {
+            Ok((generation, _before)) => {
                 self.control
                     .set_state(&command.id, CommandState::Activated, None, now)?;
+
+                // The config root follows the generation. A failure here leaves
+                // the two out of step and does not fail the command: the
+                // generation is what the server runs, and the copy a person
+                // reads is caught up by the next reconcile.
+                match self.project(&generation, Overwrite::Edits) {
+                    Ok(projected) if !projected.is_empty() => tracing::debug!(
+                        written = projected.written.len(),
+                        removed = projected.removed.len(),
+                        rescued = projected.rescued.len(),
+                        "projected the running configuration into the config root"
+                    ),
+                    Ok(_) => {}
+                    Err(error) => tracing::error!(
+                        %error,
+                        "could not write the running configuration into the config \
+                         root; the two are out of step until the next reconcile"
+                    ),
+                }
+
                 let _ = self.generations.prune();
                 Ok(Applied {
                     id: command.id.clone(),
@@ -242,7 +306,11 @@ impl ConfigManager {
     /// Everything here is undoable by not having happened: a failure leaves the
     /// pointer where it was. Step 5 is the caller's, because a failure there is
     /// a different thing.
-    fn stage_and_flip(&self, command: &Command, revision: u64) -> Result<(), CommandError> {
+    fn stage_and_flip(
+        &self,
+        command: &Command,
+        revision: u64,
+    ) -> Result<(ConfigGeneration, FileSet), CommandError> {
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         self.check_not_stale(command, current)?;
 
@@ -253,6 +321,9 @@ impl ConfigManager {
         //    what was meant to be written and nothing about whether it parses.
         //    Without this, `ReplaceFile` with a broken `server.toml` activated
         //    and the next start refused to come up. Found by review.
+        // What was there before this command, kept so the projection can tell
+        // an edit from a file this server wrote.
+        let before = self.current_files(current)?;
         let files = self.next_files(command, current)?;
         validate(&files, &self.roots)?;
         let deletions = deletions_in(&command.payload);
@@ -269,7 +340,7 @@ impl ConfigManager {
         //    `staged`, which is why recovery for `staged` is "activate it":
         //    doing that again writes the pointer the value it already holds.
         self.generations.activate(staged)?;
-        Ok(())
+        Ok((generation, before))
     }
 
     /// Refuse a command written against a configuration that has moved on.
@@ -754,7 +825,59 @@ impl ConfigManager {
                 }
             }
         }
+
+        // Whatever the last run left, the config root now follows what is
+        // running. A projection interrupted by the crash is finished here, and
+        // one that was already finished costs a hash per file.
+        if let Some(revision) = self.generations.current().map_err(CommandError::Invalid)?
+            && let Some(generation) = self.recorded_generation(revision)?
+        {
+            // An empty record with a generation running means the record was
+            // lost. Every file that is there then looks like somebody's and
+            // every file that is absent looks like nothing, so a projection
+            // would leave the edits and recreate the deletions: half of one
+            // answer and half of the other. Doing nothing is the whole of one.
+            // Found by review.
+            if Projection::read(&self.roots.state.path).is_empty() {
+                tracing::error!(
+                    "there is no record of what was written into the config root, \
+                     so it is left exactly as it is and the reconcile decides \
+                     every file"
+                );
+                return Ok(recovered);
+            }
+
+            match self.project(&generation, Overwrite::NotEdits) {
+                Ok(projected) if !projected.is_empty() => tracing::warn!(
+                    written = projected.written.len(),
+                    removed = projected.removed.len(),
+                    rescued = projected.rescued.len(),
+                    left = projected.left.len(),
+                    "the config root did not match what is running"
+                ),
+                Ok(_) => {}
+                Err(error) => tracing::error!(
+                    %error,
+                    "could not bring the config root into step with what is running"
+                ),
+            }
+        }
+
         Ok(recovered)
+    }
+
+    /// What a revision was recorded as holding, from the command that made it.
+    ///
+    /// `None` when no command in the log claims that revision, which is a
+    /// generation staged by a run that never recorded getting that far.
+    fn recorded_generation(&self, revision: u64) -> Result<Option<ConfigGeneration>, CommandError> {
+        let Some(row) = self.control.by_revision(revision)? else {
+            return Ok(None);
+        };
+        let Some(bytes) = &row.generation else {
+            return Ok(None);
+        };
+        Ok(Some(ConfigGeneration::from_bytes(bytes)?))
     }
 
     /// Activate what a command staged, unless something newer is running.
@@ -806,6 +929,8 @@ enum Finished {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::roots::{Decided, Source};
 
@@ -1631,6 +1756,688 @@ mod tests {
         assert_eq!(manager.generations.current().unwrap(), None);
     }
 
+    /// The config root follows what is running, so a person reading it sees the
+    /// configuration the server is on.
+    #[test]
+    fn the_config_root_follows_the_generation() {
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+
+        manager
+            .submit(
+                command("c1", replace("server.toml", "# from a command\n")),
+                100,
+            )
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(root.join("server.toml")).unwrap(),
+            "# from a command\n"
+        );
+        // And what the command did not touch is untouched.
+        assert!(
+            std::fs::read_to_string(root.join("node.toml"))
+                .unwrap()
+                .contains("listen")
+        );
+    }
+
+    /// A file the generation does not have leaves the config root too, or the
+    /// next reconcile reads it as a file somebody added.
+    #[test]
+    fn a_deleted_file_leaves_the_config_root() {
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+
+        manager
+            .submit(
+                command(
+                    "add",
+                    Payload::CreateFile {
+                        path: PathBuf::from("zones/example.test/zone.toml"),
+                        content: "# a zone\n".into(),
+                    },
+                ),
+                100,
+            )
+            .unwrap();
+        assert!(root.join("zones/example.test/zone.toml").is_file());
+
+        manager
+            .submit(
+                command(
+                    "remove",
+                    Payload::DeleteFile {
+                        path: PathBuf::from("zones/example.test/zone.toml"),
+                    },
+                ),
+                200,
+            )
+            .unwrap();
+        assert!(!root.join("zones/example.test/zone.toml").exists());
+    }
+
+    /// Only what differs is written. A projection that touched every file on
+    /// every command would make the watcher see its own work as a new edit.
+    #[test]
+    fn projecting_writes_only_what_differs() {
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+
+        manager
+            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .unwrap();
+        let untouched = std::fs::metadata(root.join("node.toml"))
+            .unwrap()
+            .modified()
+            .unwrap();
+
+        let revision = manager.generations.current().unwrap().unwrap();
+        let generation = manager.recorded_generation(revision).unwrap().unwrap();
+
+        // Running it again over a finished projection does nothing at all.
+        let again = manager.project(&generation, Overwrite::Edits).unwrap();
+        assert!(
+            again.is_empty(),
+            "a second projection wrote something: {again:?}"
+        );
+        assert_eq!(
+            std::fs::metadata(root.join("node.toml"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            untouched,
+            "a file that did not change was rewritten"
+        );
+    }
+
+    /// An edit that arrives while a command is being applied is overwritten,
+    /// because an editor holds no lock. What it must not do is lose the text.
+    #[test]
+    fn an_edit_the_projection_overwrites_is_kept() {
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+
+        manager
+            .submit(
+                command("c1", replace("server.toml", "# from a command\n")),
+                100,
+            )
+            .unwrap();
+
+        // Somebody saves. Nothing records it: the watcher is not what this test
+        // is about, and this is exactly the window where it would not have.
+        std::fs::write(root.join("server.toml"), "# typed by a person\n").unwrap();
+
+        // A second command lands, and its projection overwrites that save.
+        manager
+            .submit(command("c2", replace("node.toml", "# and node too\n")), 200)
+            .unwrap();
+
+        let kept: Vec<PathBuf> = std::fs::read_dir(dir.path().join("run").join(RESCUED))
+            .expect("nothing was kept at all")
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        assert_eq!(kept.len(), 1, "the edit was not kept: {kept:?}");
+        assert_eq!(
+            std::fs::read_to_string(&kept[0]).unwrap(),
+            "# typed by a person\n"
+        );
+        assert!(
+            kept[0].to_string_lossy().contains("server.toml"),
+            "the copy does not say which file it was: {}",
+            kept[0].display()
+        );
+
+        // And the config root is back to what is running.
+        assert_eq!(
+            std::fs::read_to_string(root.join("server.toml")).unwrap(),
+            "# from a command\n"
+        );
+    }
+
+    /// Two edits of one file that are both overwritten become two copies, not
+    /// one written over the other.
+    #[test]
+    fn two_overwritten_edits_are_two_copies() {
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+        manager
+            .submit(command("c1", replace("server.toml", "# running\n")), 100)
+            .unwrap();
+
+        for (n, text) in ["# first save\n", "# second save\n"].iter().enumerate() {
+            std::fs::write(root.join("server.toml"), text).unwrap();
+            manager
+                .submit(
+                    command(
+                        &format!("c{}", n + 2),
+                        replace("node.toml", &format!("# {n}\n")),
+                    ),
+                    200,
+                )
+                .unwrap();
+        }
+
+        let kept: Vec<PathBuf> = std::fs::read_dir(dir.path().join("run").join(RESCUED))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        assert_eq!(kept.len(), 2, "one copy overwrote the other: {kept:?}");
+
+        let mut texts: Vec<String> = kept
+            .iter()
+            .map(|path| std::fs::read_to_string(path).unwrap())
+            .collect();
+        texts.sort();
+        assert_eq!(texts, vec!["# first save\n", "# second save\n"]);
+    }
+
+    /// A file that matches the previous generation was nobody's edit, so
+    /// overwriting it keeps no copy. Otherwise every command through the API
+    /// would leave one.
+    #[test]
+    fn an_ordinary_overwrite_keeps_no_copy() {
+        let (dir, manager) = manager();
+        manager
+            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .unwrap();
+        manager
+            .submit(command("c2", replace("server.toml", "# second\n")), 200)
+            .unwrap();
+
+        let rescued = dir.path().join("run").join(RESCUED);
+        assert!(
+            !rescued.exists() || std::fs::read_dir(&rescued).unwrap().next().is_none(),
+            "an ordinary command left a copy behind"
+        );
+    }
+
+    /// A projection interrupted by a crash is finished at the next start.
+    ///
+    /// What that leaves is a config root still holding the **previous**
+    /// generation's text, which is how it is told apart from a save.
+    #[test]
+    fn a_projection_left_half_done_is_finished_at_startup() {
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+        manager
+            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .unwrap();
+        manager
+            .submit(command("c2", replace("server.toml", "# second\n")), 200)
+            .unwrap();
+
+        // What a crash between the flip and the projection leaves: the config
+        // root still holds revision 1's text, and the record still says so,
+        // because it is written as each file lands.
+        let previous = std::fs::read(manager.generations.directory(1).join("server.toml")).unwrap();
+        std::fs::write(root.join("server.toml"), &previous).unwrap();
+        let mut written = crate::projected::Projection::read(&manager.roots.state.path);
+        written.set(Path::new("server.toml"), &previous);
+        written.write(&manager.roots.state.path).unwrap();
+
+        manager.recover(300).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("server.toml")).unwrap(),
+            "# second\n",
+            "the config root was left out of step"
+        );
+    }
+
+    /// An edit made while the server was stopped is left for the reconcile.
+    ///
+    /// The spec promises the reconcile picks it up and turns it into a
+    /// command. Projecting over it at startup would throw the save away before
+    /// anything could. Found by review.
+    #[test]
+    fn an_edit_made_while_stopped_is_left_for_the_reconcile() {
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+        manager
+            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .unwrap();
+        manager
+            .submit(command("c2", replace("server.toml", "# second\n")), 200)
+            .unwrap();
+
+        // Somebody edits while it is not running. This matches no generation.
+        std::fs::write(root.join("server.toml"), "# typed while it was down\n").unwrap();
+
+        manager.recover(300).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("server.toml")).unwrap(),
+            "# typed while it was down\n",
+            "startup wrote over an edit the reconcile was going to pick up"
+        );
+
+        // And no copy was kept, because nothing was lost.
+        let rescued = dir.path().join("run").join(RESCUED);
+        assert!(
+            !rescued.exists() || std::fs::read_dir(&rescued).unwrap().next().is_none(),
+            "an edit that was left alone was also copied"
+        );
+    }
+
+    /// A save that races a command is overwritten and kept; one made while the
+    /// server was down is left alone. Same predicate, opposite action.
+    #[test]
+    fn the_two_projections_differ_only_in_what_they_do_about_an_edit() {
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+        manager
+            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .unwrap();
+
+        let revision = manager.generations.current().unwrap().unwrap();
+        let generation = manager.recorded_generation(revision).unwrap().unwrap();
+
+        std::fs::write(root.join("server.toml"), "# a save\n").unwrap();
+        let left = manager.project(&generation, Overwrite::NotEdits).unwrap();
+        assert_eq!(left.left, vec![PathBuf::from("server.toml")]);
+        assert!(left.written.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(root.join("server.toml")).unwrap(),
+            "# a save\n"
+        );
+
+        let taken = manager.project(&generation, Overwrite::Edits).unwrap();
+        assert_eq!(taken.rescued.len(), 1);
+        assert_eq!(taken.written, vec![PathBuf::from("server.toml")]);
+        assert_eq!(
+            std::fs::read_to_string(root.join("server.toml")).unwrap(),
+            "# first\n"
+        );
+    }
+
+    /// The projection will not read or write through anything but a plain file
+    /// in plain directories.
+    ///
+    /// A pipe blocks the writer for as long as nobody writes to it, and this
+    /// runs holding the one lock there is, so it would stop every command. A
+    /// link is followed out of the config root and then written through.
+    /// Found by review.
+    #[cfg(unix)]
+    #[test]
+    fn the_projection_refuses_a_path_it_should_not_write_through() {
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+        manager
+            .submit(command("c1", replace("server.toml", "# running\n")), 100)
+            .unwrap();
+
+        let revision = manager.generations.current().unwrap().unwrap();
+        let generation = manager.recorded_generation(revision).unwrap().unwrap();
+
+        // A link where the file should be, pointing outside the root.
+        let elsewhere = dir.path().join("elsewhere.toml");
+        std::fs::write(&elsewhere, "# not the config root\n").unwrap();
+        std::fs::remove_file(root.join("server.toml")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join("server.toml")).unwrap();
+
+        let error = manager
+            .project(&generation, Overwrite::Edits)
+            .expect_err("that is a link");
+        assert!(error.to_string().contains("symbolic link"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&elsewhere).unwrap(),
+            "# not the config root\n",
+            "it wrote through the link"
+        );
+    }
+
+    /// A directory standing where a file belongs is refused rather than read.
+    #[test]
+    fn the_projection_refuses_something_that_is_not_a_file() {
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+        manager
+            .submit(command("c1", replace("server.toml", "# running\n")), 100)
+            .unwrap();
+
+        let revision = manager.generations.current().unwrap().unwrap();
+        let generation = manager.recorded_generation(revision).unwrap().unwrap();
+
+        std::fs::remove_file(root.join("server.toml")).unwrap();
+        std::fs::create_dir(root.join("server.toml")).unwrap();
+
+        let error = manager
+            .project(&generation, Overwrite::Edits)
+            .expect_err("that is a directory");
+        assert!(error.to_string().contains("regular file"), "{error}");
+    }
+
+    /// A save that races a file being deleted is kept too. Removing the file
+    /// takes its text with it.
+    #[test]
+    fn an_edit_removed_by_a_deletion_is_kept() {
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+
+        manager
+            .submit(
+                command(
+                    "add",
+                    Payload::CreateFile {
+                        path: PathBuf::from("zones/example.test/zone.toml"),
+                        content: "# a zone\n".into(),
+                    },
+                ),
+                100,
+            )
+            .unwrap();
+
+        // Somebody edits the zone while a delete is on its way.
+        std::fs::write(
+            root.join("zones/example.test/zone.toml"),
+            "# edited before it went\n",
+        )
+        .unwrap();
+
+        manager
+            .submit(
+                command(
+                    "remove",
+                    Payload::DeleteFile {
+                        path: PathBuf::from("zones/example.test/zone.toml"),
+                    },
+                ),
+                200,
+            )
+            .unwrap();
+
+        let kept: Vec<PathBuf> = std::fs::read_dir(dir.path().join("run").join(RESCUED))
+            .expect("nothing was kept")
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        assert_eq!(kept.len(), 1, "the edit went with the file: {kept:?}");
+        assert_eq!(
+            std::fs::read_to_string(&kept[0]).unwrap(),
+            "# edited before it went\n"
+        );
+        assert!(!root.join("zones/example.test/zone.toml").exists());
+    }
+
+    /// Two projections that fail in a row leave the config root further back
+    /// than the parent of what is running. Comparing against the parent then
+    /// reads that stale text as somebody's edit, and the reconcile puts an old
+    /// configuration back. The marker is what stops it. Found by review.
+    #[test]
+    fn a_run_of_failed_projections_does_not_turn_stale_text_into_an_edit() {
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+
+        manager
+            .submit(command("c1", replace("server.toml", "# a\n")), 100)
+            .unwrap();
+
+        // Two more revisions land, and neither projection reaches the disk.
+        for (n, text) in [(2, "# b\n"), (3, "# c\n")] {
+            manager
+                .submit(command(&format!("c{n}"), replace("server.toml", text)), 100)
+                .unwrap();
+        }
+        // What the failures leave: revision 1's text, and a record saying this
+        // server wrote it.
+        std::fs::write(root.join("server.toml"), "# a\n").unwrap();
+        let mut written = crate::projected::Projection::read(&manager.roots.state.path);
+        written.set(Path::new("server.toml"), b"# a\n");
+        written.write(&manager.roots.state.path).unwrap();
+
+        manager.recover(200).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("server.toml")).unwrap(),
+            "# c\n",
+            "stale text was read as an edit and left"
+        );
+    }
+
+    /// The record names what each file holds, and moves as each one lands.
+    #[test]
+    fn the_record_says_what_this_server_wrote() {
+        use crate::projected::Projection;
+
+        let (_dir, manager) = manager();
+        // A first boot records what `prepare` wrote, so the defaults are known
+        // to be this server's own work before any command runs.
+        let start = Projection::read(&manager.roots.state.path);
+        assert!(!start.is_empty());
+        assert!(start.matches(
+            Path::new("node.toml"),
+            Some(&std::fs::read(manager.roots.config.path.join("node.toml")).unwrap())
+        ));
+
+        manager
+            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .unwrap();
+        let written = Projection::read(&manager.roots.state.path);
+        assert!(written.matches(Path::new("server.toml"), Some(b"# first\n")));
+        assert!(!written.matches(Path::new("server.toml"), Some(b"# somebody\n")));
+
+        manager
+            .submit(command("c2", replace("server.toml", "# second\n")), 200)
+            .unwrap();
+        assert!(
+            Projection::read(&manager.roots.state.path)
+                .matches(Path::new("server.toml"), Some(b"# second\n"))
+        );
+    }
+
+    /// A file that cannot be read is not a file that is not there. Treating a
+    /// permission error as absence replaced an unreadable edit without keeping
+    /// a copy, which is the one thing this is for. Found by review.
+    ///
+    /// Skipped when the test runs as root, which can read anything, rather than
+    /// passing without asserting.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_is_an_error_rather_than_an_absent_one() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+        manager
+            .submit(command("c1", replace("server.toml", "# running\n")), 100)
+            .unwrap();
+
+        let target = root.join("server.toml");
+        std::fs::write(&target, "# an edit nobody can read\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        if std::fs::read(&target).is_ok() {
+            // Running as root. Nothing here can be asserted.
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+            return;
+        }
+
+        let revision = manager.generations.current().unwrap().unwrap();
+        let generation = manager.recorded_generation(revision).unwrap().unwrap();
+        let error = manager
+            .project(&generation, Overwrite::Edits)
+            .expect_err("it could not read the file");
+        assert!(error.to_string().contains("server.toml"), "{error}");
+
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "# an edit nobody can read\n",
+            "it replaced a file it could not read"
+        );
+    }
+
+    /// A file somebody made stricter stays stricter. Writing the layout's mode
+    /// over a 0600 file widens it, which the storage layout forbids.
+    #[cfg(unix)]
+    #[test]
+    fn projecting_does_not_widen_a_file_somebody_made_stricter() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+        manager
+            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .unwrap();
+
+        std::fs::set_permissions(
+            root.join("server.toml"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+
+        manager
+            .submit(command("c2", replace("server.toml", "# second\n")), 200)
+            .unwrap();
+
+        let mode = std::fs::metadata(root.join("server.toml"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "the projection widened it: {mode:o}");
+    }
+
+    /// A file deliberately deleted while the server was stopped is left
+    /// deleted, for the reconcile to turn into a command.
+    ///
+    /// Absence is not agreement: a path this server wrote and that is now gone
+    /// is somebody's deletion. Reading `None` as "nothing to compare" put the
+    /// file back before anything could notice. Found by review.
+    #[test]
+    fn a_file_deleted_while_stopped_stays_deleted_until_the_reconcile() {
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+
+        manager
+            .submit(
+                command(
+                    "add",
+                    Payload::CreateFile {
+                        path: PathBuf::from("zones/example.test/zone.toml"),
+                        content: "# a zone\n".into(),
+                    },
+                ),
+                100,
+            )
+            .unwrap();
+
+        std::fs::remove_file(root.join("zones/example.test/zone.toml")).unwrap();
+
+        manager.recover(200).unwrap();
+        assert!(
+            !root.join("zones/example.test/zone.toml").exists(),
+            "startup put back a file somebody deleted"
+        );
+    }
+
+    /// A projection that wrote some files and not others is recorded that way,
+    /// so the next start writes only the ones that never landed.
+    ///
+    /// A revision number could not say this: it names a whole generation, and
+    /// half of one describes neither what is there nor what should be.
+    /// Found by review.
+    #[test]
+    fn a_half_written_projection_is_recorded_file_by_file() {
+        use crate::projected::Projection;
+
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+        manager
+            .submit(
+                command(
+                    "c1",
+                    Payload::Batch(vec![
+                        replace("server.toml", "# server\n"),
+                        replace("node.toml", "# node\n"),
+                    ]),
+                ),
+                100,
+            )
+            .unwrap();
+
+        // What a projection that stopped between the two files leaves. This
+        // is manufactured rather than interrupted, because nothing here can
+        // stop a projection part way; what it pins is that the next start
+        // reads the record file by file rather than as one revision.
+        std::fs::write(root.join("node.toml"), "# an older node\n").unwrap();
+        let mut written = Projection::read(&manager.roots.state.path);
+        written.set(Path::new("node.toml"), b"# an older node\n");
+        written.write(&manager.roots.state.path).unwrap();
+
+        manager.recover(200).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(root.join("node.toml")).unwrap(),
+            "# node\n",
+            "the file that never landed was left"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("server.toml")).unwrap(),
+            "# server\n",
+            "the file that had landed was disturbed"
+        );
+
+        // Neither file was mistaken for a save, which is what the record is
+        // for. Without it, `server.toml` looks like somebody's and is left
+        // alone rather than confirmed, and nothing here would say so.
+        let after = Projection::read(&manager.roots.state.path);
+        assert!(after.matches(Path::new("server.toml"), Some(b"# server\n")));
+        assert!(after.matches(Path::new("node.toml"), Some(b"# node\n")));
+        let rescued = dir.path().join("run").join(RESCUED);
+        assert!(
+            !rescued.exists() || std::fs::read_dir(&rescued).unwrap().next().is_none(),
+            "a file this server wrote was kept as though it were an edit"
+        );
+    }
+
+    /// A file the projection did not have to write is still recorded as this
+    /// server's own work.
+    ///
+    /// An edit that became a command arrives here: the generation already holds
+    /// the person's text, so there is nothing to write. Without recording it,
+    /// the record still names the text from before, and putting that older text
+    /// back afterwards reads as this server's own work and is silently replaced.
+    /// Found by review.
+    #[test]
+    fn a_file_that_needed_no_write_is_still_recorded_as_ours() {
+        use crate::projected::Projection;
+
+        let (dir, manager) = manager();
+        let root = dir.path().join("config");
+
+        manager
+            .submit(command("c1", replace("server.toml", "# A\n")), 100)
+            .unwrap();
+
+        // Somebody saves B, and the watcher turns it into a command. The
+        // projection that follows has nothing to write: the config root already
+        // holds B.
+        std::fs::write(root.join("server.toml"), "# B\n").unwrap();
+        let mut edit = command("c2", replace("server.toml", "# B\n"));
+        edit.origin = ChangeOrigin::Filesystem;
+        manager.submit(edit, 200).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("server.toml")).unwrap(),
+            "# B\n"
+        );
+        assert!(
+            Projection::read(&manager.roots.state.path)
+                .matches(Path::new("server.toml"), Some(b"# B\n")),
+            "the record still names the text from before the edit"
+        );
+
+        // Now somebody puts A back while the server is stopped. That is a save,
+        // and the next start must leave it for the reconcile.
+        std::fs::write(root.join("server.toml"), "# A\n").unwrap();
+        manager.recover(300).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("server.toml")).unwrap(),
+            "# A\n",
+            "a save was read as this server's own work and replaced"
+        );
+    }
+
     /// Rollback needs the manifest of the revision being restored, which lives
     /// beside the command. Saying so beats a rollback that half works.
     #[test]
@@ -1646,4 +2453,338 @@ mod tests {
         assert!(error.to_string().contains("manifest"), "{error}");
         assert_eq!(manager.generations.current().unwrap(), Some(1));
     }
+}
+
+/// What projecting a generation into the config root did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Projected {
+    /// Files written, because what was there was not what is running.
+    pub written: Vec<PathBuf>,
+    /// Files removed, because the generation does not have them.
+    pub removed: Vec<PathBuf>,
+    /// Files somebody edited that a startup projection left alone, for the
+    /// reconcile to turn into commands.
+    pub left: Vec<PathBuf>,
+    /// Edits that were about to be lost, and where the copy went.
+    ///
+    /// An editor holds no lock, so somebody who saves at the moment a command
+    /// is applied has their save overwritten by the projection that follows.
+    /// ADR-014 says this race loses data; what it does not have to lose is the
+    /// text, so it is kept and the log says where.
+    ///
+    /// One window stays open: a save that lands between the read below and the
+    /// rename is neither seen nor kept. Nothing outside the filesystem closes
+    /// it, and `ariadne config edit` is the path that takes the lock.
+    pub rescued: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Projected {
+    pub fn is_empty(&self) -> bool {
+        self.written.is_empty()
+            && self.removed.is_empty()
+            && self.rescued.is_empty()
+            && self.left.is_empty()
+    }
+}
+
+/// Where a rescued edit is kept, under the runtime directory.
+const RESCUED: &str = "overwritten";
+
+/// What a projection does about a file somebody edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overwrite {
+    /// Write it, keeping a copy of what was there. This is what follows a
+    /// command: the command is newer than the edit and wins, and ADR-014 says
+    /// that race loses data. What it does not have to lose is the text.
+    Edits,
+    /// Leave it, and write only files that nobody edited.
+    ///
+    /// This is startup. An edit made while the server was stopped is a change
+    /// the watcher is about to import, and overwriting it first would throw
+    /// away a save that the reconcile in `05-file-watcher.md` promises to
+    /// pick up. Found by review: recovery projected over it unconditionally.
+    NotEdits,
+}
+
+impl ConfigManager {
+    /// Write the running generation into the config root.
+    ///
+    /// The generation is what the server runs and the config root is a copy of
+    /// it, kept in step so a person has something to read and edit
+    /// (`03-generations.md`). This is the direction that keeps it in step.
+    ///
+    /// Only files whose content differs are written, which is what stops a
+    /// projection from touching every file on every command, and what stops the
+    /// watcher seeing its own work as a new edit.
+    ///
+    /// A crash part-way leaves the two out of step, and the reconcile in
+    /// `05-file-watcher.md` finishes it. Running it again is safe: it compares
+    /// before it writes, so a second run over a finished projection does
+    /// nothing.
+    fn project(
+        &self,
+        generation: &ConfigGeneration,
+        overwrite: Overwrite,
+    ) -> Result<Projected, ConfigError> {
+        let root = &self.roots.config.path;
+        let state = &self.roots.state.path;
+        let source = self.generations.directory(generation.revision);
+
+        // What this server last wrote here, file by file. Anything on disk that
+        // does not match its record is somebody's, and anything that does is
+        // this server's own work, whether the projection that wrote it finished
+        // or not. A revision number could not say that: a projection is per
+        // file, so half of one describes neither what is there nor what should
+        // be. Found by review, three times over.
+        let mut written = Projection::read(state);
+
+        let mut projected = Projected::default();
+        let mut wanted = std::collections::BTreeSet::new();
+
+        for entry in &generation.manifest {
+            wanted.insert(entry.path.clone());
+            let target = root.join(&entry.path);
+
+            // What kind of thing is standing there, before anything reads it.
+            // Reading a pipe blocks for as long as nobody writes to it, and this
+            // runs holding the one lock there is, so it would stop every
+            // command. A link would be followed out of the config root and then
+            // written through. Found by review.
+            safe_to_write(root, &entry.path)?;
+
+            // What is there already. Equal means nothing to do, which is the
+            // ordinary case and the reason this is cheap to run often.
+            // Not `.ok()`. Treating a permission error as "nothing is there"
+            // replaced an unreadable file without keeping a copy of it, which
+            // is the one thing this is for. Only absence is absence.
+            let existing = match std::fs::read(&target) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(ConfigError::unreadable(&target, &error)),
+            };
+            if let Some(bytes) = existing.as_deref()
+                && <[u8; 32]>::from(sha2::Sha256::digest(bytes)) == entry.digest
+            {
+                // Nothing to write, and something to record. An edit that
+                // became a command arrives here: the generation already holds
+                // it, so no write happens, and without this the record still
+                // names the text from before it. Restoring that older text
+                // afterwards would then look like this server's own work.
+                // Found by review.
+                if !written.matches(&entry.path, Some(bytes)) {
+                    written.set(&entry.path, bytes);
+                    written.write(state)?;
+                }
+                continue;
+            }
+
+            // Different, so it is about to be overwritten. Whether that loses
+            // anything depends on who put it there.
+            let edited = !written.matches(&entry.path, existing.as_deref());
+
+            if edited {
+                if overwrite == Overwrite::NotEdits {
+                    // Somebody's save, and the watcher is about to turn it into
+                    // a command. Writing over it here would lose it.
+                    tracing::info!(
+                        file = %entry.path.display(),
+                        "leaving an edit for the reconcile to pick up"
+                    );
+                    projected.left.push(entry.path.clone());
+                    continue;
+                }
+                let bytes = existing.as_deref().unwrap_or_default();
+                let kept = self.rescue(&entry.path, bytes)?;
+                tracing::warn!(
+                    file = %entry.path.display(),
+                    copy = %kept.display(),
+                    "an edit was overwritten by the configuration that is running; \
+                     the text is kept"
+                );
+                projected.rescued.push((entry.path.clone(), kept));
+            }
+
+            let contents = std::fs::read(source.join(&entry.path))
+                .map_err(|error| ConfigError::unreadable(&source.join(&entry.path), &error))?;
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| ConfigError::unwritable(parent, &error))?;
+            }
+            // The mode it already has, narrowed to what the layout allows,
+            // rather than the layout's mode outright. A file somebody made
+            // 0600 stays 0600: the storage layout says to preserve a
+            // restrictive mode on rewrite, and writing 0640 over one widens it.
+            // Found by review.
+            atomic::write_bytes(&target, &contents, mode_for(&target))?;
+
+            // Recorded as each file lands, not once at the end. A projection
+            // that stops half way has written half the files, and the record
+            // has to say which half, or the next start cannot tell them from
+            // somebody's edits.
+            written.set(&entry.path, &contents);
+            written.write(state)?;
+            projected.written.push(entry.path.clone());
+        }
+
+        // Whatever the config root holds that the generation does not. A
+        // deleted zone has to leave the directory a person reads, or the next
+        // reconcile sees it as a file somebody added.
+        for (path, (contents, _)) in read_set(root)? {
+            if wanted.contains(&path) {
+                continue;
+            }
+            // Removing it takes its text with it, so an edit goes the same way
+            // an overwritten one does. Found by review: deleting never kept a
+            // copy, so a save racing a delete vanished.
+            if !written.matches(&path, Some(&contents)) {
+                if overwrite == Overwrite::NotEdits {
+                    projected.left.push(path);
+                    continue;
+                }
+                let kept = self.rescue(&path, &contents)?;
+                tracing::warn!(
+                    file = %path.display(),
+                    copy = %kept.display(),
+                    "an edit was removed by the configuration that is running; \
+                     the text is kept"
+                );
+                projected.rescued.push((path.clone(), kept));
+            }
+
+            let target = root.join(&path);
+            std::fs::remove_file(&target)
+                .map_err(|error| ConfigError::unwritable(&target, &error))?;
+            written.remove(&path);
+            written.write(state)?;
+            projected.removed.push(path);
+        }
+
+        // Entries for paths this generation does not have. A file removed by a
+        // failed record update, or one whose deletion arrived some other way,
+        // would otherwise keep its hash for ever, and a later recreation that
+        // stopped before its projection would read as somebody's deletion.
+        // Found by review.
+        let stale: Vec<PathBuf> = written
+            .paths()
+            .filter(|path| !wanted.contains(path) && !root.join(path).exists())
+            .collect();
+        if !stale.is_empty() {
+            for path in stale {
+                written.remove(&path);
+            }
+            written.write(state)?;
+        }
+
+        Ok(projected)
+    }
+
+    /// Keep a copy of an edit that is about to be overwritten.
+    fn rescue(&self, path: &std::path::Path, contents: &[u8]) -> Result<PathBuf, ConfigError> {
+        let directory = self.roots.runtime.path.join(RESCUED);
+        std::fs::create_dir_all(&directory)
+            .map_err(|error| ConfigError::unwritable(&directory, &error))?;
+
+        // The path flattened, so `zones/example.test/zone.toml` does not need a
+        // tree of its own, plus a counter so two rescues of one file do not
+        // become one.
+        let flat = path.to_string_lossy().replace(['/', '\\'], "_");
+        let kept = unique_name(&directory, &flat);
+        atomic::write_bytes(&kept, contents, crate::CONFIG_FILE_MODE)?;
+        Ok(kept)
+    }
+}
+
+/// The mode to write a config file with: the layout's, or stricter if it is
+/// already stricter.
+#[cfg(unix)]
+fn mode_for(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::metadata(path)
+        .map(|metadata| metadata.permissions().mode() & 0o777 & crate::CONFIG_FILE_MODE)
+        .unwrap_or(crate::CONFIG_FILE_MODE)
+}
+
+#[cfg(not(unix))]
+fn mode_for(_path: &std::path::Path) -> u32 {
+    crate::CONFIG_FILE_MODE
+}
+
+/// Refuse to read or write a path in the config root that is not a plain file
+/// in plain directories.
+///
+/// Every level between the root and the file, and the file itself. A link
+/// anywhere along the way leads out of the root, and writing through it puts the
+/// configuration somewhere nobody named. Anything that is not a regular file is
+/// refused rather than read, because a pipe blocks the writer for as long as
+/// nobody writes to it, and this holds the one lock there is.
+fn safe_to_write(root: &std::path::Path, relative: &std::path::Path) -> Result<(), ConfigError> {
+    // The root itself, which the first version skipped.
+    let root_kind =
+        std::fs::symlink_metadata(root).map_err(|error| ConfigError::unreadable(root, &error))?;
+    if root_kind.file_type().is_symlink() || !root_kind.is_dir() {
+        return Err(ConfigError::invalid(
+            root,
+            "configuration",
+            "is not a directory this server will write into",
+        ));
+    }
+
+    let mut level = root.to_path_buf();
+    let components: Vec<_> = relative.components().collect();
+
+    for (index, component) in components.iter().enumerate() {
+        level.push(component);
+        let metadata = match std::fs::symlink_metadata(&level) {
+            Ok(metadata) => metadata,
+            // Not there yet, which is the ordinary case for a file or a
+            // directory this projection is about to make.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            // Anything else is a thing that is there and cannot be looked at,
+            // which the first version read as absence.
+            Err(error) => return Err(ConfigError::unreadable(&level, &error)),
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(ConfigError::invalid(
+                &level,
+                "configuration",
+                "is a symbolic link, and writing through one puts the \
+                 configuration somewhere other than the config root",
+            ));
+        }
+        let last = index + 1 == components.len();
+        if last && !metadata.is_file() {
+            return Err(ConfigError::invalid(
+                &level,
+                "configuration",
+                "is not a regular file, and this will not read or write it",
+            ));
+        }
+        if !last && !metadata.is_dir() {
+            return Err(ConfigError::invalid(
+                &level,
+                "configuration",
+                "is not a directory, and a configuration file lives under it",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A name in `directory` that is not taken.
+fn unique_name(directory: &std::path::Path, base: &str) -> PathBuf {
+    let first = directory.join(base);
+    if !first.exists() {
+        return first;
+    }
+    for n in 1..10_000 {
+        let candidate = directory.join(format!("{base}.{n}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    // Ten thousand copies of one file is somebody's runaway loop, and
+    // overwriting the last one is better than failing the projection that is
+    // trying to keep their text.
+    directory.join(format!("{base}.overflow"))
 }

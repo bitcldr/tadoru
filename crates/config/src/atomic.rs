@@ -24,6 +24,15 @@ use crate::error::ConfigError;
 /// `mode` is the permission the file ends up with on a Unix system, and is
 /// ignored elsewhere.
 pub fn write(path: &Path, contents: &str, mode: u32) -> Result<(), ConfigError> {
+    write_bytes(path, contents.as_bytes(), mode)
+}
+
+/// The same, for content that is not text.
+///
+/// A generation holds whatever a person put in the config root, and a zone file
+/// is not required to be UTF-8 for this crate's purposes. Text is the common
+/// case and keeps its own name.
+pub fn write_bytes(path: &Path, contents: &[u8], mode: u32) -> Result<(), ConfigError> {
     let parent = path.parent().unwrap_or(Path::new("."));
     // Beside the target, so the rename stays inside one filesystem. A temporary
     // file elsewhere would make the rename a copy, which is not atomic.
@@ -46,7 +55,7 @@ pub fn write(path: &Path, contents: &str, mode: u32) -> Result<(), ConfigError> 
     Ok(())
 }
 
-fn write_temporary(path: &Path, contents: &str, mode: u32) -> Result<(), ConfigError> {
+fn write_temporary(path: &Path, contents: &[u8], mode: u32) -> Result<(), ConfigError> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -60,7 +69,7 @@ fn write_temporary(path: &Path, contents: &str, mode: u32) -> Result<(), ConfigE
     let mut file = options
         .open(path)
         .map_err(|e| ConfigError::unwritable(path, &e))?;
-    file.write_all(contents.as_bytes())
+    file.write_all(contents)
         .map_err(|e| ConfigError::unwritable(path, &e))?;
     // Before the rename, so the rename can only publish bytes that are on the
     // disk. Renaming first would publish a name whose contents are still in the
