@@ -1,0 +1,259 @@
+# The Command Write Path
+
+## What
+
+Every change to the configuration is a command: a record saying who asked, what
+they asked for, and which revision they were looking at when they asked.
+Commands are applied in order, by one writer, and each one leaves a row in the
+audit log whether it succeeded or not. The API, the command-line interface, the
+file watcher and, later, the cluster all reach the files through this one path.
+
+## Why
+
+Four things want to change the configuration and they arrive at different times
+from different directions. Letting each write files directly gives four places
+to get atomicity wrong, four audit stories, and a race whenever two arrive
+together.
+
+One writer removes the race by construction rather than by locking carefully in
+four places. It also gives every change the same shape, which is what makes an
+audit log worth reading: "who changed the forwarders and when" has one answer
+because there is one way for it to have happened.
+
+A hand edit over SSH is a command too (ADR-014). That is the decision that makes
+the log complete: a change made with `vim` appears beside a change made through
+the API, with an origin saying which it was.
+
+## Spec
+
+No RFC. ADR-005 and ADR-014 decide this.
+
+### What a command is
+
+```rust
+pub struct Command {
+    /// Chosen by whoever submits it, and used to make replay safe.
+    pub id: CommandId,
+    pub origin: ChangeOrigin,
+    /// The revision the submitter was looking at, or `None` for "whatever is
+    /// current".
+    pub revision: Option<u64>,
+    pub payload: Payload,
+}
+
+pub enum ChangeOrigin {
+    Api { user: UserId },
+    Filesystem,
+    Cluster { node: NodeId },
+    DynamicUpdate { zone: ZoneId },
+}
+```
+
+The origin is not decoration. It answers the question an operator asks first
+when something changed unexpectedly, and it is what lets the cluster work in
+phase 12 tell a local edit from a replicated one.
+
+### Applying one is not one transaction, and pretending otherwise is the bug
+
+The first version of this file said the steps were one transaction. They cannot
+be: a SQLite transaction, a directory of files and a pointer rename are three
+different durability domains, and no amount of care makes them commit together.
+Review caught it, and the fix is to say what each crash looks like and how the
+next start resolves it.
+
+A command therefore has a durable **state**, and the state is what a restart
+reads:
+
+| State       | Means                                              | Recovery                |
+| ----------- | -------------------------------------------------- | ----------------------- |
+| `received`  | Recorded, with a revision allocated. Nothing staged | Discard; the caller retries |
+| `staged`    | The directory is written and verified               | Finish: activate it     |
+| `activated` | The pointer names it                                | Nothing to do           |
+| `failed`    | Recorded with a reason                              | Nothing to do           |
+
+The order of the writes is what makes those states recoverable:
+
+1. Record the command as `received` and allocate its revision, in one SQLite
+   transaction. These two do commit together, and that is the only place the
+   word belongs.
+2. Stage the file set and validate it (`03-generations.md`).
+3. Mark it `staged`.
+4. Flip the pointer.
+5. Mark it `activated`, or `failed` with the reason.
+
+A crash between 4 and 5 leaves a generation active and a command that says
+`staged`. That is why recovery for `staged` is "activate it": the operation is
+idempotent, because activating a generation that is already active is writing
+the pointer it already holds.
+
+A crash between 1 and 3 leaves a revision number allocated and no directory. The
+number is skipped, which costs nothing: revision numbers are identifiers, not a
+count.
+
+### Replay is safe because the identifier says so
+
+A submitter that does not hear back retries. The identifier is what makes the
+retry harmless: a command already recorded with that identifier is not applied
+again, and the answer is the outcome the first attempt had.
+
+Without this the retry after a timeout applies the change twice, which for a
+list-shaped setting means the entry appears twice.
+
+### A stale revision is a conflict, not an overwrite
+
+A command carrying revision 7 when the current one is 9 was written against a
+configuration that no longer exists. Applying it discards whatever revisions 8
+and 9 did, silently.
+
+So it is refused, and the refusal says which revision is current. A submitter
+that meant to overwrite sends `None`, which means "whatever is current" and is a
+choice rather than an accident.
+
+### The order is the order they were recorded in
+
+Commands apply one at a time, in the order `control.sqlite` gave them numbers.
+Concurrency here would buy nothing: a configuration change happens rarely and
+takes milliseconds, and the ordering is what makes the audit log a history
+rather than a set.
+
+## Design
+
+Crate: `config`.
+
+```rust
+/// The one writer of every config file.
+pub struct ConfigManager {
+    generations: Generations,
+    control: ControlStore,
+    /// Serialises application. Held across the whole of one command, which is
+    /// what makes the ordering true.
+    applying: Mutex<()>,
+}
+
+impl ConfigManager {
+    /// Apply one command, or say why not.
+    pub fn submit(&self, command: Command) -> Result<Applied, CommandError>;
+}
+```
+
+`submit` is synchronous and takes the lock for the whole of one command. That
+looks heavy-handed next to everything else in this server, and it is right here:
+the operation is rare, it is measured in milliseconds, and the alternative is a
+carefully argued interleaving that nobody will re-derive in two years.
+
+### The payload is a change, not a file
+
+```rust
+pub enum Payload {
+    /// Set one setting, by its dotted path.
+    Set { file: ConfigFile, setting: String, value: Value },
+    /// Replace one file, which is what a hand edit produces.
+    ReplaceFile { file: ConfigFile, content: String },
+    /// Several changes that become one revision, all or none.
+    Batch(Vec<Payload>),
+    /// Add a file the configuration did not have: a zone, mostly.
+    CreateFile { file: ConfigFile, content: String },
+    /// Remove one, which becomes a `deletions` entry in the generation.
+    DeleteFile { file: ConfigFile },
+    /// Records changed by a dynamic update, with the journal mark they
+    /// produced.
+    ZoneUpdate {
+        zone: ZoneId,
+        transactions: Vec<Transaction>,
+        mark: JournalMark,
+    },
+    /// Restore the content of an earlier revision.
+    Rollback { to: u64 },
+}
+```
+
+`Set` is what the API and the command-line interface send, and it goes through
+`toml_edit` so the file comes back with its comments. `ReplaceFile` is what the
+watcher sends, because a person editing a file has already produced the whole
+content and there is no smaller change to describe.
+
+The last five are what review found missing. The first version had `Set`,
+`ReplaceFile` and `Rollback`, which cannot create a zone, cannot delete one,
+cannot change two files as one revision, and cannot record a dynamic update
+although `ChangeOrigin::DynamicUpdate` existed to say where one came from. Phase
+04 needs `CreateFile` on its first day, for local records.
+
+`Batch` is what makes "add a zone" one revision rather than two: a `zone.toml`
+and a `records.zone` appear together or not at all. Its members are validated
+together, so a batch that would leave the set disagreeing is refused whole.
+
+`ZoneUpdate` carries the journal mark because `03-generations.md` records where
+each journal stood. A dynamic update that changed the zone without moving the
+mark would make a rollback replay transactions the master never saw.
+
+### Errors say what to do next
+
+```rust
+pub enum CommandError {
+    /// The file did not parse or did not validate.
+    Invalid(ConfigError),
+    /// Submitted against a revision that is no longer current.
+    Stale { submitted: u64, current: u64 },
+    /// Recorded, applied, and already answered.
+    AlreadyApplied(Applied),
+    /// The write failed. The previous generation is still running.
+    Storage(io::Error),
+}
+```
+
+`AlreadyApplied` is not an error in the usual sense, and it is in this enum
+because the caller has to tell it from a fresh application. It carries the
+original outcome, so a retry gets the same answer as the attempt it is retrying.
+
+## Tasks
+
+- [ ] `Command`, `CommandId`, `ChangeOrigin`, `Payload`.
+- [ ] `ControlStore` tables: commands, outcomes, revisions
+      (`08-state-stores.md` owns the schema).
+- [ ] Record and allocate in one SQLite transaction.
+- [ ] The four command states, and the state written at each step.
+- [ ] Startup recovery: finish `staged`, discard `received`.
+- [ ] `ConfigManager::submit`, holding the lock for one whole command.
+- [ ] `Set` through `toml_edit`, preserving comments and layout.
+- [ ] `ReplaceFile`, for what the watcher sends.
+- [ ] `Batch`, validated together and applied as one revision.
+- [ ] `CreateFile` and `DeleteFile`, the second becoming a generation deletion.
+- [ ] `ZoneUpdate`, carrying the journal mark.
+- [ ] `Rollback`, as a new revision copying an old one's content.
+- [ ] Refuse a stale revision, and say which is current.
+- [ ] Recognise a repeated identifier and return the first outcome.
+- [ ] Write an outcome row for a refusal as well as for a success.
+- [ ] Audit query: every command, with origin, time, outcome and revision.
+
+## Testing
+
+- **Two commands at once produce two revisions**, one after the other, and the
+  audit log shows the order. Run them from two threads.
+- **A repeated identifier applies once.** Submit the same command twice and
+  assert one revision, and that the second answer matches the first.
+- **A stale revision is refused**, naming the current one, and the file is
+  unchanged.
+- **A refusal is in the log.** Submit something invalid and assert the audit row
+  exists with the reason.
+- **A hand edit and an API edit are the same shape.** Apply one of each and
+  assert the two audit rows differ only in origin.
+- **A comment survives a `Set`.** The file has comments before and after.
+- **A batch is all or nothing.** Two files where the second is invalid, and
+  assert neither changed and one revision was not made.
+- **Creating and deleting a zone** each make one revision, and the deletion
+  appears in the generation's deletions.
+- **A failed write leaves the previous generation running**, tested with a
+  read-only state root.
+- **A crash between the flip and the record is finished at startup.** Leave a
+  command at `staged` with its generation activated, restart, and assert the
+  command reads `activated` and nothing was applied twice.
+- **A crash before staging discards the command.** Leave one at `received`,
+  restart, and assert the revision number is skipped rather than reused.
+
+## References
+
+- ADR-005 (every mutation is a command) and ADR-014 (hand edits are commands
+  with origin `filesystem`) in `00-project/02-decisions.md`.
+- `03-generations.md` - what a command produces.
+- `05-file-watcher.md` - where the `Filesystem` origin comes from.
+- `08-state-stores.md` - the tables this writes.
