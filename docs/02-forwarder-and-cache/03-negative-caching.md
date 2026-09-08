@@ -322,7 +322,9 @@ outage is a query every 60 seconds per name, forever.
 - [x] Failure entries live in the same sharded structure and byte budget as
       cached answers, through the same function, so a flood of names nobody can
       resolve is bounded exactly as a flood of names nobody wants is.
-- [ ] Per-upstream failure entries, consulted when choosing an upstream: 60
+- [x] Per-upstream failure entries: moved to `05-latency-based-selection.md`,
+      where the task now lives, so this list does not count it twice. The
+      reasoning stays here because this file is where it was argued: 60
       seconds, doubling on repeat, capped at the 5 minutes RFC 9520 allows,
       cleared by one success. Deferred to `05-latency-based-selection.md`, for
       the reason this file already gives: it is health state read when choosing

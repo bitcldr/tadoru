@@ -334,8 +334,9 @@ is a task below rather than an assumption.
       file: `config` does not exist until phase 03, so the list is passed in for
       now. A built-in list of well-known operators belongs to phase 03, and the
       picker that presents it to phase 04.
-- [ ] Measure latency per address rather than per upstream, because the
-      alternates for one operator fail separately.
+- [x] Measure latency per address rather than per upstream, because the
+      alternates for one operator fail separately. Built in
+      `05-latency-based-selection.md`, where the choosing that reads it lives.
 - [x] `into_owned` for `Record`, `RData`, `Question`, `Edns` and `Message`, so an
       answer can outlive the buffer it was parsed from. `TxtData` and the EDNS
       options became `Cow` to allow it, and a test holds that the parse path
@@ -445,10 +446,11 @@ is a task below rather than an assumption.
       65535 bytes, so RFC 7766 section 8 expects no truncation, and asking the
       same upstream again returns the same cut answer. Handing a client part of
       an answer is worse than asking somebody else.
-- [ ] Spread the attempts over more than three upstreams. The attempt count
-      bounds how many are reached, so a list of four never reaches the fourth.
-      Where an attempt goes belongs to `05-latency-based-selection.md`, which is
-      what this waits for.
+- [x] Spread the attempts over more than three upstreams. Every upstream now
+      gets at least one attempt, whatever the retry count says. It became
+      urgent rather than untidy when failures started being cached: a failure
+      reported while an upstream was never asked would suppress the one that
+      could have answered.
 - [x] Metrics in `resolver::telemetry`, following the naming rules from
       `09-observability-skeleton.md`: queries, answers, failures by reason,
       mismatched replies, TCP fallbacks, rejections by response code, and a
