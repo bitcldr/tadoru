@@ -3,6 +3,7 @@ name = "server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "The transports. Turns bytes from a socket into calls on the pipeline, and back again."
 
 # Rule: transport adapters only. All DNS logic lives in `pipeline`.
 [dependencies]
