@@ -16,6 +16,18 @@ The alternative promise, that you must restart after editing, is worse for a DNS
 server than for most things. Restarting drops the cache, so every client on the
 network pays for a change to one setting.
 
+## What this does not do yet
+
+An edit becomes a revision, and the revision is what the server will run. It is
+not what the server **is** running: nothing rebuilds the cache, the forwarder
+list or the listeners from a new generation while the process is up. That is
+`07-hot-reload.md`, and until it exists an edit takes effect at the next start.
+
+The promise this file makes is therefore half kept. The edit is validated,
+recorded, audited and durable the moment it is saved, and a broken one is
+refused with the previous configuration still serving. What waits is the last
+step.
+
 ## Spec
 
 No RFC. ADR-014 decides that a hand edit is a command; these rules are what it
@@ -71,6 +83,25 @@ it. The watcher therefore watches the **directory**, not the file: watching a
 file follows the old inode, and after the first save the watch is on a file
 nobody will write again.
 
+### The pass holds the writer's lock
+
+Reading the config root, deciding what changed, and applying it happen under the
+config manager's lock, in one step. Reading outside it let a command land in
+between, so a projection could be read as somebody's edit and older text written
+over a newer command. Review found it.
+
+That is also why a file this server wrote and did not finish writing is put back
+**by this pass** rather than left for the next command: the pass already holds
+the lock, and noticing without acting left the config root out of step until
+something else happened to run.
+
+### Editor leavings are skipped before anything reads them
+
+Emacs writes its lock as a symbolic link called `.#name`, and the reader refuses
+a symbolic link anywhere in the config root. Refusing it before checking whether
+the name is ignored stopped every pass for as long as a file was open in an
+editor, which is exactly when passes matter. So the name is checked first.
+
 ### The projection is the other half of this
 
 `03-generations.md` writes the running generation back into the config root, and
@@ -94,6 +125,38 @@ was stopped is a change to import rather than a write to redo. And a record that
 is missing or unreadable makes every file look like an edit, which hands all of
 them to this watcher rather than writing over them.
 
+### Something has to make the first generation
+
+A generation is built by changing the one before it, and on a first boot there
+is none to change. So the watcher had nothing to compare against and did nothing
+at all, for ever. Running the server is what showed it; reading the plan did
+not, because the plan never said where revision 1 comes from.
+
+`Payload::Adopt` takes the config root as it stands, and startup submits one
+before the watcher begins. It goes through the command path like everything
+else, so the audit log says the configuration was adopted from the files rather
+than appearing from nowhere (ADR-005). A config root that will not validate is
+refused, so a broken file cannot become the configuration by being there first.
+
+### An identifier that comes from the edit and the revision
+
+A command's identifier makes a retry safe (`04-command-write-path.md`), and here
+it is derived rather than chosen: from the path, the content, **and the revision
+that is running**. Three things follow, and all three are wanted:
+
+- Reading the same file twice at the same revision is the same command, so a
+  pass that finds nothing changed makes no revision.
+- An edit that was refused stays refused while the file is unchanged, instead of
+  being retried every thirty seconds for ever. A refusal does not move the
+  revision that is running, so the identifier does not move either.
+- Fixing the file is different content, so it is a new command.
+
+The revision is in it because content alone was wrong. Saving A, then B, then A
+again gave the third save the identifier of the first, so it answered "already
+applied" and never applied: the generation stayed at B while the disk said A,
+and every pass afterwards saw a difference it would never act on. Review found
+it.
+
 ### Periodic reconcile
 
 Every 30 seconds, hash every config file and compare with what the running
@@ -102,6 +165,31 @@ generation says. Any difference becomes a command, exactly as an event would.
 This is not belt and braces. It is the only thing that catches an edit made
 while the server was stopped, an event dropped by a full queue, and a filesystem
 that does not deliver events at all, which is most network filesystems.
+
+### A refused deletion comes back; a refused edit does not
+
+The two are different, and treating them alike loses data either way.
+
+A refused **edit** keeps the text that was refused. The person is about to fix
+it, and overwriting their file with the running version takes away what they
+were editing.
+
+A refused **deletion** leaves the config root without a file that is still
+running, and there is no text to keep. It is put back from the running
+generation, with the operator's own content. Falling through to the shipped
+default instead replaced their settings, and the next pass then imported those
+as an edit, so the configuration was gone two passes after somebody deleted one
+file. Review found that.
+
+Only the paths whose own deletion was refused come back. Putting back everything
+that was missing undid deletions the pass had never looked at, which is the same
+mistake one level along.
+
+The default files are written on a first boot and nowhere else. Once a
+generation is running, a missing file is somebody's deletion; if the pass could
+not judge it, the start stops with `load` naming the file. That is the honest
+answer, because running on the shipped defaults would be a different server than
+the one the operator configured.
 
 ### A damaged file is refused, and the old one keeps running
 
@@ -176,27 +264,40 @@ timing, and a failure in one file would reject the other.
 
 ## Tasks
 
-- [ ] `notify` watcher on the config directory, recursive for `zones/`.
-- [ ] Debounce per path, 200 milliseconds after the last event.
-- [ ] Hash on read; compare with `projected.toml`, the record of what this
+- [x] `notify` watcher on the config directory, recursive for `zones/`.
+- [x] Debounce: 200 milliseconds of quiet after the last event, then one pass
+      over everything. Per pass rather than per path, because the pass compares
+      every file anyway and one settled moment is simpler than one timer each.
+- [x] Hash on read; compare with `projected.toml`, the record of what this
       server last wrote into the config root. Where they differ, the rule in
       `03-generations.md` decides whether to import the file as an edit or write
       over it as a stale copy.
-- [ ] Record an imported edit in `projected.toml` as this server's own, so the
-      next projection does not read the text it replaced as a fresh save.
-- [ ] Run the reconcile before startup writes any missing config file back, so a
-      standard file deleted while the server was stopped arrives here as a
-      deletion instead of being recreated first.
-- [ ] One `ReplaceFile` command per changed file, origin `Filesystem`.
-- [ ] Update the known hashes from the command's outcome.
-- [ ] Reconcile every 30 seconds, and once at startup.
-- [ ] Handle a watch that dies: log it, and fall back to reconcile alone.
-- [ ] Ignore editor droppings: `*.swp`, `*~`, `.#*`, and anything beginning with
-      a dot.
-- [ ] Do not watch the state root.
-- [x] Keep a copy of any edit the projection overwrites, and log where it is.
-      An edit is one whose content matches neither the generation being written
-      nor the one before it: a file that matches the previous generation is
+- [x] Record an imported edit in `projected.toml` as this server's own, so the
+      next projection does not read the text it replaced as a fresh save. Done
+      in `03-generations.md`: the projection records a file it did not have to
+      write.
+- [x] Write the default config files only when nothing is running, so a config
+      file deleted while the server was stopped arrives here as a deletion
+      instead of being written back before anything sees it.
+- [x] One command per changed file, origin `Filesystem`. `ReplaceFile` for an
+      edit, `CreateFile` for a file that appeared, `DeleteFile` for one that
+      went.
+- [x] Update the known hashes from the command's outcome. The projection does
+      it, which is the only place that knows the command succeeded.
+- [x] Reconcile every 30 seconds, and once at startup. The startup pass runs
+      before the configuration is read, so an edit made while the server was
+      stopped is already a revision by the time anything loads it.
+- [x] Handle a watch that cannot be set up: log it, and fall back to the timer
+      alone. That is the same path a filesystem which delivers no events takes,
+      and most network filesystems are one.
+- [x] Ignore editor droppings: anything beginning with a dot, ending in `~`, or
+      ending in `.tmp`, at any level of the path. Checked **before** the reader
+      looks at what kind of thing it is, because an emacs lock is a symbolic
+      link and the reader refuses those.
+- [x] Do not watch the state root.
+- [x] Keep a copy of any edit the projection overwrites, and log where it is. An
+      edit is one whose content matches neither the generation being written nor
+      the one before it: a file that matches the previous generation is
       something this server wrote, and keeping a copy of that on every command
       would fill the directory with nothing.
 
@@ -218,7 +319,12 @@ timing, and a failure in one file would reject the other.
 - **Editor droppings are ignored.** Create `server.toml.swp` and assert nothing
   happened.
 - **An edit overwritten by a projection is recoverable.** Save while the API
-  writes, and assert the copy exists and the log names it.
+  writes, and assert the copy exists and the log names it. Tested in
+  `03-generations.md`, which is where the projection is.
+- **A refused edit is not retried for ever.** The same broken file makes one
+  command; fixing it makes another.
+- **The first generation comes from the config root**, and a config root that
+  does not validate is refused rather than adopted.
 - All of it with a temporary directory per test, since these tests are about the
   filesystem and share nothing else.
 

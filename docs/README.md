@@ -9,24 +9,24 @@ One row per phase. Status values: `not started`, `docs written`, `in progress`,
 rules in `AGENTS.md`). "Docs written" means the feature files exist; "done"
 means the phase's exit criteria in its `00-phase.md` are met.
 
-| Phase                                    | Status      | Notes                                                                                                          |
-| ---------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------- |
-| 01 wire format and transports            | done        | All four exit criteria met 2026-09-06. Open tasks remain in the feature files; they are phase 02 work or later |
-| 02 forwarder and cache                   | done        | All four exit criteria met 2026-09-08. Open tasks remain in the feature files; they wait on configuration in phase 03 |
-| 03 config files, state stores, API       | in progress  | 2026-09-08: the write path runs end to end and projects back into the config root; the watcher, Set, ZoneUpdate, Rollback, the remaining file schemas and startup fallback are open |
-| 04 blocking, client groups, first deploy | not started | First homelab deployment milestone                                                                             |
-| 05 recursive resolver                    | not started |                                                                                                                |
-| 06 advanced cache                        | not started |                                                                                                                |
-| 07 DNSSEC validation                     | not started |                                                                                                                |
-| 08 encrypted transports                  | not started |                                                                                                                |
-| 09 authoritative zones                   | not started |                                                                                                                |
-| 10 zone replication                      | not started |                                                                                                                |
-| 11 DNSSEC signing                        | not started |                                                                                                                |
-| 12 clustering                            | not started |                                                                                                                |
-| 13 DHCP                                  | not started |                                                                                                                |
-| 14 authentication and authorization      | not started |                                                                                                                |
-| 15 WASM plugins                          | not started | Narrowed by ADR-015                                                                                            |
-| 16 ops polish and stretch goals          | not started |                                                                                                                |
+| Phase                                    | Status      | Notes                                                                                                                                                                                          |
+| ---------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 01 wire format and transports            | done        | All four exit criteria met 2026-09-06. Open tasks remain in the feature files; they are phase 02 work or later                                                                                 |
+| 02 forwarder and cache                   | done        | All four exit criteria met 2026-09-08. Open tasks remain in the feature files; they wait on configuration in phase 03                                                                          |
+| 03 config files, state stores, API       | in progress | 2026-09-08: files 01-05 built. An edit over SSH becomes a revision; hot reload (07) is what makes the running server use it. Set, ZoneUpdate, Rollback and the remaining file schemas are open |
+| 04 blocking, client groups, first deploy | not started | First homelab deployment milestone                                                                                                                                                             |
+| 05 recursive resolver                    | not started |                                                                                                                                                                                                |
+| 06 advanced cache                        | not started |                                                                                                                                                                                                |
+| 07 DNSSEC validation                     | not started |                                                                                                                                                                                                |
+| 08 encrypted transports                  | not started |                                                                                                                                                                                                |
+| 09 authoritative zones                   | not started |                                                                                                                                                                                                |
+| 10 zone replication                      | not started |                                                                                                                                                                                                |
+| 11 DNSSEC signing                        | not started |                                                                                                                                                                                                |
+| 12 clustering                            | not started |                                                                                                                                                                                                |
+| 13 DHCP                                  | not started |                                                                                                                                                                                                |
+| 14 authentication and authorization      | not started |                                                                                                                                                                                                |
+| 15 WASM plugins                          | not started | Narrowed by ADR-015                                                                                                                                                                            |
+| 16 ops polish and stretch goals          | not started |                                                                                                                                                                                                |
 
 ## Map
 
