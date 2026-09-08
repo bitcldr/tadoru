@@ -29,15 +29,15 @@ No RFC. ADR-013 decides this; the rules below are what it costs to keep.
 ### What is built and what is not
 
 The store is here: staging, the pointer, verification, the chain walk, pruning
-and rollback. Nothing calls it yet. What makes a generation is a command
-(`04-command-write-path.md`), and what reads one at startup is the hot reload
-(`07-hot-reload.md`), so this file builds the thing both of those need.
+and rollback. `04-command-write-path.md` calls it: a command is what makes a
+generation, and it allocates the revision beside the command that caused the
+change.
 
-Three parts wait on something that does not exist. Journal marks need the zone
-engine (phase 09). Revision allocation needs `control.sqlite`
-(`08-state-stores.md`). Projecting a generation back into `CONFIG_ROOT` is one
+Two parts still wait on something that does not exist. Journal marks need the
+zone engine (phase 09). Projecting a generation back into `CONFIG_ROOT` is one
 half of a pair whose other half is the reconcile in `05-file-watcher.md`, and
-building it alone would be building something nothing can check.
+building it alone would be building something nothing can check. Until it is
+built, the config root and an activated generation can differ after a recovery.
 
 ### What a generation is
 
@@ -360,8 +360,9 @@ about the manifest changed.
       atomically, after the pointer moves (paired with the reconcile in
       `05-file-watcher.md`, and meaningless without it).
 - [x] `Staged` as its own type, consumed by `activate`.
-- [ ] Revision numbers from `control.sqlite`, in the command's transaction.
-      `stage` takes the number as an argument until that database exists.
+- [x] Revision numbers from `control.sqlite`, in the command's transaction.
+      `stage` takes the number, and `04-command-write-path.md` is what allocates
+      it beside the command that caused the change.
 - [x] Rollback as a new revision copying an old one's content. `rollback` reads
       the old generation, checks it against what it was recorded as holding, and
       stages a new revision from it, so a rollback to a damaged generation is

@@ -8,6 +8,7 @@
 
 pub mod atomic;
 pub mod check;
+pub mod command;
 pub mod defaults;
 pub mod error;
 pub mod generation;
@@ -18,6 +19,7 @@ pub mod server;
 
 use std::path::Path;
 
+pub use command::{Applied, Command, CommandError, ConfigManager, Payload};
 pub use defaults::ConfigFile;
 pub use error::ConfigError;
 pub use generation::{ConfigGeneration, FileEntry, Generations, Scope, Staged};
