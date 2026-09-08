@@ -3,6 +3,7 @@ name = "config"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Where the configuration lives and what it says, and the one write path that changes it."
 
 # Rule: owns the config roots, the file set, and the parsing. It reads and
 # writes files and knows nothing about DNS (`docs/00-project/01-architecture.md`).

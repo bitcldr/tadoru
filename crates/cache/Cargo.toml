@@ -3,6 +3,7 @@ name = "cache"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "The answer cache. Holds what this server already knows, inside a memory bound and a time to live."
 
 [dependencies]
 ariadne-core.workspace = true
