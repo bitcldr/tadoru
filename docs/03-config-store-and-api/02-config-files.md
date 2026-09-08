@@ -228,6 +228,47 @@ That is about content and not about timing. A person saving at the moment a
 program writes still loses the save, which ADR-014 says and
 `05-file-watcher.md` says what is done about it.
 
+### The binary is where the files meet the crates
+
+`config` produces its own types and nothing else depends on it except the
+binary. `pipeline`, `cache` and `resolver` keep their own settings types and
+their own defaults, and the binary maps one onto the other.
+
+The reason is the dependency direction, not a difficulty. `config::Server`
+builds without a file: `Server::default()` exists and `validate` takes text.
+What a dependency on `config` would buy is a protocol crate that knows the
+shape of a TOML file, and every later change to that file becoming a change to
+the resolver. `01-architecture.md` keeps the file format on one side of the
+binary and the query path on the other, and this is that rule. It is also why
+`config` holds two `u32` seconds where the cache holds a `TtlLimits`.
+
+Four constants moved this way:
+
+| Was                                | Now                                        |
+| ---------------------------------- | ------------------------------------------ |
+| `ALPHA_PERCENT` in `health.rs`     | `UpstreamHealth::with_alpha`               |
+| `DnsService::FAILURE_LIFETIME`     | `DnsService::with_failure_ttl`             |
+| `Cache::new(default, DEFAULT_BYTES)` inside `DnsService::new` | `DnsService::with_cache`, built by the binary |
+| `Resolution::default()` inside `with_upstreams` | `DnsService::with_forwarding`   |
+
+The last one is one value rather than three builder methods. Three would work:
+the service could hold the three settings and build the forwarder once, at the
+end. It would also mean `with_upstreams` beside `with_alpha` beside
+`with_retry_policy`, three names that only mean anything together, and a reader
+having to know they are one group. `Forwarding` says so in the type.
+
+The cache arrives built rather than as its settings because the binary owns it.
+It chooses the size, it reports the size on a timer, and handing over the thing
+it already holds is shorter than handing over the numbers and asking for it
+back.
+
+Not every setting reaches something yet. `store_names` and `store_clients`
+describe what the query log writes, and the query log is `08-query-log.md`. They
+are read and validated and then held, which is the honest state of them.
+
+`node.toml` names a list of addresses, so the binary starts UDP and TCP on each
+of them and ends when the first one stops.
+
 ### Nothing here writes a file
 
 The config manager in `04-command-write-path.md` is the sole writer, and this
@@ -261,8 +302,10 @@ that can be called to write, however convenient it would be.
       phases that have them.
 - [x] `server.toml`: forwarders, the cache policy, the resolver settings phase
       02 left as constants (`alpha`, the timeouts and retries, the TTL limits,
-      the cache budget). Nothing reads them yet: the plumbing into `pipeline`,
-      `cache` and `resolver` is the next piece of work.
+      the cache budget).
+- [x] The server runs on these files. `ARIADNE_UPSTREAMS` and the listen
+      argument are gone, and the four constants phase 02 left behind take their
+      value from `server.toml`.
 - [ ] `blocking.toml`, `clients.toml`, `dhcp.toml`, `users.toml`: the shapes
       only, since the phases that use them are 04 and later.
 - [ ] `zones/<id>/zone.toml`: the shape only, for phase 09.

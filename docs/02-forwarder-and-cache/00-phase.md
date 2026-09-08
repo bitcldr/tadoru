@@ -11,7 +11,8 @@ All four met on 2026-09-08, checked against a running server forwarding to
 1.1.1.1 and 9.9.9.9.
 
 - [x] Ariadne resolves the public internet through a configurable upstream list.
-      `ARIADNE_UPSTREAMS` is that list until phase 03 reads a file.
+      `ARIADNE_UPSTREAMS` was that list; phase 03 replaced it with
+      `forwarders` in `server.toml`.
 - [x] Cache hit ratio and per-upstream latency are visible in metrics.
       `dns_cache_hits_total` against `dns_cache_misses_total`, and
       `dns_upstream_duration_seconds` labelled by the configured address.
