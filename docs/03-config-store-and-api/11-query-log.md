@@ -1,0 +1,199 @@
+# The Query Log
+
+## What
+
+A row in `telemetry.sqlite` for every query answered: when, which client, what
+was asked, what was answered, how long it took, whether the cache had it, and,
+in phase 04, why it was blocked. Written in batches from a bounded queue, kept
+for a configured age and size.
+
+## Why
+
+"Why did that not resolve" is the question an operator asks, and it has no
+answer without a record. Logs of the free-text kind do not answer it either: the
+question is a range query over a client and a time, and text has to be parsed to
+be one.
+
+The blocking decision is the part that makes this worth more than a debugging
+aid. A person told a site is blocked wants to know which list blocked it, and a
+row that records the group, the list and the rule turns that from an
+investigation into a lookup.
+
+The cost has to be bounded in three directions at once, which is what most of
+this file is about: the queue in memory, the writes per second, and the bytes on
+disk.
+
+## Spec
+
+No RFC. What is recorded is chosen so a question has one answer.
+
+### The row
+
+| Column        | Holds                                                |
+| ------------- | ---------------------------------------------------- |
+| `at`          | When the query arrived, in milliseconds since epoch   |
+| `client`      | The address, subject to `12-privacy-levels.md`        |
+| `name`        | The question's name, subject to the same              |
+| `qtype`       | The question's type                                   |
+| `rcode`       | The response code sent                                |
+| `answers`     | How many records were in the answer                   |
+| `elapsed_us`  | How long the client waited                            |
+| `source`      | Cache, forwarded, local, or blocked                   |
+| `upstream`    | Which upstream answered, when one did                 |
+| `dnssec`      | The validation state, from phase 07                   |
+| `block_group` | Which client group's policy applied                   |
+| `block_list`  | Which list matched                                    |
+| `block_rule`  | Which rule in it                                      |
+| `block_name`  | The name that matched, when it is not the one asked   |
+| `chain`       | The alias chain the answer followed, as JSON          |
+
+The last five are empty until phase 04 and the columns exist now. Adding a
+column later is a migration; having the shape right from the start is free.
+
+`block_name` and `chain` are what review found missing. A blocked answer is
+often blocked because of a name further along a CNAME chain, which is the
+cloaking that phase 04 exists to catch, and "why was this blocked" is
+unanswerable without knowing which link matched. The chain is stored as JSON
+rather than as its own table: it is read whole, it is never joined against, and
+a normalized table would be a row per hop on the highest-volume writer in the
+server.
+
+`source` is one column and not several booleans, because a query has exactly one
+of those outcomes and a boolean pair can express states that cannot happen.
+
+### The queue is bounded, and a full queue drops
+
+Ingestion is a channel with a fixed depth. When it is full, the query path drops
+the row and increments a counter. It does not wait.
+
+That is the important sentence in this file. A query log that applies back
+pressure to the query path has turned a full disk into a DNS outage, which is
+exactly backwards: the log exists to explain the server, not to stop it.
+
+The dropped counter is what keeps that honest. A log with gaps and no way to
+know is worse than one that says how many rows it lost.
+
+### What that costs the phase's promise
+
+The phase's exit criterion says the query log answers "everything client X asked
+between two timestamps". With a lossy queue and with `12-privacy-levels.md` able
+to remove the client, that promise cannot be kept as written, and review was
+right to call it out.
+
+So it is restated rather than quietly broken. The log answers **every query it
+recorded**, and it says how many it did not: the dropped counter is part of the
+answer, not a footnote to it. An interval with drops is reported as incomplete,
+with the count.
+
+That is the right trade for a home DNS server, and it is not the right trade for
+an audit log. If one is ever needed, it is a different feature with a different
+name and a durable queue, not a setting on this one, because a setting would
+make the query path's behaviour depend on a value nobody reads at the time.
+
+### Writes are batched
+
+The writer wakes on a full batch of 256 rows or after 500 milliseconds,
+whichever comes first, and writes the batch in one transaction. A transaction
+per query would be one flush per query.
+
+The 500 milliseconds is what bounds how much a crash loses, and it is why
+`08-state-stores.md` gives this database `synchronous=NORMAL`: half a second of
+a query log is not worth what durability costs.
+
+### Retention runs on both age and size
+
+An age limit, 30 days by default, and a size limit, 512 megabytes by default.
+Whichever is reached first prunes, oldest rows first.
+
+Age alone is not a bound: a busy network fills a disk in a week. Size alone
+loses the ability to answer "what happened last month" on a quiet one. Both are
+needed, and the size limit is the one that protects the machine.
+
+Pruning is a periodic job, not a trigger on insert. Deleting rows inside the
+ingestion transaction would put the pruning cost on the query path.
+
+### The indexes are the ones the questions need
+
+By time, by client and time, and by name and time. Those are the three shapes of
+the question people ask, and each one without its index is a table scan.
+
+Every index is also a cost on every insert, which is why there are three and not
+one per column.
+
+## Design
+
+Crate: `state` for `TelemetryStore`, `pipeline` for the point the row is made.
+
+```rust
+/// What the query path sends. Owned, because it outlives the query.
+pub struct QueryRow { /* the columns above */ }
+
+/// The bounded handle the query path holds.
+#[derive(Clone)]
+pub struct QueryLog {
+    tx: mpsc::Sender<QueryRow>,
+}
+
+impl QueryLog {
+    /// Never waits. A full queue drops the row and counts it.
+    pub fn record(&self, row: QueryRow);
+}
+```
+
+`record` takes `&self` and does not block, so it can be called from the answer
+path without changing anything about how that path is written.
+
+### The writer is one task
+
+It owns the write connection, batches, writes, and prunes on its own timer.
+Nothing else writes this database, which is the rule `08-state-stores.md` sets
+and the reason a long dashboard read cannot collide with ingestion.
+
+### Reads use the other connection
+
+`09-http-api.md` queries through the read-only connection on a blocking thread.
+A month of history is a slow query and it must not stall the writer.
+
+### What the row costs
+
+About 200 bytes with a name of ordinary length. At a thousand queries a second,
+sustained, that is 17 gigabytes a day, which the size limit prunes long before
+it arrives. The number is here because it is the one that decides the default.
+
+## Tasks
+
+- [ ] `telemetry.sqlite` schema: the table above, and the three indexes.
+- [ ] `QueryRow` and `QueryLog`, with a bounded channel.
+- [ ] `record` never waits; a full queue drops and counts.
+- [ ] The writer task: batch of 256 or 500 milliseconds, one transaction.
+- [ ] Retention by age and by size, on a timer, oldest first.
+- [ ] Metrics: rows written, rows dropped, queue depth, database size.
+- [ ] Record which intervals had drops, so a range query can say it is
+      incomplete rather than looking complete.
+- [ ] Call `record` from the pipeline, after the answer is sent.
+- [ ] The blocking columns, empty until phase 04, including the matched name
+      and the alias chain that phase needs.
+- [ ] `GET /api/v1/queries` with a time range, a client filter and paging.
+
+## Testing
+
+- **Every answered query becomes a row**, for each of the four sources.
+- **A full queue drops rather than waits.** Fill it, and assert the query path's
+  latency is unchanged and the dropped counter moved.
+- **A batch is one transaction.** Assert the write count rather than the row
+  count.
+- **Retention by size prunes oldest first**, and by age likewise.
+- **The range query answers everything recorded for one client between two
+  timestamps**, using the index rather than a scan, and reports the interval as
+  incomplete when rows were dropped in it.
+- **A long read does not stall ingestion.** Run one while writing and assert the
+  write rate.
+- **A broken database disables the log** and leaves the server answering, which
+  `08-state-stores.md` requires.
+
+## References
+
+- `08-state-stores.md` - the database, its durability, and its two connections.
+- `12-privacy-levels.md` - what is redacted before a row is written.
+- `13-stats.md` - what is aggregated from these rows.
+- `09-http-api.md` - how the range query is asked.
