@@ -1,0 +1,159 @@
+# Privacy Levels
+
+## What
+
+Three switches deciding what the query log stores: the domain asked for, the
+client that asked, both, or neither. The redaction happens when the row is
+written, not when it is read.
+
+## Why
+
+A DNS server sees every site every device on the network visits. That is the
+most sensitive record a home network produces, and this server exists partly to
+keep it off other people's machines. Writing it all down by default and hoping
+nobody reads it would give away at the storage layer what the design gives back
+at the network layer.
+
+Redacting at ingestion rather than at query time is the whole decision. What is
+not written cannot leak: not through a backup, not through a stolen disk, not
+through an endpoint somebody adds in two years without reading this file, and
+not through a bug in whatever does the redacting on the read path.
+
+The cost is real and it is the right trade. A question about a name that was
+never stored has no answer, and turning storage on does not recover yesterday.
+
+## Spec
+
+No RFC. This is a policy decision, and the rules make it enforceable.
+
+### The three settings
+
+| Setting          | Default | What it stores                                 |
+| ---------------- | ------- | ---------------------------------------------- |
+| `store_names`    | on      | The name the query asked for                   |
+| `store_clients`  | on      | The address that asked                         |
+| `retention_days` | 30      | How long any of it is kept (`11-query-log.md`) |
+
+Both default to on, because a home server that cannot answer "why is this site
+slow" is less useful and the data does not leave the machine. The defaults are
+stated here rather than assumed: somebody reading this file is deciding whether
+to change them.
+
+### Redaction is not a shorter string
+
+With `store_names` off, the name column is empty. Not truncated to the
+registered domain, not hashed, not replaced by a length.
+
+A hash is not redaction: the space of names people visit is small enough to
+enumerate, so a hashed log is a log with an extra step. A truncated name still
+says which company. Empty is the only thing that means what it says.
+
+The counts stay. A row with no name still records that a query happened, its
+type, its response code and its latency, so the volume and the health of the
+server are still visible with the content gone.
+
+### With clients off, the row is still a row
+
+Every query still produces a row, without the address. That keeps the totals
+right and lets "how many queries an hour" work, while removing which machine.
+
+The alternative, dropping the row, would make the log useless for the health
+questions as well as the privacy ones.
+
+### Changing the setting does not change the past
+
+Turning storage off stops new rows carrying the value. It does not erase the
+rows already written; that is what retention does, and `DELETE FROM` is what an
+operator asks for explicitly.
+
+Saying so matters because the opposite is a reasonable expectation. The API's
+response to turning a setting off names how many existing rows still carry the
+value and offers to delete them.
+
+### Aggregates follow the same rule, and the old ones are dealt with
+
+`13-stats.md` builds top-domain and top-client lists. With the corresponding
+setting off, those aggregates are not built from new rows.
+
+That leaves the ones already built, and saying "no new aggregate is built" does
+not remove them. Review caught that the same gap applies to the rows themselves.
+So turning a setting off offers three things, and the operator picks one:
+
+| Choice   | Does                                                        |
+| -------- | ----------------------------------------------------------- |
+| `keep`   | Stops new values. Old rows and aggregates stay.              |
+| `redact` | Stops new values, and clears the column in existing rows.    |
+| `purge`  | Stops new values, clears the column, and drops the aggregates that were built from it. |
+
+`keep` is the default, because deleting somebody's history because they changed
+a setting is not a decision to make on their behalf. The API says how many rows
+and how many buckets carry the value, so the choice is made with the number in
+view.
+
+`redact` and `purge` are one pass each and both are recorded in the audit log:
+the thing that deletes history is as visible as the thing that wrote it.
+
+## Design
+
+Crate: `pipeline` applies it; `config` holds the setting.
+
+The redaction is applied where the row is **made**, in the pipeline, from the
+running snapshot:
+
+```rust
+let row = QueryRow {
+    name: privacy.store_names.then(|| question.name.clone()),
+    client: privacy.store_clients.then_some(ctx.client),
+    // the rest is always recorded
+};
+```
+
+Not in the writer task, and not in the store. Both are further from the decision
+and each would be a second place that has to agree. The type carries `Option`,
+so a column that is off is a `None` a reader has to handle rather than an empty
+string that looks like a name nobody asked for.
+
+### The setting is read from the snapshot, per query
+
+A change takes effect on the next query, because the snapshot is read on the
+query path (`07-hot-reload.md`). No restart, and no window where a change was
+applied to the configuration and not to the log.
+
+## Tasks
+
+- [ ] `store_names` and `store_clients` in `server.toml`, both on by default.
+- [ ] Redact in the pipeline, from the snapshot, when the row is made.
+- [ ] `Option` columns, so absent is a state and not an empty string.
+- [ ] Keep the row when a client is not stored.
+- [ ] The API says how many rows and how many buckets carry a value when the
+      setting is turned off.
+- [ ] `keep`, `redact` and `purge`, with `keep` the default.
+- [ ] `redact` clears the column in existing rows; `purge` also drops the
+      aggregates built from it.
+- [ ] Both are audited.
+- [ ] `13-stats.md` aggregates skip what is not stored, from new rows.
+- [ ] The defaults are in the commented default file, with a sentence about what
+      each one means.
+
+## Testing
+
+- **With names off, the column is empty**, and no part of the name is anywhere
+  in the row. Assert against the whole row rather than the column.
+- **With names off, the counts still work.** Volume by hour is unchanged.
+- **With clients off, the row still exists** and the total is right.
+- **`keep` does not erase the past.** Write rows, turn it off, and assert the
+  old rows still have their values.
+- **`redact` clears the column** in old rows and leaves the rows.
+- **`purge` drops the aggregates too**, and the totals that did not depend on
+  the redacted value survive.
+- **The change takes effect on the next query**, with no restart.
+- **Aggregates skip what is not stored**, rather than reading old rows.
+- **Nothing else logs it either.** With names off, assert the name does not
+  appear in the tracing output at the default level, which is where a redaction
+  most easily leaks.
+
+## References
+
+- `11-query-log.md` - the rows this decides the content of.
+- `13-stats.md` - the aggregates that follow the same rule.
+- `07-hot-reload.md` - why a change applies without a restart.
