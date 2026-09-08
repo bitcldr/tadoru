@@ -55,10 +55,23 @@ can be in one phase without one leaking into the other.
 Blocklist **content** is state, not configuration. A list of a million domains
 has no business in a file a person edits; the file holds the URL it came from.
 
+### A setting that exists is a setting that is documented
+
+`01-storage-roots.md` sets the format of the default files: every setting
+appears, commented out at its default, with prose above it saying what it does
+and what values it takes. That makes the file the reference documentation, in
+the way `kitty.conf` is.
+
+It is a rule about this file's work as much as about the writer's. A setting
+added to a raw type and a domain type without a paragraph in the default file is
+a setting nobody outside this repository can discover, and the test that walks
+each default file asserting every setting has prose above it is what catches it.
+
 ### Every value has a range, and the range is checked
 
-A setting that is a number has a smallest and a largest sensible value, and the
-validation says so with a message naming the setting. The rule matters most for
+A setting that is a number has a smallest and a largest sensible value, the
+validation says so with a message naming the setting, and the default file says
+so in words before anybody reaches the validation. The rule matters most for
 the numbers this phase inherits: a cache of zero bytes, a time to live floor
 above its ceiling, a retry count of four thousand.
 
@@ -156,7 +169,14 @@ that can be called to write, however convenient it would be.
 - [ ] `raw` module: one `Deserialize` struct per file, every field optional,
       `deny_unknown_fields` on each.
 - [ ] Domain types: one per file, every field present.
+- [ ] A paragraph in the default file for every setting added here, with its
+      range and its unit.
 - [ ] `TryFrom<raw::X> for X`, applying defaults and checking ranges.
+- [ ] Compare every default written in a default file with the value the code
+      uses, setting by setting. `01-storage-roots.md` proves the written value
+      parses and cannot prove it matches, because the types were not there yet.
+      Two statements of one number drift, and a wrong comment is worse than
+      none.
 - [ ] `ConfigError` with file, setting, line and problem, and a display that
       reads as a sentence.
 - [ ] `node.toml`: listen addresses, interfaces, service enablement.

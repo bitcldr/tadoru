@@ -54,6 +54,21 @@ Later beats earlier, and every step is visible in the log at startup:
 A command-line flag beating a file is the rule that lets somebody start a broken
 installation from a shell without editing anything.
 
+### A file cannot move the directory it lives in
+
+`bootstrap.toml` sets the state root and the runtime directory. It does not set
+the config root, and a `config_dir` key in it is a parse error rather than a
+setting that works.
+
+The plan let it set all three, and a review found what that means. The file
+lives in the config root. A file at `/etc/ariadne/bootstrap.toml` saying
+`config_dir = "/opt/ariadne"` still controls startup from `/etc`, while the
+resolved config root at `/opt` holds no bootstrap file at all. Somebody
+debugging then edits the file in the root the log named and nothing changes.
+
+Only a flag moves the config root, because a flag is read before anything is
+looked for. That keeps the search one step long and leaves one file in charge.
+
 ### `bootstrap.toml` is the smallest file
 
 It answers only "where is everything, and how do I start". Nothing that a
@@ -82,8 +97,9 @@ narrows and logs it, and never widens.
 ### First boot writes defaults; a damaged file is never replaced
 
 Every config file can be absent. On the first boot the server writes each one
-with its defaults, commented, so the file is documentation as well as
-configuration.
+with its defaults, and the next section says what "with its defaults" has to
+mean, because it is the difference between a file worth opening and a file worth
+deleting.
 
 An **existing** file that will not parse is a different thing entirely.
 Replacing it with defaults would destroy what somebody wrote, and the loss would
@@ -94,6 +110,61 @@ nothing.
 That distinction is the whole rule, and it is easy to get wrong by treating
 "will not parse" and "is not there" as the same case.
 
+### A default file is the reference documentation
+
+The model is `kitty.conf`: every setting appears, commented out, at its default,
+with prose above it saying what it does and what values it takes. Somebody who
+opens the file learns the whole of what there is to set without going anywhere
+else, and somebody who greps for lines that are not comments sees exactly what
+they changed.
+
+Four rules make that work, and they are conventions rather than preferences, so
+they are worth stating exactly:
+
+- **Prose is `#:`, settings are `#`.** Two kinds of comment, told apart by one
+  character. A tool that strips the documentation to show only the settings
+  needs that distinction, and so does a person reading a long file.
+- **Every setting is commented out, at its default.** The active content of a
+  fresh file is nothing, so the server runs on its compiled-in defaults. An
+  upgrade that improves a default therefore reaches everybody who did not
+  override it, which writing the values out actively would prevent.
+- **Sections fold.** `#: Forwarding {{{` and `#: }}}` around each group, which
+  editors that fold on markers use and everything else ignores.
+- **Every setting says its range and its unit**, in the prose, in words.
+  "Between 100 and 10000 milliseconds" is the sentence. A reader who has to find
+  the range out by being refused has been failed by the file.
+
+What one looks like:
+
+```toml
+#: Forwarding {{{
+
+#: Where to send a question this server cannot answer itself. Each entry is an
+#: address, with a port after it or left to default to 53. Names are not
+#: accepted: a name needs a resolver to become an address, which is the thing
+#: this list configures.
+#:
+#: With more than one, the fastest is preferred and the others keep receiving a
+#: small share, so an upstream that recovers is noticed. Empty means this server
+#: forwards nothing and answers only from its own data.
+
+# forwarders = ["1.1.1.1", "9.9.9.9"]
+
+#: How long one resolution takes at most, across every attempt and every
+#: upstream. The whole query is allowed 4000 milliseconds and the answer still
+#: has to be written, so this finishes inside it.
+#:
+#: Between 100 and 10000 milliseconds.
+
+# resolution_deadline_ms = 3000
+
+#: }}}
+```
+
+The prose is written to the same rules as the documentation, because it is
+documentation: it says what the setting does and what changing it costs, not
+that it is important.
+
 ### Every write is atomic
 
 Temporary file, `fsync`, rename, then `fsync` the parent directory. A reader
@@ -103,6 +174,14 @@ either.
 The parent `fsync` is the step people leave out. Without it the rename can be
 lost on a power failure while the file's contents survive, which leaves the new
 data written and nothing pointing at it.
+
+The rename is also the line the return value is about. `Ok` means the file holds
+these bytes, and the rename is what makes that true, so nothing after the rename
+turns the answer into an error. A parent `fsync` that fails writes a warning and
+returns `Ok`: the file is published, and what is at risk is the name surviving a
+power failure in the next moment. The first version returned an error there,
+which told the caller the write did not happen about a file every reader could
+already see.
 
 ## Design
 
@@ -118,9 +197,9 @@ pub struct Roots {
 }
 
 /// What `bootstrap.toml` can say. Every field is optional, because the file
-/// itself is.
+/// itself is. There is no `config_dir`: a file cannot move the directory it
+/// lives in without leaving two files and one of them ignored.
 pub struct Bootstrap {
-    pub config_dir: Option<PathBuf>,
     pub state_dir: Option<PathBuf>,
     pub runtime_dir: Option<PathBuf>,
 }
@@ -130,51 +209,101 @@ pub struct Bootstrap {
 decided along with how it decided it, so the startup log can say "config root
 /etc/ariadne, from bootstrap.toml" rather than only naming the path.
 
-### Creating a root is not the same as owning it
+### We make what we chose, and refuse to invent what you named
 
-The server creates a root that is missing, with the mode from the table. It does
-not create a root whose **parent** is missing: that means the path is wrong
-rather than that the directory has not been made yet, and quietly building
-`/etc/ariadn/` because of a typo helps nobody.
+A root that is missing is created. Whether its **parents** are created depends
+on where the path came from, and the plan had one rule where two are needed.
+
+A path this server picked, from the platform defaults or from `--data-dir`, is
+made whole, parents and all. The development default is `./data/state` under the
+working directory, and refusing it because `./data` is not there would mean a
+checkout cannot be run. The first version did exactly that, and the first boot
+of the built server wrote nothing.
+
+A path an operator named, in a flag or in `bootstrap.toml`, is created only when
+its parent is already there. A missing parent means the path is wrong rather
+than unmade, and quietly building `/srv/ariadne/config` under a `/srv` that does
+not exist helps nobody.
+
+That is also the honest limit of the check. It catches a wrong path one level
+deep and not a misspelled last component: `--config-dir /etc/ariadn` has a
+parent that exists, so it is created. Nothing here can tell that from a
+deliberate choice.
+
+A root that is a **symbolic link** is refused, whoever chose it. Following one
+would write the configuration somewhere other than the root the startup log just
+named, and narrow the modes on that other directory instead. The check looks at
+the last component alone: a symbolic link higher up the path is the operator's
+own layout. Moving a root is what the flags and `bootstrap.toml` are for, and
+they say in the log where everything went.
 
 ### The default file writer
 
-One function per config file returns its default content as text with comments,
-and one table maps file names to those functions. First boot walks the table.
+One function per config file returns its default content as text, and one table
+maps file names to those functions. First boot walks the table.
 
-The text is the source of the defaults, not a serialization of a struct: a
-serialized struct loses the comments, and the comments are what make the file
-worth opening. The test that keeps the two honest parses each default file and
-asserts it produces exactly the compiled-in default value.
+The text is the source, not a serialization of a struct. A serialized struct
+loses the comments, and the comments are the reason to open the file at all.
+
+That leaves the obvious hazard: the value written in the comment and the value
+compiled into the code are two statements of one thing, and they drift. The test
+**uncomments** every setting in each default file and parses the result, which
+catches a typed value that is not valid TOML. Parsing the file as it ships would
+prove nothing, because as it ships it is entirely comments.
+
+That is half the guard, and the missing half is named here rather than claimed.
+Nothing yet compares the uncommented value with the default the code uses,
+because the types that hold those defaults arrive in `02-config-files.md`. The
+comparison belongs there, against the real types, and inventing types here to
+have something to compare against would be inventing the wrong ones.
 
 ## Tasks
 
-- [ ] `config` crate, depending on nothing but `serde`, `toml`, and the standard
-      library.
-- [ ] `Roots`, and `resolve` applying defaults, `bootstrap.toml`, `--data-dir`,
+- [x] `config` crate, depending on `serde`, `toml`, `tracing` and `thiserror`.
+- [x] `Roots`, and `resolve` applying defaults, `bootstrap.toml`, `--data-dir`,
       then the per-root flags, returning the source of each decision.
-- [ ] Platform defaults: Linux paths, the Docker paths under `--data-dir`, and
-      the working directory on macOS.
-- [ ] Read `bootstrap.toml` if it is there, and treat its absence as ordinary.
-- [ ] Create a missing root, with the mode from the table, and refuse when the
-      parent is missing.
-- [ ] Narrow a mode that is wider than the table allows, log it, and never
+- [x] Platform defaults: Linux paths, the Docker paths under `--data-dir`, and
+      the working directory elsewhere.
+- [x] Read `bootstrap.toml` if it is there, and treat its absence as ordinary.
+      Unparsable is not absent: it is somebody's mistake, and starting on
+      defaults would hide it.
+- [x] Create a missing root, with the mode from the table. Parents too when the
+      path is one this server chose; a path an operator named is refused when
+      its parent is absent.
+- [x] Narrow a mode that is wider than the table allows, log it, and never
       widen one.
-- [ ] Atomic write: temporary file, `fsync`, rename, `fsync` the directory.
-- [ ] Default file writer, one function per file, with comments in the text.
-- [ ] First boot writes every missing config file.
-- [ ] An existing file that will not parse is never replaced, and says which
-      file and which line.
-- [ ] Log every resolved path and its source at startup.
+- [x] Atomic write: temporary file, `fsync`, rename, `fsync` the directory. The
+      temporary file is beside the target, so the rename stays inside one
+      filesystem, and a failure removes it.
+- [x] Default file writer, one function per file, with the documentation in the
+      text.
+- [ ] Compare every uncommented default with the value the code uses (needs the
+      configuration types from `02-config-files.md`). Uncommenting and parsing
+      is done, and it catches a typo; it cannot catch drift.
+- [x] The four conventions: `#:` for prose and `#` for settings, every setting
+      commented at its default, folding section markers, and a stated range and
+      unit for every value.
+- [x] First boot writes every missing config file. `node.toml` and
+      `server.toml` today; the rest arrive with the phases that read them.
+- [x] An existing file that will not parse is never replaced. Saying which file
+      and which line waits for `02-config-files.md`, which is what reads them.
+- [x] Log every resolved path and its source at startup.
 
 ## Testing
 
 - **A first boot in an empty directory** produces the whole file set, and a
   second boot changes nothing. The second half is the test that catches a writer
   that rewrites on every start.
-- **Every default file parses into the compiled-in default.** This is what stops
-  the comments and the code drifting apart, and it fails the moment somebody
-  changes a default in one place only.
+- **Every default file parses when it is uncommented.** Strip the leading `# `
+  from every setting line and parse the result, which catches a written default
+  that is not valid TOML. Parsing the file as it ships would pass while proving
+  nothing. Comparing each value with the default the code uses is the other half
+  of this test and waits for the types in `02-config-files.md`.
+- **Every setting has prose above it.** Walk the file: each `#` setting line is
+  preceded by at least one `#:` line. A setting added without documentation
+  fails here rather than being noticed by a reader in a year.
+- **A fresh file is inert.** Parse it as it ships and assert it sets nothing, so
+  an upgrade's improved default reaches anybody who did not override it.
 - **A damaged file is not replaced.** Truncate one to half a line, boot, and
   assert the file is unchanged and the error names it.
 - **The order of the four sources**, one test per step, each proving that the
