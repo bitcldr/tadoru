@@ -68,6 +68,19 @@ impl Args {
     }
 }
 
+/// Seconds since the Unix epoch, for the rows the command log stamps.
+///
+/// Before 1970 is not a time this server runs at, so a clock that says so gets
+/// zero rather than a panic: a wrong timestamp in an audit row is better than a
+/// server that will not start.
+fn unix_time() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
 /// Print what went wrong the way a person reads it, and stop.
 ///
 /// Returning the error from `main` would print its `Debug`, and a configuration
@@ -111,6 +124,26 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
             files = prepared.written.len(),
             path = %roots.config.path.display(),
             "first boot: wrote the default configuration"
+        );
+    }
+
+    // Finish what the last run left half done, before anything else writes.
+    // A command left staged is activated, which is safe to repeat, and one left
+    // recorded and never staged is written off.
+    //
+    // It runs before anything else touches the state root, so the pointer is
+    // settled before anything reads it. What `load` reads below is still the
+    // config root: projecting an activated generation back into it is
+    // `05-file-watcher.md`, and until that exists the two can differ after a
+    // recovery.
+    let manager = config::ConfigManager::open(&roots)?;
+    let recovered = manager.recover(unix_time())?;
+    if !recovered.is_empty() {
+        tracing::warn!(
+            finished = recovered.finished.len(),
+            discarded = recovered.discarded.len(),
+            unfinishable = recovered.unfinishable.len(),
+            "recovered commands the last run did not finish"
         );
     }
 
