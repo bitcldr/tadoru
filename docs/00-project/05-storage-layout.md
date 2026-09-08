@@ -60,6 +60,7 @@ STATE_ROOT/
   telemetry.sqlite                  L,G  query log and stats aggregates
   generations/<revision>/           L    staged config generations (ADR-013)
   generations/current               L    pointer to the active generation
+  projected.toml                    L    hash per file of what was last written into CONFIG_ROOT
   zones/<zone-id>/updates.jnl       R    durable dynamic-update transactions
   zones/<zone-id>/signed.zone       L,G  DNSSEC-signed output
   zones/<zone-id>/secondary.zone    L,G  data received by zone transfer

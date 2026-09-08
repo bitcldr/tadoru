@@ -71,6 +71,29 @@ it. The watcher therefore watches the **directory**, not the file: watching a
 file follows the old inode, and after the first save the watch is on a file
 nobody will write again.
 
+### The projection is the other half of this
+
+`03-generations.md` writes the running generation back into the config root, and
+without it this watcher would undo every change made through the API: the API
+changes a generation, the config root keeps the older text, and the watcher
+reads that as an edit and turns it into a command.
+
+So the two share one rule, and it is in that file: a file that differs from the
+running generation is an edit when it matches neither the generation nor what
+this server believed was there, and a stale copy when it matches what the server
+believed. The watcher imports an edit and re-projects a stale copy.
+
+What the server believed is a hash per file, in `projected.toml` under the state
+root, written as each file lands. That record is what a failed projection needs,
+and a revision number could not be it: a projection is per file, so half of one
+describes neither what is on disk nor what should be.
+
+It also settles two cases this watcher meets directly. A path that is recorded
+and now absent is a deletion somebody made, so a file removed while the server
+was stopped is a change to import rather than a write to redo. And a record that
+is missing or unreadable makes every file look like an edit, which hands all of
+them to this watcher rather than writing over them.
+
 ### Periodic reconcile
 
 Every 30 seconds, hash every config file and compare with what the running
@@ -155,7 +178,15 @@ timing, and a failure in one file would reject the other.
 
 - [ ] `notify` watcher on the config directory, recursive for `zones/`.
 - [ ] Debounce per path, 200 milliseconds after the last event.
-- [ ] Hash on read; compare with the running generation's manifest.
+- [ ] Hash on read; compare with `projected.toml`, the record of what this
+      server last wrote into the config root. Where they differ, the rule in
+      `03-generations.md` decides whether to import the file as an edit or write
+      over it as a stale copy.
+- [ ] Record an imported edit in `projected.toml` as this server's own, so the
+      next projection does not read the text it replaced as a fresh save.
+- [ ] Run the reconcile before startup writes any missing config file back, so a
+      standard file deleted while the server was stopped arrives here as a
+      deletion instead of being recreated first.
 - [ ] One `ReplaceFile` command per changed file, origin `Filesystem`.
 - [ ] Update the known hashes from the command's outcome.
 - [ ] Reconcile every 30 seconds, and once at startup.
@@ -163,7 +194,11 @@ timing, and a failure in one file would reject the other.
 - [ ] Ignore editor droppings: `*.swp`, `*~`, `.#*`, and anything beginning with
       a dot.
 - [ ] Do not watch the state root.
-- [ ] Keep a copy of any edit the projection overwrites, and log where it is.
+- [x] Keep a copy of any edit the projection overwrites, and log where it is.
+      An edit is one whose content matches neither the generation being written
+      nor the one before it: a file that matches the previous generation is
+      something this server wrote, and keeping a copy of that on every command
+      would fill the directory with nothing.
 
 ## Testing
 

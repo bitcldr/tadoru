@@ -285,6 +285,30 @@ impl ControlStore {
         read_one(&self.lock(), id)
     }
 
+    /// The command that was given this revision, or `None` for a revision no
+    /// command claims.
+    ///
+    /// A query rather than a walk of the audit trail. The caller wants one row
+    /// out of a table that only grows, and reading a page of the newest rows
+    /// and looking through it stops finding the answer as soon as the log is
+    /// longer than the page. Found by review.
+    pub fn by_revision(&self, revision: u64) -> Result<Option<Recorded>, StoreError> {
+        let Ok(revision) = i64::try_from(revision) else {
+            return Ok(None);
+        };
+        self.lock()
+            .query_row(
+                "SELECT id, revision, origin, actor, summary, state, problem, generation,
+                        received_at, finished_at
+                 FROM commands WHERE revision = ?1",
+                params![revision],
+                row_to_recorded,
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading a command by revision", &error))?
+            .transpose()
+    }
+
     /// Every command a restart still has something to do about, oldest first.
     ///
     /// `received` is discarded and `staged` is finished. Both are read at
