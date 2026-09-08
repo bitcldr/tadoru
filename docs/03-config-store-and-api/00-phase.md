@@ -14,18 +14,26 @@ persistence hacks.
 
 ## Exit criteria
 
-- Server boots with no config files at all and serves with sane defaults, writing
-  commented default files on first boot (zero-config goal).
-- `ariadne config edit server.toml` opens an editor, validates on save, and applies
-  without a restart.
-- A hand edit made with `vim` over SSH is detected, validated, applied, and appears in
-  the audit log with origin `filesystem`.
-- An invalid or truncated config file does **not** take DNS down: the last known good
-  snapshot keeps serving, the failure appears in logs and on `/health`.
-- All settings readable and writable via `/api/v1` with a published OpenAPI schema.
-- Query log answers "everything client X asked between two timestamps" from SQLite.
-- First-boot setup token flow works in both a terminal and Docker.
-- `ariadne backup` and `ariadne restore` round-trip a full configuration.
+- [x] Server boots with no config files at all and serves with sane defaults,
+      writing commented default files on first boot (zero-config goal). Met
+      2026-09-08: a first boot under `--data-dir` writes `node.toml` and
+      `server.toml` and serves on the defaults in them, and a second boot
+      changes nothing.
+- [ ] `ariadne config edit server.toml` opens an editor, validates on save, and
+      applies without a restart.
+- [ ] A hand edit made with `vim` over SSH is detected, validated, applied, and
+      appears in the audit log with origin `filesystem`.
+- [ ] An invalid or truncated config file does **not** take DNS down: the last
+      known good snapshot keeps serving, the failure appears in logs and on
+      `/health`. Today a bad file stops a **start**, which is the right answer
+      before anything is running and not this criterion, which is about a
+      server already serving.
+- [ ] All settings readable and writable via `/api/v1` with a published OpenAPI
+      schema.
+- [ ] Query log answers "everything client X asked between two timestamps" from
+      SQLite.
+- [ ] First-boot setup token flow works in both a terminal and Docker.
+- [ ] `ariadne backup` and `ariadne restore` round-trip a full configuration.
 
 ## Features
 
@@ -34,8 +42,9 @@ persistence hacks.
    Implements `docs/00-project/05-storage-layout.md`.
 2. `02-config-files.md` - the file set (`node.toml`, `server.toml`, `blocking.toml`,
    `clients.toml`, `dhcp.toml`, `users.toml`, `zones/`), parse with serde into raw
-   types, validate through `TryFrom` into domain types, `toml_edit` for programmatic
-   edits that preserve comments.
+   types, validate into domain types with private fields, `toml_edit` for programmatic
+   edits that preserve comments. Validation is `validate(raw, file)` rather than
+   `TryFrom`, so the error can name the file; the feature file says why.
 3. `03-generations.md` - `ConfigGeneration { revision, parent_revision, manifest,
    files, deletions }`: stage, validate, fsync, flip the `current` pointer, publish.
    Rollback by pointer. The most important design piece of this phase.

@@ -24,9 +24,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ariadne_core::{CacheKey, Denial, Generation, NegativeAnswer, RecordSet, Validation, Value};
-use dns_proto::{Class, Name, RecordType, Ttl};
+use dns_proto::{Class, Name, RecordType};
 
 use shard::{Denied, Failure, Incoming, Shard};
+
+/// `TtlLimits` holds two of these and they are public, so a caller that cannot
+/// name the type cannot build one. Re-exported rather than asking every caller
+/// to depend on `dns-proto` for one type it does not otherwise use.
+pub use dns_proto::Ttl;
 
 /// The bounds an operator puts on a TTL, and what happens to one outside them.
 ///

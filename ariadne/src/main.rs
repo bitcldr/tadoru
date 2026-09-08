@@ -3,44 +3,42 @@
 //! This binary stays thin. It reads the bootstrap configuration in phase 03,
 //! wires the crates together, and runs. See `docs/00-project/01-architecture.md`.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
+
+use std::sync::Arc;
 
 use cache::telemetry as cache_telemetry;
+use cache::{Ttl, TtlLimits};
 use clap::Parser;
 use config::{Bootstrap, RootArgs, Roots};
 use metrics::gauge;
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder};
-use pipeline::{DnsService, telemetry};
-use resolver::Upstream;
-
-/// Where to listen until phase 03 reads a configuration file.
-///
-/// Port 5300 rather than 53, because 53 needs privilege that a development run
-/// does not have. Phase 04 binds 53 and then drops privilege.
-const DEFAULT_ADDRESS: &str = "127.0.0.1:5300";
-
-/// The port an upstream listens on when the entry names no port.
-const DNS_PORT: u16 = 53;
+use pipeline::{DnsService, Forwarding, telemetry};
+use resolver::{Resolution, RetryPolicy, Upstream, UpstreamClient};
+use tokio::task::JoinSet;
 
 /// The largest UDP answer we send. 1232 is the DNS Flag Day 2020 value.
 const MAX_UDP_PAYLOAD: u16 = 1232;
 
-/// Where `/metrics` is served during development.
+/// What the whole query gets on top of the resolution it is waiting for.
 ///
-/// Bound to the loopback address, because these numbers describe the inside of
-/// the server and belong to whoever runs it. Phase 03 moves this behind the
-/// management API, which has authentication.
-const METRICS_ADDRESS: &str = "127.0.0.1:9153";
+/// The pipeline abandons a query at its own deadline, and the resolution has to
+/// finish inside that or the answer arrives after the client was told SERVFAIL.
+/// A fixed allowance rather than a setting: an operator tuning how long a
+/// resolution may take is not also tuning how long encoding an answer may take,
+/// and the second is not a number anybody has an opinion about.
+///
+/// Found by review. The deadline used to be a constant four seconds while
+/// `resolution_deadline_ms` allowed ten, so a configured six seconds produced a
+/// server that gave up at four and cached the answer nobody received.
+const ANSWER_ALLOWANCE: Duration = Duration::from_millis(500);
 
 /// Ariadne: a DNS and DHCP server.
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Args {
-    /// Where to answer DNS. Phase 03 moves this into node.toml.
-    #[arg(default_value = DEFAULT_ADDRESS)]
-    listen: SocketAddr,
-
     /// Set both storage roots underneath one directory. This is what the
     /// container image uses: one volume, two subdirectories.
     #[arg(long, value_name = "DIR")]
@@ -93,7 +91,6 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let args = Args::parse();
-    let address = args.listen;
 
     // Where everything lives, before anything writes anything. `bootstrap.toml`
     // is looked for with the flags and the platform default, and nothing in it
@@ -117,48 +114,14 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    let upstreams = upstreams_from_env()?;
+    // Everything the files said, checked. Nothing below this line reads a
+    // constant that an operator could have set.
+    let config = config::load(&roots)?;
 
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(run(address, upstreams))
-}
-
-/// Upstream resolvers, from `ARIADNE_UPSTREAMS`, comma separated.
-///
-/// An environment variable and not a file, because `config` does not exist
-/// until phase 03. `01-upstream-client.md` says the list is passed in for now,
-/// and this is the passing in.
-///
-/// Unset means no forwarding, which is what the server did before this existed.
-fn upstreams_from_env() -> Result<Vec<Upstream>, Box<dyn std::error::Error>> {
-    let Ok(raw) = std::env::var("ARIADNE_UPSTREAMS") else {
-        return Ok(Vec::new());
-    };
-    Ok(parse_upstreams(&raw)?)
-}
-
-/// Parse the list itself. An entry is an address, with the port after it or
-/// left to default to 53.
-fn parse_upstreams(raw: &str) -> Result<Vec<Upstream>, String> {
-    let mut addresses = Vec::new();
-    for entry in raw.split(',').map(str::trim).filter(|e| !e.is_empty()) {
-        // A bare address first. An IPv6 address is full of colons, so looking
-        // for a colon to decide whether a port is present reads `2001:db8::1`
-        // as an address with a port on it and rejects the whole entry.
-        let address = match entry.parse::<IpAddr>() {
-            Ok(ip) => SocketAddr::new(ip, DNS_PORT),
-            Err(_) => entry.parse::<SocketAddr>().map_err(|error| {
-                format!("ARIADNE_UPSTREAMS entry {entry:?} is not an address: {error}")
-            })?,
-        };
-        addresses.push(address);
-    }
-    // One upstream per address rather than one holding them all. They are
-    // separate operators as far as this server knows, and phase 03 is where a
-    // configuration file can say otherwise.
-    Ok(addresses.into_iter().map(|a| Upstream::udp([a])).collect())
+        .block_on(run(config))
 }
 
 /// Publish how much the cache holds, every ten seconds.
@@ -182,47 +145,121 @@ fn report_cache_size(cache: std::sync::Arc<cache::Cache>) {
     });
 }
 
-async fn run(
-    address: SocketAddr,
-    upstreams: Vec<Upstream>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    install_metrics()?;
+/// Build the cache the way `server.toml` asked for it.
+///
+/// Built here rather than inside the pipeline because this is also what reports
+/// its size on a timer, and two caches would mean reporting the wrong one.
+fn build_cache(settings: &config::Server) -> Arc<cache::Cache> {
+    let limits = TtlLimits {
+        minimum: Ttl::new(settings.minimum_ttl()).unwrap_or(Ttl::ZERO),
+        maximum: Ttl::new(settings.maximum_ttl()).unwrap_or(Ttl::ZERO),
+    };
+    Arc::new(cache::Cache::new(limits, settings.cache_bytes()))
+}
 
-    let forwarding = upstreams.len();
-    let service = DnsService::new().with_upstreams(upstreams);
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+/// Turn the forwarder list and its policy into what the pipeline takes.
+fn build_forwarding(settings: &config::Server) -> Forwarding {
+    // One upstream per address rather than one holding them all. They are
+    // separate operators as far as this server knows.
+    let upstreams: Vec<Upstream> = settings
+        .forwarders()
+        .iter()
+        .map(|address| Upstream::udp([*address]))
+        .collect();
+
+    let policy = RetryPolicy {
+        deadline: settings.resolution_deadline(),
+        max_retries: settings.max_retries(),
+        ..RetryPolicy::default()
+    };
+    let client = UpstreamClient::new().with_timeout(settings.upstream_timeout());
+
+    Forwarding {
+        upstreams,
+        resolution: Resolution::new(client, policy),
+        latency_alpha: settings.latency_alpha(),
+    }
+}
+
+async fn run(config: config::Config) -> Result<(), Box<dyn std::error::Error>> {
+    let node = &config.node;
+    let settings = &config.server;
+
+    if let Some(address) = node.metrics_listen() {
+        install_metrics(address)?;
+    }
+
+    let forwarding = build_forwarding(settings);
+    let upstreams = forwarding.upstreams.len();
+    let workers = node.udp_workers().count();
+
+    let cache = build_cache(settings);
+    let service = DnsService::new()
+        .with_cache(cache.clone())
+        .with_forwarding(forwarding)
+        .with_failure_ttl(Ttl::new(settings.failure_ttl()).unwrap_or(Ttl::ZERO))
+        // Derived, not configured. The resolution is the long part and this is
+        // the whole query, so the second must outlast the first.
+        .with_deadline(settings.resolution_deadline() + ANSWER_ALLOWANCE);
+
+    // Written out rather than through `Debug`, because this line is read by a
+    // person: `Some(127.0.0.1:9153)` and `None` say less than the address and
+    // the word "off".
+    let listen = node
+        .listen()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let metrics = node
+        .metrics_listen()
+        .map_or_else(|| "off".to_string(), |address| address.to_string());
 
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
-        %address,
-        metrics = METRICS_ADDRESS,
+        %listen,
+        %metrics,
         workers,
-        upstreams = forwarding,
+        upstreams,
+        cache_bytes = settings.cache_bytes(),
         "ariadne starting"
     );
 
-    report_cache_size(service.cache().clone());
+    report_cache_size(cache);
 
-    let udp = tokio::spawn(server::udp::serve(
-        address,
-        service.clone(),
-        MAX_UDP_PAYLOAD,
-        workers,
-    ));
-    let tcp = tokio::spawn(server::tcp::serve(address, service, MAX_UDP_PAYLOAD));
+    // Every address gets both transports, because a client that gets a
+    // truncated answer over UDP asks again over TCP and expects the same server
+    // to be there. `node.toml` refuses an empty list, so this starts something.
+    let mut listeners = JoinSet::new();
+    for address in node.listen() {
+        let address = *address;
+        let udp = service.clone();
+        listeners.spawn(async move {
+            (
+                format!("UDP {address}"),
+                server::udp::serve(address, udp, MAX_UDP_PAYLOAD, workers).await,
+            )
+        });
+        let tcp = service.clone();
+        listeners.spawn(async move {
+            (
+                format!("TCP {address}"),
+                server::tcp::serve(address, tcp, MAX_UDP_PAYLOAD).await,
+            )
+        });
+    }
 
-    // Either listener stopping means the server no longer does what it promises,
+    // Any listener stopping means the server no longer does what it promises,
     // so the process ends and reports the failure. A supervisor that reads the
-    // exit status can then restart it.
-    let (name, outcome) = tokio::select! {
-        result = udp => ("UDP", result),
-        result = tcp => ("TCP", result),
-    };
+    // exit status can then restart it. The first to finish is the one reported,
+    // because the ones that follow are usually consequences of it.
+    let outcome = listeners.join_next().await;
 
     match outcome {
-        Ok(Ok(())) => Err(format!("the {name} listener stopped").into()),
-        Ok(Err(error)) => Err(format!("the {name} listener failed: {error}").into()),
-        Err(error) => Err(format!("the {name} listener panicked: {error}").into()),
+        Some(Ok((name, Ok(())))) => Err(format!("the {name} listener stopped").into()),
+        Some(Ok((name, Err(error)))) => Err(format!("the {name} listener failed: {error}").into()),
+        Some(Err(error)) => Err(format!("a listener panicked: {error}").into()),
+        None => Err("no listener was started".into()),
     }
 }
 
@@ -231,8 +268,7 @@ async fn run(
 /// The histogram gets bucket edges chosen for DNS. An exporter's defaults start
 /// at a few milliseconds, which puts every cached answer in one bucket and shows
 /// nothing.
-fn install_metrics() -> Result<(), Box<dyn std::error::Error>> {
-    let address: SocketAddr = METRICS_ADDRESS.parse()?;
+fn install_metrics(address: SocketAddr) -> Result<(), Box<dyn std::error::Error>> {
     PrometheusBuilder::new()
         .with_http_listener(address)
         .set_buckets_for_metric(
@@ -241,59 +277,4 @@ fn install_metrics() -> Result<(), Box<dyn std::error::Error>> {
         )?
         .install()?;
     Ok(())
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
-    use super::*;
-
-    /// The addresses `parse_upstreams` found, in order.
-    fn addresses(raw: &str) -> Vec<SocketAddr> {
-        parse_upstreams(raw)
-            .unwrap()
-            .iter()
-            .map(|upstream| upstream.addresses[0].socket)
-            .collect()
-    }
-
-    #[test]
-    fn a_bare_address_gets_the_default_port() {
-        assert_eq!(addresses("1.1.1.1"), ["1.1.1.1:53".parse().unwrap()]);
-    }
-
-    /// An IPv6 address is full of colons. Deciding "this entry has a port" by
-    /// looking for one rejects every bare IPv6 upstream.
-    #[test]
-    fn a_bare_ipv6_address_gets_the_default_port() {
-        assert_eq!(
-            addresses("2606:4700:4700::1111"),
-            ["[2606:4700:4700::1111]:53".parse::<SocketAddr>().unwrap()]
-        );
-    }
-
-    #[test]
-    fn a_port_that_is_given_is_kept() {
-        assert_eq!(
-            addresses("1.1.1.1:5353, [::1]:5354"),
-            [
-                "1.1.1.1:5353".parse::<SocketAddr>().unwrap(),
-                "[::1]:5354".parse().unwrap(),
-            ]
-        );
-    }
-
-    /// Names need a resolver to turn into addresses, which is the thing this
-    /// list configures. Phase 03 accepts them for DNS-over-TLS, where the name
-    /// is what the certificate is checked against.
-    #[test]
-    fn a_name_that_is_not_an_address_is_an_error() {
-        assert!(parse_upstreams("dns.example.com").is_err());
-    }
-
-    #[test]
-    fn an_empty_list_forwards_nowhere() {
-        assert!(parse_upstreams("").unwrap().is_empty());
-        assert!(parse_upstreams(" , ").unwrap().is_empty());
-    }
 }

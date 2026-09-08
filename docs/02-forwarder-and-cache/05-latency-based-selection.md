@@ -244,8 +244,9 @@ cost us a socket and a task. It is already paid for, which is a different thing.
       the share where a generator gives it on average and a test would have to
       hedge. One query spends one turn of it, which the first version got wrong
       by choosing twice per query.
-- [ ] `alpha` from configuration, defaulting to 0.2. The value is 0.2 and it is
-      a constant; configuration arrives in phase 03 with everything else.
+- [x] `alpha` from configuration, defaulting to 0.2. `server.toml` sets
+      `latency_alpha` in hundredths and `UpstreamHealth::with_alpha` takes it,
+      done in phase 03 file `02-config-files.md`.
 - [x] Lock-free read path: an atomic per upstream, not `arc_swap`.
 - [ ] Concurrent forwarding to two upstreams, off by default, with the loser's
       answer used as a sample and discarded. It needs the configuration switch
