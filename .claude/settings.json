@@ -1,0 +1,25 @@
+{
+  "outputStyle": "simple-english:simple-english",
+  "permissions": {
+    "allow": [
+      "Bash(awk '{print $1}')",
+      "Bash(cargo build *)",
+      "Bash(cargo clippy *)",
+      "Bash(cargo fmt *)",
+      "Bash(cargo install *)",
+      "Bash(cargo test *)",
+      "Bash(git add *)",
+      "Bash(git cat-file *)",
+      "Bash(git check-ignore *)",
+      "Bash(git commit *)",
+      "Bash(git ls-tree *)",
+      "Bash(grep *)",
+      "Bash(printf *)",
+      "Bash(python3 -)",
+      "Bash(rustup toolchain *)",
+      "Bash(sed *)",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:raw.githubusercontent.com)"
+    ]
+  }
+}
