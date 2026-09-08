@@ -33,11 +33,13 @@ and rollback. `04-command-write-path.md` calls it: a command is what makes a
 generation, and it allocates the revision beside the command that caused the
 change.
 
-Two parts still wait on something that does not exist. Journal marks need the
-zone engine (phase 09). Projecting a generation back into `CONFIG_ROOT` is one
-half of a pair whose other half is the reconcile in `05-file-watcher.md`, and
-building it alone would be building something nothing can check. Until it is
-built, the config root and an activated generation can differ after a recovery.
+Projecting a generation back into `CONFIG_ROOT` is built, because the watcher in
+`05-file-watcher.md` cannot work without it: without the projection, every
+change made through the API leaves the config root holding older text, and the
+watcher would read that as an edit and undo the change. The two are one
+mechanism rather than two features.
+
+Journal marks still wait on the zone engine (phase 09).
 
 ### What a generation is
 
@@ -177,10 +179,69 @@ Which gives one rule per direction:
 
 - **Activating** a generation writes its files into `CONFIG_ROOT`, atomically,
   file by file, after the pointer moves. A crash there leaves the two out of
-  step, and the reconcile in `05-file-watcher.md` notices and finishes it.
+  step, and the next start finishes it.
 - **Editing** `CONFIG_ROOT` is a change to a copy. The watcher turns it into a
   command, and the command makes a generation, and activating that generation
   writes the file back. The round trip is what makes the edit real.
+
+### One question decides which direction wins
+
+A file in the config root that differs from the running generation is one of two
+things, and the projection and the watcher have to agree about which.
+
+It is an **edit** when it matches neither the generation being written nor what
+this server believed was there before it wrote. It is a **stale copy** when it
+matches what the server believed, which means a projection did not finish.
+
+What the server believed is recorded rather than guessed at, and recorded **per
+file**: `projected.toml` in the state root holds a hash for every path this
+server has written into the config root, updated as each file lands.
+
+A revision number cannot do this job, and three review rounds went into finding
+out why. A projection is per file, so its progress is per file: revision 2 can
+write one file and fail on the next, and no single number then describes either
+what is on disk or what should be. The same shape defeated every variation. A
+per-file record answers all of them, including the ones a number made worse:
+
+- A projection that stopped half way has some files recorded and some not, so
+  the next start writes exactly the ones that never landed.
+- A first boot records what `prepare` wrote, so the first command has a baseline
+  and does not keep a copy of every default file.
+- A path that is recorded and now **absent** is somebody's deletion, not a write
+  that did not happen, so a file deleted while the server was stopped stays
+  deleted for the reconcile to pick up.
+- Nothing depends on an old generation directory surviving, so pruning cannot
+  take the baseline with it.
+
+A record that is missing or will not parse, with a generation already running,
+stops the projection entirely rather than running it on half an answer: a file
+that is there would look like somebody's and a file that is absent would look
+like nothing, so it would leave the edits and undo the deletions. The config
+root is left exactly as it is, and the reconcile decides every file.
+
+There is one thing this still does not do. Startup writes any missing config
+file back before recovery runs (`01-storage-roots.md`), so a **standard** file
+deleted while the server was stopped comes back rather than reaching the
+reconcile as a deletion. A zone file does reach it. Making the two behave alike
+means moving that write after the reconcile, which is `05-file-watcher.md`'s to
+do, and it is a task there.
+
+That one question decides both directions:
+
+- **After a command**, an edit is overwritten and a copy is kept. The command is
+  newer and wins, and ADR-014 says the race loses data; the text does not have
+  to go with it.
+- **At startup**, an edit is left alone. The reconcile in `05-file-watcher.md`
+  is about to turn it into a command, and writing over it first would throw away
+  a save that file promises to pick up. Review found the first version doing
+  exactly that.
+
+A stale copy is written in both cases, because nobody wrote it.
+
+What this does not do is win a race with an editor. A save that lands between
+the projection reading a file and renaming over it is neither seen nor kept.
+Nothing outside the filesystem can close that window, and the conflict-free path
+is `ariadne config edit`, which takes the lock (`06-config-cli.md`).
 
 That is why the watcher compares against the running generation's manifest
 rather than against what it read last: the manifest is the truth, and the file
@@ -356,9 +417,11 @@ about the manifest changed.
 - [x] `activate`: write the pointer atomically and `fsync` the directory. It
       takes a `Staged` bound to the store that made it, so a generation cannot
       be staged under one store and activated under another.
-- [ ] Project the activated generation into `CONFIG_ROOT`, file by file,
-      atomically, after the pointer moves (paired with the reconcile in
-      `05-file-watcher.md`, and meaningless without it).
+- [x] Project the activated generation into `CONFIG_ROOT`, file by file,
+      atomically, after the pointer moves. Only files whose content differs are
+      written, which is what stops the watcher in `05-file-watcher.md` reading
+      the projection as a new edit. A projection interrupted by a crash is
+      finished at the next start.
 - [x] `Staged` as its own type, consumed by `activate`.
 - [x] Revision numbers from `control.sqlite`, in the command's transaction.
       `stage` takes the number, and `04-command-write-path.md` is what allocates

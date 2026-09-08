@@ -13,13 +13,14 @@ pub mod defaults;
 pub mod error;
 pub mod generation;
 pub mod node;
+pub mod projected;
 pub mod raw;
 pub mod roots;
 pub mod server;
 
 use std::path::Path;
 
-pub use command::{Applied, Command, CommandError, ConfigManager, Payload};
+pub use command::{Applied, Command, CommandError, ConfigManager, Overwrite, Payload, Projected};
 pub use defaults::ConfigFile;
 pub use error::ConfigError;
 pub use generation::{ConfigGeneration, FileEntry, Generations, Scope, Staged};
