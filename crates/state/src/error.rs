@@ -1,0 +1,78 @@
+//! What can go wrong reading or writing a state database.
+
+use std::path::{Path, PathBuf};
+
+/// A store could not be opened, migrated, read or written.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// The file could not be opened, or the directory around it refused.
+    #[error("{path}: {problem}")]
+    Unopenable { path: PathBuf, problem: String },
+
+    /// The database is at a version this binary does not know.
+    ///
+    /// Refusing to start is the point. Down-migrations are not written, and an
+    /// older binary reading a newer schema misreads columns without saying so.
+    #[error(
+        "{path} is at schema version {found} and this build knows {known}. \
+         An older build must not run against a newer database"
+    )]
+    SchemaFromTheFuture {
+        path: PathBuf,
+        found: u32,
+        known: u32,
+    },
+
+    /// A migration did not finish. The database is still at its old version,
+    /// because each migration runs inside a transaction.
+    #[error("{path}: migration to version {version} failed: {problem}")]
+    MigrationFailed {
+        path: PathBuf,
+        version: u32,
+        problem: String,
+    },
+
+    /// A statement failed.
+    #[error("{operation}: {problem}")]
+    Failed {
+        operation: &'static str,
+        problem: String,
+    },
+
+    /// A row held something this binary cannot read: a state or an origin
+    /// written by another version, or a column that is not what it should be.
+    #[error("{table} row {id} holds {problem}")]
+    Unreadable {
+        table: &'static str,
+        id: String,
+        problem: String,
+    },
+}
+
+impl StoreError {
+    pub(crate) fn unopenable(path: &Path, error: &impl std::fmt::Display) -> Self {
+        Self::Unopenable {
+            path: path.to_path_buf(),
+            problem: error.to_string(),
+        }
+    }
+
+    pub(crate) fn failed(operation: &'static str, error: &impl std::fmt::Display) -> Self {
+        Self::Failed {
+            operation,
+            problem: error.to_string(),
+        }
+    }
+
+    pub(crate) fn unreadable(
+        table: &'static str,
+        id: impl Into<String>,
+        problem: impl Into<String>,
+    ) -> Self {
+        Self::Unreadable {
+            table,
+            id: id.into(),
+            problem: problem.into(),
+        }
+    }
+}

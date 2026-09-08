@@ -1,0 +1,30 @@
+//! The SQLite state stores.
+//!
+//! One database per concern, each with its own schema, its own durability and
+//! its own writer. A busy or damaged telemetry database must never be able to
+//! stop a DHCP lease from being written, and the way to guarantee that is to
+//! not share a file with it (ADR-012).
+//!
+//! There is no shared `Store` trait. ADR-006 asks for a second implementation
+//! before a trait, and these have nothing in common but the word "store": a
+//! trait over them would be the union of unrelated APIs and wrong for most of
+//! them.
+//!
+//! See `docs/03-config-store-and-api/08-state-stores.md`.
+
+pub mod control;
+pub mod error;
+/// How a database is opened and migrated.
+///
+/// Crate-private on purpose. It returns a `rusqlite::Connection`, and a caller
+/// holding one could delete the rows a revision number is derived from, or read
+/// any table without going through the type that owns it. The architecture asks
+/// for public APIs that speak domain types; a connection is the opposite of
+/// that. Found by review.
+mod open;
+
+pub use control::{
+    ControlStore, MAX_AUDIT_ROWS, MAX_GENERATION_BYTES, MAX_TEXT, Outcome, Recorded,
+};
+pub use error::StoreError;
+pub use open::DATABASE_MODE;

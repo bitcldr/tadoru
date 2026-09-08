@@ -90,6 +90,18 @@ A crash between 1 and 3 leaves a revision number allocated and no directory. The
 number is skipped, which costs nothing: revision numbers are identifiers, not a
 count.
 
+Discarding a `received` command means marking it `failed`, not deleting its row.
+The number stays spent, which is what keeps the next allocation unique, and the
+operator who asks "what happened to my change" gets an answer. `08-state-stores.md`
+says why the allocation depends on the rows staying.
+
+Marking a command `staged` writes down **what** was staged, in the same
+statement. Activating a generation needs its manifest, its parent and its
+deletions, and recomputing them from the directory afterwards would prove the
+directory matches itself and nothing about what was meant to be in it. Without
+that, "recovery for `staged` is: activate it" is not something this server could
+do. Review found it while the store was being built.
+
 ### Replay is safe because the identifier says so
 
 A submitter that does not hear back retries. The identifier is what makes the
