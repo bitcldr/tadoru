@@ -1,0 +1,304 @@
+//! The commented default files written on a first boot.
+//!
+//! The model is `kitty.conf`: every setting appears, commented out, at its
+//! default, with prose above it saying what it does and what values it takes.
+//! Somebody who opens the file learns the whole of what there is to set without
+//! going anywhere else, and somebody who greps for lines that are not comments
+//! sees exactly what they changed.
+//!
+//! Four conventions, and they are conventions rather than preferences:
+//!
+//! - Prose is `#:`, settings are `#`. One character tells them apart, which a
+//!   tool that strips the documentation needs and so does a person.
+//! - Every setting is commented out, at its default, so a fresh file sets
+//!   nothing and an upgrade's improved default reaches whoever did not override
+//!   it.
+//! - Sections fold, with `#: Name {{{` and `#: }}}`.
+//! - Every setting states its range and its unit in words.
+//!
+//! The text here is the source of the documentation, not a serialization of a
+//! struct: a serialized struct loses the comments, and the comments are the
+//! reason to open the file.
+//!
+//! See `docs/03-config-store-and-api/01-storage-roots.md`.
+
+/// A config file this server writes on a first boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigFile {
+    Node,
+    Server,
+}
+
+impl ConfigFile {
+    /// Every file a first boot writes, in the order they are written.
+    pub const ALL: &'static [Self] = &[Self::Node, Self::Server];
+
+    /// The name inside the config root.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Node => "node.toml",
+            Self::Server => "server.toml",
+        }
+    }
+
+    /// The documented default content.
+    pub fn default_text(self) -> &'static str {
+        match self {
+            Self::Node => NODE,
+            Self::Server => SERVER,
+        }
+    }
+}
+
+const NODE: &str = r#"#: node.toml - what this machine does.
+#:
+#: Node-local. Nothing here travels to another server in a cluster, because
+#: every setting in this file is about this machine's own network.
+
+#: Listening {{{
+
+#: The addresses to answer DNS on, each with its port. Both UDP and TCP are
+#: served on every one of them, because a client that gets a truncated answer
+#: over UDP asks again over TCP and expects the same server to be there.
+#:
+#: Port 53 needs privilege that a development run does not have, which is why
+#: the default is 5300. A packaged installation binds 53.
+#:
+#: A wildcard address is refused. Answering from an address the query did not
+#: arrive on makes a client discard the reply, and a machine with more than one
+#: address will do exactly that.
+
+# listen = ["127.0.0.1:5300"]
+
+#: Where the metrics endpoint listens, or empty to turn it off.
+#:
+#: On the loopback address by default: these numbers describe the inside of the
+#: server and belong to whoever runs it.
+
+# metrics_listen = "127.0.0.1:9153"
+
+#: }}}
+
+#: Workers {{{
+
+#: How many UDP workers to run, each with its own socket. Zero means one per
+#: core, which is what a server should use.
+#:
+#: Between 0 and 256.
+
+# udp_workers = 0
+
+#: }}}
+"#;
+
+const SERVER: &str = r#"#: server.toml - how this server resolves.
+#:
+#: Shared. In a cluster every node runs the same copy of this file, because
+#: nothing in it is about one machine.
+
+#: Forwarding {{{
+
+#: Where to send a question this server cannot answer itself. Each entry is an
+#: address, with a port after it or left to default to 53. Names are not
+#: accepted: a name needs a resolver to become an address, which is the thing
+#: this list configures.
+#:
+#: With more than one, the fastest is preferred and the others keep receiving a
+#: small share, so an upstream that recovers is noticed. Empty means this server
+#: forwards nothing and answers only from its own data.
+
+# forwarders = []
+
+#: How long one resolution takes at most, across every attempt and every
+#: upstream. The whole query is allowed 4000 milliseconds and the answer still
+#: has to be written, so this finishes inside it.
+#:
+#: Between 100 and 10000 milliseconds.
+
+# resolution_deadline_ms = 3000
+
+#: How long to wait for one upstream before trying somewhere else.
+#:
+#: Between 100 and 10000 milliseconds, and never more than the deadline above.
+
+# upstream_timeout_ms = 2000
+
+#: How many times to try again after the first attempt fails. Every configured
+#: upstream is tried at least once whatever this says, so a longer list is not
+#: cut short by a small number here.
+#:
+#: Between 0 and 10.
+
+# max_retries = 2
+
+#: How far one measurement moves an upstream's average round-trip time, in
+#: hundredths. A fifth of the way is a long way: a single two second timeout
+#: takes an average of one millisecond to four hundred, which is deliberate,
+#: because an upstream that has just failed to answer is not the one to ask
+#: next. It also means one lost packet costs an upstream its place for a while.
+#:
+#: Between 1 and 100 hundredths.
+
+# latency_alpha = 20
+
+#: }}}
+
+#: Cache {{{
+
+#: How much memory the cache accounts for. This is the number the cache can
+#: measure, and it undercounts what the operating system reports: it counts what
+#: the entries point at, not the allocator's own overhead. Leave room.
+#:
+#: At least 32768 bytes per shard, and the shard count comes from the machine.
+
+# cache_bytes = 67108864
+
+#: The shortest time to live an answer is stored with. A floor holds an answer
+#: for longer than its owner asked for, which is this server overruling the
+#: zone, so the default is none at all. An operator who wants the protection
+#: sets it and knows they asked for it.
+#:
+#: Between 0 and 86400 seconds.
+
+# minimum_ttl = 0
+
+#: The longest. This stops a zone that publishes a week from pinning an answer
+#: that has since changed, and it bounds how stale an entry can be after a
+#: configuration change.
+#:
+#: Between 60 and 604800 seconds.
+
+# maximum_ttl = 86400
+
+#: How long a resolution failure is remembered, so an upstream outage does not
+#: become a flood this server aims at itself: every client retries, and every
+#: retry is an upstream query with its own timeout.
+#:
+#: Between 1 and 300 seconds, which is what RFC 9520 section 3.2 allows.
+
+# failure_ttl = 60
+
+#: }}}
+
+#: Privacy {{{
+
+#: Whether the query log stores the name that was asked for. Turning this off
+#: stops new rows carrying it; the rows already written keep theirs until they
+#: are redacted or age out.
+#:
+#: What is not written cannot leak, which is why this is decided when the row is
+#: written rather than when it is read.
+
+# store_names = true
+
+#: Whether the query log stores the address that asked. With this off, every
+#: query still produces a row, so the totals stay right and only the machine is
+#: removed.
+
+# store_clients = true
+
+#: }}}
+"#;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// Strip the leading `# ` from every setting line, so the file can be
+    /// parsed as though every default were set. Parsing it as it ships would
+    /// prove nothing, because as it ships it is entirely comments.
+    fn uncomment(text: &str) -> String {
+        text.lines()
+            .filter(|line| !line.starts_with("#:"))
+            .map(|line| line.strip_prefix("# ").unwrap_or(line))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Every setting line has prose above it. A setting added without
+    /// documentation fails here rather than being noticed by a reader in a
+    /// year.
+    #[test]
+    fn every_setting_is_documented() {
+        for file in ConfigFile::ALL {
+            let lines: Vec<&str> = file.default_text().lines().collect();
+            for (n, line) in lines.iter().enumerate() {
+                if !is_setting(line) {
+                    continue;
+                }
+                let documented = lines[..n]
+                    .iter()
+                    .rev()
+                    .take_while(|above| above.trim().is_empty() || above.starts_with("#:"))
+                    .any(|above| above.starts_with("#:"));
+                assert!(
+                    documented,
+                    "{}: `{line}` has no prose above it",
+                    file.name()
+                );
+            }
+        }
+    }
+
+    /// A setting line is a commented one holding an assignment: `# name = ...`.
+    fn is_setting(line: &str) -> bool {
+        line.starts_with("# ") && !line.starts_with("#:") && line.contains('=')
+    }
+
+    /// A fresh file sets nothing, so an upgrade's improved default reaches
+    /// anybody who did not override it.
+    #[test]
+    fn a_fresh_file_is_inert() {
+        for file in ConfigFile::ALL {
+            let parsed: toml::Table = toml::from_str(file.default_text())
+                .unwrap_or_else(|e| panic!("{}: {e}", file.name()));
+            assert!(
+                parsed.is_empty(),
+                "{} sets {} things as it ships",
+                file.name(),
+                parsed.len()
+            );
+        }
+    }
+
+    /// Uncommented, it is valid TOML. This is what catches a default value with
+    /// a typo in it, which the inert test above cannot see.
+    #[test]
+    fn every_default_parses_when_uncommented() {
+        for file in ConfigFile::ALL {
+            let text = uncomment(file.default_text());
+            let parsed: toml::Table = toml::from_str(&text)
+                .unwrap_or_else(|e| panic!("{} uncommented: {e}\n{text}", file.name()));
+            assert!(!parsed.is_empty(), "{} has no settings at all", file.name());
+        }
+    }
+
+    /// Every fold is closed. An editor that folds on these markers shows the
+    /// rest of the file inside the last section when one is left open.
+    #[test]
+    fn every_section_is_closed() {
+        for file in ConfigFile::ALL {
+            let text = file.default_text();
+            let opened = text.matches("{{{").count();
+            let closed = text.matches("}}}").count();
+            assert_eq!(
+                opened,
+                closed,
+                "{}: {opened} open, {closed} closed",
+                file.name()
+            );
+            assert!(opened > 0, "{} has no sections", file.name());
+        }
+    }
+
+    /// Two files cannot share a name, or the second would overwrite the first.
+    #[test]
+    fn the_names_are_distinct() {
+        let mut names: Vec<&str> = ConfigFile::ALL.iter().map(|f| f.name()).collect();
+        let before = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), before);
+    }
+}
