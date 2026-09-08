@@ -19,7 +19,67 @@ for what to build and how.** Read before coding:
 ## Work order
 
 Phases are the numbered `docs/` directories; work them in directory-name order.
-Current phase: **01 (wire format and transports)**.
+Current phase: **03 (config files, state stores, API)**.
+
+## Change workflow
+
+Follow this loop for every change. Do not shortcut it, and do not commit on your
+own initiative.
+
+1. **Make the change.** Code, plus the doc updates the change requires: ticked
+   tasks, ADRs, the status table. "Keep docs up to date" below lists them.
+2. **Verify it.** Run `cargo test`, `cargo clippy --all-targets`, and
+   `cargo fmt --all -- --check`. Fix what they find.
+3. **Have Codex review it as a judge.** Give it the actual diff or file list. Ask
+   it to find what is wrong or fragile, not to approve. Fix what is valid, and
+   say plainly which findings you rejected and why.
+4. **Report briefly, then stop.** Give a short summary of what changed and why,
+   the test and lint result, and anything Codex flagged. **Do not commit.** Leave
+   the working tree dirty so the maintainer can read the change.
+5. **Wait for review.** The maintainer reads the diff and can ask questions.
+   Answer them. If a question exposes a real problem, go back to step 1.
+6. **Ask for the commit.** Once the questions are done, ask whether to commit.
+   Silence is not a yes.
+7. **On "commit": commit, then propose what is next.** Write the message, commit,
+   and say what the next piece of work is and why. Wait for agreement before you
+   start it. "Commit messages" below gives the format.
+
+Notes:
+
+- Steps 3 to 6 are the point of this loop. Reporting and committing in one breath
+  removes the maintainer's chance to read the change, which is how they learn the
+  codebase.
+- A trivial edit (a typo, comment wording, formatting) skips the Codex review. It
+  still waits for a commit instruction.
+- If the maintainer says "commit" while other work is pending, commit only what
+  is finished.
+
+## Consulting Codex
+
+Use Codex as a reviewer on every non-trivial change, which is step 3 above. Use
+it also for a second opinion before a design decision that would write an ADR or
+reverse one.
+
+```bash
+codex exec --sandbox read-only --skip-git-repo-check \
+  -c stream_idle_timeout_ms=600000 "PROMPT" < /dev/null
+```
+
+Notes learned the hard way:
+
+- Omit `-m` and let `~/.codex/config.toml` choose the model. Read that file
+  rather than trust a model name written down here. This note named a stale
+  model twice, because the setting moves and the note did not.
+- `--skip-git-repo-check` is needed when the working directory is not a git repo.
+- `< /dev/null` is required, or the process hangs reading standard input.
+- Codex auto-loads `AGENTS.md` and nothing else. Name the other files it must
+  read: `docs/00-project/02-decisions.md`, `docs/00-project/06-rust-style.md`,
+  and the feature docs the change touches.
+- Ask it to challenge the reasoning rather than approve it. Include the argument
+  you are making, so it can attack it. Tell it not to pad the review with what is
+  already fine.
+- Report its findings honestly, including where they contradict what you said
+  earlier. Do not apply a suggestion without saying what it was.
 
 ## Hard rules
 
@@ -71,6 +131,11 @@ The rules that matter most here:
 Code, identifiers, commands, file paths, and quoted errors stay exact. The rules
 change the prose around them, never the technical text itself. A comment that
 names a type or a function keeps that name as it is written in the code.
+
+When the maintainer asks to understand a concept, use the `understand` skill. It
+sets the shape and the length of the answer. Answer directly instead when the
+question needs the conversation history, such as why a decision was made or what
+a review concluded.
 
 ## Commands
 
@@ -130,8 +195,8 @@ characters on the subject line.
 | `chore`    | Everything else, such as `.gitignore` and tooling            |
 
 The scope is the crate: `dns-proto`, `pipeline`, `server`, `core`, `cache`,
-`resolver`. Leave it out when a change spans the workspace or touches no crate,
-which is most `docs`, `ci`, and `chore` commits.
+`resolver`, `config`. Leave it out when a change spans the workspace or touches
+no crate, which is most `docs`, `ci`, and `chore` commits.
 
 Choose the type from what the commit **changes**, not from what the work felt
 like. A commit that adds a fuzz target is `test` even when finding a bug was the
