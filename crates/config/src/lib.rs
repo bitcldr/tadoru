@@ -17,6 +17,7 @@ pub mod projected;
 pub mod raw;
 pub mod roots;
 pub mod server;
+pub mod watcher;
 
 use std::path::Path;
 
@@ -46,10 +47,30 @@ pub const DIRECTORY_MODE: u32 = 0o750;
 /// server working. Reading and validating happens afterwards, and says which
 /// file and which line.
 pub fn prepare(roots: &Roots) -> Result<Prepared, ConfigError> {
+    make_roots(roots)?;
+    write_missing_defaults(roots)
+}
+
+/// Make the three roots, and nothing else.
+///
+/// Separate from writing the default files because the two happen at different
+/// moments. Everything needs the directories before it can do anything; the
+/// files are only written when there is no configuration yet.
+pub fn make_roots(roots: &Roots) -> Result<(), ConfigError> {
     create_root(&roots.config)?;
     create_root(&roots.state)?;
     create_root(&roots.runtime)?;
+    Ok(())
+}
 
+/// Write any config file that is not there, with its documented defaults.
+///
+/// For a first boot, and for a first boot only. Once a generation is running,
+/// the generation is what the configuration is, and a file that is missing from
+/// the config root is a **deletion somebody made**, which the reconcile in
+/// `05-file-watcher.md` turns into a command. Writing it back first would undo
+/// that deletion before anything could notice it. Found by review.
+pub fn write_missing_defaults(roots: &Roots) -> Result<Prepared, ConfigError> {
     let mut written = Vec::new();
     for file in ConfigFile::ALL {
         let path = roots.config.path.join(file.name());

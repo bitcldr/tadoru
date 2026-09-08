@@ -287,6 +287,11 @@ setting that exists in the code and is documented nowhere.
       unit for every value.
 - [x] First boot writes every missing config file. `node.toml` and
       `server.toml` today; the rest arrive with the phases that read them.
+      Split into `make_roots` and `write_missing_defaults`, because the two
+      happen at different moments: the directories before anything else, and
+      the files only after the reconcile has had its say. Otherwise a config
+      file deleted while the server was stopped is written back before anything
+      notices it went (`05-file-watcher.md`).
 - [x] An existing file that will not parse is never replaced. Saying which file
       and which line waits for `02-config-files.md`, which is what reads them.
 - [x] Log every resolved path and its source at startup.
