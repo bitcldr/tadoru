@@ -71,7 +71,15 @@ each default file asserting every setting has prose above it is what catches it.
 
 A setting that is a number has a smallest and a largest sensible value, the
 validation says so with a message naming the setting, and the default file says
-so in words before anybody reaches the validation. The rule matters most for
+so in words before anybody reaches the validation.
+
+Some rules span two settings, and those are checked after both are read:
+`upstream_timeout_ms` must not outlive `resolution_deadline_ms`, or the timeout
+never fires and the second upstream is never tried, and `minimum_ttl` must not
+exceed `maximum_ttl`, because a floor above a ceiling is two rules that cannot
+both hold. A cross-field rule also means a setting cannot be tested alone: the
+test that walks each range holds the companion value, or it measures the wrong
+rule and passes. The rule matters most for
 the numbers this phase inherits: a cache of zero bytes, a time to live floor
 above its ceiling, a retry count of four thousand.
 
@@ -79,6 +87,19 @@ Where phase 02 already chose bounds, the file uses those and does not invent new
 ones. The cache's shard floor and the failure lifetime's one second to five
 minutes are not restated here; they are enforced where they are enforced, and
 this file's job is to refuse the values that never reach them.
+
+### An endpoint is an endpoint, not a request for one
+
+A listen address must name its port. Port zero asks the operating system to
+choose, and every UDP worker and the TCP listener bind separately, so zero gives
+each of them a different port and a client none of them. It reads like a small
+convenience and it produces a server nobody can reach.
+
+Two addresses in the file must not be the same address. One address is bound
+once: a repeat fails at startup, and the failure names the second bind, which
+sends somebody looking at the wrong listener. The metrics endpoint and a DNS
+listener on one address is the same failure with two services in it, so that is
+refused after the defaults are applied rather than before.
 
 ### Unknown keys are an error, not a shrug
 
@@ -111,19 +132,63 @@ mod raw {
 /// What the server runs on. Every field present, every value already checked.
 pub struct Server {
     pub cache_bytes: usize,
-    pub ttl_limits: TtlLimits,
+    pub minimum_ttl: u32,
+    pub maximum_ttl: u32,
     // ...
 }
 
-impl TryFrom<raw::Server> for Server {
-    type Error = ConfigError;
+impl Server {
+    /// Read, parse and validate.
+    pub fn read(path: &Path) -> Result<Self, ConfigError>;
+    /// Apply the defaults and check every value.
+    pub fn validate(raw: raw::Server, file: &Path) -> Result<Self, ConfigError>;
 }
 ```
 
 The raw type is the shape of the file and the domain type is the shape of the
-program, and `TryFrom` is where one becomes the other. Defaults are applied in
+program, and `validate` is where one becomes the other. Defaults are applied in
 that conversion rather than by `serde`, so a missing value and a written-out
 default take exactly the same path.
+
+The plan said `TryFrom<raw::Server>`, and it is `validate(raw, file)` instead.
+The error has to name the file, because a server reads several and an operator
+needs to know which one to open, and `TryFrom` takes one argument. That is not
+the impossibility it first looks like: `TryFrom<(raw::Server, &Path)>` compiles,
+and so does returning an error with no file and attaching one in `read`. Both
+work, and both cost a reader something. A tuple hides what its parts are at
+every call site, and attaching the file afterwards puts the two halves of one
+message in two functions. `validate(raw, file)` names its arguments. ADR-006
+says a trait earns its place when a second implementation is real, and there is
+no second one here.
+
+The conversion also runs the other way, `From<&Server> for raw::Server`, with
+every field written. That is not a file writer: it is how the test proves the
+default file names every setting the type has, and it is what the write path in
+`04-command-write-path.md` needs to edit one value without inventing the rest.
+
+The plan also showed a `TtlLimits` field, and the type holds two `u32` seconds
+instead. `TtlLimits` lives in `cache`, and `config` knowing about DNS is the
+dependency this crate exists without: it reads text and hands out numbers, and
+the binary makes the cache's type from them. If several crates end up wanting
+that pair, `core` is where it belongs, not here.
+
+A number keeps its unit in its name where the file writes one, so
+`resolution_deadline_ms` in the file is `resolution_deadline: Duration` in the
+program. The file needs a unit because TOML has no `Duration`; the program does
+not, because its type carries one.
+
+### The domain types have private fields
+
+Every field of `Node` and `Server` is private, with an accessor named after it.
+`validate` is the only way to make one, so a value of either type has been
+through every check.
+
+A public field is a way around a check that ran once. `minimum_ttl` assigned
+after validation can leave a floor above its ceiling, `listen` can be emptied,
+and nothing downstream looks again: the whole point of the domain type is that
+what holds it does not have to. `06-rust-style.md` says to enforce invariants at
+construction so no caller has to remember a cleanup step, and a struct that
+anybody can reach into does not do that. Found by review.
 
 ### Errors carry the setting and the place
 
@@ -142,6 +207,12 @@ pub struct ConfigError {
 A validation error has a setting and no line, and a parse error has a line and
 often no setting. Both are useful and neither is the other, so the type carries
 both rather than flattening them into a string.
+
+`line` is a line, counted from one. The TOML parser reports a **byte offset**,
+and the first version stored that offset in a field called `line` and printed it
+as "at byte 214". Both were true and neither helped: a person opens a file at a
+line. The offset is converted where the error is made, which is why building one
+needs the text that failed.
 
 ### `toml_edit` for writing, `toml` for reading
 
@@ -166,31 +237,55 @@ that can be called to write, however convenient it would be.
 
 ## Tasks
 
-- [ ] `raw` module: one `Deserialize` struct per file, every field optional,
-      `deny_unknown_fields` on each.
-- [ ] Domain types: one per file, every field present.
-- [ ] A paragraph in the default file for every setting added here, with its
-      range and its unit.
-- [ ] `TryFrom<raw::X> for X`, applying defaults and checking ranges.
-- [ ] Compare every default written in a default file with the value the code
+- [x] `raw` module: one `Deserialize` struct per file, every field optional,
+      `deny_unknown_fields` on each. `node.toml` and `server.toml` today; the
+      files below bring their own.
+- [x] Domain types: one per file, every field present.
+- [x] A paragraph in the default file for every setting added here, with its
+      range and its unit. Two tests enforce it: one asserts every setting has
+      prose above it, and one asserts that prose states the two numbers the
+      code checks against.
+- [x] Applying defaults and checking ranges, as `validate(raw, file)` rather
+      than `TryFrom`, so the error can name the file. See the Design section.
+- [x] Compare every default written in a default file with the value the code
       uses, setting by setting. `01-storage-roots.md` proves the written value
       parses and cannot prove it matches, because the types were not there yet.
       Two statements of one number drift, and a wrong comment is worse than
       none.
-- [ ] `ConfigError` with file, setting, line and problem, and a display that
-      reads as a sentence.
-- [ ] `node.toml`: listen addresses, interfaces, service enablement.
-- [ ] `server.toml`: forwarders, the cache policy, the resolver settings phase
-      02 left as constants (`alpha`, concurrent forwarding, the TTL limits, the
-      cache budget).
+- [x] `ConfigError` with file, setting, line and problem, and a display that
+      reads as a sentence. Built in `01-storage-roots.md`, and the line is a
+      line here: it held the parser's byte offset and printed "at byte".
+- [x] `node.toml`: listen addresses, metrics endpoint, worker count, with the
+      endpoint rules (no wildcard, no port zero, no address twice, no metrics
+      on a DNS listener). Interfaces and service enablement arrive with the
+      phases that have them.
+- [x] `server.toml`: forwarders, the cache policy, the resolver settings phase
+      02 left as constants (`alpha`, the timeouts and retries, the TTL limits,
+      the cache budget). Nothing reads them yet: the plumbing into `pipeline`,
+      `cache` and `resolver` is the next piece of work.
 - [ ] `blocking.toml`, `clients.toml`, `dhcp.toml`, `users.toml`: the shapes
       only, since the phases that use them are 04 and later.
 - [ ] `zones/<id>/zone.toml`: the shape only, for phase 09.
 - [ ] Read with `toml`, edit with `toml_edit`, and no function in this crate
-      that writes a file.
+      that writes a file. Reading is done; the editing half waits for
+      `04-command-write-path.md`, which is what edits.
 - [ ] Bound what a file can contain: its size, the number of entries in each
       list, and the depth of any include.
-- [ ] Refuse a symbolic link and a path that leaves the config root.
+- [ ] Refuse a symbolic link and a path that leaves the config root. The root
+      itself is checked in `01-storage-roots.md`; a path inside it is not,
+      because nothing yet reads a path out of a file.
+
+### What these tests still do not check
+
+The value in a comment and the numbers in a range are compared with the code.
+The **prose** is not, past those numbers: a paragraph that describes the wrong
+behaviour in words passes every test here. Nothing cheap fixes that, and saying
+so is better than implying the tests cover it.
+
+The key-set comparison also has one blind spot. It builds the expected keys from
+`From<&Server>`, so a raw field added and left `None` there never reaches the
+text and matches a file that never documents it. A count of the settings in each
+file stands in for the check, which makes adding one a deliberate act.
 
 ## Testing
 
@@ -199,14 +294,26 @@ that can be called to write, however convenient it would be.
 - **An empty file** produces exactly the defaults, and the defaults are the same
   values the default file writer emits.
 - **A misspelled key is an error** naming the key and the line.
-- **Every range is tested at both ends**: the largest permitted value and the
-  first value past it, for each setting that has a range.
+- **Every range is tested at both ends**: the last permitted value and the
+  first value past it, for each setting that has a range. Where a cross-field
+  rule could decide the outcome, the test sets the companion value, or it
+  measures that rule instead and passes while proving nothing.
+- **Every default written in a file is the default the code uses**, in both
+  directions. Uncommenting the file and validating it produces exactly the
+  compiled-in default, and the settings the file names are the settings the
+  type has. The second direction is what catches a setting that exists in the
+  code and is documented nowhere.
 - **An edit through `toml_edit` keeps the comments.** Write a file with
   comments, change one value through the editing path, and assert the comments
-  are still there and the other values are untouched.
-- **A symbolic link out of the config root is refused**, and so is `../`.
-- Property test: any file this crate can write, it can read back into the value
-  it was written from.
+  are still there and the other values are untouched. Waits for the editing
+  path in `04-command-write-path.md`.
+- **A symbolic link out of the config root is refused**, and so is `../`. The
+  root itself is checked in `01-storage-roots.md`; a path written inside a file
+  waits for a file that holds one.
+- Any value this crate can turn into the shape of a file, it reads back
+  unchanged. Written by example today, over the defaults and over a value with
+  every field at the far end of its range. A generated property test is worth
+  more once there are more files to generate.
 
 ## References
 

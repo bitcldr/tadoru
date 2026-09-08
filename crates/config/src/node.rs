@@ -1,0 +1,378 @@
+//! `node.toml`: what this machine does.
+//!
+//! Node-local. Nothing here travels to another server in a cluster, because
+//! every setting is about this machine's own network.
+//!
+//! See `docs/03-config-store-and-api/02-config-files.md`.
+
+use std::net::SocketAddr;
+use std::num::NonZeroUsize;
+use std::path::Path;
+
+use crate::check;
+use crate::error::ConfigError;
+use crate::raw;
+
+/// The name of this file inside the config root.
+pub const FILE: &str = "node.toml";
+
+/// The port a development run listens on.
+///
+/// Port 53 needs privilege that running from a checkout does not have. A
+/// packaged installation binds 53 and drops privilege.
+const DEVELOPMENT_PORT: u16 = 5300;
+
+/// Where the metrics endpoint listens when the address names no port.
+const METRICS_PORT: u16 = 9153;
+
+/// How many UDP workers to run.
+///
+/// An enum rather than a number with a magic zero in it. The file writes zero
+/// for "one per core", because a file needs a value there; the program should
+/// not have to remember what zero means at each place it reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Workers {
+    /// One per core, which is what a server should use.
+    PerCore,
+    /// Exactly this many, which is what a test or a small machine wants.
+    Fixed(NonZeroUsize),
+}
+
+impl Workers {
+    /// The number to actually start, asking the machine when it decides.
+    pub fn count(self) -> usize {
+        match self {
+            Self::PerCore => std::thread::available_parallelism().map_or(1, NonZeroUsize::get),
+            Self::Fixed(n) => n.get(),
+        }
+    }
+}
+
+/// What this machine does, with every value checked.
+///
+/// The fields are private and the accessors return what is inside. `validate`
+/// is the only way to make one, so a value of this type has been through every
+/// check: `06-rust-style.md` asks for invariants enforced at construction, and a
+/// public field is a way around them. `listen` cannot be emptied after the fact,
+/// and the metrics address cannot be moved on top of a DNS listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    listen: Vec<SocketAddr>,
+    metrics_listen: Option<SocketAddr>,
+    udp_workers: Workers,
+}
+
+impl Node {
+    /// Where to answer DNS. Both UDP and TCP are served on every one of them,
+    /// because a client that gets a truncated answer over UDP asks again over
+    /// TCP and expects the same server to be there.
+    pub fn listen(&self) -> &[SocketAddr] {
+        &self.listen
+    }
+
+    /// Where the metrics endpoint listens, or `None` when it is turned off.
+    pub fn metrics_listen(&self) -> Option<SocketAddr> {
+        self.metrics_listen
+    }
+
+    pub fn udp_workers(&self) -> Workers {
+        self.udp_workers
+    }
+
+    /// How many UDP workers can be asked for. Past the top the sockets cost
+    /// more than the parallelism returns, and a typed-in 10000 is a mistake
+    /// either way. Zero is the file's way of writing "one per core".
+    const WORKERS: (u32, u32) = (0, 256);
+
+    /// Every setting whose prose in the default file must state a range, and
+    /// the range it must state. Read by the test that checks the words against
+    /// the numbers.
+    #[cfg(test)]
+    pub(crate) const DOCUMENTED_RANGES: &'static [(&'static str, u64, u64)] = &[(
+        "udp_workers",
+        Self::WORKERS.0 as u64,
+        Self::WORKERS.1 as u64,
+    )];
+
+    /// Read, parse and validate the file.
+    pub fn read(path: &Path) -> Result<Self, ConfigError> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|source| ConfigError::unreadable(path, &source))?;
+        let raw: raw::Node = toml::from_str(&text)
+            .map_err(|source| ConfigError::unparsable(path, &source, &text))?;
+        Self::validate(raw, path)
+    }
+
+    /// Apply the defaults and check every value.
+    ///
+    /// Defaults are applied here rather than by `serde`, so a missing value and
+    /// a written-out default take exactly one path. That is what makes the test
+    /// comparing the default file with [`Node::default`] mean anything.
+    pub fn validate(raw: raw::Node, file: &Path) -> Result<Self, ConfigError> {
+        let defaults = Self::default();
+
+        let listen = match raw.listen {
+            None => defaults.listen,
+            Some(entries) => {
+                let mut listen = Vec::with_capacity(entries.len());
+                for entry in &entries {
+                    let address = check::address(file, "listen", entry, DEVELOPMENT_PORT)?;
+                    check::not_a_wildcard(file, "listen", address)?;
+                    check::not_port_zero(file, "listen", address)?;
+                    // Binding the same address twice fails at startup, and the
+                    // second failure is the one reported, which sends somebody
+                    // looking at the wrong listener.
+                    if listen.contains(&address) {
+                        return Err(ConfigError::invalid(
+                            file,
+                            "listen",
+                            format!("{address} is named twice, and it can be bound once"),
+                        ));
+                    }
+                    listen.push(address);
+                }
+                check::not_empty(
+                    file,
+                    "listen",
+                    &listen,
+                    "A server that listens nowhere answers nobody. Remove the \
+                     setting to use the default, or name an address",
+                )?;
+                listen
+            }
+        };
+
+        // An empty string turns the endpoint off. That is a value rather than a
+        // missing setting: leaving the line out means "the default", and writing
+        // an empty string means "I decided: none".
+        let metrics_listen = match raw.metrics_listen.as_deref() {
+            None => defaults.metrics_listen,
+            Some("") => None,
+            Some(text) => {
+                let address = check::address(file, "metrics_listen", text, METRICS_PORT)?;
+                check::not_port_zero(file, "metrics_listen", address)?;
+                Some(address)
+            }
+        };
+
+        // Metrics and DNS on one address is two servers wanting one socket. It
+        // fails at startup, and whichever loses the race is the one blamed.
+        if let Some(metrics) = metrics_listen
+            && listen.contains(&metrics)
+        {
+            return Err(ConfigError::invalid(
+                file,
+                "metrics_listen",
+                format!("{metrics} is also a DNS listener, and one address serves one of them"),
+            ));
+        }
+
+        let udp_workers = match raw.udp_workers {
+            None => defaults.udp_workers,
+            Some(n) => {
+                let n = check::in_range(file, "udp_workers", n, Self::WORKERS, "")?;
+                NonZeroUsize::new(n as usize).map_or(Workers::PerCore, Workers::Fixed)
+            }
+        };
+
+        Ok(Self {
+            listen,
+            metrics_listen,
+            udp_workers,
+        })
+    }
+}
+
+impl Default for Node {
+    /// The values the server runs on when the file says nothing.
+    ///
+    /// These are the numbers written into the default file, and the test in
+    /// `defaults.rs` compares the two so they cannot drift apart.
+    fn default() -> Self {
+        Self {
+            listen: vec![SocketAddr::from(([127, 0, 0, 1], DEVELOPMENT_PORT))],
+            metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 9153))),
+            udp_workers: Workers::PerCore,
+        }
+    }
+}
+
+/// The domain value back in the shape of the file, every field written.
+///
+/// Used to prove the default file names every setting this type has. A setting
+/// added here and not documented there shows up as a missing key.
+impl From<&Node> for raw::Node {
+    fn from(node: &Node) -> Self {
+        Self {
+            listen: Some(node.listen.iter().map(ToString::to_string).collect()),
+            // Off is written as the empty string, which is how the file says it.
+            metrics_listen: Some(
+                node.metrics_listen
+                    .map(|address| address.to_string())
+                    .unwrap_or_default(),
+            ),
+            udp_workers: Some(match node.udp_workers {
+                Workers::PerCore => 0,
+                Workers::Fixed(n) => u32::try_from(n.get()).unwrap_or(u32::MAX),
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Result<Node, ConfigError> {
+        let raw: raw::Node = toml::from_str(text).expect("the test wrote valid TOML");
+        Node::validate(raw, Path::new("node.toml"))
+    }
+
+    /// A missing value and a written-out default take one path, so an empty
+    /// file is exactly the defaults.
+    #[test]
+    fn an_empty_file_is_the_defaults() {
+        assert_eq!(parse("").unwrap(), Node::default());
+    }
+
+    #[test]
+    fn every_value_set_reaches_the_domain_type() {
+        let node = parse(
+            r#"
+            listen = ["10.0.0.1:53", "[2001:db8::1]:53"]
+            metrics_listen = "127.0.0.1:9999"
+            udp_workers = 4
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(node.listen.len(), 2);
+        assert_eq!(node.listen[0].port(), 53);
+        assert!(node.listen[1].is_ipv6());
+        assert_eq!(node.metrics_listen.unwrap().port(), 9999);
+        assert_eq!(
+            node.udp_workers,
+            Workers::Fixed(NonZeroUsize::new(4).unwrap())
+        );
+    }
+
+    /// Zero is the file's way of saying "one per core". The program gets an
+    /// enum, so nothing downstream has to remember that.
+    #[test]
+    fn zero_workers_means_one_per_core() {
+        assert_eq!(
+            parse("udp_workers = 0").unwrap().udp_workers,
+            Workers::PerCore
+        );
+        assert!(parse("udp_workers = 0").unwrap().udp_workers.count() >= 1);
+    }
+
+    #[test]
+    fn the_worker_range_is_tested_at_both_ends() {
+        assert!(parse("udp_workers = 256").is_ok());
+        assert!(parse("udp_workers = 257").is_err());
+    }
+
+    /// An empty string is a decision, and a missing line is not.
+    #[test]
+    fn an_empty_metrics_address_turns_it_off() {
+        assert_eq!(
+            parse(r#"metrics_listen = """#).unwrap().metrics_listen,
+            None
+        );
+        assert!(parse("").unwrap().metrics_listen.is_some());
+    }
+
+    #[test]
+    fn a_wildcard_listen_address_is_refused() {
+        let error = parse(r#"listen = ["0.0.0.0:53"]"#).expect_err("a wildcard is refused");
+        assert!(error.to_string().contains("every address"), "{error}");
+    }
+
+    /// Port zero asks the operating system to choose, and each listener binds
+    /// separately, so they would get different ports and clients none of them.
+    #[test]
+    fn port_zero_is_refused_on_both_endpoints() {
+        let error = parse(r#"listen = ["127.0.0.1:0"]"#).expect_err("port zero is refused");
+        assert!(error.to_string().contains("choose a port"), "{error}");
+
+        let error = parse(r#"metrics_listen = "127.0.0.1:0""#).expect_err("port zero is refused");
+        assert!(error.to_string().contains("choose a port"), "{error}");
+    }
+
+    /// An address with no port written takes the default for that endpoint, and
+    /// the two endpoints have different defaults.
+    #[test]
+    fn an_address_without_a_port_takes_the_default_for_its_endpoint() {
+        assert_eq!(
+            parse(r#"listen = ["10.0.0.1"]"#).unwrap().listen()[0].port(),
+            DEVELOPMENT_PORT
+        );
+        assert_eq!(
+            parse(r#"metrics_listen = "10.0.0.1""#)
+                .unwrap()
+                .metrics_listen()
+                .unwrap()
+                .port(),
+            METRICS_PORT
+        );
+    }
+
+    /// One address is bound once. Naming it twice fails at startup, and the
+    /// failure names the second bind, which sends somebody to the wrong place.
+    #[test]
+    fn the_same_listen_address_twice_is_refused() {
+        let error = parse(r#"listen = ["127.0.0.1:53", "127.0.0.1:53"]"#)
+            .expect_err("one address is bound once");
+        assert!(error.to_string().contains("twice"), "{error}");
+
+        // Different ports on one address are two endpoints, which is fine.
+        assert!(parse(r#"listen = ["127.0.0.1:53", "127.0.0.1:5353"]"#).is_ok());
+    }
+
+    /// Metrics and DNS on one address is two servers wanting one socket.
+    #[test]
+    fn metrics_on_a_dns_listener_is_refused() {
+        let error = parse(r#"listen = ["127.0.0.1:9153"]"#)
+            .expect_err("the default metrics address is in that list");
+        assert!(error.to_string().contains("also a DNS listener"), "{error}");
+
+        // Turning metrics off removes the conflict rather than keeping it.
+        let both = "listen = [\"127.0.0.1:9153\"]\nmetrics_listen = \"\"";
+        assert!(parse(both).is_ok());
+    }
+
+    #[test]
+    fn listening_nowhere_is_refused() {
+        let error = parse("listen = []").expect_err("an empty list is refused");
+        assert!(error.to_string().contains("answers nobody"), "{error}");
+    }
+
+    /// Anything this crate can turn into the shape of a file, it reads back
+    /// unchanged. Both values come through `parse`, so neither is a struct
+    /// literal that skipped the checks.
+    #[test]
+    fn a_node_survives_a_round_trip_through_the_file_shape() {
+        let named = r#"
+            listen = ["10.0.0.1:53", "[2001:db8::1]:5300"]
+            metrics_listen = ""
+            udp_workers = 7
+        "#;
+
+        for node in [Node::default(), parse(named).unwrap()] {
+            let text = toml::to_string(&raw::Node::from(&node)).unwrap();
+            let back = parse(&text).unwrap();
+            assert_eq!(back, node, "round trip changed it\n{text}");
+        }
+    }
+
+    #[test]
+    fn a_misspelled_key_is_an_error_naming_the_key() {
+        let text = "udp_worker = 4";
+        let source = toml::from_str::<raw::Node>(text).expect_err("a typo");
+        let error = ConfigError::unparsable(Path::new("node.toml"), &source, text);
+        assert!(error.to_string().contains("udp_worker"), "{error}");
+        assert!(error.line.is_some(), "the parser gave no place");
+    }
+}

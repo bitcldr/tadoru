@@ -48,7 +48,7 @@ impl Bootstrap {
             }
             Err(source) => return Err(ConfigError::unreadable(path, &source)),
         };
-        toml::from_str(&text).map_err(|source| ConfigError::unparsable(path, &source))
+        toml::from_str(&text).map_err(|source| ConfigError::unparsable(path, &source, &text))
     }
 }
 
