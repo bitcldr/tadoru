@@ -7,10 +7,21 @@ now) and caching the answers. After this phase it can replace `8.8.8.8` in a rou
 
 ## Exit criteria
 
-- Ariadne resolves the public internet through a configurable upstream list.
-- Cache hit ratio and per-upstream latency are visible in metrics.
-- The cache respects hard memory bounds under a random-QNAME flood test.
-- Negative answers (NXDOMAIN, NODATA) are cached per RFC 2308.
+All four met on 2026-09-08, checked against a running server forwarding to
+1.1.1.1 and 9.9.9.9.
+
+- [x] Ariadne resolves the public internet through a configurable upstream list.
+      `ARIADNE_UPSTREAMS` is that list until phase 03 reads a file.
+- [x] Cache hit ratio and per-upstream latency are visible in metrics.
+      `dns_cache_hits_total` against `dns_cache_misses_total`, and
+      `dns_upstream_duration_seconds` labelled by the configured address.
+- [x] The cache respects hard memory bounds under a random-QNAME flood test.
+      Three thousand random names on the live server accounted for 3 megabytes
+      against a 64 megabyte budget, which is under the bound without reaching
+      it; what proves the bound is the test, which floods a 128 kilobyte cache
+      and asserts the number after every insert.
+- [x] Negative answers (NXDOMAIN, NODATA) are cached per RFC 2308. A denial is
+      answered from the cache with its SOA and the lifetime counting down.
 
 ## Features
 
