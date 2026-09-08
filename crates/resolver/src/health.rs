@@ -25,10 +25,11 @@ use crate::upstream::Upstream;
 /// A fifth of the way, which is a long way: a single 200 millisecond answer
 /// takes an average of 20 milliseconds to 56, and a single two second timeout
 /// takes one millisecond to 400. That is deliberate, because an upstream that
-/// has just failed to answer is not the one to ask next, and it is also why
-/// this is a starting value rather than a conclusion. Configuration replaces it
-/// in phase 03.
-const ALPHA_PERCENT: u64 = 20;
+/// has just failed to answer is not the one to ask next.
+///
+/// This is where a server starts when nothing says otherwise. `server.toml`
+/// says otherwise through [`UpstreamHealth::with_alpha`].
+pub const DEFAULT_ALPHA_PERCENT: u64 = 20;
 
 /// How often the fastest upstream is chosen, in hundredths.
 ///
@@ -60,6 +61,9 @@ pub struct UpstreamHealth {
     /// A counter that decides the weighted choice, so a test can reason about
     /// the shares without a random generator in the way.
     choices: AtomicU64,
+    /// How far one measurement moves an average, in hundredths. Fixed at
+    /// construction, so the read path does not synchronize on it.
+    alpha: u64,
 }
 
 impl UpstreamHealth {
@@ -77,7 +81,20 @@ impl UpstreamHealth {
             latency: (0..total).map(|_| AtomicU32::new(0)).collect(),
             starts,
             choices: AtomicU64::new(0),
+            alpha: DEFAULT_ALPHA_PERCENT,
         }
+    }
+
+    /// How far one measurement moves an average, in hundredths.
+    ///
+    /// Clamped to 1 to 100. Zero would freeze every average at its first
+    /// sample, and above 100 the average would overshoot past the measurement
+    /// it is chasing. `server.toml` refuses both before they reach here; this
+    /// is the other caller, which is a test.
+    #[must_use]
+    pub fn with_alpha(mut self, hundredths: u32) -> Self {
+        self.alpha = u64::from(hundredths.clamp(1, 100));
+        self
     }
 
     /// How many upstreams this was built for.
@@ -160,7 +177,7 @@ impl UpstreamHealth {
         #[allow(clippy::cast_possible_truncation)]
         let sample = u32::try_from(rtt.as_micros()).unwrap_or(u32::MAX).max(1);
         let _ = cell.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |average| {
-            Some(blend(average, sample))
+            Some(blend(average, sample, self.alpha))
         });
 
         // Both labels on one recording. Two places recording one metric name
@@ -224,7 +241,7 @@ impl UpstreamHealth {
 /// geometrically rather than falling off the end of a window, which is the
 /// behaviour wanted anyway, and it costs one word of state instead of a ring
 /// buffer and a walk over it.
-fn blend(average: u32, sample: u32) -> u32 {
+fn blend(average: u32, sample: u32, alpha: u64) -> u32 {
     if average == 0 {
         return sample;
     }
@@ -233,7 +250,7 @@ fn blend(average: u32, sample: u32) -> u32 {
     // Rounded, not truncated. Truncating leaves an average of one microsecond
     // stuck at one for every sample up to four, because a fifth of the way from
     // 1 to 4 is 1.6 and the fraction is thrown away.
-    let blended = (average * (100 - ALPHA_PERCENT) + sample * ALPHA_PERCENT + 50) / 100;
+    let blended = (average * (100 - alpha) + sample * alpha + 50) / 100;
     u32::try_from(blended).unwrap_or(u32::MAX).max(1)
 }
 
@@ -257,13 +274,21 @@ mod tests {
     /// the behaviour of an alpha of 0.2 rather than assuming it.
     #[test]
     fn one_sample_moves_the_average_a_long_way() {
-        assert_eq!(blend(20_000, 200_000), 56_000, "20 ms then a 200 ms answer");
-        assert_eq!(blend(1_000, 2_000_000), 400_800, "1 ms then a 2 s timeout");
+        assert_eq!(
+            blend(20_000, 200_000, DEFAULT_ALPHA_PERCENT),
+            56_000,
+            "20 ms then a 200 ms answer"
+        );
+        assert_eq!(
+            blend(1_000, 2_000_000, DEFAULT_ALPHA_PERCENT),
+            400_800,
+            "1 ms then a 2 s timeout"
+        );
     }
 
     #[test]
     fn the_first_sample_is_the_average() {
-        assert_eq!(blend(0, 1_234), 1_234);
+        assert_eq!(blend(0, 1_234, DEFAULT_ALPHA_PERCENT), 1_234);
     }
 
     /// An upstream that has never answered is chosen before any comparison,
@@ -359,8 +384,76 @@ mod tests {
     /// small average stays where it is however slow the samples become.
     #[test]
     fn a_small_average_can_still_rise() {
-        assert_eq!(blend(1, 4), 2, "a fifth of the way from 1 to 4 is 1.6");
-        assert_eq!(blend(1, 2), 1, "and a fifth of the way to 2 is 1.2");
+        assert_eq!(
+            blend(1, 4, DEFAULT_ALPHA_PERCENT),
+            2,
+            "a fifth of the way from 1 to 4 is 1.6"
+        );
+        assert_eq!(
+            blend(1, 2, DEFAULT_ALPHA_PERCENT),
+            1,
+            "and a fifth of the way to 2 is 1.2"
+        );
+    }
+
+    /// A configured alpha is the alpha the recording path uses.
+    ///
+    /// Recorded through `UpstreamHealth`, not by calling `blend` directly: the
+    /// point is that `record` reads `self.alpha` rather than the default, and a
+    /// test of `blend` alone passes when it does not.
+    #[test]
+    fn the_configured_alpha_is_what_records_a_sample() {
+        let list = upstreams(1);
+
+        // Two averages built from the same two samples, differing only in alpha.
+        let slow = UpstreamHealth::new(&list).with_alpha(1);
+        let fast = UpstreamHealth::new(&list).with_alpha(100);
+        for health in [&slow, &fast] {
+            health.record(0, 0, address(0), "udp", Duration::from_millis(20));
+            health.record(0, 0, address(0), "udp", Duration::from_millis(200));
+        }
+
+        // Alpha 100 forgets everything but the last sample. Alpha 1 barely moves.
+        assert_eq!(fast.smoothed(0), Some(Duration::from_millis(200)));
+        let slow = slow.smoothed(0).expect("a sample was recorded");
+        assert!(
+            slow < Duration::from_millis(23),
+            "alpha 1 moved the average to {slow:?}, which is the default's work"
+        );
+
+        // And the default sits between them, so neither above is the default.
+        let plain = UpstreamHealth::new(&list);
+        plain.record(0, 0, address(0), "udp", Duration::from_millis(20));
+        plain.record(0, 0, address(0), "udp", Duration::from_millis(200));
+        let plain = plain.smoothed(0).expect("a sample was recorded");
+        assert!(
+            slow < plain && plain < Duration::from_millis(200),
+            "{plain:?}"
+        );
+    }
+
+    /// Out of range is clamped rather than obeyed. Zero would freeze an average
+    /// at its first sample forever, and above 100 it would overshoot.
+    #[test]
+    fn an_alpha_outside_its_range_is_clamped() {
+        let list = upstreams(1);
+
+        let zero = UpstreamHealth::new(&list).with_alpha(0);
+        zero.record(0, 0, address(0), "udp", Duration::from_millis(20));
+        zero.record(0, 0, address(0), "udp", Duration::from_millis(200));
+        assert!(
+            zero.smoothed(0).expect("a sample") > Duration::from_millis(20),
+            "alpha zero froze the average at its first sample"
+        );
+
+        let huge = UpstreamHealth::new(&list).with_alpha(9999);
+        huge.record(0, 0, address(0), "udp", Duration::from_millis(20));
+        huge.record(0, 0, address(0), "udp", Duration::from_millis(200));
+        assert_eq!(
+            huge.smoothed(0),
+            Some(Duration::from_millis(200)),
+            "a large alpha overshot instead of clamping to 100"
+        );
     }
 
     /// The exploring turns of one block are spread over the losers. Sending

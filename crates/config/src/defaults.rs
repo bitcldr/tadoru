@@ -110,8 +110,11 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 # forwarders = []
 
 #: How long one resolution takes at most, across every attempt and every
-#: upstream. The whole query is allowed 4000 milliseconds and the answer still
-#: has to be written, so this finishes inside it.
+#: upstream.
+#:
+#: The whole query is allowed this plus a small fixed amount for writing the
+#: answer, so raising this raises how long a client waits before it is told the
+#: server could not answer.
 #:
 #: Between 100 and 10000 milliseconds.
 
