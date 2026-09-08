@@ -33,6 +33,9 @@ tempfile = "3"
 # Transaction identifiers must be unpredictable (RFC 5452 section 9.2), so this
 # is a security dependency rather than a convenience one.
 rand = "0.9"
+# Hashing a configuration generation's files, so a truncated one is not
+# activated. RustCrypto, which is what ADR-001 allows.
+sha2 = "0.10"
 
 # Internal crates
 dns-proto = { path = "crates/dns-proto" }
