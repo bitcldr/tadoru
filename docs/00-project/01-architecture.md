@@ -42,6 +42,9 @@ Dependency rules that prevent cycles (from external review):
 - `config` and `state` are separate crates because they are separate technologies with
   separate failure modes (ADR-012). Neither exposes a universal storage trait; both
   offer concrete types whose public APIs speak domain types only (ADR-006, ADR-011).
+- `config` depends on `state`, and `state` never on `config`. The command applier needs
+  the control database; the database must not need to know the shape of a TOML file.
+  What they share, `CommandId`, `ChangeOrigin` and `CommandState`, lives in `core`.
 
 ## Request flow
 
