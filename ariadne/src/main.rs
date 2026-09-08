@@ -4,8 +4,11 @@
 //! wires the crates together, and runs. See `docs/00-project/01-architecture.md`.
 
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 
 use cache::telemetry as cache_telemetry;
+use clap::Parser;
+use config::{Bootstrap, RootArgs, Roots};
 use metrics::gauge;
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder};
 use pipeline::{DnsService, telemetry};
@@ -30,17 +33,90 @@ const MAX_UDP_PAYLOAD: u16 = 1232;
 /// management API, which has authentication.
 const METRICS_ADDRESS: &str = "127.0.0.1:9153";
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// Ariadne: a DNS and DHCP server.
+#[derive(Debug, Parser)]
+#[command(version, about)]
+struct Args {
+    /// Where to answer DNS. Phase 03 moves this into node.toml.
+    #[arg(default_value = DEFAULT_ADDRESS)]
+    listen: SocketAddr,
+
+    /// Set both storage roots underneath one directory. This is what the
+    /// container image uses: one volume, two subdirectories.
+    #[arg(long, value_name = "DIR")]
+    data_dir: Option<PathBuf>,
+
+    /// The config root, holding text you edit.
+    #[arg(long, value_name = "DIR")]
+    config_dir: Option<PathBuf>,
+
+    /// The state root, holding what the server manages.
+    #[arg(long, value_name = "DIR")]
+    state_dir: Option<PathBuf>,
+
+    /// Where the Unix sockets and the PID file go.
+    #[arg(long, value_name = "DIR")]
+    runtime_dir: Option<PathBuf>,
+}
+
+impl Args {
+    fn roots(&self) -> RootArgs {
+        RootArgs {
+            data_dir: self.data_dir.clone(),
+            config_dir: self.config_dir.clone(),
+            state_dir: self.state_dir.clone(),
+            runtime_dir: self.runtime_dir.clone(),
+        }
+    }
+}
+
+/// Print what went wrong the way a person reads it, and stop.
+///
+/// Returning the error from `main` would print its `Debug`, and a configuration
+/// error's `Display` is the sentence that names the file, the setting and the
+/// problem. That sentence is the whole reason the type carries those fields.
+fn main() -> std::process::ExitCode {
+    match start() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("ariadne: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn start() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
 
-    let address: SocketAddr = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| DEFAULT_ADDRESS.to_string())
-        .parse()?;
+    let args = Args::parse();
+    let address = args.listen;
+
+    // Where everything lives, before anything writes anything. `bootstrap.toml`
+    // is looked for with the flags and the platform default, and nothing in it
+    // can move the directory it is looked for in.
+    let root_args = args.roots();
+    let bootstrap = Bootstrap::read(&Roots::bootstrap_path(&root_args))?;
+    let roots = Roots::resolve(&root_args, &bootstrap);
+    tracing::info!(
+        config = %roots.config,
+        state = %roots.state,
+        runtime = %roots.runtime,
+        "storage roots"
+    );
+
+    let prepared = config::prepare(&roots)?;
+    if prepared.was_first_boot() {
+        tracing::info!(
+            files = prepared.written.len(),
+            path = %roots.config.path.display(),
+            "first boot: wrote the default configuration"
+        );
+    }
+
     let upstreams = upstreams_from_env()?;
 
     tokio::runtime::Builder::new_multi_thread()
