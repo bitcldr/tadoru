@@ -3,6 +3,7 @@ name = "pipeline"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Answers one DNS query, whatever transport it arrived on. Knows nothing about sockets."
 
 # Rule: knows nothing about sockets. Transports adapt bytes onto DnsService.
 [dependencies]

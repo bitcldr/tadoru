@@ -104,6 +104,10 @@ Notes learned the hard way:
   cache snapshots are generated state, not config.
 - Workspace lints: `unsafe_code` and `clippy::unwrap_used` are denied. Do not
   weaken them.
+- Every crate says what it is. Each `Cargo.toml` carries a `description`: one or
+  two sentences, in the plain English the `simple-english` skill produces, that
+  say what the crate does and what it does not touch. It is the first thing a
+  reader meets, so write it for somebody who has not seen the crate map.
 
 ## Docs style (docs/00-project/04-doc-style.md)
 
@@ -219,7 +223,11 @@ Docs are the source of truth, so stale docs are bugs. Doc updates belong in the
 - **New or reversed decision?** Append an ADR to `docs/00-project/02-decisions.md`
   (append-only; supersede, never edit old entries).
 - **Crate added, removed, or dependency direction changed?** Update the crate map
-  and rules in `docs/00-project/01-architecture.md`.
+  and rules in `docs/00-project/01-architecture.md`, and give a new crate a
+  `description` in its `Cargo.toml` (see "Every crate says what it is" in the
+  hard rules).
+- **Crate's job changed?** Update its `description` in the same commit. A
+  description that describes the crate it used to be is worse than none.
 - **Phase scope changed?** Update that phase's `00-phase.md` (features list, exit
   criteria) so it stays the truthful plan.
 - **Phase started, finished, or feature docs written?** Update the status table in
