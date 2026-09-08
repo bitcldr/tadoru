@@ -10,6 +10,7 @@ pub mod atomic;
 pub mod check;
 pub mod defaults;
 pub mod error;
+pub mod generation;
 pub mod node;
 pub mod raw;
 pub mod roots;
@@ -19,6 +20,7 @@ use std::path::Path;
 
 pub use defaults::ConfigFile;
 pub use error::ConfigError;
+pub use generation::{ConfigGeneration, FileEntry, Generations, Scope, Staged};
 pub use node::{Node, Workers};
 pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
 pub use server::Server;
