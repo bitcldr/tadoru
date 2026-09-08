@@ -118,14 +118,11 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
         "storage roots"
     );
 
-    let prepared = config::prepare(&roots)?;
-    if prepared.was_first_boot() {
-        tracing::info!(
-            files = prepared.written.len(),
-            path = %roots.config.path.display(),
-            "first boot: wrote the default configuration"
-        );
-    }
+    // The directories first, because everything needs them. The default files
+    // come after the generation store is open, so that a config file deleted
+    // while the server was stopped reaches the reconcile as a deletion rather
+    // than being written back before anything sees it.
+    config::make_roots(&roots)?;
 
     // Finish what the last run left half done, before anything else writes.
     // A command left staged is activated, which is safe to repeat, and one left
@@ -137,6 +134,19 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
     // `05-file-watcher.md`, and until that exists the two can differ after a
     // recovery.
     let manager = config::ConfigManager::open(&roots)?;
+
+    // Only when there is no configuration yet. Afterwards the generation is
+    // what the configuration is, and a missing file is somebody's deletion.
+    if manager.generations().current()?.is_none() {
+        let prepared = config::write_missing_defaults(&roots)?;
+        if prepared.was_first_boot() {
+            tracing::info!(
+                files = prepared.written.len(),
+                path = %roots.config.path.display(),
+                "first boot: wrote the default configuration"
+            );
+        }
+    }
     let recovered = manager.recover(unix_time())?;
     if !recovered.is_empty() {
         tracing::warn!(
@@ -147,14 +157,56 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    // The configuration files as they stand become the first generation, if
+    // there is not one already. Everything after this compares against a
+    // generation, and on a first boot there is none to compare against.
+    if let Some(revision) = manager.adopt(unix_time())?
+        && revision == 1
+    {
+        tracing::info!(revision, "adopted the configuration files as revision 1");
+    }
+
+    // One pass over the config root before anything reads it, so an edit made
+    // while the server was stopped is already a revision by the time the
+    // configuration is loaded. Loading first meant a config file deleted while
+    // stopped stopped the server before the reconcile could record the
+    // deletion. Found by review.
+    let manager = Arc::new(manager);
+    let reconciler = config::watcher::Reconciler::new(Arc::clone(&manager));
+    if let Err(error) = reconciler.reconcile(unix_time()) {
+        tracing::error!(%error, "could not read the configuration files at startup");
+    }
+
+    // No fallback to the defaults here, and that is the point. Once a
+    // generation is running, a file that is missing is somebody's deletion:
+    // either the pass above judged it, or the pass above failed and nothing has
+    // judged it yet. Writing a default in the second case undoes a deletion
+    // nobody looked at, and the next pass then imports that default as an edit.
+    // The defaults are written on a first boot and nowhere else.
+    // Found by review.
+    //
+    // A config root still missing a file the server needs stops the start, with
+    // `load` saying which file. That is the honest answer: the operator's
+    // configuration exists, and running on the shipped defaults instead would
+    // be a different server than the one they configured.
+
     // Everything the files said, checked. Nothing below this line reads a
     // constant that an operator could have set.
     let config = config::load(&roots)?;
 
-    tokio::runtime::Builder::new_multi_thread()
+    // From here on an edit to a config file becomes a command, so the promise
+    // that these are text files you edit is one the server keeps while it runs
+    // rather than only when it starts.
+    let watcher = config::watcher::Watcher::start(manager, unix_time);
+
+    let outcome = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(run(config))
+        .block_on(run(config));
+
+    // Held until the runtime stops, because dropping it stops the watching.
+    drop(watcher);
+    outcome
 }
 
 /// Publish how much the cache holds, every ten seconds.

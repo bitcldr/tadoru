@@ -65,6 +65,28 @@ pub enum Payload {
     Batch(Vec<Payload>),
     /// Restore the content of an earlier revision, as a new revision.
     Rollback { to: u64 },
+    /// Take the config root as it stands, unchanged.
+    ///
+    /// How the first generation comes to exist. Nothing else can make one: a
+    /// generation is built by changing the one before it, and on a first boot
+    /// there is none to change. Without this the store stays empty for ever and
+    /// the watcher has nothing to compare against, which is what running the
+    /// server showed.
+    ///
+    /// It goes through the command path like everything else, so the audit log
+    /// says where the configuration came from rather than it appearing from
+    /// nowhere (ADR-005).
+    Adopt,
+}
+
+/// What one command in a batch did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandOutcome {
+    Applied(Applied),
+    /// Already answered, and the answer was yes. Nothing happened and nothing
+    /// went wrong: the file has not changed since it was applied.
+    Unchanged(CommandId),
+    Refused(CommandId, String),
 }
 
 /// What a command did.
@@ -199,12 +221,184 @@ impl ConfigManager {
         Ok(())
     }
 
+    pub fn roots(&self) -> &Roots {
+        &self.roots
+    }
+
     pub fn generations(&self) -> &Generations {
         &self.generations
     }
 
+    /// What one revision holds, as a file set.
+    pub fn files_of(&self, revision: u64) -> Result<FileSet, CommandError> {
+        read_set(&self.generations.directory(revision)).map_err(CommandError::Invalid)
+    }
+
+    /// What a directory holds, as a file set, with the same bounds and the same
+    /// refusals the rest of this crate applies.
+    pub fn files_in(&self, directory: &std::path::Path) -> Result<FileSet, CommandError> {
+        read_set(directory).map_err(CommandError::Invalid)
+    }
+
     pub fn control(&self) -> &ControlStore {
         &self.control
+    }
+
+    /// Apply a list of changes, deciding and applying under one lock.
+    ///
+    /// `decide` is given the revision that is running and returns the commands
+    /// to apply. It runs inside the lock, so what it read is still true when
+    /// the commands go in.
+    pub fn apply_all<F>(&self, decide: F, now: i64) -> Result<Vec<CommandOutcome>, CommandError>
+    where
+        F: FnOnce(u64) -> Result<Vec<Command>, CommandError>,
+    {
+        let _applying = self
+            .applying
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
+            // Nothing is running, so there is nothing to compare against.
+            return Ok(Vec::new());
+        };
+
+        let mut outcomes = Vec::new();
+        for command in decide(revision)? {
+            let id = command.id.clone();
+            outcomes.push(match self.apply_locked(command, now) {
+                Ok(applied) => CommandOutcome::Applied(applied),
+                Err(CommandError::AlreadyApplied(_)) => CommandOutcome::Unchanged(id),
+                Err(error) => CommandOutcome::Refused(id, error.to_string()),
+            });
+        }
+        Ok(outcomes)
+    }
+
+    /// Write the running generation back into the config root.
+    ///
+    /// For the reconcile, which finds files this server wrote and did not
+    /// finish writing. It takes the lock, because a projection and a command
+    /// must not run at once.
+    pub fn reproject(&self) -> Result<Projected, CommandError> {
+        let _applying = self
+            .applying
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
+            return Ok(Projected::default());
+        };
+        let Some(generation) = self.recorded_generation(revision)? else {
+            return Ok(Projected::default());
+        };
+        // The edits are somebody's and the reconcile has just turned them into
+        // commands, so only what this server wrote is put back here.
+        Ok(self.project(&generation, Overwrite::NotEdits)?)
+    }
+
+    /// Put back a file the config root is missing that the generation has.
+    ///
+    /// For a deletion that was refused. A refused **edit** keeps the person's
+    /// text, so they can fix it; a refused **deletion** leaves the config root
+    /// without a file the server needs, and nothing else puts it back. Falling
+    /// through to the default file instead replaced the operator's settings
+    /// with the shipped ones, and the next pass then imported those as an edit.
+    /// Found by review.
+    /// `wanted` names the paths to put back, and nothing else is touched. A
+    /// scan for everything missing put back a file somebody deleted **after**
+    /// the pass read the directory, undoing a deletion that was never judged.
+    /// Found by review.
+    pub fn restore_missing(&self, wanted: &[PathBuf]) -> Result<Vec<PathBuf>, CommandError> {
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _applying = self
+            .applying
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
+            return Ok(Vec::new());
+        };
+        let running = self.files_of(revision)?;
+        let root = &self.roots.config.path;
+
+        let mut restored = Vec::new();
+        let mut written = Projection::read(&self.roots.state.path);
+        for (path, (contents, _)) in &running {
+            if !wanted.contains(path) {
+                continue;
+            }
+            let target = root.join(path);
+            if target.exists() {
+                continue;
+            }
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| ConfigError::unwritable(parent, &error))?;
+            }
+            atomic::write_bytes(&target, contents, crate::CONFIG_FILE_MODE)?;
+            written.set(path, contents);
+            restored.push(path.clone());
+        }
+        if !restored.is_empty() {
+            written.write(&self.roots.state.path)?;
+        }
+        Ok(restored)
+    }
+
+    /// Take the config root as the first generation, if there is none.
+    ///
+    /// Returns the revision it made, or `None` when something was already
+    /// running. Called once at startup, before the watcher: a generation is
+    /// built by changing the one before it, so the first one has to come from
+    /// somewhere else.
+    pub fn adopt(&self, now: i64) -> Result<Option<u64>, CommandError> {
+        if self
+            .generations
+            .current()
+            .map_err(CommandError::Invalid)?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        // The identifier follows what is being adopted. A fixed one meant a
+        // config root that failed to validate was refused, and then refused
+        // again for ever: correcting the file changed nothing, because the
+        // identifier was the same and the answer was the recorded refusal.
+        // Found by review.
+        let files = self.current_files(None)?;
+        let mut hasher = sha2::Sha256::new();
+        for (path, (contents, _)) in &files {
+            hasher.update(path.to_string_lossy().as_bytes());
+            hasher.update([0]);
+            hasher.update(contents);
+        }
+        let digest: [u8; 32] = hasher.finalize().into();
+        let hex: String = digest[..12]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+
+        let command = Command {
+            id: CommandId::new(format!("adopt:{hex}")).ok_or_else(|| {
+                CommandError::Invalid(ConfigError::invalid(
+                    &self.roots.config.path,
+                    "command",
+                    "could not name the command that adopts the configuration",
+                ))
+            })?,
+            origin: ChangeOrigin::Filesystem,
+            revision: None,
+            payload: Payload::Adopt,
+        };
+        match self.submit(command, now) {
+            Ok(applied) => Ok(Some(applied.revision)),
+            // Somebody adopted already, on a run that then went no further.
+            Err(CommandError::AlreadyApplied(applied)) => Ok(Some(applied.revision)),
+            Err(error) => Err(error),
+        }
     }
 
     /// Apply one command, or say why not.
@@ -219,7 +413,17 @@ impl ConfigManager {
             .applying
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.apply_locked(command, now)
+    }
 
+    /// Everything `submit` does, with the lock already held.
+    ///
+    /// The reconcile in `05-file-watcher.md` needs to read the config root,
+    /// decide what changed and apply it without a command landing in between:
+    /// reading outside the lock let it compare against one revision and submit
+    /// against another, so a projection could be read as an edit and older text
+    /// written over a newer command. Found by review.
+    fn apply_locked(&self, command: Command, now: i64) -> Result<Applied, CommandError> {
         // 1. Record it and allocate its revision, in one transaction. A
         //    repeated identifier stops here with the answer it got before.
         let summary = summarize(&command.payload);
@@ -447,6 +651,17 @@ fn collect_into(
             .map_err(|error| ConfigError::unreadable(&path, &error))?;
         let kind = metadata.file_type();
 
+        // An editor's leavings are skipped before anything else looks at
+        // them. Emacs writes its lock as a **symbolic link** called `.#name`,
+        // and refusing symbolic links without checking this first stopped every
+        // pass over the configuration for as long as a file was open in an
+        // editor. Found by review.
+        if let Ok(relative) = path.strip_prefix(root)
+            && crate::watcher::ignored(relative)
+        {
+            continue;
+        }
+
         if kind.is_symlink() {
             // Refused rather than skipped. Skipping it quietly dropped a file
             // out of the next generation, which is a change nobody asked for.
@@ -619,6 +834,9 @@ fn apply_payload(
                 return Err(missing(roots, path, "deleted"));
             }
         }
+        // Nothing to change. The file set is already what the config root
+        // holds, which is the whole of what this means.
+        Payload::Adopt => {}
         Payload::Batch(members) => {
             if members.is_empty() {
                 return Err(CommandError::Invalid(ConfigError::invalid(
@@ -693,6 +911,7 @@ fn summarize(payload: &Payload) -> String {
             format!("batch of {}: {}", members.len(), inner.join(", "))
         }
         Payload::Rollback { to } => format!("roll back to revision {to}"),
+        Payload::Adopt => "adopt the configuration files as they are".to_string(),
     }
 }
 
@@ -2436,6 +2655,55 @@ mod tests {
             "# A\n",
             "a save was read as this server's own work and replaced"
         );
+    }
+
+    /// The config root as it stands becomes the first generation.
+    ///
+    /// Nothing else can make one: a generation is built by changing the one
+    /// before it, and on a first boot there is none. Running the server is what
+    /// showed this, because the watcher had nothing to compare against and sat
+    /// there doing nothing for ever.
+    #[test]
+    fn the_config_root_becomes_the_first_generation() {
+        let (dir, manager) = manager();
+        assert_eq!(manager.generations.current().unwrap(), None);
+
+        let revision = manager.adopt(100).unwrap();
+        assert_eq!(revision, Some(1));
+        assert_eq!(manager.generations.current().unwrap(), Some(1));
+
+        // It holds what the config root held, unchanged.
+        let running = manager.files_of(1).unwrap();
+        let on_disk = manager.files_in(&dir.path().join("config")).unwrap();
+        assert_eq!(running, on_disk);
+        assert!(running.contains_key(&PathBuf::from("server.toml")));
+
+        // And the audit log says where it came from.
+        let audit = manager.control.audit(0, 10).unwrap();
+        assert_eq!(audit[0].origin, ChangeOrigin::Filesystem);
+        assert!(audit[0].summary.contains("adopt"), "{}", audit[0].summary);
+    }
+
+    /// Adopting when something is already running does nothing at all.
+    #[test]
+    fn adopting_twice_makes_one_generation() {
+        let (_dir, manager) = manager();
+        assert_eq!(manager.adopt(100).unwrap(), Some(1));
+        assert_eq!(manager.adopt(200).unwrap(), None);
+        assert_eq!(manager.adopt(300).unwrap(), None);
+        assert_eq!(manager.generations.revisions(), vec![1]);
+    }
+
+    /// A config root that will not validate is refused rather than adopted, so
+    /// a broken file cannot become the configuration by being there first.
+    #[test]
+    fn a_config_root_that_does_not_validate_is_not_adopted() {
+        let (dir, manager) = manager();
+        std::fs::write(dir.path().join("config/server.toml"), "forwarders = ").unwrap();
+
+        let error = manager.adopt(100).expect_err("it does not parse");
+        assert!(error.to_string().contains("server.toml"), "{error}");
+        assert_eq!(manager.generations.current().unwrap(), None);
     }
 
     /// Rollback needs the manifest of the revision being restored, which lives

@@ -15,6 +15,7 @@ thiserror.workspace = true
 sha2.workspace = true
 ariadne-core.workspace = true
 state.workspace = true
+notify.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
