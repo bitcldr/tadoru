@@ -1,0 +1,239 @@
+//! What a change to the configuration is called, and where it came from.
+//!
+//! These live here rather than beside the command applier because two crates
+//! need them and neither should depend on the other. `config` builds commands
+//! and applies them; `state` records them and answers questions about them
+//! afterwards. What they share is an identifier, an origin and an outcome, and
+//! that is all of it.
+//!
+//! See `docs/03-config-store-and-api/04-command-write-path.md`.
+
+use std::fmt;
+
+/// The identifier a submitter chooses, which is what makes a retry safe.
+///
+/// A submitter that does not hear back retries. A command already recorded
+/// under this identifier is not applied again, and the answer is the outcome
+/// the first attempt had. Without that, a retry after a timeout applies the
+/// change twice, and for a list-shaped setting the entry appears twice.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CommandId(String);
+
+impl CommandId {
+    /// The longest identifier accepted. A submitter chooses this text, so it is
+    /// bounded here rather than trusted.
+    pub const MAX_LEN: usize = 128;
+
+    /// Take an identifier a submitter chose.
+    ///
+    /// Empty is refused, because an empty identifier makes every command look
+    /// like a retry of every other. The rest is whatever the submitter wants:
+    /// this server compares them and never parses them.
+    pub fn new(text: impl Into<String>) -> Option<Self> {
+        let text = text.into();
+        if text.is_empty() || text.len() > Self::MAX_LEN {
+            return None;
+        }
+        Some(Self(text))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for CommandId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Where a change came from.
+///
+/// Not decoration. It answers the question an operator asks first when
+/// something changed unexpectedly, and in phase 12 it is what tells a local
+/// edit from a replicated one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangeOrigin {
+    /// Through the management API, by this user.
+    Api { user: String },
+    /// Somebody edited a file, and the watcher noticed (ADR-014).
+    Filesystem,
+    /// Replicated from another node in the cluster.
+    Cluster { node: String },
+    /// A dynamic update to this zone.
+    DynamicUpdate { zone: String },
+}
+
+impl ChangeOrigin {
+    /// The word stored in the database, which is also what an audit query
+    /// filters on.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Api { .. } => "api",
+            Self::Filesystem => "filesystem",
+            Self::Cluster { .. } => "cluster",
+            Self::DynamicUpdate { .. } => "dynamic-update",
+        }
+    }
+
+    /// Who or what inside that origin, or `None` when the origin is the whole
+    /// answer. Stored beside the label so the two can be read back together.
+    pub fn actor(&self) -> Option<&str> {
+        match self {
+            Self::Api { user } => Some(user),
+            Self::Cluster { node } => Some(node),
+            Self::DynamicUpdate { zone } => Some(zone),
+            Self::Filesystem => None,
+        }
+    }
+
+    /// Rebuild one from what was stored.
+    pub fn from_parts(label: &str, actor: Option<&str>) -> Option<Self> {
+        match (label, actor) {
+            ("api", Some(user)) => Some(Self::Api {
+                user: user.to_string(),
+            }),
+            ("filesystem", _) => Some(Self::Filesystem),
+            ("cluster", Some(node)) => Some(Self::Cluster {
+                node: node.to_string(),
+            }),
+            ("dynamic-update", Some(zone)) => Some(Self::DynamicUpdate {
+                zone: zone.to_string(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for ChangeOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.actor() {
+            Some(actor) => write!(f, "{} {actor}", self.label()),
+            None => f.write_str(self.label()),
+        }
+    }
+}
+
+/// How far a command got.
+///
+/// Durable, and read at startup. Applying a command is not one transaction and
+/// cannot be: a SQLite transaction, a directory of files and a pointer rename
+/// are three durability domains. So each step writes where it got to, and a
+/// restart reads that and finishes or discards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandState {
+    /// Recorded, with a revision allocated. Nothing staged.
+    /// A restart discards it, and the caller retries.
+    Received,
+    /// The generation is written and verified. A restart activates it, which
+    /// is safe to repeat: activating what is already active writes the pointer
+    /// the value it already holds.
+    Staged,
+    /// The pointer names it. Nothing to do.
+    Activated,
+    /// Recorded with a reason. Nothing to do.
+    Failed,
+}
+
+impl CommandState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Received => "received",
+            Self::Staged => "staged",
+            Self::Activated => "activated",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "received" => Some(Self::Received),
+            "staged" => Some(Self::Staged),
+            "activated" => Some(Self::Activated),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+
+    /// Whether a restart has anything left to do about it.
+    pub fn needs_recovery(self) -> bool {
+        matches!(self, Self::Received | Self::Staged)
+    }
+}
+
+impl fmt::Display for CommandState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_identifier_must_say_something() {
+        assert!(CommandId::new("").is_none());
+        assert!(CommandId::new("a").is_some());
+        assert!(CommandId::new("x".repeat(CommandId::MAX_LEN)).is_some());
+        assert!(CommandId::new("x".repeat(CommandId::MAX_LEN + 1)).is_none());
+    }
+
+    /// Every origin survives being stored and read back, which is what an audit
+    /// query depends on.
+    #[test]
+    fn every_origin_goes_to_the_database_and_comes_back() {
+        let origins = [
+            ChangeOrigin::Api {
+                user: "dfisenko".into(),
+            },
+            ChangeOrigin::Filesystem,
+            ChangeOrigin::Cluster {
+                node: "node-2".into(),
+            },
+            ChangeOrigin::DynamicUpdate {
+                zone: "example.test".into(),
+            },
+        ];
+
+        for origin in origins {
+            let back = ChangeOrigin::from_parts(origin.label(), origin.actor())
+                .unwrap_or_else(|| panic!("{origin} did not come back"));
+            assert_eq!(back, origin);
+        }
+    }
+
+    /// A label this binary does not know is `None` rather than a guess. A row
+    /// written by a newer version must not be read as something else.
+    #[test]
+    fn an_origin_this_binary_does_not_know_is_not_guessed_at() {
+        assert!(ChangeOrigin::from_parts("something-new", Some("x")).is_none());
+        // The ones that need an actor do not accept a row without one.
+        assert!(ChangeOrigin::from_parts("api", None).is_none());
+        assert!(ChangeOrigin::from_parts("cluster", None).is_none());
+    }
+
+    #[test]
+    fn every_state_goes_to_the_database_and_comes_back() {
+        for state in [
+            CommandState::Received,
+            CommandState::Staged,
+            CommandState::Activated,
+            CommandState::Failed,
+        ] {
+            assert_eq!(CommandState::from_label(state.label()), Some(state));
+        }
+        assert!(CommandState::from_label("halfway").is_none());
+    }
+
+    /// The two states a restart has to act on, and the two it does not.
+    #[test]
+    fn only_the_unfinished_states_need_recovery() {
+        assert!(CommandState::Received.needs_recovery());
+        assert!(CommandState::Staged.needs_recovery());
+        assert!(!CommandState::Activated.needs_recovery());
+        assert!(!CommandState::Failed.needs_recovery());
+    }
+}
