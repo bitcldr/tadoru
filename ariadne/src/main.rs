@@ -3,6 +3,7 @@
 //! This binary stays thin. It reads the bootstrap configuration in phase 03,
 //! wires the crates together, and runs. See `docs/00-project/01-architecture.md`.
 
+mod cli;
 mod listeners;
 
 use std::net::SocketAddr;
@@ -40,22 +41,40 @@ const ANSWER_ALLOWANCE: Duration = Duration::from_millis(500);
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Args {
+    /// What to do. Without one, this runs the server.
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// Set both storage roots underneath one directory. This is what the
     /// container image uses: one volume, two subdirectories.
-    #[arg(long, value_name = "DIR")]
+    ///
+    /// Global, so it reads the same before or after a subcommand. Somebody
+    /// typing `ariadne config show --data-dir /data` means the same thing as
+    /// somebody typing it the other way round.
+    #[arg(long, value_name = "DIR", global = true)]
     data_dir: Option<PathBuf>,
 
     /// The config root, holding text you edit.
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", global = true)]
     config_dir: Option<PathBuf>,
 
     /// The state root, holding what the server manages.
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", global = true)]
     state_dir: Option<PathBuf>,
 
     /// Where the Unix sockets and the PID file go.
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", global = true)]
     runtime_dir: Option<PathBuf>,
+}
+
+/// What this program does when it is asked for something other than serving.
+#[derive(Debug, Clone, clap::Subcommand)]
+enum Command {
+    /// Read and change the configuration from a shell.
+    Config {
+        #[command(subcommand)]
+        what: cli::ConfigCommand,
+    },
 }
 
 impl Args {
@@ -88,7 +107,31 @@ fn unix_time() -> i64 {
 /// error's `Display` is the sentence that names the file, the setting and the
 /// problem. That sentence is the whole reason the type carries those fields.
 fn main() -> std::process::ExitCode {
-    match start() {
+    let args = Args::parse();
+
+    // A subcommand does its own logging, to standard error and in plain words.
+    // The server's structured log would put a timestamp and a level in front of
+    // every line somebody typed a command to read.
+    if let Some(Command::Config { what }) = args.command.clone() {
+        // `validate` reads one file and nothing else, so it runs before the roots
+        // are worked out. A damaged `bootstrap.toml` used to stop it, which is the
+        // opposite of what a command for checking files is for. Found by review.
+        if let cli::ConfigCommand::Validate { .. } = what {
+            return cli::run(what, &Roots::platform_defaults());
+        }
+
+        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
+            Ok(bootstrap) => bootstrap,
+            Err(error) => {
+                eprintln!("ariadne config: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let roots = Roots::resolve(&args.roots(), &bootstrap);
+        return cli::run(what, &roots);
+    }
+
+    match start(&args) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("ariadne: {error}");
@@ -97,14 +140,12 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-fn start() -> Result<(), Box<dyn std::error::Error>> {
+fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
-
-    let args = Args::parse();
 
     // Where everything lives, before anything writes anything. `bootstrap.toml`
     // is looked for with the flags and the platform default, and nothing in it
@@ -124,6 +165,13 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
     // while the server was stopped reaches the reconcile as a deletion rather
     // than being written back before anything sees it.
     config::make_roots(&roots)?;
+
+    // One process owns the state root. Two would each allocate revisions and
+    // stage generations without seeing the other, and the command line finds out
+    // this way whether it can apply a change directly (`06-config-cli.md`).
+    // Held until the process ends, by the operating system rather than by
+    // anything this code remembers to do.
+    let _owner = config::Owner::take(&roots.state.path)?;
 
     // The runtime first, because the listeners start their tasks on it and the
     // configuration write path can bring a listener up from its own thread.

@@ -22,9 +22,11 @@ pub mod error;
 /// for public APIs that speak domain types; a connection is the opposite of
 /// that. Found by review.
 mod open;
+pub mod owner;
 
 pub use control::{
     ControlStore, MAX_AUDIT_ROWS, MAX_GENERATION_BYTES, MAX_TEXT, Outcome, Recorded,
 };
 pub use error::StoreError;
 pub use open::DATABASE_MODE;
+pub use owner::Owner;

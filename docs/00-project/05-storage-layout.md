@@ -54,6 +54,7 @@ Rules:
 
 ```text
 STATE_ROOT/
+  owner.sqlite                      L    the lock that says which process owns this root
   control.sqlite                    L    revisions, command log, audit metadata
   auth.sqlite                       L,S  credential verifiers, API tokens, TOTP seeds, sessions
   leases.sqlite                     L    DHCP offers, leases, declines, DNS registration outbox
@@ -73,6 +74,17 @@ STATE_ROOT/
 
 Rules:
 
+- `owner.sqlite` is how one process says it owns this state root, and how
+  anything else finds out (`06-config-cli.md`). Two processes writing one state
+  root would each allocate revisions without seeing the other. The lock is a
+  SQLite write transaction held open for the life of the process, so the operating
+  system releases it however the process ends. It is here rather than in the
+  runtime directory because the state root is what it guards, and `--data-dir`
+  moves this and leaves the runtime directory alone. It holds no data and is not
+  worth backing up.
+- The lock is only as good as the filesystem's locking, so the state root belongs
+  on local storage. A network filesystem can break both this and SQLite's own
+  locking, and the databases here are not safe on one either.
 - One SQLite database per concern, never one shared file: a corrupt or busy
   telemetry database must not be able to block a DHCP lease write.
 - SQLite runs in WAL (write-ahead logging) mode. `leases.sqlite` and `auth.sqlite`
