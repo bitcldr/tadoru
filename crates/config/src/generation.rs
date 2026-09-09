@@ -177,6 +177,16 @@ impl Generations {
         Ok(())
     }
 
+    /// What one revision holds, read from its directory.
+    ///
+    /// Here rather than on the config manager, so a reader does not have to open
+    /// the manager to read. Opening it creates directories and migrates a
+    /// database, which is more than `ariadne config show` should do
+    /// (`06-config-cli.md`). Found by review.
+    pub fn files(&self, revision: u64) -> Result<FileSet, ConfigError> {
+        crate::command::read_set(&self.directory(revision))
+    }
+
     /// The active revision, or `None` on a first boot.
     ///
     /// The pointer decides and nothing else. A generation that was staged and

@@ -22,14 +22,22 @@ pub mod watcher;
 
 use std::path::Path;
 
-pub use command::{Applied, Command, CommandError, ConfigManager, Overwrite, Payload, Projected};
+pub use command::{
+    Applied, Command, CommandError, ConfigManager, Overwrite, Payload, Projected, command_id,
+};
+// Re-exported so a caller that builds a command does not need `ariadne-core`
+// for one enum. There stays one definition of it.
+pub use ariadne_core::{ChangeOrigin, CommandId};
 pub use defaults::ConfigFile;
 pub use error::ConfigError;
 pub use generation::{ConfigGeneration, FileEntry, Generations, Scope, Staged};
 pub use live::{Live, Snapshot};
 pub use node::{Node, Workers};
 pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
+// The state root's owner, re-exported so a caller that claims it does not need
+// `state` for one type (`06-config-cli.md`).
 pub use server::Server;
+pub use state::Owner;
 
 /// The mode a config file is created with.
 ///
@@ -96,6 +104,93 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
         node: Node::read(&roots.config.path.join(node::FILE))?,
         server: Server::read(&roots.config.path.join(server::FILE))?,
     })
+}
+
+/// Check one config file's text, the way the write path checks it.
+///
+/// By the file's **name**, because that is what says how to read it. A file this
+/// crate does not know is not this crate's to judge: a zone file belongs to the
+/// zone engine, and a file no version knows about is somebody's note.
+///
+/// The same rule the write path applies (`04-command-write-path.md`), called by
+/// the command line so a mistake is found before a revision number is spent on
+/// it (`06-config-cli.md`).
+pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    match name.as_str() {
+        node::FILE => {
+            let raw: raw::Node = toml::from_str(text)
+                .map_err(|error| ConfigError::unparsable(path, &error, text))?;
+            Node::validate(raw, path)?;
+        }
+        server::FILE => {
+            let raw: raw::Server = toml::from_str(text)
+                .map_err(|error| ConfigError::unparsable(path, &error, text))?;
+            Server::validate(raw, path)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// One setting's value, as the text a person or a script reads.
+///
+/// From the checked value rather than from the file, so a setting nobody wrote
+/// prints the default the server is using rather than nothing. TOML syntax,
+/// because that is what the reader would type back in.
+pub fn setting_of(name: &str, text: &str, key: &str) -> Result<String, ConfigError> {
+    let path = Path::new(name);
+    let table: toml::Table = match name {
+        node::FILE => {
+            let raw: raw::Node = toml::from_str(text)
+                .map_err(|error| ConfigError::unparsable(path, &error, text))?;
+            let checked = Node::validate(raw, path)?;
+            as_table(path, &raw::Node::from(&checked))?
+        }
+        server::FILE => {
+            let raw: raw::Server = toml::from_str(text)
+                .map_err(|error| ConfigError::unparsable(path, &error, text))?;
+            let checked = Server::validate(raw, path)?;
+            as_table(path, &raw::Server::from(&checked))?
+        }
+        // A file this crate does not read has no settings it can name, so the
+        // whole text is the answer and the caller asked the wrong question.
+        _ => {
+            return Err(ConfigError::invalid(
+                path,
+                "setting",
+                "this file has no settings this server reads one at a time",
+            ));
+        }
+    };
+
+    let value = table.get(key).ok_or_else(|| {
+        ConfigError::invalid(
+            path,
+            key,
+            format!("there is no such setting. `ariadne config show {name}` lists what there is"),
+        )
+    })?;
+    Ok(toml_text(value))
+}
+
+/// A serializable value as a TOML table.
+fn as_table<T: serde::Serialize>(path: &Path, value: &T) -> Result<toml::Table, ConfigError> {
+    let text = toml::to_string(value).map_err(|error| {
+        ConfigError::invalid(path, "configuration", format!("cannot be written: {error}"))
+    })?;
+    toml::from_str(&text)
+        .map_err(|error| ConfigError::invalid(path, "configuration", error.to_string()))
+}
+
+/// One value as the TOML a reader would type.
+fn toml_text(value: &toml::Value) -> String {
+    match value {
+        toml::Value::String(text) => format!("{text:?}"),
+        other => other.to_string(),
+    }
 }
 
 /// Everything the files said, checked.
