@@ -39,6 +39,10 @@ So the resources follow the files:
 | `/api/v1/clients`             | Client identities, groups, policies       |
 | `/api/v1/zones`               | Zones, and `/zones/{id}/records`          |
 | `/api/v1/users`               | Identities and roles, never credentials   |
+| `/api/v1/setup`               | The one-time token (`10-auth-tokens.md`)  |
+| `/api/v1/session`             | Log in, log out                           |
+| `/api/v1/tokens`              | API tokens, made once and shown once      |
+| `/api/v1/users/{u}/password`  | A password for an identity                 |
 | `/api/v1/revisions`           | The generation history and rollback       |
 | `/api/v1/queries`             | The query log (`11-query-log.md`)         |
 | `/api/v1/stats`               | Aggregates (`13-stats.md`)                |
@@ -104,9 +108,12 @@ The default listener is a Unix domain socket in the runtime directory, mode
 0660, owned by the service group. That makes the default reachable by a local
 administrator and by nothing on the network.
 
-A TCP listener is configuration, and turning it on without authentication
-configured is refused rather than warned about. The failure mode being avoided
-is a management API on 0.0.0.0 that somebody meant to put behind a proxy.
+A TCP listener is configuration, and turning it on is refused rather than warned
+about. The failure mode being avoided is a management API on 0.0.0.0 that somebody
+meant to put behind a proxy. Authentication arrived in `10-auth-tokens.md` and the
+refusal stayed, with a new reason. A token or a session cookie on plain HTTP is one
+any machine on the path can read and reuse. The encrypted transports of phase 08 are
+what lift this (ADR-018).
 
 ### Behind a proxy, the client address comes from the proxy
 
@@ -154,7 +161,12 @@ Handlers do three things: check the caller's permission, turn the request into a
 which is what keeps the single-writer rule true rather than aspirational. The
 manager hands out reads rather than its store, so a handler has nothing to write
 with: review pointed out that a `&ControlStore` carries every write method on it,
-and the rule then rests on everybody choosing not to call them. The
+and the rule then rests on everybody choosing not to call them.
+
+The permission check is `10-auth-tokens.md`'s, and it is one function for a read
+and one for a change. Two routes are open: `/health`, because a monitoring system
+has to be able to ask whether the server is up, and `/openapi.json`, because it is
+documentation. Everything else answers 401 without credentials. The
 permission check waits for `10-auth-tokens.md`. Until then the socket's mode is
 what limits the caller.
 
@@ -243,9 +255,10 @@ history must not delay a configuration change.
       and the stores.
 - [x] Unix domain socket listener in the runtime directory, mode 0660.
 - [x] Optional TCP listener, refused when authentication is not configured.
-- [ ] The resource groups above, `GET` for each. `server`, `node`, `revisions`
-      and `health` are served. `blocking`, `clients`, `zones` and `users` need
-      the files phases 04 and 05 add.
+- [ ] The resource groups above, `GET` for each. `server`, `node`, `users`,
+      `revisions` and `health` are served, with `setup`, `session` and `tokens`
+      from `10-auth-tokens.md`. `blocking`, `clients` and `zones` need the files
+      phases 04 and 05 add.
 - [ ] `POST` to a collection to create, `DELETE` to remove, both as commands
       (needs a collection, and the first is `/zones` in phase 04).
 - [ ] A multi-file change becomes one `Batch` and one revision. The write path
@@ -257,9 +270,9 @@ history must not delay a configuration change.
 - [x] `/health`: liveness, the running revision, and the last failure.
 - [x] Problem documents (RFC 9457) carrying the setting and the line.
 - [x] `utoipa` schema at `/api/v1/openapi.json`.
-- [ ] `X-Forwarded-For` honoured only from configured proxy addresses (needs the
-      TCP listener, which `10-auth-tokens.md` unblocks. Nothing reaches the
-      socket through a proxy.
+- [ ] `X-Forwarded-For` honoured only from configured proxy addresses. It needs
+      the TCP listener, and ADR-018 holds that until the encrypted transports of
+      phase 08 can give it TLS. Nothing reaches the socket through a proxy.
 - [x] A request body size limit and a request timeout, and a change that outlasts
       the write timeout answers that its outcome is unknown.
 - [x] An `ETag` on every read, carrying the revision to send back in `If-Match`.

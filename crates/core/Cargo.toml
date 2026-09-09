@@ -7,6 +7,11 @@ description = "Domain types more than one Ariadne crate needs, so that the depen
 
 [dependencies]
 dns-proto.workspace = true
+argon2.workspace = true
+rand.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

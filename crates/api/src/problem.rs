@@ -71,6 +71,28 @@ impl Problem {
         )
     }
 
+    /// A caller this server knows, asking for something their role does not
+    /// allow. Not a 404: hiding that the resource exists would leave somebody
+    /// looking for a typo instead of asking for the role they need.
+    pub fn forbidden(detail: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "That is not something this role may do",
+            detail,
+        )
+    }
+
+    /// A store that could not be read or written. Ours, not the caller's.
+    pub fn storage(title: &str, error: impl std::fmt::Display) -> Self {
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "storage",
+            title,
+            error.to_string(),
+        )
+    }
+
     pub fn unavailable(detail: impl Into<String>) -> Self {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,

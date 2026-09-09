@@ -213,9 +213,13 @@ not worth losing DNS.
 All four stores, their schemas and their durability. `ControlStore` came first
 because `04-command-write-path.md` cannot be written without it.
 
-`AuthStore` holds credentials and tokens, and `10-auth-tokens.md` decides what
-the values mean: which algorithm writes a verifier, how a setup token is minted
-and spent, what a session is worth. `TelemetryStore` is whole, because the query
+`AuthStore` holds credentials, tokens and sessions, and `10-auth-tokens.md`
+decides what the values mean: which algorithm writes a verifier, how a setup token
+is minted and spent, what a session is worth. The sessions table arrived with that
+file, in migration 2, together with a label on a token. An operator deciding which
+token to revoke reads the label. Without it the list is identifiers and dates. Both
+went into a second migration rather than into the first, because a shipped
+migration is never edited. `TelemetryStore` is whole, because the query
 log is the store whose shape decides its cost: the bounded queue, the writer
 thread, the batching and the retention are here, and `11-query-log.md` is what
 calls `record` and what redacts before it does. `LeaseStore` is the schema alone,
@@ -245,8 +249,8 @@ seeing the other.
 - [x] The opening and migrating machinery is private to the crate. It hands out
       a `rusqlite::Connection`, and a caller holding one is a way past every
       store, including deleting the rows a revision number comes from.
-- [x] `AuthStore`: credentials, tokens and their lifetimes. What the values mean
-      is `10-auth-tokens.md`.
+- [x] `AuthStore`: credentials, tokens, sessions and their lifetimes. What the
+      values mean is `10-auth-tokens.md`.
 - [x] `LeaseStore`: the schema only, including the DNS outbox. Phase 13 fills it.
 - [x] `TelemetryStore`: the schema, the bounded queue, the batching writer, the
       retention and the range query. What calls it is `11-query-log.md`.

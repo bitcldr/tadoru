@@ -55,6 +55,11 @@ rand = "0.9"
 # Hashing a configuration generation's files, so a truncated one is not
 # activated. RustCrypto, which is what ADR-001 allows.
 sha2 = "0.10"
+# Passwords are hashed with argon2id, which is deliberately slow
+# (`docs/03-config-store-and-api/10-auth-tokens.md`). RustCrypto again.
+argon2 = "0.6"
+# Comparing a secret without leaking how much of it matched.
+subtle = "2"
 # State is SQLite (ADR-012). `bundled` compiles SQLite into the binary, so a
 # deployment needs no system library and every install runs one known version.
 rusqlite = { version = "0.37", features = ["bundled"] }
