@@ -77,6 +77,18 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # metrics_listen = "127.0.0.1:9153"
 
+#: Where the management API listens on the network, or empty for the socket alone.
+#:
+#: The socket in the runtime directory is always served, and it is how the
+#: command-line interface and a local dashboard reach this server. An address here
+#: is an extra listener on the network.
+#:
+#: Nothing can authenticate a caller yet, so a server started with this set
+#: refuses to start and says so. An interface that changes what a network resolves
+#: has no business being reachable from that network by anybody who asks.
+
+# api_listen = ""
+
 #: }}}
 
 #: Workers {{{
@@ -313,7 +325,7 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 3);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 4);
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
             11

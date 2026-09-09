@@ -51,6 +51,12 @@ header carrying the revision as the entity tag. The command write path turns a
 stale one into a conflict (`04-command-write-path.md`), and the API returns 409
 with the current revision.
 
+Every read of a resource answers with that revision in an `ETag` header, which is
+where the client gets the value to send back. Without it a client has to read the
+revision from somewhere else, and that read races with whatever else is changing
+the configuration. Found by review. The history and the schema document carry no
+tag, because neither is a resource a client sends back.
+
 A client that means to overwrite omits the header. That is the same choice the
 command path offers, spelled the way HTTP spells it.
 
@@ -74,6 +80,24 @@ retries after a timeout gets the first attempt's answer rather than applying the
 change twice, which is the property `04-command-write-path.md` builds and this
 is how a client asks for it.
 
+The key is hashed **with** the change rather than used as the identifier. One key
+sent with two different bodies is two commands. So one key cannot answer for a change it was never
+sent with. The
+revision is deliberately not in a keyed identifier. A client retrying does not
+know whether its first attempt moved the revision, and an identifier that carries
+the revision applies such a change twice.
+
+Without the header the identifier comes from the change and the revision that is
+running. A bare retry against an unmoved revision is one command. A, then B, then
+A again is three: the third one is written against a different revision from the
+first. Deriving it from revision zero instead made the third change look like a
+repeat of the first, and it silently did not happen. Found by review.
+
+Two clients sending one change against one revision at the same time are therefore
+one command, and both are told it is applied. That is the answer both asked for.
+What the same change twice **cannot** do is answer the second caller with the
+first caller's revision after the configuration moved on.
+
 ### The socket comes first
 
 The default listener is a Unix domain socket in the runtime directory, mode
@@ -91,6 +115,15 @@ and ignored from everywhere else. An unconditioned trust of that header lets any
 client claim any address, which matters here because the audit log records who
 made a change.
 
+### A replay of a refused change says it was refused
+
+A retry of a command the server already refused answers 409 with the reason from
+the audit row. Not the status the first attempt got: the row records why a command
+failed, and not which status somebody was given. Answering 422 here instead is right for the
+common case, a setting the server cannot use. It is wrong for a stale revision and
+for a storage failure. Review argued both ways, and this
+answers "resolved, and refused" for all three.
+
 ### Errors are a problem document
 
 `application/problem+json` (RFC 9457), carrying the setting and the line from
@@ -105,15 +138,76 @@ Crate: a new `api` crate, with `axum` and `utoipa`.
 /// Everything a handler needs. Cheap to clone: three pointers.
 #[derive(Clone)]
 pub struct ApiState {
-    config: Arc<ConfigManager>,
-    live: Arc<Live>,
-    stores: Stores,
+    pub config: Arc<ConfigManager>,
+    pub live: Arc<Live>,
+    /// `None` when the query log is off or could not be opened.
+    pub queries: Option<Arc<TelemetryStore>>,
 }
 ```
 
+One store rather than a set of them. Phase 03 reads two things: the generation
+history, which comes from the manager, and the query log. The other stores arrive
+with the phases that write them.
+
 Handlers do three things: check the caller's permission, turn the request into a
 `Command`, and submit it. No handler writes a file or a database row directly,
-which is what keeps the single-writer rule true rather than aspirational.
+which is what keeps the single-writer rule true rather than aspirational. The
+manager hands out reads rather than its store, so a handler has nothing to write
+with: review pointed out that a `&ControlStore` carries every write method on it,
+and the rule then rests on everybody choosing not to call them. The
+permission check waits for `10-auth-tokens.md`. Until then the socket's mode is
+what limits the caller.
+
+### `PATCH` is JSON and `PUT` is the file
+
+`PATCH` takes an object of settings and becomes a `Set` command. `Set` edits the
+lines it names, and leaves the comments and the layout alone. `PUT` takes the
+file's text and becomes `ReplaceFile`.
+
+There is deliberately no `PUT` of a JSON object. To write one, the server has to
+write out every setting, including the ones the file leaves to the default. A file
+that names every default never gets an improved default from an upgrade
+(`01-storage-roots.md`). A client cannot tell the two kinds of value apart to avoid
+that.
+
+### The TCP listener is refused in the write path
+
+`api_listen` in `node.toml` is off by default. The preflight refuses a generation
+that sets it (`07-hot-reload.md`). An operator who turns it on reads the refusal
+as they apply the change. The other place to put this check is
+the startup path alone. Then the change applies, and the server fails to start
+months later. The startup path goes through the same preflight, so both refuse.
+
+### The socket is taken by renaming, not by unlinking
+
+Nothing unlinks the name. The server binds a private name of its own, sets the
+mode on it, and renames it onto `api.sock`, which is one atomic step. A connection
+that is refused, or a name that is not there, means nobody is serving. Any other
+failure means the server cannot tell, and it refuses rather than taking over: a
+socket somebody else owns answers `EACCES`, and reading that as proof of death is
+how a live server loses its name.
+
+Review found the unlinking version stealing a live socket in both of the obvious
+orders. Two servers with different state roots can share one runtime directory. One race is left knowingly. Two servers starting at the same instant
+both find the name free and both rename onto it. The second wins the name, and the
+first says in its log that it is not reachable. Closing it needs a lock over the
+probe and the rename together, which needs file locking this workspace does not
+depend on. The case is a misconfiguration: two servers of one installation are
+already stopped by the state root's lock, and DNS is unaffected either way.
+
+### A change that does not settle says so
+
+A change takes milliseconds and waits for one lock. Past 20 seconds the answer is
+a problem document saying the outcome is unknown. Giving up on the wait does not
+cancel the work.
+
+The answer carries the command's identifier, which is what makes the uncertainty
+resolvable. A client that sent a key sends the change again with it and gets the
+outcome. A client that sent none cannot do that: a retry derives a new
+identifier once the revision moves. It reads `/api/v1/revisions` instead and looks
+for the identifier it was given, which every row carries. The generic 503 from the timeout layer said none of
+this. The first version of this paragraph then told every client to retry with a
+key it did not have. Both found by review.
 
 ### The schema is generated from the handlers
 
@@ -121,6 +215,14 @@ which is what keeps the single-writer rule true rather than aspirational.
 document is served at `/api/v1/openapi.json`. A test asserts it is generated,
 parses, and covers every route: a route without a schema entry is a route nobody
 outside can discover.
+
+### Health carries the last refusal
+
+`/health` answers liveness, the running revision, the listen addresses, and the
+newest change the server refused. A monitoring system asks the last one. It reports a
+change somebody made that the server refused. It is one
+indexed row, read on a blocking thread, so a poll every few seconds costs almost
+nothing.
 
 ### Reads come from the snapshot, not from the files
 
@@ -137,40 +239,72 @@ history must not delay a configuration change.
 
 ## Tasks
 
-- [ ] `api` crate with `axum`, and `ApiState` holding the manager, the snapshot
+- [x] `api` crate with `axum`, and `ApiState` holding the manager, the snapshot
       and the stores.
-- [ ] Unix domain socket listener in the runtime directory, mode 0660.
-- [ ] Optional TCP listener, refused when authentication is not configured.
-- [ ] The resource groups above, `GET` for each.
-- [ ] `POST` to a collection to create, `DELETE` to remove, both as commands.
-- [ ] A multi-file change becomes one `Batch` and one revision.
-- [ ] `PUT` and `PATCH` turning into `Set` and `ReplaceFile` commands.
-- [ ] `If-Match` as the revision, and 409 with the current one on a conflict.
-- [ ] `Idempotency-Key` as the command identifier.
-- [ ] `/revisions` with the history, and `POST /revisions/{n}/rollback`.
-- [ ] `/health`: liveness, the running revision, and the last failure.
-- [ ] Problem documents (RFC 9457) carrying the setting and the line.
-- [ ] `utoipa` schema at `/api/v1/openapi.json`.
-- [ ] `X-Forwarded-For` honoured only from configured proxy addresses.
-- [ ] A request body size limit and a request timeout.
+- [x] Unix domain socket listener in the runtime directory, mode 0660.
+- [x] Optional TCP listener, refused when authentication is not configured.
+- [ ] The resource groups above, `GET` for each. `server`, `node`, `revisions`
+      and `health` are served. `blocking`, `clients`, `zones` and `users` need
+      the files phases 04 and 05 add.
+- [ ] `POST` to a collection to create, `DELETE` to remove, both as commands
+      (needs a collection, and the first is `/zones` in phase 04).
+- [ ] A multi-file change becomes one `Batch` and one revision. The write path
+      carries `Batch`, and no endpoint changes two files yet.
+- [x] `PUT` and `PATCH` turning into `Set` and `ReplaceFile` commands.
+- [x] `If-Match` as the revision, and 409 with the current one on a conflict.
+- [x] `Idempotency-Key` as the command identifier.
+- [x] `/revisions` with the history, and `POST /revisions/{n}/rollback`.
+- [x] `/health`: liveness, the running revision, and the last failure.
+- [x] Problem documents (RFC 9457) carrying the setting and the line.
+- [x] `utoipa` schema at `/api/v1/openapi.json`.
+- [ ] `X-Forwarded-For` honoured only from configured proxy addresses (needs the
+      TCP listener, which `10-auth-tokens.md` unblocks. Nothing reaches the
+      socket through a proxy.
+- [x] A request body size limit and a request timeout, and a change that outlasts
+      the write timeout answers that its outcome is unknown.
+- [x] An `ETag` on every read, carrying the revision to send back in `If-Match`.
 
 ## Testing
 
 - **Every route is in the schema.** Walk the router and assert each path has an
   entry. This is the test that catches an endpoint added without documentation.
+  It counts them too, so a path in one list and not the other is a failure. And
+  for every documented path, a method the schema names is a method the router
+  accepts, and every other method on that path answers 405.
 - **A stale `If-Match` is 409**, carrying the current revision, and the file is
   unchanged.
 - **A repeated idempotency key applies once**, and the second response matches
-  the first.
-- **A TCP listener without authentication is refused at startup**, naming the
-  setting to fix.
+  the first. One key sent with two different bodies applies both, and an empty key
+  is refused.
+- **A, then B, then A again applies three times.** Without a key and without
+  `If-Match`, the same change twice applies twice, and with `If-Match` the retry
+  gets the first attempt's answer.
+- **A read carries the revision as an `ETag`**, and that value is accepted in
+  `If-Match`.
+- **A refusal reaches `/health`** as the last failure, and does not move the
+  revision.
+- **A TCP listener without authentication is refused** by the preflight the write
+  path runs, naming the setting to fix. `node.toml` refuses to hold an address
+  that is already a DNS listener or the metrics endpoint.
+- **A `PATCH` keeps the comments** and a `PUT` replaces the file, which is the
+  whole difference between them.
+- **A read reflects the snapshot.** `/health` answers the published revision, and
+  a `GET` answers the settings that are running.
+- **A problem document names the field** for a validation failure, and a file
+  that does not parse carries the line.
+- **The socket is 0660**, answers, and a second server on it is refused while the
+  first is answering. A socket nobody answers on is taken over, tested with a real
+  socket that nobody is behind rather than with a plain file.
+- **A replay of a refused change is 409** carrying the reason, and two clients
+  sending one change at one revision make one revision.
+- **The commit runs before the publish**, proved by a hook that reads the published
+  revision and finds the one before it.
+- **An edit keeps the line endings** the file had, and does not add a last
+  newline.
 - **`X-Forwarded-For` from an unlisted address is ignored**, and the audit row
-  records the real peer.
-- **A read reflects the snapshot.** Change a setting, and assert the `GET`
-  answers the new value only after activation.
-- **A problem document names the field** for a validation failure.
-- **Creating a zone is one revision**, holding both of its files.
-- **The socket is 0660** and refuses a connection from another user, on Linux.
+  records the real peer (waits for the TCP listener).
+- **Creating a zone is one revision**, holding both of its files (waits for
+  phase 04).
 
 ## References
 

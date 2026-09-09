@@ -224,6 +224,13 @@ The API and the command-line interface therefore never serialize a whole struct
 over a file. They load the document, set one path, and write it back, so a
 program's edit keeps a person's comments and layout.
 
+A default file is prose with every setting commented out at its default, so the
+first change to one has nowhere to go. The document holds no keys, and a new key
+lands above the file's own banner while the commented default stays below saying
+something else. So a change to a setting the file documents and leaves commented
+replaces that line. The setting appears where its prose is, and the value a person
+reads is the value the server runs.
+
 That is about content and not about timing. A person saving at the moment a
 program writes still loses the save, which ADR-014 says and
 `05-file-watcher.md` says what is done about it.

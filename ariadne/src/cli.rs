@@ -680,7 +680,7 @@ mod tests {
 
         assert_eq!(shown(&roots, "server.max_retries"), "6");
         let manager = ConfigManager::open(&roots).unwrap();
-        let audit = manager.control().audit(0, 10).unwrap();
+        let audit = manager.audit(0, 10).unwrap();
         assert!(
             audit
                 .iter()

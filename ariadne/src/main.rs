@@ -292,9 +292,9 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // pass above could not judge changes what an operator reads and not what
     // the server answers with.
     //
-    // A command applied above published and committed its own snapshot. This is
+    // A command applied above committed and published its own snapshot. This is
     // the ordinary start, where nothing changed: the generation that is already
-    // current has to be bound, published and served, in that order, by the same
+    // current has to be bound, served, and published, in that order, by the same
     // three steps a command goes through.
     let Some(revision) = manager.generations().current()? else {
         return Err("there is no configuration to run: nothing was adopted".into());
@@ -304,8 +304,12 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         reload.bind_for(&snapshot).map_err(|problem| {
             format!("the configuration that is running cannot be served: {problem}")
         })?;
-        live.publish(snapshot.clone());
+        // The same order as the write path: bind, commit, publish. A published
+        // revision is one the query path is already running, and a start that
+        // published first said otherwise for as long as the commit took. Found by
+        // review.
         reload.commit(&snapshot);
+        live.publish(snapshot.clone());
     }
 
     if listeners.serving() == 0 {
@@ -330,7 +334,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // rather than only when it starts.
     let watcher = config::watcher::Watcher::start(Arc::clone(&manager), unix_time);
 
-    let outcome = runtime.block_on(run(&live, stopping));
+    let outcome = runtime.block_on(run(&live, &manager, &roots.runtime.path, stopping));
 
     // Held until the runtime stops, because dropping it stops the watching.
     drop(watcher);
@@ -426,6 +430,13 @@ struct Reload {
 impl Reload {
     /// Bind what this generation needs, and refuse it when that fails.
     fn bind_for(&self, snapshot: &config::Snapshot) -> Result<(), String> {
+        // Before the sockets, because this one is refused rather than bound.
+        // Refusing here rather than at startup alone is deliberate: an operator
+        // who sets it gets the message when they apply the change, instead of
+        // months later when a restart will not come back up.
+        if let Some(address) = snapshot.node.api_listen() {
+            return Err(api::refuse_tcp_without_authentication(address));
+        }
         self.listeners.bind_for(snapshot)
     }
 
@@ -500,6 +511,8 @@ impl Reload {
 /// ends the process.
 async fn run(
     live: &Arc<config::Live>,
+    manager: &Arc<config::ConfigManager>,
+    runtime_dir: &std::path::Path,
     mut stopping: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let snapshot = live.snapshot();
@@ -524,13 +537,33 @@ async fn run(
         "ariadne started"
     );
 
+    // The management API, on a socket in the runtime directory. Not a port: an
+    // interface that can change what a network resolves has no business being
+    // reachable from that network by default, and nothing can authenticate a
+    // caller until `10-auth-tokens.md` (`09-http-api.md`).
+    let api = api::ApiState {
+        config: Arc::clone(manager),
+        live: Arc::clone(live),
+        queries: None,
+    };
+    let socket_dir = runtime_dir.to_path_buf();
+    let serving_api = tokio::spawn(async move { api::serve(&socket_dir, api).await });
+
     // A listener stopping means the server no longer does what it promises, so
     // the process ends and reports it. A supervisor that reads the exit status
     // can restart it.
-    let stopped = stopping.recv().await;
-    Err(stopped
-        .unwrap_or_else(|| "every listener stopped".to_string())
-        .into())
+    //
+    // The API is one of them. It is not DNS, but a management interface that
+    // stopped without saying so is a server nobody can change.
+    let stopped = tokio::select! {
+        listener = stopping.recv() => listener.unwrap_or_else(|| "every listener stopped".to_string()),
+        api = serving_api => match api {
+            Ok(Ok(())) => "the management API stopped".to_string(),
+            Ok(Err(error)) => format!("the management API failed: {error}"),
+            Err(error) => format!("the management API panicked: {error}"),
+        },
+    };
+    Err(stopped.into())
 }
 
 /// A revision as a gauge value.
@@ -557,4 +590,68 @@ fn install_metrics(address: SocketAddr) -> Result<(), Box<dyn std::error::Error>
         )?
         .install()?;
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// A generation asking for the API on a network address is refused by the
+    /// preflight, and the refusal names the setting to change. The whole point is
+    /// that the operator learns at apply time rather than at the next restart, so
+    /// the check has to be in the write path and not only in `main`.
+    #[test]
+    fn a_generation_that_puts_the_api_on_the_network_is_refused() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let cache = Arc::new(cache::Cache::new(TtlLimits::default(), 1 << 20));
+        let (listeners, _stopping) =
+            listeners::Listeners::new(MAX_UDP_PAYLOAD, runtime.handle().clone());
+        let reload = Reload {
+            listeners,
+            service: DnsService::new().with_cache(Arc::clone(&cache)),
+            cache,
+            metrics: std::sync::OnceLock::new(),
+        };
+
+        // A port the operating system just gave back, because a generation cannot
+        // ask for port zero and a fixed port collides with whatever else runs here.
+        let free = || {
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            socket.local_addr().unwrap()
+        };
+        let node = |text: &str| {
+            let raw: config::raw::Node = toml::from_str(text).unwrap();
+            config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
+        };
+
+        let asked = config::Snapshot::new(
+            2,
+            node(&format!(
+                "listen = [\"{}\"]\napi_listen = \"127.0.0.1:8053\"\n",
+                free()
+            )),
+            config::Server::default(),
+        );
+        let refusal = reload
+            .bind_for(&asked)
+            .expect_err("the API on a network address is refused");
+        assert!(refusal.contains("api_listen"), "{refusal}");
+        assert!(refusal.contains("127.0.0.1:8053"), "{refusal}");
+        assert_eq!(reload.listeners.serving(), 0, "it bound something anyway");
+
+        // And the same generation without it is bound, so the refusal is about
+        // that setting and not about everything.
+        let allowed = config::Snapshot::new(
+            3,
+            node(&format!("listen = [\"{}\"]\napi_listen = \"\"\n", free())),
+            config::Server::default(),
+        );
+        reload
+            .bind_for(&allowed)
+            .expect("the socket alone is served");
+    }
 }

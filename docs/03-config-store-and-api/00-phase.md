@@ -19,17 +19,23 @@ persistence hacks.
       2026-09-08: a first boot under `--data-dir` writes `node.toml` and
       `server.toml` and serves on the defaults in them, and a second boot
       changes nothing.
-- [ ] `ariadne config edit server.toml` opens an editor, validates on save, and
-      applies without a restart.
-- [ ] A hand edit made with `vim` over SSH is detected, validated, applied, and
-      appears in the audit log with origin `filesystem`.
+- [x] `ariadne config edit server.toml` opens an editor, validates on save, and
+      applies without a restart. Met 2026-09-09 by `06-config-cli.md`: the editor
+      is `$EDITOR`, a file that does not validate is refused with the line, and
+      the change applies through the running server.
+- [x] A hand edit made with `vim` over SSH is detected, validated, applied, and
+      appears in the audit log with origin `filesystem`. Met 2026-09-09 by
+      `05-file-watcher.md` and `07-hot-reload.md`: the edit becomes a revision and
+      the running server answers with it, with no restart.
 - [ ] An invalid or truncated config file does **not** take DNS down: the last
       known good snapshot keeps serving, the failure appears in logs and on
       `/health`. Today a bad file stops a **start**, which is the right answer
       before anything is running and not this criterion, which is about a
       server already serving.
-- [ ] All settings readable and writable via `/api/v1` with a published OpenAPI
-      schema.
+- [x] All settings readable and writable via `/api/v1` with a published OpenAPI
+      schema. Met 2026-09-09 for the files that exist, which are `node.toml` and
+      `server.toml`. The endpoints for `blocking`, `clients`, `zones` and `users`
+      arrive with the files, in phases 04 and 05.
 - [ ] Query log answers "everything client X asked between two timestamps" from
       SQLite.
 - [ ] First-boot setup token flow works in both a terminal and Docker.
@@ -65,6 +71,8 @@ persistence hacks.
    storage trait).
 9. `09-http-api.md` - axum, grouped REST resources (not one flat settings call),
    utoipa OpenAPI, Unix domain socket option, reverse-proxy real-IP handling.
+   Built on the socket alone: a TCP address is refused until `10-auth-tokens.md`
+   can authenticate a caller, so the real-IP handling waits for it too.
 10. `10-auth-tokens.md` - setup token flow (ADR-008), admin user, non-expiring API
     tokens, argon2 password hashing. Identities in `users.toml`, verifiers in
     `auth.sqlite` - never both in one place.
