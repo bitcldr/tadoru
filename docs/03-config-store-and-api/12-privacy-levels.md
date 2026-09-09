@@ -39,6 +39,14 @@ slow" is less useful and the data does not leave the machine. The defaults are
 stated here rather than assumed: somebody reading this file is deciding whether
 to change them.
 
+### The writer checks the switches as well
+
+The pipeline leaves out what is turned off as it makes the row. The writer leaves it
+out again before the row reaches the disk. The second one is not belt and braces. A
+query already in flight read the old settings and finishes after the change. Without
+the second check, a row written a moment after `store_names` went off still carries a
+name, and a redaction that ran in between has been undone. Found by review.
+
 ### Redaction is not a shorter string
 
 With `store_names` off, the name column is empty. Not truncated to the
@@ -69,6 +77,11 @@ operator asks for explicitly.
 Saying so matters because the opposite is a reasonable expectation. The API's
 response to turning a setting off names how many existing rows still carry the
 value and offers to delete them.
+
+The count is taken **after** the change applies, so a row written between the
+request and the change is in it. A column whose count cannot be read is still named,
+without a number. Absent is not zero: an unread count leaves a column that still
+holds something. Found by review.
 
 ### Aggregates follow the same rule, and the old ones are dealt with
 
@@ -125,12 +138,18 @@ applied to the configuration and not to the log.
 - [x] Redact in the pipeline, from the snapshot, when the row is made.
 - [x] `Option` columns, so absent is a state and not an empty string.
 - [x] Keep the row when a client is not stored.
-- [ ] The API says how many rows and how many buckets carry a value when the
-      setting is turned off.
-- [ ] `keep`, `redact` and `purge`, with `keep` the default.
-- [ ] `redact` clears the column in existing rows; `purge` also drops the
-      aggregates built from it.
-- [ ] Both are audited.
+- [x] The API says how many rows carry a value when the setting is turned off,
+      and what to call to clear them. Buckets wait for `13-stats.md`, the file
+      that builds one.
+- [x] `keep`, `redact` and `purge`, with `keep` the default. Keeping is the
+      absence of a call rather than a value to send.
+- [x] `redact` clears the column in existing rows. `purge` takes the same path
+      and drops the aggregates built from it, which is nothing until
+      `13-stats.md` builds one.
+- [x] Both are audited, in the query log's own `redactions` table: when, which
+      column, how many rows, and who asked. There rather than in the
+      configuration audit log, because that log records configuration commands
+      and this changes state.
 - [ ] `13-stats.md` aggregates skip what is not stored, from new rows.
 - [x] The defaults are in the commented default file, with a sentence about what
       each one means. `retention_days` is there too, because it is the third
@@ -139,7 +158,8 @@ applied to the configuration and not to the log.
 ## Testing
 
 - **With names off, the column is empty**, and no part of the name is anywhere
-  in the row. Assert against the whole row rather than the column.
+  in the row. Assert against the whole row rather than the column. Each switch is
+  tested on its own as well, because they are separate decisions.
 - **With names off, the counts still work.** Volume by hour is unchanged.
 - **With clients off, the row still exists** and the total is right.
 - **`keep` does not erase the past.** Write rows, turn it off, and assert the
@@ -151,7 +171,13 @@ applied to the configuration and not to the log.
 - **Aggregates skip what is not stored**, rather than reading old rows.
 - **Nothing else logs it either.** With names off, assert the name does not
   appear in the tracing output at the default level, which is where a redaction
-  most easily leaks.
+  most easily leaks. The one place a name is logged is the routing event, and it
+  sits at trace level (`01-wire-format-and-transports/07-request-pipeline.md`).
+- **A row still on the queue is redacted too**, because a redaction goes through
+  the writer's own queue and the rows ahead of it are written first.
+- **A column this build does not know is refused**, rather than turned into a
+  statement of somebody else's choosing.
+- **A viewer cannot clear anything.**
 
 ## References
 
