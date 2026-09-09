@@ -10,6 +10,19 @@ description = "The SQLite stores, one concrete type per concern and no shared tr
 # configuration file (`docs/00-project/01-architecture.md`).
 [dependencies]
 metrics.workspace = true
+# One archive per backup, with a checksum per file and the secrets encrypted
+# (`docs/03-config-store-and-api/14-backup-restore.md`).
+tar.workspace = true
+flate2.workspace = true
+blake3.workspace = true
+chacha20poly1305.workspace = true
+argon2.workspace = true
+rand.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+# A backup stages into a temporary directory, and a restore unpacks into one, so
+# a failure leaves the state root untouched.
+tempfile.workspace = true
 ariadne-core.workspace = true
 rusqlite.workspace = true
 thiserror.workspace = true

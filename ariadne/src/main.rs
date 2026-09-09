@@ -76,6 +76,23 @@ enum Command {
         #[command(subcommand)]
         what: cli::ConfigCommand,
     },
+    /// Write one archive holding what a rebuilt server needs.
+    Backup {
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        include_telemetry: bool,
+        #[arg(long, value_name = "PATH")]
+        passphrase_file: Option<PathBuf>,
+    },
+    /// Put an archive back, replacing what is there.
+    Restore {
+        archive: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        passphrase_file: Option<PathBuf>,
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 impl Args {
@@ -132,12 +149,53 @@ fn main() -> std::process::ExitCode {
         return cli::run(what, &roots);
     }
 
+    // A backup or a restore, which are the other two things this binary does
+    // besides serving and reading the configuration (`14-backup-restore.md`).
+    if let Some(command) = args.command.clone()
+        && let Some(what) = archive_command(command)
+    {
+        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
+            Ok(bootstrap) => bootstrap,
+            Err(error) => {
+                eprintln!("ariadne: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let roots = Roots::resolve(&args.roots(), &bootstrap);
+        return cli::archive(what, &roots, env!("CARGO_PKG_VERSION"));
+    }
+
     match start(&args) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("ariadne: {error}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+/// The backup and restore commands, as the archive module takes them.
+fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
+    match command {
+        Command::Config { .. } => None,
+        Command::Backup {
+            output,
+            include_telemetry,
+            passphrase_file,
+        } => Some(cli::ArchiveCommand::Backup {
+            output,
+            include_telemetry,
+            passphrase_file,
+        }),
+        Command::Restore {
+            archive,
+            passphrase_file,
+            yes,
+        } => Some(cli::ArchiveCommand::Restore {
+            archive,
+            passphrase_file,
+            yes,
+        }),
     }
 }
 
