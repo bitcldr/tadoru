@@ -56,6 +56,11 @@ pub struct ApiState {
     /// could not be opened, and the endpoints that read it say so rather than
     /// failing as though the server were broken.
     pub queries: Option<Arc<state::TelemetryStore>>,
+    /// The query log's writer, for a redaction. Two handles for one database
+    /// because they are two different rights: this one changes rows, and it goes
+    /// through the writer thread so that thread stays the only writer
+    /// (`12-privacy-levels.md`).
+    pub query_log: Option<state::QueryLog>,
 }
 
 /// The whole API, mounted under `/api/v1`.
@@ -319,6 +324,7 @@ pub(crate) mod testing {
             attempts: Arc::new(auth::Attempts::default()),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
             queries: None,
+            query_log: None,
         };
         (dir, state, manager, token)
     }
@@ -330,10 +336,29 @@ pub(crate) mod testing {
         served_as(config::Role::Admin)
     }
 
-    /// The same, with a caller of the role given.
+    /// The same, with a caller of the role given. The query log's writer is
+    /// stopped, which flushes the rows it was given.
     pub(crate) fn served_as(
         role: config::Role,
     ) -> (tempfile::TempDir, ApiState, Arc<ConfigManager>, String) {
+        let (dir, state, manager, token, writer) = served_with_writer(role);
+        drop(writer);
+        (dir, state, manager, token)
+    }
+
+    /// The same again, with the writer handed back rather than stopped.
+    ///
+    /// For a test about a redaction, which goes **through** the writer thread and
+    /// needs it running.
+    pub(crate) fn served_with_writer(
+        role: config::Role,
+    ) -> (
+        tempfile::TempDir,
+        ApiState,
+        Arc<ConfigManager>,
+        String,
+        state::telemetry::Writer,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let decided = |name: &str| config::Decided {
             path: dir.path().join(name),
@@ -406,9 +431,7 @@ pub(crate) mod testing {
                 ..state::QueryRow::new(at, 1, 0, state::telemetry::Source::Forwarded)
             });
         }
-        // Dropping the writer flushes what it holds, which is what makes the rows
-        // readable inside a test rather than half a second later.
-        drop(telemetry.writer);
+        let writer = telemetry.writer;
 
         let state = ApiState {
             config: Arc::clone(&manager),
@@ -416,9 +439,10 @@ pub(crate) mod testing {
             auth: Arc::new(store),
             attempts: Arc::new(auth::Attempts::default()),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
+            query_log: Some(telemetry.log.clone()),
             queries: Some(Arc::new(telemetry.store)),
         };
-        (dir, state, manager, whole.expose().to_string())
+        (dir, state, manager, whole.expose().to_string(), writer)
     }
 }
 
