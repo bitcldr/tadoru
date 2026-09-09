@@ -60,21 +60,23 @@ Carrying the revision from step 2 is what makes the lock a belt as well as
 braces: if the lock were somehow lost, the stale-revision check refuses the
 command rather than overwriting.
 
-### The lock is the config manager's, not a file of this program's own
+### One writer, and a claim that says who it is
 
 The first version of this file described a lock file in the runtime directory.
 Review caught that this is not the lock the API and the watcher take, so it
 promises a conflict-free session it cannot deliver: two writers holding two
 different locks are two writers.
 
-So there is one lock, and it is the config manager's. With a server running, the
-command line asks the server to hold it over the socket and to release it when
-the session ends or the connection drops. Without a server, this process starts
-a manager of its own and takes it directly.
+So there is one writer of the state root at a time, and a claim says which
+process it is. With a server running, the command line asks the server to make
+the change over the socket, and the server's own lock orders it against the
+watcher and the API. Without a server, this process claims the state root and
+runs a manager of its own.
 
-Dropping the connection releases it. That is what makes a killed editor recover
-without a stale lock to detect and break: the lock lives with the connection,
-not in a file that outlives the process.
+The claim lives with the process, not in a file that outlives it. A killed editor
+therefore leaves nothing to detect and break: the socket is unlinked when the
+process ends, and a socket nobody answers on is a leftover rather than a
+holder.
 
 It still does not stop `vim`. Nothing can, and pretending otherwise would be the
 mistake: the watcher exists precisely because a direct edit is allowed, and
@@ -111,22 +113,77 @@ That distinction matters for `show`: with a server running, the running
 configuration is what the server has in memory, and reading the files would show
 what is on disk, which is the same thing except in the seconds after an edit.
 
+## What was built, and what waits for the API
+
+Everything here works with the server stopped. Talking to a **running** server
+needs its socket, which is `09-http-api.md`, so a change while the server runs is
+refused with a message saying to stop it or to edit the file and let the watcher
+pick the edit up. `show` and `validate` work either way, because neither writes.
+
+The lock is not the config manager's mutex, which lives inside one process and
+cannot be held across a socket. It is a lock on the state root: a SQLite write
+transaction held open on `owner.sqlite` for as long as the owner runs. The
+operating system releases it however the process ends, so a crash leaves nothing
+to detect and nothing to clean up.
+
+A Unix domain socket was tried first, and review took it apart. Looking for one
+and then creating it is two steps with a race between two starts. A live one looks
+dead once its accept queue fills, because nothing accepts. It needs the state root
+to be on a filesystem that holds socket nodes, and a path short enough for
+`sockaddr_un`. None of that is true of a lock SQLite already knows how to take.
+
+The lock lives in the **state root** rather than the runtime directory, because
+the state root is what it guards. `--data-dir` moves the state root and leaves the
+runtime directory alone, so a lock in the runtime directory would make two servers
+on two data directories look like one server twice.
+
+Two things it does not do. It is only as good as the filesystem's locking, so the
+state root belongs on local storage. And a process that can write the state root
+can rename the file out from under the lock, which SQLite documents as a way to
+corrupt a database; nothing inside this program can prevent that, and the
+permissions on the state root are what keep it out of reach.
+
+### What these commands do not promise
+
+Three things, found by review and written down rather than papered over.
+
+`validate` checks one file. The write path checks the **set**: the total size, the
+number of files, how deep the tree is. So a file can pass here and be refused
+there, and the message then names the set rather than the file.
+
+`show` takes no lock and writes nothing: it reads the pointer and the generation
+directory. It prints what the running generation says. Two settings need a restart to
+take effect, the metrics endpoint and the worker count of an address that is
+already served (`07-hot-reload.md`), so for those two the generation can say one
+thing while the process is still doing another.
+
+`apply` means "make this file the configuration", whatever is current. It does not
+carry the revision it was written against, so a change that landed in between is
+replaced. `edit` does carry it, because somebody was typing in the meantime and a
+change that arrived during that is worth refusing. A script that wants the
+stricter behaviour has `edit` with a non-interactive editor, or a revision check
+of its own.
+
 ## Tasks
 
-- [ ] `ariadne config` subcommand group under `clap`.
-- [ ] `validate <file>`: parse, validate, print the message, change nothing.
-- [ ] `show [setting]`: the running configuration, whole or one dotted path.
-- [ ] `apply <file>` and `apply -`: submit as `ReplaceFile`.
-- [ ] `edit <file>`: lock, copy, `$EDITOR`, validate, submit, release.
-- [ ] Reopen the editor after a validation failure, keeping the text.
+- [x] `ariadne config` subcommand group under `clap`. The root flags are global,
+      so `--data-dir` reads the same before or after the subcommand.
+- [x] `validate <file>`: parse, validate, print the message, change nothing. No
+      state root, so it runs where the server is not installed.
+- [x] `show [setting]`: the running configuration, whole or one dotted path, read
+      from the active generation rather than from the config root.
+- [x] `apply <file>` and `apply -`: submit as `ReplaceFile`. Text that matches
+      what is running says so instead of spending a revision number.
+- [x] `edit <file>`: claim, copy, `$EDITOR`, validate, submit, release.
+- [x] Reopen the editor after a validation failure, keeping the text.
 - [ ] Hold the config manager's lock over the socket, released when the
-      connection drops.
-- [ ] Offline: open a `ConfigManager` here and submit through it, never writing
+      connection drops (needs the API in `09-http-api.md`).
+- [x] Offline: open a `ConfigManager` here and submit through it, never writing
       a file directly.
-- [ ] Refuse to run offline while a server holds the state root.
-- [ ] Keep the temporary file when a submission fails, and say where it is.
-- [ ] Talk to a running server over the Unix socket; fall back to the files.
-- [ ] `--json` on `show` and `validate`, for scripts.
+- [x] Refuse to run offline while a server holds the state root.
+- [x] Keep the temporary file when a submission fails, and say where it is.
+- [ ] Talk to a running server over the Unix socket (needs `09-http-api.md`).
+- [x] `--json` on `show` and `validate`, for scripts.
 
 ## Testing
 

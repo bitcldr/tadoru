@@ -19,7 +19,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ariadne_core::{ChangeOrigin, CommandId};
-use sha2::{Digest, Sha256};
 
 use crate::command::{Command, CommandError, CommandOutcome, ConfigManager, Payload};
 use crate::projected::{Projection, Record};
@@ -420,13 +419,13 @@ impl Change {
     }
 
     fn into_command(self, revision: u64) -> Command {
-        let (path, payload) = match self {
+        let (_path, payload) = match self {
             Self::Edited(path, content) => (path.clone(), Payload::ReplaceFile { path, content }),
             Self::Added(path, content) => (path.clone(), Payload::CreateFile { path, content }),
             Self::Removed(path) => (path.clone(), Payload::DeleteFile { path }),
         };
         Command {
-            id: identifier(revision, &path, &payload),
+            id: crate::command::command_id("fs", &payload, revision),
             origin: ChangeOrigin::Filesystem,
             // Whatever is current. The person edited a file, not a revision,
             // and there is nothing for them to have been looking at.
@@ -434,43 +433,6 @@ impl Change {
             payload,
         }
     }
-}
-
-/// An identifier for a command, from the change it carries and what is running.
-///
-/// Content alone was wrong. Saving A, then B, then A again gave the third save
-/// the identifier of the first, so it answered "already applied" and never
-/// applied: the generation stayed at B while the disk said A, and every pass
-/// afterwards saw a difference it would never act on. Found by review.
-///
-/// The revision that is running is in it as well, and that is what separates
-/// the two saves of A: the revision moved when B landed. Within one revision
-/// the identifier is still stable, which is what makes a pass that finds
-/// nothing changed do nothing, and a refused edit stay refused: a refusal does
-/// not move the revision that is running.
-fn identifier(revision: u64, path: &Path, payload: &Payload) -> CommandId {
-    let mut hasher = Sha256::new();
-    hasher.update(revision.to_le_bytes());
-    hasher.update(path.to_string_lossy().as_bytes());
-    match payload {
-        Payload::ReplaceFile { content, .. } | Payload::CreateFile { content, .. } => {
-            hasher.update(b"=");
-            hasher.update(content.as_bytes());
-        }
-        Payload::DeleteFile { .. } => hasher.update(b"-"),
-        _ => hasher.update(b"?"),
-    }
-    let digest: [u8; 32] = hasher.finalize().into();
-    let hex: String = digest[..12]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    CommandId::new(format!("fs:{hex}")).unwrap_or_else(|| {
-        // The format above is never empty and never long, so this cannot run.
-        // It is here because the alternative is `expect`, which the workspace
-        // lints deny outside tests.
-        CommandId::new("fs").unwrap_or_else(|| unreachable!("two characters"))
-    })
 }
 
 /// Whether a path is something an editor left behind rather than a config file.
@@ -1488,34 +1450,45 @@ mod tests {
     /// The identifier follows the content **and** the revision that is
     /// running. Content alone made a save of A after a save of B look like the
     /// first save of A, so it was answered "already applied" and never applied.
+    ///
+    /// The watcher derives it with `command_id`, which the command line uses as
+    /// well under its own prefix. This is where the property is pinned, because
+    /// this is the submitter that depends on it.
     #[test]
     fn the_identifier_follows_the_content_and_the_revision() {
-        let path = Path::new("server.toml");
-        let replace = |content: &str| Payload::ReplaceFile {
-            path: path.into(),
+        let replace = |name: &str, content: &str| Payload::ReplaceFile {
+            path: PathBuf::from(name),
             content: content.into(),
+        };
+        let id = |revision: u64, name: &str, content: &str| {
+            crate::command::command_id("fs", &replace(name, content), revision)
         };
 
         assert_eq!(
-            identifier(1, path, &replace("a")),
-            identifier(1, path, &replace("a")),
+            id(1, "server.toml", "a"),
+            id(1, "server.toml", "a"),
             "the same edit at the same revision is not the same command"
         );
         assert_ne!(
-            identifier(1, path, &replace("a")),
-            identifier(1, path, &replace("b")),
+            id(1, "server.toml", "a"),
+            id(1, "server.toml", "b"),
             "two edits share one command"
         );
         assert_ne!(
-            identifier(1, path, &replace("a")),
-            identifier(2, path, &replace("a")),
+            id(1, "server.toml", "a"),
+            id(2, "server.toml", "a"),
             "the same content at two revisions shares one command, so saving \
              A then B then A would never apply the second A"
         );
         assert_ne!(
-            identifier(1, path, &replace("a")),
-            identifier(1, Path::new("node.toml"), &replace("a")),
+            id(1, "server.toml", "a"),
+            id(1, "node.toml", "a"),
             "two files share one command"
+        );
+        assert_ne!(
+            crate::command::command_id("fs", &replace("server.toml", "a"), 1),
+            crate::command::command_id("cli", &replace("server.toml", "a"), 1),
+            "two submitters share one command"
         );
     }
 

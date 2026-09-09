@@ -82,6 +82,7 @@ dependencies = [
  "pipeline",
  "resolver",
  "server",
+ "tempfile",
  "tokio",
  "toml",
  "tracing",
