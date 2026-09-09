@@ -46,6 +46,8 @@ pub fn router() -> Router<ApiState> {
         .route("/users/{user}/password", axum::routing::put(set_password))
         .route("/queries", get(queries))
         .route("/queries/redact", post(redact))
+        .route("/stats/hourly", get(hourly))
+        .route("/stats/top", get(top))
 }
 
 /// What the paths are, for the test that asserts the schema covers them.
@@ -64,6 +66,8 @@ pub const PATHS: &[&str] = &[
     "/api/v1/users/{user}/password",
     "/api/v1/queries",
     "/api/v1/queries/redact",
+    "/api/v1/stats/hourly",
+    "/api/v1/stats/top",
 ];
 
 /// Whether the server is answering, and what it is answering with.
@@ -1058,9 +1062,9 @@ async fn queries(
 pub struct Redact {
     /// `name` or `client`.
     pub column: String,
-    /// Also drop the aggregates built from that column. Nothing builds one yet, so
-    /// this changes nothing until `13-stats.md`, and it is here because an operator
-    /// asking for a value to be gone means gone.
+    /// Also drop the aggregates built from that column. Clearing the rows and
+    /// leaving the top list would leave the value readable in the list, which is not
+    /// what somebody asking for it to be gone means (`13-stats.md`).
     #[serde(default)]
     pub purge: bool,
 }
@@ -1120,11 +1124,12 @@ async fn redact(
     };
 
     let who = caller.name.clone();
+    let purge = asked.purge;
     let at = now_seconds().saturating_mul(1000);
     // On a blocking thread: this waits for the writer thread to reach the request,
     // and the writer is finishing whatever batch it holds.
     let clearing = tokio::task::spawn_blocking(move || {
-        let rows = log.redact(column, &who, at)?;
+        let rows = log.redact(column, purge, &who, at)?;
         let still_carried = store.carrying(column)?;
         Ok::<(usize, u64), state::StoreError>((rows, still_carried))
     });
@@ -1155,7 +1160,7 @@ async fn redact(
                 by = %caller.name,
                 column = column.label(),
                 rows,
-                purge = asked.purge,
+                purge,
                 "cleared a column in the query log"
             );
             Json(Redacted {
@@ -1170,6 +1175,186 @@ async fn redact(
         }
         Err(error) => Problem::storage("The column could not be cleared", error).into_response(),
     }
+}
+
+/// One hour of the aggregates.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Hour {
+    /// The start of the hour, in milliseconds since the Unix epoch.
+    pub hour: i64,
+    pub queries: u64,
+    pub blocked: u64,
+    pub cached: u64,
+    pub failed: u64,
+    /// How long an answer took, in microseconds, at the middle and the tail. Not an
+    /// average: a small number of very slow answers is what a person notices, and it
+    /// barely moves a mean.
+    pub p50_us: u64,
+    pub p95_us: u64,
+    pub p99_us: u64,
+}
+
+/// What a range of hours asks for.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+pub struct Hours {
+    /// From this moment, in milliseconds since the Unix epoch.
+    pub from: Option<i64>,
+    /// To this moment. The default is now.
+    pub to: Option<i64>,
+}
+
+/// What a top list asks for.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+pub struct TopOf {
+    /// `domains` or `clients`.
+    pub kind: Option<String>,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    /// How many at most. A hundred by default.
+    pub limit: Option<usize>,
+}
+
+/// One name or client in a top list.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Rank {
+    /// The name or the address, or `other` for everything the list left out. That
+    /// row is what makes the totals add up.
+    pub key: String,
+    pub queries: u64,
+    pub blocked: u64,
+}
+
+/// The most a top list answers with.
+pub const MAX_RANKED: usize = 1000;
+
+/// What happened, hour by hour.
+///
+/// From the buckets and never from the rows, which is what lets a question about a
+/// year be answered after the rows were pruned (`13-stats.md`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/stats/hourly",
+    params(Hours),
+    responses(
+        (status = 200, body = Vec<Hour>, description = "The hours, oldest first"),
+        (status = 400, body = Problem, description = "A range this cannot read"),
+        (status = 401, body = Problem, description = "No credentials, or none this server knows"),
+        (status = 503, body = Problem, description = "The query log is not running"),
+    ),
+)]
+async fn hourly(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    axum::extract::Query(asked): axum::extract::Query<Hours>,
+) -> axum::response::Response {
+    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+        return problem.into_response();
+    }
+    let Some(store) = state.queries.clone() else {
+        return no_stats().into_response();
+    };
+    let (from, to) = match window(asked.from, asked.to) {
+        Ok(window) => window,
+        Err(problem) => return problem.into_response(),
+    };
+
+    let read = tokio::task::spawn_blocking(move || store.reader()?.hourly(from, to)).await;
+    match read {
+        Ok(Ok(hours)) => Json(
+            hours
+                .into_iter()
+                .map(|hour| Hour {
+                    hour: hour.hour,
+                    queries: hour.queries,
+                    blocked: hour.blocked,
+                    cached: hour.cached,
+                    failed: hour.failed,
+                    p50_us: hour.p50_us,
+                    p95_us: hour.p95_us,
+                    p99_us: hour.p99_us,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Ok(Err(error)) => Problem::storage("The buckets could not be read", error).into_response(),
+        Err(error) => Problem::storage("The buckets could not be read", error).into_response(),
+    }
+}
+
+/// The busiest names or clients across a range.
+#[utoipa::path(
+    get,
+    path = "/api/v1/stats/top",
+    params(TopOf),
+    responses(
+        (status = 200, body = Vec<Rank>, description = "The busiest first"),
+        (status = 400, body = Problem, description = "A kind or a range this cannot read"),
+        (status = 401, body = Problem, description = "No credentials, or none this server knows"),
+        (status = 503, body = Problem, description = "The query log is not running"),
+    ),
+)]
+async fn top(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    axum::extract::Query(asked): axum::extract::Query<TopOf>,
+) -> axum::response::Response {
+    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+        return problem.into_response();
+    }
+    let Some(store) = state.queries.clone() else {
+        return no_stats().into_response();
+    };
+
+    let kind = asked.kind.as_deref().unwrap_or("domains");
+    let Some(which) = state::telemetry::Top::from_label(kind) else {
+        return Problem::bad_request(format!(
+            "{kind:?} is not a list this server keeps. It is domains or clients"
+        ))
+        .into_response();
+    };
+    let (from, to) = match window(asked.from, asked.to) {
+        Ok(window) => window,
+        Err(problem) => return problem.into_response(),
+    };
+    let limit = asked.limit.unwrap_or(100).min(MAX_RANKED);
+
+    let read =
+        tokio::task::spawn_blocking(move || store.reader()?.top(which, from, to, limit)).await;
+    match read {
+        Ok(Ok(ranked)) => Json(
+            ranked
+                .into_iter()
+                .map(|ranked| Rank {
+                    key: ranked.key,
+                    queries: ranked.queries,
+                    blocked: ranked.blocked,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Ok(Err(error)) => Problem::storage("The top list could not be read", error).into_response(),
+        Err(error) => Problem::storage("The top list could not be read", error).into_response(),
+    }
+}
+
+/// The range a stats question asks about, checked.
+fn window(from: Option<i64>, to: Option<i64>) -> Result<(i64, i64), Problem> {
+    let to = to.unwrap_or_else(|| now_seconds().saturating_mul(1000));
+    let from = from.unwrap_or(0);
+    if from > to {
+        return Err(Problem::bad_request(format!(
+            "{from} is after {to}, so that range holds nothing"
+        )));
+    }
+    Ok((from, to))
+}
+
+/// The one answer when there is no query log to aggregate.
+fn no_stats() -> Problem {
+    Problem::unavailable(
+        "the query log is not running, so there is nothing to aggregate. Its database \
+         could not be opened, and the log says why",
+    )
 }
 
 /// What a password change is asked for.
@@ -1909,6 +2094,8 @@ fn now_seconds() -> i64 {
         set_password,
         queries,
         redact,
+        hourly,
+        top,
     ),
     components(schemas(
         Health,
@@ -3653,6 +3840,78 @@ mod tests {
         let (status, body) = call(&router, request).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
         drop(writer);
+    }
+
+    /// The stats endpoints answer from the buckets, and a range that holds nothing
+    /// or a list nobody keeps is refused.
+    #[tokio::test]
+    async fn the_stats_answer_from_the_buckets() {
+        let (_dir, state, _manager, _, writer) =
+            crate::testing::served_with_writer(config::Role::Admin);
+        let store = state.queries.clone().expect("a query log");
+        let log = state.query_log.clone().expect("a writer");
+        let router = crate::router(state);
+        wait_for_rows(&router, 2).await;
+
+        // The folding is on a five-minute timer, and a test asks for it now. A pass
+        // that finds nothing is not a failure: the writer's own first pass may have
+        // folded these rows already.
+        tokio::task::spawn_blocking(move || store.fold_now(&log))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let (status, body) = call(&router, get("/api/v1/stats/hourly")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let hours: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let hours = hours.as_array().expect("hours");
+        assert_eq!(hours.len(), 1, "{body}");
+        assert_eq!(hours[0]["queries"], 2);
+        assert_eq!(hours[0]["blocked"], 0);
+
+        let (status, body) = call(&router, get("/api/v1/stats/top?kind=domains")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let ranked: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let ranked = ranked.as_array().expect("a list");
+        assert_eq!(ranked.len(), 2, "{body}");
+        assert_eq!(
+            ranked
+                .iter()
+                .map(|rank| rank["queries"].as_u64().unwrap_or(0))
+                .sum::<u64>(),
+            2
+        );
+
+        let (status, body) = call(&router, get("/api/v1/stats/top?kind=nothing")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let (status, body) = call(&router, get("/api/v1/stats/hourly?from=2000&to=1000")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        drop(writer);
+    }
+
+    /// A viewer reads the stats, a stranger does not, and a server with no query log
+    /// says so rather than answering an empty list.
+    #[tokio::test]
+    async fn the_stats_need_credentials_and_a_log() {
+        let (_dir, state, _manager, _) = crate::testing::served_as(config::Role::Viewer);
+        let router = crate::router(state);
+        for path in ["/api/v1/stats/hourly", "/api/v1/stats/top"] {
+            assert_eq!(call(&router, get(path)).await.0, StatusCode::OK, "{path}");
+            let bare = Request::builder().uri(path).body(Body::empty()).unwrap();
+            assert_eq!(
+                call(&router, bare).await.0,
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+        }
+
+        let (_dir, mut state, _manager, _) = crate::testing::served();
+        state.queries = None;
+        let router = crate::router(state);
+        assert_eq!(
+            call(&router, get("/api/v1/stats/hourly")).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 
     /// A body that is not an object of settings is refused before anything is
