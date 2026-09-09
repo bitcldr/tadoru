@@ -212,12 +212,23 @@ per-file record answers all of them, including the ones a number made worse:
   deleted for the reconcile to pick up.
 - Nothing depends on an old generation directory surviving, so pruning cannot
   take the baseline with it.
+- A record is never written from a guess. With no usable record the projection
+  writes no record at all. One naming only the files it touched says every other
+  file was never written by this server. A later deletion of one of those then
+  reads as an unfinished write rather than as somebody's change.
 
 A record that is missing or will not parse, with a generation already running,
 stops the projection entirely rather than running it on half an answer: a file
 that is there would look like somebody's and a file that is absent would look
 like nothing, so it would leave the edits and undo the deletions. The config
-root is left exactly as it is, and the reconcile decides every file.
+root is left exactly as it is, and the reconcile in `05-file-watcher.md` judges
+nothing either. Neither of them guesses, because the guess writes an older
+configuration over a newer one and audits it as somebody's edit.
+
+Two things end that state. A config root that comes to hold exactly what is
+running rebuilds the record, because nothing in it then differs from what the
+server has. One command through the write path does it too. The projection that
+follows puts the two in step and keeps a copy of anything it writes over.
 
 There is one thing this still does not do. Startup writes any missing config
 file back before recovery runs (`01-storage-roots.md`), so a **standard** file

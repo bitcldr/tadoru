@@ -23,7 +23,7 @@ use state::{ControlStore, StoreError};
 use crate::atomic;
 use crate::error::ConfigError;
 use crate::generation::{ConfigGeneration, FileSet, Generations, Scope};
-use crate::projected::Projection;
+use crate::projected::{Projection, Record};
 use crate::roots::Roots;
 
 /// One change, as it was asked for.
@@ -197,7 +197,8 @@ impl ConfigManager {
     /// and it is deliberate.
     fn record_a_first_boot(&self) -> Result<(), CommandError> {
         let state = &self.roots.state.path;
-        if !Projection::read(state).is_empty() {
+        let record = Record::read(state);
+        if record.usable().is_some() {
             return Ok(());
         }
         if self
@@ -206,18 +207,39 @@ impl ConfigManager {
             .map_err(CommandError::Invalid)?
             .is_some()
         {
-            tracing::warn!(
-                "there is no record of what was written into the config root, so \
-                 every file in it is treated as an edit"
+            // The record was lost. Nothing here guesses what that means: the
+            // pass in `05-file-watcher.md` decides, and what it decides is to
+            // judge nothing until the record can be trusted again.
+            tracing::error!(
+                "there is no record this server can use of what it wrote into \
+                 the config root"
             );
             return Ok(());
         }
+        let files = read_set(&self.roots.config.path)?;
+        self.record_files(&files)
+    }
 
-        let mut written = Projection::default();
-        for (path, (contents, _)) in read_set(&self.roots.config.path)? {
-            written.set(&path, &contents);
+    /// Record a file set as this server's own work.
+    ///
+    /// Two callers, and one reason. On a first boot the config root **is** the
+    /// configuration somebody meant, so there is no earlier state for any of it
+    /// to be an edit against. When the record is lost and the config root is
+    /// exactly the running generation, the same thing is true for a different
+    /// reason: nothing in it differs from what is running, so nothing in it is
+    /// anybody's edit, and the record is rebuilt with nothing guessed.
+    ///
+    /// The **caller's** file set, not a fresh read of the directory. A save that
+    /// lands between the caller's read and this write would otherwise be
+    /// recorded as this server's own work, and the next pass would write the
+    /// generation over it without keeping a copy. Recording the bytes the
+    /// decision was made on leaves that save looking like what it is.
+    pub(crate) fn record_files(&self, files: &FileSet) -> Result<(), CommandError> {
+        let mut record = Projection::default();
+        for (path, (contents, _)) in files {
+            record.set(path, contents);
         }
-        written.write(state)?;
+        record.write(&self.roots.state.path)?;
         Ok(())
     }
 
@@ -247,11 +269,21 @@ impl ConfigManager {
     /// Apply a list of changes, deciding and applying under one lock.
     ///
     /// `decide` is given the revision that is running and returns the commands
-    /// to apply. It runs inside the lock, so what it read is still true when
-    /// the commands go in.
-    pub fn apply_all<F>(&self, decide: F, now: i64) -> Result<Vec<CommandOutcome>, CommandError>
+    /// to apply, together with whatever else it worked out. It runs inside the
+    /// lock, so what it read is still true when the commands go in.
+    ///
+    /// The second half of that pair is why this is generic. The caller needs
+    /// what its own decision found, and a closure cannot return it any other
+    /// way: passing values out through a `Mutex` per finding is what this
+    /// replaced, and a third finding was one mutex too many.
+    pub fn apply_all<F, T>(
+        &self,
+        decide: F,
+        now: i64,
+    ) -> Result<(Vec<CommandOutcome>, T), CommandError>
     where
-        F: FnOnce(u64) -> Result<Vec<Command>, CommandError>,
+        F: FnOnce(u64) -> Result<(Vec<Command>, T), CommandError>,
+        T: Default,
     {
         let _applying = self
             .applying
@@ -260,11 +292,12 @@ impl ConfigManager {
 
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
             // Nothing is running, so there is nothing to compare against.
-            return Ok(Vec::new());
+            return Ok((Vec::new(), T::default()));
         };
 
+        let (commands, found) = decide(revision)?;
         let mut outcomes = Vec::new();
-        for command in decide(revision)? {
+        for command in commands {
             let id = command.id.clone();
             outcomes.push(match self.apply_locked(command, now) {
                 Ok(applied) => CommandOutcome::Applied(applied),
@@ -272,7 +305,7 @@ impl ConfigManager {
                 Err(error) => CommandOutcome::Refused(id, error.to_string()),
             });
         }
-        Ok(outcomes)
+        Ok((outcomes, found))
     }
 
     /// Write the running generation back into the config root.
@@ -292,6 +325,19 @@ impl ConfigManager {
         let Some(generation) = self.recorded_generation(revision)? else {
             return Ok(Projected::default());
         };
+        // What this puts back is what the **record** says this server wrote, so
+        // with no record there is nothing here to put back. The pass refuses
+        // before it gets this far, and this refuses too rather than depend on
+        // that: a file the config root is missing reads as an unfinished write
+        // when nothing has heard of it, and writing it back would undo a
+        // deletion nobody judged.
+        if Record::read(&self.roots.state.path).usable().is_none() {
+            tracing::error!(
+                "asked to put back what this server wrote with no record of what \
+                 that is, so nothing is put back"
+            );
+            return Ok(Projected::default());
+        }
         // The edits are somebody's and the reconcile has just turned them into
         // commands, so only what this server wrote is put back here.
         Ok(self.project(&generation, Overwrite::NotEdits)?)
@@ -325,7 +371,23 @@ impl ConfigManager {
         let root = &self.roots.config.path;
 
         let mut restored = Vec::new();
-        let mut written = Projection::read(&self.roots.state.path);
+        // Only a record that can be read is added to. Writing one that names
+        // just the files this put back would say every other file was never
+        // written by this server, and a later deletion of one of those would
+        // then read as this server's own unfinished write rather than as
+        // somebody's change: `Projection::matches` answers "nothing to
+        // disagree about" for a path it has never heard of that is not there.
+        // So the file this restores goes unrecorded, which costs nothing,
+        // because it holds exactly what the generation holds and a pass
+        // compares those two first. Found by review.
+        let mut written = Record::read(&self.roots.state.path).usable();
+        if written.is_none() {
+            tracing::warn!(
+                "putting back a file with no record of what this server wrote, \
+                 so the record is left for the config root and the generation \
+                 to agree on"
+            );
+        }
         for (path, (contents, _)) in &running {
             if !wanted.contains(path) {
                 continue;
@@ -339,10 +401,14 @@ impl ConfigManager {
                     .map_err(|error| ConfigError::unwritable(parent, &error))?;
             }
             atomic::write_bytes(&target, contents, crate::CONFIG_FILE_MODE)?;
-            written.set(path, contents);
+            if let Some(written) = &mut written {
+                written.set(path, contents);
+            }
             restored.push(path.clone());
         }
-        if !restored.is_empty() {
+        if let Some(written) = &written
+            && !restored.is_empty()
+        {
             written.write(&self.roots.state.path)?;
         }
         Ok(restored)
@@ -1051,17 +1117,16 @@ impl ConfigManager {
         if let Some(revision) = self.generations.current().map_err(CommandError::Invalid)?
             && let Some(generation) = self.recorded_generation(revision)?
         {
-            // An empty record with a generation running means the record was
+            // No usable record with a generation running means the record was
             // lost. Every file that is there then looks like somebody's and
             // every file that is absent looks like nothing, so a projection
             // would leave the edits and recreate the deletions: half of one
             // answer and half of the other. Doing nothing is the whole of one.
             // Found by review.
-            if Projection::read(&self.roots.state.path).is_empty() {
+            if Record::read(&self.roots.state.path).usable().is_none() {
                 tracing::error!(
-                    "there is no record of what was written into the config root, \
-                     so it is left exactly as it is and the reconcile decides \
-                     every file"
+                    "there is no record this server can use of what it wrote \
+                     into the config root, so it is left exactly as it is"
                 );
                 return Ok(recovered);
             }
@@ -1171,6 +1236,55 @@ mod tests {
 
     fn id(text: &str) -> CommandId {
         CommandId::new(text).expect("a test identifier is not empty")
+    }
+
+    /// The record of what this server wrote, for a test that reads it.
+    ///
+    /// Panics when there is none to read, because a test that means to inspect
+    /// the record and finds nothing has already failed.
+    fn record(state_root: &Path) -> Projection {
+        Record::read(state_root)
+            .usable()
+            .expect("there is a record to read")
+    }
+
+    /// The record is built from the file set the caller decided on, and not from
+    /// a fresh read of the directory.
+    ///
+    /// A save landing between the caller's read and this write would otherwise
+    /// be recorded as this server's own work. The next pass would then take it
+    /// for an unfinished projection and write the generation over it, keeping no
+    /// copy, because a file that matches the record is not an edit.
+    ///
+    /// The window is inside one lock, so a single thread cannot arrange it. This
+    /// asks the method what it records instead. Found by review of this change.
+    #[test]
+    fn the_record_is_built_from_the_set_it_was_given() {
+        let (_dir, manager) = manager();
+        let root = manager.roots.config.path.clone();
+        let file = PathBuf::from("server.toml");
+
+        // What the caller read and made its decision on.
+        let decided = manager.files_in(&root).unwrap();
+        let before = decided
+            .get(&file)
+            .expect("the defaults were written")
+            .0
+            .clone();
+
+        // Somebody saves in the window, and then the record is written.
+        std::fs::write(root.join(&file), "# saved in the window\n").unwrap();
+        manager.record_files(&decided).unwrap();
+
+        let after = record(&manager.roots.state.path);
+        assert!(
+            after.matches(&file, Some(&before)),
+            "the record does not name the bytes the decision was made on"
+        );
+        assert!(
+            !after.matches(&file, Some(b"# saved in the window\n")),
+            "a save made after the decision was recorded as this server's own work"
+        );
     }
 
     fn api() -> ChangeOrigin {
@@ -2194,7 +2308,7 @@ mod tests {
         // because it is written as each file lands.
         let previous = std::fs::read(manager.generations.directory(1).join("server.toml")).unwrap();
         std::fs::write(root.join("server.toml"), &previous).unwrap();
-        let mut written = crate::projected::Projection::read(&manager.roots.state.path);
+        let mut written = record(&manager.roots.state.path);
         written.set(Path::new("server.toml"), &previous);
         written.write(&manager.roots.state.path).unwrap();
 
@@ -2402,7 +2516,7 @@ mod tests {
         // What the failures leave: revision 1's text, and a record saying this
         // server wrote it.
         std::fs::write(root.join("server.toml"), "# a\n").unwrap();
-        let mut written = crate::projected::Projection::read(&manager.roots.state.path);
+        let mut written = record(&manager.roots.state.path);
         written.set(Path::new("server.toml"), b"# a\n");
         written.write(&manager.roots.state.path).unwrap();
 
@@ -2417,12 +2531,10 @@ mod tests {
     /// The record names what each file holds, and moves as each one lands.
     #[test]
     fn the_record_says_what_this_server_wrote() {
-        use crate::projected::Projection;
-
         let (_dir, manager) = manager();
         // A first boot records what `prepare` wrote, so the defaults are known
         // to be this server's own work before any command runs.
-        let start = Projection::read(&manager.roots.state.path);
+        let start = record(&manager.roots.state.path);
         assert!(!start.is_empty());
         assert!(start.matches(
             Path::new("node.toml"),
@@ -2432,7 +2544,7 @@ mod tests {
         manager
             .submit(command("c1", replace("server.toml", "# first\n")), 100)
             .unwrap();
-        let written = Projection::read(&manager.roots.state.path);
+        let written = record(&manager.roots.state.path);
         assert!(written.matches(Path::new("server.toml"), Some(b"# first\n")));
         assert!(!written.matches(Path::new("server.toml"), Some(b"# somebody\n")));
 
@@ -2440,7 +2552,7 @@ mod tests {
             .submit(command("c2", replace("server.toml", "# second\n")), 200)
             .unwrap();
         assert!(
-            Projection::read(&manager.roots.state.path)
+            record(&manager.roots.state.path)
                 .matches(Path::new("server.toml"), Some(b"# second\n"))
         );
     }
@@ -2558,8 +2670,6 @@ mod tests {
     /// Found by review.
     #[test]
     fn a_half_written_projection_is_recorded_file_by_file() {
-        use crate::projected::Projection;
-
         let (dir, manager) = manager();
         let root = dir.path().join("config");
         manager
@@ -2580,7 +2690,7 @@ mod tests {
         // stop a projection part way; what it pins is that the next start
         // reads the record file by file rather than as one revision.
         std::fs::write(root.join("node.toml"), "# an older node\n").unwrap();
-        let mut written = Projection::read(&manager.roots.state.path);
+        let mut written = record(&manager.roots.state.path);
         written.set(Path::new("node.toml"), b"# an older node\n");
         written.write(&manager.roots.state.path).unwrap();
 
@@ -2600,7 +2710,7 @@ mod tests {
         // Neither file was mistaken for a save, which is what the record is
         // for. Without it, `server.toml` looks like somebody's and is left
         // alone rather than confirmed, and nothing here would say so.
-        let after = Projection::read(&manager.roots.state.path);
+        let after = record(&manager.roots.state.path);
         assert!(after.matches(Path::new("server.toml"), Some(b"# server\n")));
         assert!(after.matches(Path::new("node.toml"), Some(b"# node\n")));
         let rescued = dir.path().join("run").join(RESCUED);
@@ -2620,8 +2730,6 @@ mod tests {
     /// Found by review.
     #[test]
     fn a_file_that_needed_no_write_is_still_recorded_as_ours() {
-        use crate::projected::Projection;
-
         let (dir, manager) = manager();
         let root = dir.path().join("config");
 
@@ -2641,8 +2749,7 @@ mod tests {
             "# B\n"
         );
         assert!(
-            Projection::read(&manager.roots.state.path)
-                .matches(Path::new("server.toml"), Some(b"# B\n")),
+            record(&manager.roots.state.path).matches(Path::new("server.toml"), Some(b"# B\n")),
             "the record still names the text from before the edit"
         );
 
@@ -2804,10 +2911,26 @@ impl ConfigManager {
         // or not. A revision number could not say that: a projection is per
         // file, so half of one describes neither what is there nor what should
         // be. Found by review, three times over.
-        let mut written = Projection::read(state);
+        //
+        // With no record to use, every file that differs is treated as
+        // somebody's. Both directions of `overwrite` then keep text rather than
+        // lose it: `Edits` copies what is there before writing over it, and
+        // `NotEdits` writes nothing at all. What must not happen is a record
+        // written from that guess, so the incremental writes below are held
+        // back and the record is rebuilt at the end, and only if this
+        // projection left the config root equal to the generation.
+        let usable = Record::read(state).usable();
+        let recording = usable.is_some();
+        let mut written = usable.unwrap_or_default();
 
         let mut projected = Projected::default();
         let mut wanted = std::collections::BTreeSet::new();
+        // The bytes this projection leaves in each file, for the rebuild at the
+        // end. Built as they are written rather than read back afterwards: a
+        // save landing between the last write and a re-read would be recorded as
+        // this server's own work, and the next pass would write over it without
+        // keeping a copy.
+        let mut rebuilt = Projection::default();
 
         for entry in &generation.manifest {
             wanted.insert(entry.path.clone());
@@ -2839,9 +2962,12 @@ impl ConfigManager {
                 // names the text from before it. Restoring that older text
                 // afterwards would then look like this server's own work.
                 // Found by review.
-                if !written.matches(&entry.path, Some(bytes)) {
+                if recording && !written.matches(&entry.path, Some(bytes)) {
                     written.set(&entry.path, bytes);
                     written.write(state)?;
+                }
+                if !recording {
+                    rebuilt.set(&entry.path, bytes);
                 }
                 continue;
             }
@@ -2889,8 +3015,13 @@ impl ConfigManager {
             // that stops half way has written half the files, and the record
             // has to say which half, or the next start cannot tell them from
             // somebody's edits.
-            written.set(&entry.path, &contents);
-            written.write(state)?;
+            if recording {
+                written.set(&entry.path, &contents);
+                written.write(state)?;
+            }
+            if !recording {
+                rebuilt.set(&entry.path, &contents);
+            }
             projected.written.push(entry.path.clone());
         }
 
@@ -2922,8 +3053,10 @@ impl ConfigManager {
             let target = root.join(&path);
             std::fs::remove_file(&target)
                 .map_err(|error| ConfigError::unwritable(&target, &error))?;
-            written.remove(&path);
-            written.write(state)?;
+            if recording {
+                written.remove(&path);
+                written.write(state)?;
+            }
             projected.removed.push(path);
         }
 
@@ -2936,11 +3069,34 @@ impl ConfigManager {
             .paths()
             .filter(|path| !wanted.contains(path) && !root.join(path).exists())
             .collect();
-        if !stale.is_empty() {
+        if recording && !stale.is_empty() {
             for path in stale {
                 written.remove(&path);
             }
             written.write(state)?;
+        }
+
+        // There was no record to add to, and now there is something honest to
+        // write. Nothing was left behind, so every file in the config root
+        // holds what the generation holds, and a record saying so guesses at
+        // nothing. This is what ends the refusal in `05-file-watcher.md`: the
+        // pass judges nothing while the record cannot be trusted, and one
+        // command through this path puts the two in step and rebuilds it.
+        if !recording {
+            if projected.left.is_empty() {
+                rebuilt.write(state)?;
+                tracing::warn!(
+                    "rebuilt the record of what this server wrote into the \
+                     config root, which now holds exactly what is running"
+                );
+            } else {
+                tracing::error!(
+                    left = projected.left.len(),
+                    "there is no record this server can use of what it wrote, \
+                     and the config root still differs from what is running, so \
+                     no record is written"
+                );
+            }
         }
 
         Ok(projected)
