@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::StoreError;
 use crate::open::{Durability, Migration, open};
@@ -329,6 +329,71 @@ const MIGRATIONS: &[Migration] = &[
         ) STRICT;
     ",
     },
+    Migration {
+        version: 3,
+        statements: "
+        -- What happened in one hour, from the rows of that hour. The query log
+        -- answers about one client or one name; these answer about all of them at
+        -- once, which is what a dashboard asks (`13-stats.md`).
+        --
+        -- The hour is the key, so a bucket is addressable rather than found by a
+        -- range, and folding one hour twice writes the same row.
+        CREATE TABLE stats_hourly (
+            -- The start of the hour, in milliseconds since the Unix epoch.
+            hour        INTEGER PRIMARY KEY,
+            queries     INTEGER NOT NULL,
+            -- Refused by policy, which phase 04 fills in.
+            blocked     INTEGER NOT NULL,
+            -- Answered from the cache.
+            cached      INTEGER NOT NULL,
+            -- Answered SERVFAIL, which is what a resolution that failed looks like
+            -- to the client.
+            failed      INTEGER NOT NULL,
+            -- The distribution, not an average. A small number of very slow answers
+            -- is what a person notices, and it barely moves a mean.
+            p50_us      INTEGER NOT NULL,
+            p95_us      INTEGER NOT NULL,
+            p99_us      INTEGER NOT NULL
+        ) STRICT;
+
+        -- The busiest clients of each hour, and the busiest names. Bounded per
+        -- bucket, with one row carrying the rest: a network asking for a hundred
+        -- thousand names in an hour would otherwise write a hundred thousand rows
+        -- an hour, which is the query log again with extra steps.
+        --
+        -- The remainder row is keyed `other`. That is not an address and not a
+        -- name, so it cannot collide with a real one.
+        CREATE TABLE stats_clients (
+            hour        INTEGER NOT NULL,
+            client      TEXT    NOT NULL,
+            queries     INTEGER NOT NULL,
+            blocked     INTEGER NOT NULL,
+
+            PRIMARY KEY (hour, client)
+        ) STRICT;
+
+        CREATE TABLE stats_domains (
+            hour        INTEGER NOT NULL,
+            name        TEXT    NOT NULL,
+            queries     INTEGER NOT NULL,
+            blocked     INTEGER NOT NULL,
+
+            PRIMARY KEY (hour, name)
+        ) STRICT;
+
+        -- How far the folding has reached. Stored, so a restart resumes rather
+        -- than rebuilding, and one row because there is one answer.
+        CREATE TABLE stats_watermark (
+            id            INTEGER PRIMARY KEY CHECK (id = 1),
+            -- The identifier of the newest row that has been folded, which is
+            -- **insertion** order and not the row's own time. Rows are written in
+            -- the order the answers finished, and a row's time is when its query
+            -- arrived, so a slow query is inserted after rows with a later time. A
+            -- watermark on the time skipped it for ever. Found by review.
+            folded_rowid  INTEGER NOT NULL
+        ) STRICT;
+    ",
+    },
 ];
 
 /// The query log's database.
@@ -430,9 +495,17 @@ impl Column {
 #[derive(Debug)]
 enum Work {
     Row(QueryRow),
+    /// Fold the rows into buckets, and say what the pass did.
+    Fold {
+        done: std::sync::mpsc::Sender<Result<Folded, StoreError>>,
+    },
     /// Clear a column in every row that has it, and say how many changed.
     Redact {
         column: Column,
+        /// Also drop the aggregates built from that column. Clearing the rows and
+        /// leaving the top list would leave the value readable in the list, which
+        /// is not what somebody asking for it to go means.
+        purge: bool,
         who: String,
         at: i64,
         /// Where the answer goes. The caller waits on this, on a blocking thread.
@@ -473,6 +546,20 @@ impl QueryLog {
         self.dropped.total()
     }
 
+    /// Fold the rows into buckets, and say what the pass did.
+    ///
+    /// Through the writer's queue, so the writer thread stays the only writer. It
+    /// waits, and it is called from a blocking thread.
+    pub fn fold(&self) -> Result<Folded, StoreError> {
+        let (done, answer) = std::sync::mpsc::channel();
+        self.rows
+            .send(Work::Fold { done })
+            .map_err(|_| StoreError::failed("asking for a folding pass", &Gone))?;
+        answer
+            .recv()
+            .map_err(|_| StoreError::failed("waiting for a folding pass", &Gone))?
+    }
+
     /// Clear a column in every row that carries it, and say how many changed.
     ///
     /// This **waits**, unlike `record`, and it is called from a blocking thread. It
@@ -483,11 +570,18 @@ impl QueryLog {
     ///
     /// `who` goes into the record of the redaction, because clearing a column is a
     /// thing somebody did.
-    pub fn redact(&self, column: Column, who: &str, at: i64) -> Result<usize, StoreError> {
+    pub fn redact(
+        &self,
+        column: Column,
+        purge: bool,
+        who: &str,
+        at: i64,
+    ) -> Result<usize, StoreError> {
         let (done, answer) = std::sync::mpsc::channel();
         self.rows
             .send(Work::Redact {
                 column,
+                purge,
                 who: who.to_string(),
                 at,
                 done,
@@ -708,6 +802,15 @@ impl TelemetryStore {
             .map_err(|error| StoreError::failed("counting what is stored", &error))
     }
 
+    /// Fold the rows into buckets now, rather than waiting for the timer.
+    ///
+    /// For a test, and for a caller that wants the answer to be current. It goes
+    /// through the writer's queue like a redaction, so the writer thread stays the
+    /// only thing writing this database.
+    pub fn fold_now(&self, log: &QueryLog) -> Result<Folded, StoreError> {
+        log.fold()
+    }
+
     /// A read-only connection, for a query that takes a while.
     ///
     /// Its own connection, and read-only so that a reader cannot write however
@@ -871,7 +974,17 @@ fn write_rows(
 ) {
     let mut batch = Vec::with_capacity(BATCH);
     let mut last_prune = Instant::now();
+    // Set back by a whole interval, so the first pass folds rather than waiting five
+    // minutes. A restart then catches up whatever the last run left, and a dashboard
+    // opened a minute after a start has something to draw.
+    let mut last_fold = Instant::now()
+        .checked_sub(AGGREGATE_EVERY)
+        .unwrap_or_else(Instant::now);
     let mut over_the_limit = false;
+    // Set when a folding pass stopped at its bound, so the next one follows at once
+    // rather than in five minutes: a server catching up on a month of rows would
+    // otherwise take days to do it.
+    let mut more_to_fold = false;
 
     loop {
         let deadline = Instant::now() + BATCH_WAIT;
@@ -888,9 +1001,9 @@ fn write_rows(
                 Ok(Work::Row(row)) => batch.push(row),
                 // The batch first, so a redaction never runs before rows that were
                 // recorded ahead of it and would then keep the value.
-                Ok(work @ Work::Redact { .. }) => {
+                Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     write_and_clear(&connection, &mut batch, dropped, privacy);
-                    do_work(&connection, work);
+                    do_work(&connection, work, privacy);
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -920,7 +1033,33 @@ fn write_rows(
         // catching up. Found by review.
         if last_prune.elapsed() >= PRUNE_EVERY || over_the_limit {
             over_the_limit = prune(&connection, retention.get(), path);
+            if let Err(error) = prune_buckets(&connection) {
+                tracing::warn!(%error, "could not prune the hourly buckets");
+            }
             last_prune = Instant::now();
+        }
+
+        // The folding, on the writer thread because it writes. Every five minutes,
+        // so a dashboard is at most that far behind and the pass is cheap
+        // (`13-stats.md`).
+        if last_fold.elapsed() >= AGGREGATE_EVERY || more_to_fold {
+            more_to_fold = match aggregate(&connection, privacy) {
+                Ok(folded) => {
+                    if folded.hours > 0 {
+                        tracing::debug!(
+                            hours = folded.hours,
+                            folded_to = folded.folded_to,
+                            "folded the query log into hourly buckets"
+                        );
+                    }
+                    folded.more
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "could not fold the query log");
+                    false
+                }
+            };
+            last_fold = Instant::now();
         }
 
         if stopping.load(Ordering::Relaxed) {
@@ -975,17 +1114,22 @@ fn write_and_clear(
 }
 
 /// Do one piece of work that is not a row.
-fn do_work(connection: &Connection, work: Work) {
-    let Work::Redact {
-        column,
-        who,
-        at,
-        done,
-    } = work
-    else {
-        return;
+fn do_work(connection: &Connection, work: Work, privacy: &Privacy) {
+    let (column, purge, who, at, done) = match work {
+        Work::Fold { done } => {
+            let _ = done.send(aggregate(connection, privacy));
+            return;
+        }
+        Work::Redact {
+            column,
+            purge,
+            who,
+            at,
+            done,
+        } => (column, purge, who, at, done),
+        Work::Row(_) => return,
     };
-    let answer = redact_column(connection, column, &who, at);
+    let answer = redact_column(connection, column, purge, &who, at);
     match &answer {
         Ok(rows) => tracing::warn!(
             column = column.label(),
@@ -1004,6 +1148,7 @@ fn do_work(connection: &Connection, work: Work) {
 fn redact_column(
     connection: &Connection,
     column: Column,
+    purge: bool,
     who: &str,
     at: i64,
 ) -> Result<usize, StoreError> {
@@ -1023,6 +1168,20 @@ fn redact_column(
             return Err(StoreError::failed("clearing a column", &error));
         }
     };
+    // The aggregates built from that column, when asked for. Clearing the rows and
+    // leaving the top list would leave the value readable in the list. Found by
+    // review: the flag was accepted and did nothing.
+    if purge {
+        let table = match column {
+            Column::Name => "stats_domains",
+            Column::Client => "stats_clients",
+        };
+        if let Err(error) = connection.execute(&format!("DELETE FROM {table}"), []) {
+            let _ = connection.execute_batch("ROLLBACK");
+            return Err(StoreError::failed("dropping the aggregates", &error));
+        }
+    }
+
     if let Err(error) = connection.execute(
         "INSERT INTO redactions (at, column_name, rows, who) VALUES (?1, ?2, ?3, ?4)",
         params![at, column.label(), cleared as i64, who],
@@ -1064,9 +1223,9 @@ fn drain(
                 // A redaction asked for as the server stops is still done, because
                 // somebody asking for a value to go does not mean "unless you are
                 // busy".
-                Ok(work @ Work::Redact { .. }) => {
+                Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     write_and_clear(connection, &mut batch, dropped, privacy);
-                    do_work(connection, work);
+                    do_work(connection, work, privacy);
                 }
                 Err(_) => break,
             }
@@ -1842,7 +2001,10 @@ mod tests {
         }
 
         assert_eq!(
-            telemetry.log.redact(Column::Name, "alice", 3000).unwrap(),
+            telemetry
+                .log
+                .redact(Column::Name, false, "alice", 3000)
+                .unwrap(),
             2
         );
         assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 0);
@@ -1862,7 +2024,10 @@ mod tests {
 
         // And a second redaction has nothing left to clear.
         assert_eq!(
-            telemetry.log.redact(Column::Name, "alice", 4000).unwrap(),
+            telemetry
+                .log
+                .redact(Column::Name, false, "alice", 4000)
+                .unwrap(),
             0
         );
     }
@@ -1879,7 +2044,10 @@ mod tests {
         });
         // No wait between the two: the row is still on the queue.
         assert_eq!(
-            telemetry.log.redact(Column::Name, "alice", 2000).unwrap(),
+            telemetry
+                .log
+                .redact(Column::Name, false, "alice", 2000)
+                .unwrap(),
             1
         );
         assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 0);
@@ -1937,7 +2105,10 @@ mod tests {
             client: Some(std::net::IpAddr::from([192, 0, 2, 9])),
             ..QueryRow::new(1000, 1, 0, Source::Cache)
         });
-        telemetry.log.redact(Column::Client, "alice", 5000).unwrap();
+        telemetry
+            .log
+            .redact(Column::Client, false, "alice", 5000)
+            .unwrap();
         drop(telemetry.writer);
 
         let reader = telemetry.store.reader().unwrap();
@@ -1954,4 +2125,905 @@ mod tests {
             (5000, "client", 1, "alice")
         );
     }
+
+    /// A fixture with rows spread over two hours, folded into buckets.
+    fn folded() -> (tempfile::TempDir, Telemetry) {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+
+        // The first hour: four queries, one blocked, one from the cache, one failed.
+        let hour = 400 * 24 * HOUR_MS;
+        for (at, name, source, rcode, elapsed) in [
+            (hour + 10, "one.example.", Source::Forwarded, 0, 1000),
+            (hour + 20, "one.example.", Source::Cache, 0, 10),
+            (hour + 30, "two.example.", Source::Blocked, 0, 5),
+            (hour + 40, "three.example.", Source::Forwarded, 2, 50_000),
+        ] {
+            telemetry.log.record(QueryRow {
+                client: Some(std::net::IpAddr::from([192, 0, 2, 1])),
+                name: Some(name.to_string()),
+                elapsed_us: elapsed,
+                ..QueryRow::new(at, 1, rcode, source)
+            });
+        }
+        // The next hour: one query.
+        telemetry.log.record(QueryRow {
+            client: Some(std::net::IpAddr::from([192, 0, 2, 2])),
+            name: Some(String::from("four.example.")),
+            elapsed_us: 7,
+            ..QueryRow::new(hour + HOUR_MS + 10, 1, 0, Source::Forwarded)
+        });
+
+        let folded = telemetry.store.fold_now(&telemetry.log).unwrap();
+        assert_eq!(folded.hours, 2);
+        (dir, telemetry)
+    }
+
+    /// The buckets carry the counts of their hour, and the percentiles come from the
+    /// rows rather than from an average.
+    #[test]
+    fn an_hour_is_folded_into_a_bucket() {
+        let (_dir, telemetry) = folded();
+        let hours = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .hourly(0, i64::MAX)
+            .unwrap();
+
+        assert_eq!(hours.len(), 2);
+        let first = hours[0];
+        assert_eq!(first.queries, 4);
+        assert_eq!(first.blocked, 1);
+        assert_eq!(first.cached, 1);
+        assert_eq!(first.failed, 1);
+        // Sorted latencies are 5, 10, 1000, 50000. The nearest-rank percentile is
+        // the smallest value that at least that share of the queries are at or
+        // below: half of four is the second value.
+        assert_eq!(first.p50_us, 10);
+        assert_eq!(first.p95_us, 50_000);
+        assert_eq!(first.p99_us, 50_000);
+        assert_eq!(hours[1].queries, 1);
+        // A bucket of one query is that query at every percentile.
+        assert_eq!(hours[1].p50_us, 7);
+        assert_eq!(hours[1].p99_us, 7);
+    }
+
+    /// Folding twice writes the same buckets. That is what lets a pass resume after
+    /// a crash without counting anything twice.
+    #[test]
+    fn folding_twice_writes_the_same_buckets() {
+        let (_dir, telemetry) = folded();
+        let before = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .hourly(0, i64::MAX)
+            .unwrap();
+
+        // A second pass has nothing new, and a third after re-reading everything
+        // still agrees.
+        assert_eq!(telemetry.store.fold_now(&telemetry.log).unwrap().hours, 0);
+        let reader = telemetry.store.reader().unwrap();
+        assert_eq!(reader.hourly(0, i64::MAX).unwrap(), before);
+    }
+
+    /// A restart resumes from the watermark rather than rebuilding.
+    #[test]
+    fn a_restart_resumes_from_the_watermark() {
+        let (dir, telemetry) = folded();
+        let watermark = {
+            let reader = telemetry.store.reader().unwrap();
+            reader
+                .connection
+                .query_row("SELECT folded_rowid FROM stats_watermark", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        assert!(watermark > 0);
+        drop(telemetry.writer);
+
+        // Opening it again and folding finds nothing to do, because the watermark
+        // says where the last pass reached.
+        let again = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        assert_eq!(again.store.fold_now(&again.log).unwrap().hours, 0);
+        assert_eq!(
+            again
+                .store
+                .reader()
+                .unwrap()
+                .hourly(0, i64::MAX)
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    /// The top list is bounded per hour, and the remainder row keeps the total
+    /// right.
+    #[test]
+    fn the_remainder_row_makes_the_total_add_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let hour = 400 * 24 * HOUR_MS;
+
+        // More distinct names than the list keeps.
+        let names = TOP_PER_HOUR + 500;
+        for n in 0..names {
+            telemetry.log.record(QueryRow {
+                name: Some(format!("name{n}.example.")),
+                ..QueryRow::new(
+                    hour + i64::try_from(n).unwrap_or(0),
+                    1,
+                    0,
+                    Source::Forwarded,
+                )
+            });
+        }
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+
+        let reader = telemetry.store.reader().unwrap();
+        let top = reader
+            .top(Top::Domains, 0, i64::MAX, TOP_PER_HOUR * 2)
+            .unwrap();
+        assert_eq!(top.len(), TOP_PER_HOUR + 1, "the list is not bounded");
+        let summed: u64 = top.iter().map(|ranked| ranked.queries).sum();
+        assert_eq!(
+            summed,
+            reader.hourly(0, i64::MAX).unwrap()[0].queries,
+            "the top list and the bucket disagree"
+        );
+        let other = top
+            .iter()
+            .find(|ranked| ranked.key == OTHER)
+            .expect("a remainder");
+        assert_eq!(
+            other.queries,
+            u64::try_from(names - TOP_PER_HOUR).unwrap_or(0)
+        );
+    }
+
+    /// Buckets outlive the rows they came from, which is what makes a question about
+    /// last year answerable.
+    #[test]
+    fn a_bucket_outlives_its_rows() {
+        let (_dir, telemetry) = folded();
+        {
+            // The rows go, the way retention takes them.
+            let reader = telemetry.store.reader().unwrap();
+            drop(reader);
+        }
+        let connection = open(telemetry.store.path(), Durability::Relaxed, MIGRATIONS).unwrap();
+        connection.execute("DELETE FROM queries", []).unwrap();
+
+        let reader = telemetry.store.reader().unwrap();
+        assert!(
+            reader
+                .between(0, i64::MAX, None, 10)
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+        assert_eq!(reader.hourly(0, i64::MAX).unwrap().len(), 2);
+        assert!(
+            !reader
+                .top(Top::Domains, 0, i64::MAX, 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// With a value not stored, no list is built for it, rather than one built from
+    /// the rows written before the setting changed (`12-privacy-levels.md`).
+    #[test]
+    fn a_list_is_not_built_for_what_is_not_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let hour = 400 * 24 * HOUR_MS;
+        telemetry.log.record(QueryRow {
+            name: Some(String::from("one.example.")),
+            client: Some(std::net::IpAddr::from([192, 0, 2, 1])),
+            ..QueryRow::new(hour + 10, 1, 0, Source::Forwarded)
+        });
+        // Names off, before the folding.
+        telemetry.store.reload(Retention::default(), false, true);
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+
+        let reader = telemetry.store.reader().unwrap();
+        let domains = reader.top(Top::Domains, 0, i64::MAX, 10).unwrap();
+        // Nothing named. The one row is the remainder, which is what keeps the total
+        // right for a caller drawing percentages.
+        assert_eq!(domains.len(), 1, "{domains:?}");
+        assert_eq!(domains[0].key, OTHER);
+        assert_eq!(domains[0].queries, 1);
+
+        // The counts and the client list are unaffected.
+        assert_eq!(reader.hourly(0, i64::MAX).unwrap()[0].queries, 1);
+        let clients = reader.top(Top::Clients, 0, i64::MAX, 10).unwrap();
+        assert!(
+            clients.iter().any(|ranked| ranked.key != OTHER),
+            "{clients:?}"
+        );
+    }
+
+    /// A row inserted after the folding, with an older time than rows already
+    /// folded, is still folded. The watermark follows insertion order for exactly
+    /// this: a slow query's row is written after faster rows that arrived later.
+    #[test]
+    fn a_row_written_late_is_still_folded() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let hour = 400 * 24 * HOUR_MS;
+
+        telemetry.log.record(QueryRow {
+            name: Some(String::from("fast.example.")),
+            elapsed_us: 10,
+            ..QueryRow::new(hour + 5000, 1, 0, Source::Forwarded)
+        });
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+        assert_eq!(
+            telemetry
+                .store
+                .reader()
+                .unwrap()
+                .hourly(0, i64::MAX)
+                .unwrap()[0]
+                .queries,
+            1
+        );
+
+        // The slow query arrived first and finished last, so its row is written now
+        // with an older time.
+        telemetry.log.record(QueryRow {
+            name: Some(String::from("slow.example.")),
+            elapsed_us: 2_000_000,
+            ..QueryRow::new(hour + 1000, 1, 0, Source::Forwarded)
+        });
+        let folded = telemetry.store.fold_now(&telemetry.log).unwrap();
+        assert_eq!(folded.hours, 1, "a row written late was skipped");
+
+        let hours = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .hourly(0, i64::MAX)
+            .unwrap();
+        assert_eq!(hours[0].queries, 2);
+        assert_eq!(hours[0].p99_us, 2_000_000);
+    }
+
+    /// Two rows in one hour give the smaller value as the median, which is the
+    /// nearest-rank convention.
+    #[test]
+    fn two_rows_have_the_smaller_median() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let hour = 400 * 24 * HOUR_MS;
+        for (at, elapsed) in [(hour + 10, 100), (hour + 20, 900)] {
+            telemetry.log.record(QueryRow {
+                elapsed_us: elapsed,
+                ..QueryRow::new(at, 1, 0, Source::Forwarded)
+            });
+        }
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+
+        let hours = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .hourly(0, i64::MAX)
+            .unwrap();
+        assert_eq!(hours[0].p50_us, 100);
+        assert_eq!(hours[0].p95_us, 900);
+    }
+
+    /// A limited answer carries its own remainder, so a caller asking for the top
+    /// two of five still has a total to draw percentages against.
+    #[test]
+    fn a_limited_answer_carries_its_remainder() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let hour = 400 * 24 * HOUR_MS;
+        // Five names, with a different number of queries each.
+        for (n, name) in ["a", "b", "c", "d", "e"].into_iter().enumerate() {
+            for q in 0..=n {
+                telemetry.log.record(QueryRow {
+                    name: Some(format!("{name}.example.")),
+                    ..QueryRow::new(
+                        hour + i64::try_from(n * 10 + q).unwrap_or(0),
+                        1,
+                        0,
+                        Source::Forwarded,
+                    )
+                });
+            }
+        }
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+
+        let reader = telemetry.store.reader().unwrap();
+        let total = reader.hourly(0, i64::MAX).unwrap()[0].queries;
+        let top = reader.top(Top::Domains, 0, i64::MAX, 2).unwrap();
+        assert_eq!(top.len(), 3, "{top:?}");
+        assert_eq!(top.iter().map(|ranked| ranked.queries).sum::<u64>(), total);
+        assert_eq!(top[2].key, OTHER);
+    }
+
+    /// A purge drops the aggregates built from the column as well as clearing it, so
+    /// the value is not readable in a top list afterwards.
+    #[test]
+    fn a_purge_drops_the_lists_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let hour = 400 * 24 * HOUR_MS;
+        telemetry.log.record(QueryRow {
+            name: Some(String::from("one.example.")),
+            client: Some(std::net::IpAddr::from([192, 0, 2, 1])),
+            ..QueryRow::new(hour + 10, 1, 0, Source::Forwarded)
+        });
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+        assert!(
+            telemetry
+                .store
+                .reader()
+                .unwrap()
+                .top(Top::Domains, 0, i64::MAX, 10)
+                .unwrap()
+                .iter()
+                .any(|ranked| ranked.key == "one.example.")
+        );
+
+        telemetry
+            .log
+            .redact(Column::Name, true, "alice", 9000)
+            .unwrap();
+
+        let reader = telemetry.store.reader().unwrap();
+        let domains = reader.top(Top::Domains, 0, i64::MAX, 10).unwrap();
+        assert!(
+            domains.iter().all(|ranked| ranked.key == OTHER),
+            "the name is still in the list: {domains:?}"
+        );
+        // Clearing without a purge leaves the client list alone.
+        assert!(
+            reader
+                .top(Top::Clients, 0, i64::MAX, 10)
+                .unwrap()
+                .iter()
+                .any(|ranked| ranked.key == "192.0.2.1")
+        );
+    }
+
+    /// A rebuild of an hour drops a key that has left the top list, rather than
+    /// leaving it at its old count for ever.
+    #[test]
+    fn a_rebuild_drops_a_key_that_left_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let hour = 400 * 24 * HOUR_MS;
+        telemetry.log.record(QueryRow {
+            name: Some(String::from("one.example.")),
+            ..QueryRow::new(hour + 10, 1, 0, Source::Forwarded)
+        });
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+
+        // The row goes, the way a redaction takes a name.
+        telemetry
+            .log
+            .redact(Column::Name, false, "alice", 3000)
+            .unwrap();
+        // And a new row makes the hour dirty again, so it is rebuilt.
+        telemetry.log.record(QueryRow {
+            name: Some(String::from("two.example.")),
+            ..QueryRow::new(hour + 20, 1, 0, Source::Forwarded)
+        });
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+
+        let domains = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .top(Top::Domains, 0, i64::MAX, 10)
+            .unwrap();
+        assert!(
+            domains.iter().all(|ranked| ranked.key != "one.example."),
+            "a key that left the rows stayed in the list: {domains:?}"
+        );
+        assert!(domains.iter().any(|ranked| ranked.key == "two.example."));
+    }
+}
+
+/// One hour, as the aggregates hold it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hourly {
+    /// The start of the hour, in milliseconds since the Unix epoch.
+    pub hour: i64,
+    pub queries: u64,
+    pub blocked: u64,
+    pub cached: u64,
+    pub failed: u64,
+    /// The distribution of how long an answer took, in microseconds.
+    pub p50_us: u64,
+    pub p95_us: u64,
+    pub p99_us: u64,
+}
+
+/// One name or one client in a top list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ranked {
+    /// The name or the address, or `other` for the remainder of the bucket.
+    pub key: String,
+    pub queries: u64,
+    pub blocked: u64,
+}
+
+/// What a folding pass did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Folded {
+    /// How many hourly buckets were written.
+    pub hours: usize,
+    /// The row the folding reached, by insertion order.
+    pub folded_to: i64,
+    /// Whether the pass stopped at its bound with hours still to fold.
+    pub more: bool,
+}
+
+/// What a top list is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Top {
+    Domains,
+    Clients,
+}
+
+impl Top {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Domains => "domains",
+            Self::Clients => "clients",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "domains" => Some(Self::Domains),
+            "clients" => Some(Self::Clients),
+            _ => None,
+        }
+    }
+}
+
+/// The key the remainder of a bucket is written under.
+///
+/// Not an address and not a name, so it cannot collide with a real one. It is what
+/// keeps a top list's total equal to the bucket's total, and without it every
+/// percentage a dashboard draws is wrong.
+pub const OTHER: &str = "other";
+
+/// How many keys a top list keeps per hour, before the rest becomes `other`.
+pub const TOP_PER_HOUR: usize = 1000;
+
+/// How long a bucket is kept.
+///
+/// 400 days rather than 365, so a year-on-year comparison has both ends. A bucket
+/// is a few hundred bytes, so a year of them is smaller than a day of rows.
+pub const BUCKET_DAYS: i64 = 400;
+
+/// How often the rows are folded into buckets.
+pub const AGGREGATE_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// One hour, in milliseconds.
+const HOUR_MS: i64 = 60 * 60 * 1000;
+
+/// How many hours one folding pass rebuilds.
+///
+/// A day at a time. The writer takes nothing off its queue while it folds, so a
+/// pass over a month of hours is a stall the query path pays for in dropped rows. A
+/// pass that reaches this bound is followed by another at once. Found by review.
+const HOURS_PER_PASS: usize = 24;
+
+impl Reader {
+    /// The hourly buckets in a range, oldest first.
+    ///
+    /// From the buckets and never from the rows, which is what lets a question about
+    /// a year be answered after the rows for it were pruned.
+    pub fn hourly(&self, from: i64, to: i64) -> Result<Vec<Hourly>, StoreError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us
+                 FROM stats_hourly WHERE hour >= ?1 AND hour <= ?2 ORDER BY hour",
+            )
+            .map_err(|error| StoreError::failed("reading the hourly buckets", &error))?;
+        let found = statement
+            .query_map(params![from, to], |row| {
+                Ok(Hourly {
+                    hour: row.get(0)?,
+                    queries: row.get::<_, i64>(1)?.unsigned_abs(),
+                    blocked: row.get::<_, i64>(2)?.unsigned_abs(),
+                    cached: row.get::<_, i64>(3)?.unsigned_abs(),
+                    failed: row.get::<_, i64>(4)?.unsigned_abs(),
+                    p50_us: row.get::<_, i64>(5)?.unsigned_abs(),
+                    p95_us: row.get::<_, i64>(6)?.unsigned_abs(),
+                    p99_us: row.get::<_, i64>(7)?.unsigned_abs(),
+                })
+            })
+            .map_err(|error| StoreError::failed("reading the hourly buckets", &error))?;
+
+        let mut hours = Vec::new();
+        for row in found {
+            hours.push(row.map_err(|error| StoreError::failed("reading a bucket", &error))?);
+        }
+        Ok(hours)
+    }
+
+    /// The top names or clients across a range, busiest first.
+    ///
+    /// Summed over the buckets in the range, so a key that was in the top list of
+    /// several hours counts once with the total of them. `other` comes back as a key
+    /// like any other, because a caller drawing percentages needs it.
+    pub fn top(
+        &self,
+        which: Top,
+        from: i64,
+        to: i64,
+        limit: usize,
+    ) -> Result<Vec<Ranked>, StoreError> {
+        let statement = match which {
+            Top::Domains => {
+                "SELECT name, SUM(queries), SUM(blocked) FROM stats_domains
+                 WHERE hour >= ?1 AND hour <= ?2
+                 GROUP BY name ORDER BY SUM(queries) DESC, name LIMIT ?3"
+            }
+            Top::Clients => {
+                "SELECT client, SUM(queries), SUM(blocked) FROM stats_clients
+                 WHERE hour >= ?1 AND hour <= ?2
+                 GROUP BY client ORDER BY SUM(queries) DESC, client LIMIT ?3"
+            }
+        };
+        let mut prepared = self
+            .connection
+            .prepare(statement)
+            .map_err(|error| StoreError::failed("reading a top list", &error))?;
+        let found = prepared
+            .query_map(
+                params![from, to, i64::try_from(limit).unwrap_or(i64::MAX)],
+                |row| {
+                    Ok(Ranked {
+                        key: row.get(0)?,
+                        queries: row.get::<_, i64>(1)?.unsigned_abs(),
+                        blocked: row.get::<_, i64>(2)?.unsigned_abs(),
+                    })
+                },
+            )
+            .map_err(|error| StoreError::failed("reading a top list", &error))?;
+
+        let mut ranked = Vec::new();
+        for row in found {
+            ranked.push(row.map_err(|error| StoreError::failed("reading a top list", &error))?);
+        }
+
+        // What this answer left out, in one row of its own. A caller asking for the
+        // top ten otherwise gets ten rows that sum to less than the total, and every
+        // percentage drawn from them is wrong. Found by review.
+        let listed: u64 = ranked
+            .iter()
+            .filter(|entry| entry.key != OTHER)
+            .map(|entry| entry.queries)
+            .sum();
+        let blocked_listed: u64 = ranked
+            .iter()
+            .filter(|entry| entry.key != OTHER)
+            .map(|entry| entry.blocked)
+            .sum();
+        let (total, blocked_total) = self.bucket_totals(from, to)?;
+        let rest = total.saturating_sub(listed);
+        let blocked_rest = blocked_total.saturating_sub(blocked_listed);
+        if rest > 0 {
+            match ranked.iter_mut().find(|entry| entry.key == OTHER) {
+                Some(other) => {
+                    other.queries = rest;
+                    other.blocked = blocked_rest;
+                }
+                None => ranked.push(Ranked {
+                    key: String::from(OTHER),
+                    queries: rest,
+                    blocked: blocked_rest,
+                }),
+            }
+        }
+        Ok(ranked)
+    }
+
+    /// The totals of the hourly buckets in a range, for the remainder above.
+    fn bucket_totals(&self, from: i64, to: i64) -> Result<(u64, u64), StoreError> {
+        self.connection
+            .query_row(
+                "SELECT COALESCE(SUM(queries), 0), COALESCE(SUM(blocked), 0)
+                 FROM stats_hourly WHERE hour >= ?1 AND hour <= ?2",
+                params![from, to],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?.unsigned_abs(),
+                        row.get::<_, i64>(1)?.unsigned_abs(),
+                    ))
+                },
+            )
+            .map_err(|error| StoreError::failed("reading the bucket totals", &error))
+    }
+}
+
+/// Fold the rows written since the last pass into hourly buckets.
+///
+/// Every hour that has a row newer than the watermark is rebuilt from the rows of
+/// that hour, and the watermark moves to the newest row folded. Rebuilding rather
+/// than adding is what makes this idempotent: running it twice over one range
+/// writes the same buckets, so a crash in the middle costs nothing but the work.
+///
+/// The cost is reading the current hour again on every pass, which for the networks
+/// this server is for is thousands of rows. A histogram per bucket would make it
+/// incremental, and it would also make the percentiles approximate. Exactness first,
+/// and `13-stats.md` says which way to go if this ever hurts.
+fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, StoreError> {
+    let watermark: i64 = connection
+        .query_row(
+            "SELECT folded_rowid FROM stats_watermark WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| StoreError::failed("reading the stats watermark", &error))?
+        .unwrap_or(0);
+
+    // The hours with something new in them, and how far this pass reaches. By
+    // **insertion** order, because a row's own time is when its query arrived and a
+    // slow query is written after rows with a later time: a watermark on the time
+    // skipped it for ever. Found by review.
+    //
+    // Bounded, because one transaction over every hour of a month is a transaction
+    // the queue waits behind: the writer takes nothing off the queue while it folds.
+    // What is left goes to the next pass, which follows at once.
+    let mut hours = Vec::new();
+    let mut newest = watermark;
+    {
+        let mut statement = connection
+            .prepare(
+                "SELECT at / ?1 * ?1 AS hour, MAX(rowid) FROM queries
+                 WHERE rowid > ?2 GROUP BY hour ORDER BY hour LIMIT ?3",
+            )
+            .map_err(|error| StoreError::failed("looking for hours to fold", &error))?;
+        let found = statement
+            .query_map(
+                params![
+                    HOUR_MS,
+                    watermark,
+                    i64::try_from(HOURS_PER_PASS).unwrap_or(24)
+                ],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .map_err(|error| StoreError::failed("looking for hours to fold", &error))?;
+        for row in found {
+            let (hour, last) =
+                row.map_err(|error| StoreError::failed("reading an hour", &error))?;
+            hours.push(hour);
+            newest = newest.max(last);
+        }
+    }
+    if hours.is_empty() {
+        return Ok(Folded {
+            hours: 0,
+            folded_to: watermark,
+            more: false,
+        });
+    }
+
+    // One transaction for the whole pass, so a reader never sees half a bucket and
+    // the watermark can never be ahead of the buckets it stands for.
+    connection
+        .execute_batch("BEGIN IMMEDIATE")
+        .map_err(|error| StoreError::failed("starting a folding pass", &error))?;
+    let folded = fold_hours(connection, &hours, newest, privacy);
+    match folded {
+        Ok(()) => {
+            connection.execute_batch("COMMIT").map_err(|error| {
+                let _ = connection.execute_batch("ROLLBACK");
+                StoreError::failed("finishing a folding pass", &error)
+            })?;
+            Ok(Folded {
+                hours: hours.len(),
+                folded_to: newest,
+                // A full pass means there may be more hours behind it.
+                more: hours.len() >= HOURS_PER_PASS,
+            })
+        }
+        Err(error) => {
+            let _ = connection.execute_batch("ROLLBACK");
+            Err(error)
+        }
+    }
+}
+
+/// Rebuild each hour's buckets, and move the watermark. Inside a transaction.
+fn fold_hours(
+    connection: &Connection,
+    hours: &[i64],
+    newest: i64,
+    privacy: &Privacy,
+) -> Result<(), StoreError> {
+    for &hour in hours {
+        let ends = hour + HOUR_MS;
+        let totals = connection
+            .query_row(
+                "SELECT COUNT(*),
+                        SUM(source = 'blocked'),
+                        SUM(source = 'cache'),
+                        SUM(rcode = 2)
+                 FROM queries WHERE at >= ?1 AND at < ?2",
+                params![hour, ends],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                        row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                        row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    ))
+                },
+            )
+            .map_err(|error| StoreError::failed("counting an hour", &error))?;
+        let (queries, blocked, cached, failed) = totals;
+
+        let percentile = |share: i64| -> Result<i64, StoreError> {
+            if queries == 0 {
+                return Ok(0);
+            }
+            // The value at that position of the sorted list. One query makes every
+            // percentile that query, which is what a bucket of one means.
+            // The nearest-rank percentile: the smallest value that at least this
+            // share of the queries are at or below. Four queries make the second
+            // one the median, which is what the convention says. The first version
+            // took the position one place further along, so two queries reported the
+            // slower one as the median. Found by review.
+            //
+            // One query makes every percentile that query, which is what a bucket of
+            // one means.
+            let rank = queries
+                .saturating_mul(share)
+                .saturating_add(99)
+                .saturating_div(100)
+                .max(1)
+                .min(queries);
+            let offset = rank - 1;
+            connection
+                .query_row(
+                    "SELECT elapsed_us FROM queries WHERE at >= ?1 AND at < ?2
+                     ORDER BY elapsed_us LIMIT 1 OFFSET ?3",
+                    params![hour, ends, offset],
+                    |row| row.get(0),
+                )
+                .map_err(|error| StoreError::failed("reading a percentile", &error))
+        };
+
+        connection
+            .execute(
+                "INSERT INTO stats_hourly
+                     (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT (hour) DO UPDATE SET
+                     queries = excluded.queries,
+                     blocked = excluded.blocked,
+                     cached = excluded.cached,
+                     failed = excluded.failed,
+                     p50_us = excluded.p50_us,
+                     p95_us = excluded.p95_us,
+                     p99_us = excluded.p99_us",
+                params![
+                    hour,
+                    queries,
+                    blocked,
+                    cached,
+                    failed,
+                    percentile(50)?,
+                    percentile(95)?,
+                    percentile(99)?,
+                ],
+            )
+            .map_err(|error| StoreError::failed("writing an hourly bucket", &error))?;
+
+        // The top lists, and only for what is stored. A list built from older rows
+        // after the setting was turned off would put back what the setting removed
+        // (`12-privacy-levels.md`).
+        if privacy.allows(Column::Name) {
+            fold_top(connection, hour, ends, Top::Domains)?;
+        }
+        if privacy.allows(Column::Client) {
+            fold_top(connection, hour, ends, Top::Clients)?;
+        }
+    }
+
+    connection
+        .execute(
+            "INSERT INTO stats_watermark (id, folded_rowid) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET folded_rowid = excluded.folded_rowid",
+            params![newest],
+        )
+        .map_err(|error| StoreError::failed("moving the stats watermark", &error))?;
+    Ok(())
+}
+
+/// Rebuild one hour's top list, with a row carrying the remainder.
+fn fold_top(connection: &Connection, hour: i64, ends: i64, which: Top) -> Result<(), StoreError> {
+    let (table, column) = match which {
+        Top::Domains => ("stats_domains", "name"),
+        Top::Clients => ("stats_clients", "client"),
+    };
+
+    // Rebuilt, not added to, so folding an hour twice writes the same rows. A key
+    // that has left the top list has to go, or it stays for ever at its old count.
+    connection
+        .execute(
+            &format!("DELETE FROM {table} WHERE hour = ?1"),
+            params![hour],
+        )
+        .map_err(|error| StoreError::failed("clearing a top list", &error))?;
+
+    connection
+        .execute(
+            &format!(
+                "INSERT INTO {table} (hour, {column}, queries, blocked)
+                 SELECT ?1, {column}, COUNT(*), COALESCE(SUM(source = 'blocked'), 0)
+                 FROM queries
+                 WHERE at >= ?2 AND at < ?3 AND {column} IS NOT NULL
+                 GROUP BY {column}
+                 ORDER BY COUNT(*) DESC, {column}
+                 LIMIT ?4"
+            ),
+            params![
+                hour,
+                hour,
+                ends,
+                i64::try_from(TOP_PER_HOUR).unwrap_or(i64::MAX)
+            ],
+        )
+        .map_err(|error| StoreError::failed("writing a top list", &error))?;
+
+    // Everything the list left out, in one row. Without it the list sums to less
+    // than the bucket and every percentage drawn from it is wrong.
+    connection
+        .execute(
+            &format!(
+                "INSERT INTO {table} (hour, {column}, queries, blocked)
+                 SELECT ?1, ?2, rest.queries, rest.blocked FROM (
+                     SELECT COUNT(*) AS queries, COALESCE(SUM(source = 'blocked'), 0) AS blocked
+                     FROM queries
+                     WHERE at >= ?3 AND at < ?4
+                       AND ({column} IS NULL OR {column} NOT IN (
+                           SELECT {column} FROM {table} WHERE hour = ?1 AND {column} <> ?2
+                       ))
+                 ) AS rest
+                 WHERE rest.queries > 0
+                 ON CONFLICT (hour, {column}) DO UPDATE SET
+                     queries = excluded.queries,
+                     blocked = excluded.blocked"
+            ),
+            params![hour, OTHER, hour, ends],
+        )
+        .map_err(|error| StoreError::failed("writing the remainder of a top list", &error))?;
+    Ok(())
+}
+
+/// Remove buckets past their own retention.
+///
+/// Their own, because a bucket outlives the rows it came from: the rows go at 30
+/// days and the buckets at 400, which is what makes a question about last year
+/// answerable.
+fn prune_buckets(connection: &Connection) -> Result<(), StoreError> {
+    let cutoff = now_millis().saturating_sub(BUCKET_DAYS.saturating_mul(24 * HOUR_MS));
+    for table in ["stats_hourly", "stats_clients", "stats_domains"] {
+        connection
+            .execute(
+                &format!("DELETE FROM {table} WHERE hour < ?1"),
+                params![cutoff],
+            )
+            .map_err(|error| StoreError::failed("pruning the buckets", &error))?;
+    }
+    Ok(())
 }
