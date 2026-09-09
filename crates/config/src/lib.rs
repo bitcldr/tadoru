@@ -12,6 +12,7 @@ pub mod command;
 pub mod defaults;
 pub mod error;
 pub mod generation;
+pub mod live;
 pub mod node;
 pub mod projected;
 pub mod raw;
@@ -25,6 +26,7 @@ pub use command::{Applied, Command, CommandError, ConfigManager, Overwrite, Payl
 pub use defaults::ConfigFile;
 pub use error::ConfigError;
 pub use generation::{ConfigGeneration, FileEntry, Generations, Scope, Staged};
+pub use live::{Live, Snapshot};
 pub use node::{Node, Workers};
 pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
 pub use server::Server;

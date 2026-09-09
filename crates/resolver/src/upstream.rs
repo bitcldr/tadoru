@@ -96,7 +96,7 @@ impl UpstreamAddress {
 /// secondary. They are separate machines that fail separately, so
 /// `05-latency-based-selection.md` measures each one on its own rather than
 /// averaging them together.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Upstream {
     pub protocol: UpstreamProtocol,
     pub addresses: Vec<UpstreamAddress>,

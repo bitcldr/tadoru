@@ -60,8 +60,45 @@ pub async fn serve(
     max_udp_payload: u16,
     workers: usize,
 ) -> io::Result<()> {
-    reject_wildcard(address)?;
+    serve_bound(bind_all(address, workers)?, service, max_udp_payload).await
+}
 
+/// Sockets bound to one address, not yet serving.
+///
+/// Binding is the part that fails, and it fails for reasons that are facts about
+/// the machine rather than about the configuration: something else holds the
+/// port, or the address is not on this host. A generation that changes the
+/// listeners binds them **before** it is published, so the failure lands while
+/// nothing has changed yet (`07-hot-reload.md`).
+#[derive(Debug)]
+pub struct Bound {
+    address: SocketAddr,
+    /// Held as the standard library's sockets, not tokio's. Turning one into a
+    /// tokio socket registers it with the reactor, and there is no reactor on
+    /// the thread that binds: the caller is the configuration write path, which
+    /// runs on its own thread and holds a lock. [`serve_bound`] converts them.
+    sockets: Vec<std::net::UdpSocket>,
+}
+
+impl Bound {
+    /// The address the sockets are actually on.
+    ///
+    /// Read back from the socket rather than kept from the request, so a
+    /// configured port of zero reports the port the operating system chose. The
+    /// configuration refuses port zero (`02-config-files.md`); a test uses it.
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+}
+
+/// Bind every worker's socket, and serve on none of them yet.
+///
+/// Synchronous, because the caller is the configuration write path and it holds
+/// a lock rather than an async runtime.
+///
+/// A wildcard address is refused. See [`reject_wildcard`] for the reason.
+pub fn bind_all(address: SocketAddr, workers: usize) -> io::Result<Bound> {
+    reject_wildcard(address)?;
     let workers = workers.max(1);
 
     // Every socket binds before any worker starts, so a bind failure is
@@ -70,9 +107,30 @@ pub async fn serve(
     for _ in 0..workers {
         sockets.push(bind(address, workers > 1)?);
     }
+    // From the first socket, because they all share one address and the caller
+    // asked for one. They cannot disagree: every bind after the first is to the
+    // address the first reported.
+    let address = match sockets.first() {
+        Some(socket) => socket.local_addr()?,
+        None => address,
+    };
+    Ok(Bound { address, sockets })
+}
+
+/// Serve on sockets that are already bound.
+pub async fn serve_bound(
+    bound: Bound,
+    service: DnsService,
+    max_udp_payload: u16,
+) -> io::Result<()> {
+    let Bound { address, sockets } = bound;
+    let workers = sockets.len();
 
     let mut running = tokio::task::JoinSet::new();
     for socket in sockets {
+        // Registered with the reactor here, inside the runtime, which is the
+        // reason `Bound` holds the standard library's socket.
+        let socket = UdpSocket::from_std(socket)?;
         let service = service.clone();
         running.spawn(async move { worker(socket, service, max_udp_payload).await });
     }
@@ -130,7 +188,7 @@ fn reject_wildcard(address: SocketAddr) -> io::Result<()> {
 /// more than one worker needs it. Beyond that the protection is at the host: run
 /// the server as its own user and let nothing else run as that user. Phase 04
 /// packaging owns that part.
-fn bind(address: SocketAddr, share_address: bool) -> io::Result<UdpSocket> {
+fn bind(address: SocketAddr, share_address: bool) -> io::Result<std::net::UdpSocket> {
     let domain = match address {
         SocketAddr::V4(_) => Domain::IPV4,
         SocketAddr::V6(_) => Domain::IPV6,
@@ -147,7 +205,7 @@ fn bind(address: SocketAddr, share_address: bool) -> io::Result<UdpSocket> {
 
     socket.set_nonblocking(true)?;
     socket.bind(&address.into())?;
-    UdpSocket::from_std(socket.into())
+    Ok(socket.into())
 }
 
 /// True for an error that describes a past datagram rather than this socket.
@@ -272,6 +330,37 @@ mod tests {
     use pipeline::Upstream;
     use std::time::Duration;
     use tokio::task::JoinHandle;
+
+    /// One worker's socket cannot be bound twice, which is what makes a
+    /// preflight able to refuse a change (`07-hot-reload.md`).
+    #[test]
+    fn a_second_bind_of_one_workers_address_fails() {
+        let held = bind_all("127.0.0.1:0".parse().unwrap(), 1).unwrap();
+        let error = bind_all(held.address(), 1).expect_err("the address is held");
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+    }
+
+    /// Several workers share the address on purpose, and that is also what lets
+    /// a new generation bind while the old listener is still serving.
+    ///
+    /// It has a cost, and it is the one named on [`bind`]: with the option set,
+    /// a bind cannot tell "the address is free" from "somebody else has it and
+    /// shares it too". Refusing to share would make a rebind impossible, which
+    /// is the trade this design accepts.
+    #[test]
+    fn sockets_that_share_the_address_can_be_bound_beside_each_other() {
+        let first = bind_all("127.0.0.1:0".parse().unwrap(), 2).unwrap();
+        let second = bind_all(first.address(), 2).expect("sharing is what it is for");
+        assert_eq!(first.address(), second.address());
+    }
+
+    /// A wildcard is refused at the bind, so a configuration that asks for one
+    /// fails before anything serves.
+    #[test]
+    fn a_wildcard_is_refused_before_anything_binds() {
+        let error = bind_all("0.0.0.0:0".parse().unwrap(), 1).expect_err("a wildcard");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
 
     fn query_bytes(name: &[u8]) -> Vec<u8> {
         let mut bytes = vec![0x12, 0x34, 0x01, 0x00];

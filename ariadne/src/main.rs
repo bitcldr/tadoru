@@ -3,6 +3,8 @@
 //! This binary stays thin. It reads the bootstrap configuration in phase 03,
 //! wires the crates together, and runs. See `docs/00-project/01-architecture.md`.
 
+mod listeners;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -17,7 +19,6 @@ use metrics::gauge;
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder};
 use pipeline::{DnsService, Forwarding, telemetry};
 use resolver::{Resolution, RetryPolicy, Upstream, UpstreamClient};
-use tokio::task::JoinSet;
 
 /// The largest UDP answer we send. 1232 is the DNS Flag Day 2020 value.
 const MAX_UDP_PAYLOAD: u16 = 1232;
@@ -124,16 +125,52 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
     // than being written back before anything sees it.
     config::make_roots(&roots)?;
 
+    // The runtime first, because the listeners start their tasks on it and the
+    // configuration write path can bring a listener up from its own thread.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+
+    // What the query path answers with, before any configuration is read. The
+    // first commit below reloads both with what the running generation says, and
+    // nothing serves until then.
+    let cache = Arc::new(cache::Cache::new(
+        TtlLimits::default(),
+        cache::Cache::DEFAULT_BYTES,
+    ));
+    let service = DnsService::new().with_cache(Arc::clone(&cache));
+
+    // Where the running configuration is published, what binds a listener before
+    // a generation becomes current, and what starts serving it afterwards
+    // (`07-hot-reload.md`). All three are installed before the manager applies
+    // anything, because the first command of this start has to go through them
+    // like any other.
+    let live = Arc::new(config::Live::starting());
+    let (listeners, stopping) =
+        listeners::Listeners::new(MAX_UDP_PAYLOAD, runtime.handle().clone());
+    let reload = Arc::new(Reload {
+        listeners: Arc::clone(&listeners),
+        service: service.clone(),
+        cache: Arc::clone(&cache),
+        metrics: std::sync::OnceLock::new(),
+    });
+
     // Finish what the last run left half done, before anything else writes.
     // A command left staged is activated, which is safe to repeat, and one left
     // recorded and never staged is written off.
     //
     // It runs before anything else touches the state root, so the pointer is
-    // settled before anything reads it. What `load` reads below is still the
-    // config root: projecting an activated generation back into it is
-    // `05-file-watcher.md`, and until that exists the two can differ after a
-    // recovery.
-    let manager = config::ConfigManager::open(&roots)?;
+    // settled before anything reads it.
+    let manager = config::ConfigManager::open(&roots)?
+        .with_live(Arc::clone(&live))
+        .with_preflight({
+            let reload = Arc::clone(&reload);
+            Box::new(move |snapshot: &config::Snapshot| reload.bind_for(snapshot))
+        })
+        .with_commit({
+            let reload = Arc::clone(&reload);
+            Box::new(move |snapshot: &config::Snapshot| reload.commit(snapshot))
+        });
 
     // Only when there is no configuration yet. Afterwards the generation is
     // what the configuration is, and a missing file is somebody's deletion.
@@ -200,25 +237,52 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
     // nobody looked at, and the next pass then imports that default as an edit.
     // The defaults are written on a first boot and nowhere else.
     // Found by review.
-    //
-    // A config root still missing a file the server needs stops the start, with
-    // `load` saying which file. That is the honest answer: the operator's
-    // configuration exists, and running on the shipped defaults instead would
-    // be a different server than the one they configured.
 
-    // Everything the files said, checked. Nothing below this line reads a
-    // constant that an operator could have set.
-    let config = config::load(&roots)?;
+    // What the server runs, read from the **generation** rather than from the
+    // config root. The generation is the truth and the config root is a copy of
+    // it (`03-generations.md`), so a half-finished projection or an edit the
+    // pass above could not judge changes what an operator reads and not what
+    // the server answers with.
+    //
+    // A command applied above published and committed its own snapshot. This is
+    // the ordinary start, where nothing changed: the generation that is already
+    // current has to be bound, published and served, in that order, by the same
+    // three steps a command goes through.
+    let Some(revision) = manager.generations().current()? else {
+        return Err("there is no configuration to run: nothing was adopted".into());
+    };
+    if live.revision() != revision {
+        let snapshot = manager.snapshot_of(revision)?;
+        reload.bind_for(&snapshot).map_err(|problem| {
+            format!("the configuration that is running cannot be served: {problem}")
+        })?;
+        live.publish(snapshot.clone());
+        reload.commit(&snapshot);
+    }
+
+    if listeners.serving() == 0 {
+        return Err("no listener was started".into());
+    }
+
+    // A metrics endpoint that was asked for and could not be served stops the
+    // start. It is not DNS, so a **change** to it does not refuse the change; at
+    // startup an operator asked for something this cannot give, and saying so is
+    // better than a server that quietly exports nothing.
+    let snapshot = live.snapshot();
+    if snapshot.node.metrics_listen().is_some() && !reload.serving_metrics() {
+        return Err("the metrics endpoint could not be served".into());
+    }
+
+    // On its own clock, because reading the size costs a read lock on every
+    // shard and the query path must not pay for reporting.
+    report_cache_size(runtime.handle(), Arc::clone(&cache));
 
     // From here on an edit to a config file becomes a command, so the promise
     // that these are text files you edit is one the server keeps while it runs
     // rather than only when it starts.
-    let watcher = config::watcher::Watcher::start(manager, unix_time);
+    let watcher = config::watcher::Watcher::start(Arc::clone(&manager), unix_time);
 
-    let outcome = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?
-        .block_on(run(config));
+    let outcome = runtime.block_on(run(&live, stopping));
 
     // Held until the runtime stops, because dropping it stops the watching.
     drop(watcher);
@@ -232,8 +296,8 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
 /// reporting on the thing being reported, so a task does it on its own clock.
 /// Ten seconds is shorter than any dashboard's refresh and long enough that the
 /// cost does not matter.
-fn report_cache_size(cache: std::sync::Arc<cache::Cache>) {
-    tokio::spawn(async move {
+fn report_cache_size(runtime: &tokio::runtime::Handle, cache: std::sync::Arc<cache::Cache>) {
+    runtime.spawn(async move {
         let mut every = tokio::time::interval(std::time::Duration::from_secs(10));
         loop {
             every.tick().await;
@@ -244,18 +308,6 @@ fn report_cache_size(cache: std::sync::Arc<cache::Cache>) {
             }
         }
     });
-}
-
-/// Build the cache the way `server.toml` asked for it.
-///
-/// Built here rather than inside the pipeline because this is also what reports
-/// its size on a timer, and two caches would mean reporting the wrong one.
-fn build_cache(settings: &config::Server) -> Arc<cache::Cache> {
-    let limits = TtlLimits {
-        minimum: Ttl::new(settings.minimum_ttl()).unwrap_or(Ttl::ZERO),
-        maximum: Ttl::new(settings.maximum_ttl()).unwrap_or(Ttl::ZERO),
-    };
-    Arc::new(cache::Cache::new(limits, settings.cache_bytes()))
 }
 
 /// Turn the forwarder list and its policy into what the pipeline takes.
@@ -282,86 +334,165 @@ fn build_forwarding(settings: &config::Server) -> Forwarding {
     }
 }
 
-async fn run(config: config::Config) -> Result<(), Box<dyn std::error::Error>> {
-    let node = &config.node;
-    let settings = &config.server;
-
-    if let Some(address) = node.metrics_listen() {
-        install_metrics(address)?;
-    }
-
-    let forwarding = build_forwarding(settings);
-    let upstreams = forwarding.upstreams.len();
-    let workers = node.udp_workers().count();
-
-    let cache = build_cache(settings);
-    let service = DnsService::new()
-        .with_cache(cache.clone())
-        .with_forwarding(forwarding)
-        .with_failure_ttl(Ttl::new(settings.failure_ttl()).unwrap_or(Ttl::ZERO))
+/// What the pipeline runs, from what a generation says.
+fn build_settings(settings: &config::Server) -> pipeline::Settings {
+    pipeline::Settings {
         // Derived, not configured. The resolution is the long part and this is
         // the whole query, so the second must outlast the first.
-        .with_deadline(settings.resolution_deadline() + ANSWER_ALLOWANCE);
+        deadline: settings.resolution_deadline() + ANSWER_ALLOWANCE,
+        failure_ttl: Ttl::new(settings.failure_ttl()).unwrap_or(Ttl::ZERO),
+        forwarding: build_forwarding(settings),
+    }
+}
 
-    // Written out rather than through `Debug`, because this line is read by a
-    // person: `Some(127.0.0.1:9153)` and `None` say less than the address and
-    // the word "off".
-    let listen = node
+/// The TTL bounds and the size a generation asks the cache for.
+fn cache_policy(settings: &config::Server) -> (TtlLimits, usize) {
+    (
+        TtlLimits {
+            minimum: Ttl::new(settings.minimum_ttl()).unwrap_or(Ttl::ZERO),
+            maximum: Ttl::new(settings.maximum_ttl()).unwrap_or(Ttl::ZERO),
+        },
+        settings.cache_bytes(),
+    )
+}
+
+/// Everything one generation changes about a running server.
+///
+/// The write path calls [`Reload::bind_for`] before it publishes and
+/// [`Reload::commit`] after, both with its lock held (`07-hot-reload.md`). So
+/// the two never interleave with another command, and what is bound is what is
+/// served a moment later.
+struct Reload {
+    listeners: Arc<listeners::Listeners>,
+    service: DnsService,
+    cache: Arc<cache::Cache>,
+    /// Where `/metrics` was installed, if it was.
+    ///
+    /// The exporter installs a process-wide recorder that can be installed once,
+    /// so this is the one setting a change cannot move. A second address is
+    /// refused with a line saying a restart is needed, rather than silently
+    /// ignored.
+    metrics: std::sync::OnceLock<SocketAddr>,
+}
+
+impl Reload {
+    /// Bind what this generation needs, and refuse it when that fails.
+    fn bind_for(&self, snapshot: &config::Snapshot) -> Result<(), String> {
+        self.listeners.bind_for(snapshot)
+    }
+
+    /// Whether `/metrics` is being served, for the start to check.
+    fn serving_metrics(&self) -> bool {
+        self.metrics.get().is_some()
+    }
+
+    /// Make this generation the one being served.
+    ///
+    /// Nothing here fails. The sockets are bound, the settings are checked, and
+    /// what is left is a pointer write, an eviction pass, and handing sockets to
+    /// tasks.
+    fn commit(&self, snapshot: &config::Snapshot) {
+        let settings = &snapshot.server;
+
+        // The pipeline before the cache. A query that starts now uses the new
+        // upstreams, and the bounds that apply to what it stores are the new
+        // ones as well. The other order leaves a moment where a query fetched
+        // under the old upstreams is stored under the new bounds.
+        self.service
+            .reload(snapshot.revision, build_settings(settings));
+        let (limits, bytes) = cache_policy(settings);
+        self.cache.reload(limits, bytes);
+
+        self.listeners.commit(snapshot, &self.service);
+
+        // Installed before the gauge below is set, or the first value of it goes
+        // to a recorder that is not there yet and the metric appears only after
+        // the next change. Found by review.
+        //
+        // Installed once, and the exporter is why: it installs a process-wide
+        // recorder that takes one address for the life of the process. So a
+        // generation that moves the endpoint, or turns it off, is applied in
+        // every other way and says what is left to do.
+        match (snapshot.node.metrics_listen(), self.metrics.get()) {
+            (Some(address), None) => {
+                if let Err(error) = install_metrics(address) {
+                    tracing::error!(%address, %error, "could not serve /metrics");
+                } else {
+                    let _ = self.metrics.set(address);
+                }
+            }
+            (Some(address), Some(installed)) if address != *installed => tracing::warn!(
+                %address, %installed,
+                "the metrics endpoint moved, and moving it needs a restart"
+            ),
+            (None, Some(installed)) => tracing::warn!(
+                %installed,
+                "the metrics endpoint was turned off, and turning it off needs a restart"
+            ),
+            _ => {}
+        }
+
+        gauge!(telemetry::RUNNING_REVISION).set(revision_as_f64(snapshot.revision));
+
+        tracing::info!(
+            revision = snapshot.revision,
+            listening = self.listeners.serving(),
+            upstreams = settings.forwarders().len(),
+            cache_bytes = bytes,
+            "the running configuration took effect"
+        );
+    }
+}
+
+/// Serve until a listener stops.
+///
+/// Reloading is not here: it happens inside the write path, under its lock, so
+/// that a change is one ordered step rather than a task waking up later
+/// (`07-hot-reload.md`). What is left for this to do is report the failure that
+/// ends the process.
+async fn run(
+    live: &Arc<config::Live>,
+    mut stopping: tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let snapshot = live.snapshot();
+    let listen = snapshot
+        .node
         .listen()
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    let metrics = node
+    let metrics = snapshot
+        .node
         .metrics_listen()
         .map_or_else(|| "off".to_string(), |address| address.to_string());
 
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
+        revision = snapshot.revision,
         %listen,
         %metrics,
-        workers,
-        upstreams,
-        cache_bytes = settings.cache_bytes(),
-        "ariadne starting"
+        workers = snapshot.node.udp_workers().count(),
+        "ariadne started"
     );
 
-    report_cache_size(cache);
+    // A listener stopping means the server no longer does what it promises, so
+    // the process ends and reports it. A supervisor that reads the exit status
+    // can restart it.
+    let stopped = stopping.recv().await;
+    Err(stopped
+        .unwrap_or_else(|| "every listener stopped".to_string())
+        .into())
+}
 
-    // Every address gets both transports, because a client that gets a
-    // truncated answer over UDP asks again over TCP and expects the same server
-    // to be there. `node.toml` refuses an empty list, so this starts something.
-    let mut listeners = JoinSet::new();
-    for address in node.listen() {
-        let address = *address;
-        let udp = service.clone();
-        listeners.spawn(async move {
-            (
-                format!("UDP {address}"),
-                server::udp::serve(address, udp, MAX_UDP_PAYLOAD, workers).await,
-            )
-        });
-        let tcp = service.clone();
-        listeners.spawn(async move {
-            (
-                format!("TCP {address}"),
-                server::tcp::serve(address, tcp, MAX_UDP_PAYLOAD).await,
-            )
-        });
-    }
-
-    // Any listener stopping means the server no longer does what it promises,
-    // so the process ends and reports the failure. A supervisor that reads the
-    // exit status can then restart it. The first to finish is the one reported,
-    // because the ones that follow are usually consequences of it.
-    let outcome = listeners.join_next().await;
-
-    match outcome {
-        Some(Ok((name, Ok(())))) => Err(format!("the {name} listener stopped").into()),
-        Some(Ok((name, Err(error)))) => Err(format!("the {name} listener failed: {error}").into()),
-        Some(Err(error)) => Err(format!("a listener panicked: {error}").into()),
-        None => Err("no listener was started".into()),
-    }
+/// A revision as a gauge value.
+///
+/// A gauge is a float, and a revision above what a float counts exactly would be
+/// reported as a neighbour. That needs 2^53 configuration changes, so the cast
+/// is safe and this says why rather than leaving a bare `as`.
+#[allow(clippy::cast_precision_loss)]
+fn revision_as_f64(revision: u64) -> f64 {
+    revision as f64
 }
 
 /// Serve `/metrics` in the Prometheus text format.
