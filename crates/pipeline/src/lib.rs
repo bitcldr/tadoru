@@ -25,6 +25,7 @@ use ariadne_core::{Generation, NegativeAnswer, RecordSet};
 use cache::{Cache, TtlLimits};
 use metrics::{counter, histogram};
 use resolver::{InFlight, Joined, Request, Resolution, UpstreamHealth, assemble, cacheable};
+use state::telemetry::Source;
 
 // `with_upstreams` takes this type, so a caller that cannot name it cannot call
 // the function. Re-exported rather than duplicated, so there stays one
@@ -113,6 +114,12 @@ pub struct DnsService {
     /// deadline from one generation and the upstream list from another would be
     /// answered under a configuration that never existed.
     policy: Arc<ArcSwap<Policy>>,
+    /// Where a row per answered query goes, when there is a query log.
+    ///
+    /// `None` means the log is off or its database could not be opened, and the
+    /// server answers either way: losing the log is not worth losing DNS
+    /// (`08-state-stores.md`).
+    queries: Option<state::QueryLog>,
 }
 
 /// The settings a generation gives the query path.
@@ -127,6 +134,13 @@ pub struct Settings {
     /// not become a flood this server aims at itself.
     pub failure_ttl: Ttl,
     pub forwarding: Forwarding,
+    /// Whether a query log row may carry the name that was asked for.
+    ///
+    /// Applied here, where the row is made, because what is not written cannot
+    /// leak (`12-privacy-levels.md`).
+    pub store_names: bool,
+    /// Whether a row may carry the address that asked.
+    pub store_clients: bool,
 }
 
 impl Default for Settings {
@@ -135,6 +149,8 @@ impl Default for Settings {
             deadline: DnsService::DEFAULT_DEADLINE,
             failure_ttl: DnsService::DEFAULT_FAILURE_TTL,
             forwarding: Forwarding::to(Vec::new()),
+            store_names: true,
+            store_clients: true,
         }
     }
 }
@@ -286,6 +302,7 @@ impl DnsService {
                 forwarder: None,
                 asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             })),
+            queries: None,
         }
     }
 
@@ -432,6 +449,18 @@ impl DnsService {
         self.built_with(settings)
     }
 
+    /// Write a row for every answered query into this log.
+    ///
+    /// A sender and nothing else: `record` never waits and never touches the
+    /// database on this thread, so the query path pays a channel send
+    /// (`11-query-log.md`). Without one, the server answers and records nothing,
+    /// which is what a broken telemetry database leaves it doing.
+    #[must_use]
+    pub fn with_query_log(mut self, log: state::QueryLog) -> Self {
+        self.queries = Some(log);
+        self
+    }
+
     /// Answer one query.
     ///
     /// Writes the response into `out` and returns [`Response::Answered`], or
@@ -477,6 +506,10 @@ impl DnsService {
             Err(_) => Answer::code(Rcode::SERVFAIL),
         };
 
+        // What the row needs from the answer, taken before the answer's records are
+        // moved into the response.
+        let (source, upstream) = (answer.source, answer.upstream.clone());
+
         let mut response = Message::response_to(&request, ctx.max_udp_payload);
         response.set_rcode(answer.rcode);
         response.answers = answer.records;
@@ -490,6 +523,7 @@ impl DnsService {
 
         // Finalize. A message we cannot serialize is a bug on our side, so the
         // client gets SERVFAIL rather than silence.
+        let mut replaced = false;
         let outcome = match response.write_within(out, budget) {
             Ok(truncated) => {
                 if truncated {
@@ -504,6 +538,7 @@ impl DnsService {
                 // assigned back to `response` so the counter below records the
                 // code the client received.
                 response = self.failure(&request, &ctx, &policy);
+                replaced = true;
                 out.clear();
                 match response.write_within(out, budget) {
                     Ok(_) => Response::Answered,
@@ -526,8 +561,35 @@ impl DnsService {
 
         // Measured from the moment the transport received the datagram, so the
         // number covers everything the client waited for, not only our own work.
+        let waited = ctx.received_at.elapsed();
         histogram!(telemetry::QUERY_DURATION, "transport" => transport)
-            .record(ctx.received_at.elapsed().as_secs_f64());
+            .record(waited.as_secs_f64());
+
+        // The row, after the answer is written and before this returns. Every
+        // answered query becomes one, and a query this server would not answer at
+        // all does not: there is no client waiting to account for.
+        if outcome == Response::Answered
+            && let Some(log) = &self.queries
+        {
+            // A failure this server built in place of the real answer is a local
+            // answer, whatever the answer it replaced came from. Recording the
+            // original source there said a cache hit produced a SERVFAIL. Found by
+            // review.
+            let (source, upstream) = if replaced {
+                (Source::Local, None)
+            } else {
+                (source, upstream)
+            };
+            log.record(row_for(
+                &request,
+                &response,
+                &ctx,
+                &policy.settings,
+                source,
+                upstream,
+                waited,
+            ));
+        }
 
         outcome
     }
@@ -760,6 +822,8 @@ impl DnsService {
         Some(Answer {
             rcode: cached.rcode,
             records: cached.records,
+            source: Source::Cache,
+            upstream: None,
             authorities: cached.authorities,
             // Already remembered, which is how it came to be here.
             cacheable: Vec::new(),
@@ -883,6 +947,12 @@ impl Forwarder {
                 let kept = cacheable(&reply, &request.question);
                 Answer {
                     rcode: reply.rcode(),
+                    source: Source::Forwarded,
+                    // Which upstream answered is not in the reply. `resolve`
+                    // returns a message and the address that gave it is inside the
+                    // attempt loop, so naming it needs the resolver to report it
+                    // (`11-query-log.md` says which task is waiting on that).
+                    upstream: None,
                     cacheable: kept.sets,
                     denial: kept.denial,
                     failed,
@@ -904,6 +974,58 @@ impl Forwarder {
     }
 }
 
+/// One answered query, as the log records it.
+///
+/// The redaction happens here, where the row is made, and not on the way out:
+/// what is not written cannot leak, through a backup or through an endpoint
+/// somebody adds in two years (`12-privacy-levels.md`).
+fn row_for(
+    request: &Message<'_>,
+    response: &Message<'_>,
+    ctx: &QueryContext,
+    settings: &Settings,
+    source: Source,
+    upstream: Option<String>,
+    waited: Duration,
+) -> state::QueryRow {
+    let question = request.questions.first();
+    // When the query **arrived**, which is what a range query asks about. The clock
+    // is read here and the wait is taken off it, because a slow query recorded at
+    // the moment it finished lands in the wrong minute. Found by review.
+    let arrived = unix_millis().saturating_sub(i64::try_from(waited.as_millis()).unwrap_or(0));
+    state::QueryRow {
+        // A row without the address is still a row, so the totals stay right and
+        // only the machine is removed.
+        client: settings.store_clients.then(|| ctx.client.ip()),
+        name: settings
+            .store_names
+            .then(|| question.map(|question| question.name.to_string()))
+            .flatten(),
+        answers: u32::try_from(response.answers.len()).unwrap_or(u32::MAX),
+        elapsed_us: u64::try_from(waited.as_micros()).unwrap_or(u64::MAX),
+        upstream,
+        ..state::QueryRow::new(
+            arrived,
+            question.map_or(0, |question| question.qtype.value()),
+            response.rcode().value(),
+            source,
+        )
+    }
+}
+
+/// Now, in milliseconds since the Unix epoch.
+///
+/// The wall clock, because a row's time has to mean something to somebody reading
+/// it tomorrow. A clock before 1970 gives zero rather than a panic: a wrong
+/// timestamp on one row is better than a query path that stops.
+fn unix_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
 /// What the routing stage decided, before it becomes a message.
 ///
 /// `Clone` because coalescing hands one answer to every client waiting for it.
@@ -913,6 +1035,11 @@ impl Forwarder {
 struct Answer<'a> {
     rcode: Rcode,
     records: Vec<Record<'a>>,
+    /// Where this came from, for the query log (`11-query-log.md`). One value and
+    /// not a set of flags: a query has exactly one outcome.
+    source: Source,
+    /// Which upstream answered, when one did.
+    upstream: Option<String>,
     /// The record sets worth remembering, which are not the records being sent.
     /// A reply carries what the upstream chose to include; this is what the
     /// question actually reached (`resolver::cacheable`).
@@ -936,6 +1063,9 @@ impl<'a> Answer<'a> {
         Self {
             rcode,
             records: Vec::new(),
+            // Decided here, without asking anybody, which is what `local` means.
+            source: Source::Local,
+            upstream: None,
             cacheable: Vec::new(),
             denial: None,
             failed: false,
@@ -948,6 +1078,8 @@ impl<'a> Answer<'a> {
         Self {
             rcode: Rcode::NOERROR,
             records,
+            source: Source::Local,
+            upstream: None,
             // This server owns the name, so there is nothing to remember: the
             // answer is already as close to hand as a cached one would be.
             cacheable: Vec::new(),
@@ -2775,5 +2907,241 @@ mod tests {
                 .handle(&query[..len], context(Transport::Udp), &mut out)
                 .await;
         }
+    }
+
+    /// Every answered query becomes a row, and the row says what happened.
+    #[tokio::test]
+    async fn an_answered_query_becomes_a_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry =
+            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
+                .expect("a query log");
+        let service = DnsService::new().with_query_log(telemetry.log.clone());
+
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+        let mut out = Vec::new();
+        let response = service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(response, Response::Answered);
+
+        // The writer batches, so the row arrives within its wait rather than at
+        // once. This is the same wait a dashboard would see.
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.name.as_deref(), Some("example.test."));
+        assert_eq!(row.qtype, RecordType::A.value());
+        assert_eq!(row.rcode, Rcode::NOERROR.value());
+        assert_eq!(row.answers, 1);
+        assert_eq!(row.source, state::telemetry::Source::Local);
+        assert_eq!(
+            row.client.map(|c| c.to_string()).as_deref(),
+            Some("192.0.2.1")
+        );
+        assert!(row.at > 0, "the row has no time on it");
+    }
+
+    /// A packet this server will not answer produces no row. There is no client
+    /// waiting to account for.
+    #[tokio::test]
+    async fn a_query_that_is_dropped_becomes_no_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry =
+            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
+                .expect("a query log");
+        let service = DnsService::new().with_query_log(telemetry.log.clone());
+
+        let mut out = Vec::new();
+        let response = service
+            .handle(b"not a message", context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(response, Response::Drop);
+
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert!(read_rows(&telemetry.store).is_empty());
+    }
+
+    /// With names off, the name is nowhere in the row, and the row is still there
+    /// with its counts. The address is still there, because the two switches are
+    /// separate decisions (`12-privacy-levels.md`).
+    #[tokio::test]
+    async fn with_names_off_the_client_is_still_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry =
+            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
+                .expect("a query log");
+        let service = DnsService::new()
+            .with_query_log(telemetry.log.clone())
+            .built_with(Settings {
+                store_names: false,
+                ..Settings::default()
+            });
+
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].name, None);
+        assert_eq!(
+            rows[0].client.map(|address| address.to_string()).as_deref(),
+            Some("192.0.2.1")
+        );
+    }
+
+    /// With clients off, the name is still there and the row still counts.
+    #[tokio::test]
+    async fn with_clients_off_the_name_is_still_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry =
+            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
+                .expect("a query log");
+        let service = DnsService::new()
+            .with_query_log(telemetry.log.clone())
+            .built_with(Settings {
+                store_clients: false,
+                ..Settings::default()
+            });
+
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].client, None);
+        assert_eq!(rows[0].name.as_deref(), Some("example.test."));
+        assert_eq!(rows[0].answers, 1);
+    }
+
+    /// A change to the switches applies to the next query, with no restart. That is
+    /// what makes them settings rather than startup flags.
+    #[tokio::test]
+    async fn turning_a_switch_off_applies_to_the_next_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry =
+            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
+                .expect("a query log");
+        let service = DnsService::new().with_query_log(telemetry.log.clone());
+
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(
+            wait_for_rows(&telemetry.store, 1)[0].name.as_deref(),
+            Some("example.test.")
+        );
+
+        service.reload(
+            2,
+            Settings {
+                store_names: false,
+                ..Settings::default()
+            },
+        );
+        out.clear();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+
+        let rows = wait_for_rows(&telemetry.store, 2);
+        // Newest first, so the row from after the change is the first one.
+        assert_eq!(rows[0].name, None, "the change waited for a restart");
+        assert_eq!(rows[1].name.as_deref(), Some("example.test."));
+    }
+
+    /// The row's moment is when the query arrived, not when the answer was
+    /// finished. A slow query recorded at the end lands in the wrong minute.
+    #[tokio::test]
+    async fn the_row_says_when_the_query_arrived() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry =
+            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
+                .expect("a query log");
+        let service = DnsService::new().with_query_log(telemetry.log.clone());
+
+        // A context that says the query arrived a second ago, which is what a slow
+        // resolution looks like from here.
+        let ctx = QueryContext {
+            received_at: Instant::now() - Duration::from_secs(1),
+            ..context(Transport::Udp)
+        };
+        let before = unix_millis();
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+        let mut out = Vec::new();
+        service.handle(&query, ctx, &mut out).await;
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        let at = rows[0].at;
+        assert!(
+            at <= before - 900 && at >= before - 1100,
+            "the row says {at} and the query arrived about {} ",
+            before - 1000
+        );
+        assert!(rows[0].elapsed_us >= 1_000_000, "{}", rows[0].elapsed_us);
+    }
+
+    /// With both off, nothing of either is anywhere in the row
+    /// (`12-privacy-levels.md`).
+    #[tokio::test]
+    async fn what_is_not_stored_is_not_in_the_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry =
+            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
+                .expect("a query log");
+        let service = DnsService::new()
+            .with_query_log(telemetry.log.clone())
+            .built_with(Settings {
+                store_names: false,
+                store_clients: false,
+                ..Settings::default()
+            });
+
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        let row = &rows[0];
+        assert_eq!(row.name, None);
+        assert_eq!(row.client, None);
+        // The whole row, not only the two columns: a redaction that leaves the
+        // value in a third place is not a redaction.
+        let whole = format!("{row:?}");
+        assert!(!whole.contains("example"), "{whole}");
+        assert!(!whole.contains("192.0.2.1"), "{whole}");
+        // And what the row is for still works.
+        assert_eq!(row.qtype, RecordType::A.value());
+        assert_eq!(row.answers, 1);
+    }
+
+    /// The rows the log holds, read the way the API reads them.
+    fn read_rows(store: &state::TelemetryStore) -> Vec<state::QueryRow> {
+        store
+            .reader()
+            .expect("a reader")
+            .between(0, i64::MAX, None, 100)
+            .expect("a range")
+            .rows
+    }
+
+    /// Wait for the writer's batch, which is 500 milliseconds at the outside.
+    fn wait_for_rows(store: &state::TelemetryStore, want: usize) -> Vec<state::QueryRow> {
+        for _ in 0..40 {
+            let rows = read_rows(store);
+            if rows.len() >= want {
+                return rows;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the query log never held {want} rows");
     }
 }

@@ -37,7 +37,7 @@ No RFC. What is recorded is chosen so a question has one answer.
 | `qtype`       | The question's type                                   |
 | `rcode`       | The response code sent                                |
 | `answers`     | How many records were in the answer                   |
-| `elapsed_us`  | How long the client waited                            |
+| `elapsed_us`  | How long this server took to answer, in microseconds  |
 | `source`      | Cache, forwarded, local, or blocked                   |
 | `upstream`    | Which upstream answered, when one did                 |
 | `dnssec`      | The validation state, from phase 07                   |
@@ -46,6 +46,12 @@ No RFC. What is recorded is chosen so a question has one answer.
 | `block_rule`  | Which rule in it                                      |
 | `block_name`  | The name that matched, when it is not the one asked   |
 | `chain`       | The alias chain the answer followed, as JSON          |
+
+`elapsed_us` runs from the moment the transport handed the query over to the
+moment the answer was written. That is what this server can see. The time on
+the wire either side of that is not in it, and the same boundary is where the
+latency metric is taken. Review asked for the column to say so rather than to
+claim the whole of what the client waited.
 
 The last five are empty until phase 04 and the columns exist now. Adding a
 column later is a migration; having the shape right from the start is free.
@@ -172,9 +178,14 @@ it arrives. The number is here because it is the one that decides the default.
 
 - [x] `telemetry.sqlite` schema: the table above, and the three indexes.
 - [x] `QueryRow` and `QueryLog`, with a bounded channel.
-- [x] `record` never waits; a full queue drops and counts.
+- [x] `record` never waits; a full queue drops and counts. The counting is
+      lock-free. The first version took a mutex on the hottest path in the server,
+      and a lock there is one every worker can wait behind. Found by review.
 - [x] The writer thread: batch of 256 or 500 milliseconds, one transaction. A
-      thread rather than a task, for the reason in `08-state-stores.md`.
+      thread rather than a task, for the reason in `08-state-stores.md`. A shutdown
+      writes what is on the queue in batches until it is empty, rather than one
+      batch: the first version lost the rest of a full queue at every stop. Found
+      by review.
 - [x] Retention by age and by size, on a timer, oldest first, bounded per pass.
 - [x] Metrics: rows written, rows dropped, and the database size. Queue depth
       needs a gauge the sender can read, and `std::sync::mpsc` does not offer
@@ -182,19 +193,39 @@ it arrives. The number is here because it is the one that decides the default.
 - [x] Record which intervals had drops, so a range query can say it is
       incomplete rather than looking complete. As an interval, because the writer
       notices a drop after it happened.
-- [ ] Call `record` from the pipeline, after the answer is sent.
+- [x] Call `record` from the pipeline, after the answer is sent. A query this
+      server drops produces no row: there is no client waiting to account for.
+- [ ] The `upstream` column. `Resolution::resolve` returns a message, and which
+      address answered is inside its attempt loop, so naming it needs the resolver
+      to report it. Every other column is filled. The per-upstream metrics answer
+      "which upstream is failing" meanwhile.
 - [x] The blocking columns, empty until phase 04, including the matched name
       and the alias chain that phase needs.
-- [ ] `GET /api/v1/queries` with a time range, a client filter and paging (needs
-      `09-http-api.md`).
+- [x] `GET /api/v1/queries` with a time range, a client filter and paging. A
+      thousand rows at most in one answer. A month of a busy server is millions of
+      rows, and a caller must not be able to ask for all of them at once.
+- [x] `retention_days` in `server.toml`, read by the writer from an atomic so a
+      change applies from the next pruning pass rather than at the next start.
 
 ## Testing
 
-- **Every answered query becomes a row**, for each of the four sources.
+- **Every answered query becomes a row**, and a packet this server drops becomes
+  none. The sources a phase can produce are what it checks: `local` and `cache`
+  and `forwarded` today, and `blocked` with phase 04.
+- **The endpoint answers a range**, filters by client, pages, and refuses a range
+  that holds nothing and a client that is not an address.
+- **A log that is not running says so**, rather than answering an empty list.
 - **A full queue drops rather than waits.** Fill it, and assert the query path's
   latency is unchanged and the dropped counter moved.
 - **A batch is one transaction.** Assert the write count rather than the row
   count.
+- **A shutdown writes the whole queue**, not one batch of it.
+- **Rows written in one millisecond have an order**, so a caller paging through a
+  range sees each of them once.
+- **The row carries the arrival moment**, and not the moment the answer was
+  finished. A slow query is what proves it.
+- **A change to the privacy switches applies to the next query**, with no restart,
+  and each switch is tested on its own.
 - **Retention by size prunes oldest first**, and by age likewise.
 - **The range query answers everything recorded for one client between two
   timestamps**, using the index rather than a scan, and reports the interval as

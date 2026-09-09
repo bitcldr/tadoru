@@ -256,9 +256,9 @@ history must not delay a configuration change.
 - [x] Unix domain socket listener in the runtime directory, mode 0660.
 - [x] Optional TCP listener, refused when authentication is not configured.
 - [ ] The resource groups above, `GET` for each. `server`, `node`, `users`,
-      `revisions` and `health` are served, with `setup`, `session` and `tokens`
-      from `10-auth-tokens.md`. `blocking`, `clients` and `zones` need the files
-      phases 04 and 05 add.
+      `revisions`, `queries` and `health` are served, with `setup`, `session` and
+      `tokens` from `10-auth-tokens.md`. `blocking`, `clients` and `zones` need the
+      files phases 04 and 05 add, and `stats` is `13-stats.md`.
 - [ ] `POST` to a collection to create, `DELETE` to remove, both as commands
       (needs a collection, and the first is `/zones` in phase 04).
 - [ ] A multi-file change becomes one `Batch` and one revision. The write path

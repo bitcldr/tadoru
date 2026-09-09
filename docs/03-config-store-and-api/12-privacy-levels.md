@@ -121,10 +121,10 @@ applied to the configuration and not to the log.
 
 ## Tasks
 
-- [ ] `store_names` and `store_clients` in `server.toml`, both on by default.
-- [ ] Redact in the pipeline, from the snapshot, when the row is made.
-- [ ] `Option` columns, so absent is a state and not an empty string.
-- [ ] Keep the row when a client is not stored.
+- [x] `store_names` and `store_clients` in `server.toml`, both on by default.
+- [x] Redact in the pipeline, from the snapshot, when the row is made.
+- [x] `Option` columns, so absent is a state and not an empty string.
+- [x] Keep the row when a client is not stored.
 - [ ] The API says how many rows and how many buckets carry a value when the
       setting is turned off.
 - [ ] `keep`, `redact` and `purge`, with `keep` the default.
@@ -132,8 +132,9 @@ applied to the configuration and not to the log.
       aggregates built from it.
 - [ ] Both are audited.
 - [ ] `13-stats.md` aggregates skip what is not stored, from new rows.
-- [ ] The defaults are in the commented default file, with a sentence about what
-      each one means.
+- [x] The defaults are in the commented default file, with a sentence about what
+      each one means. `retention_days` is there too, because it is the third
+      setting in the table above.
 
 ## Testing
 

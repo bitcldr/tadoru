@@ -48,6 +48,8 @@ pub struct Server {
     pub failure_ttl: Option<u32>,
     pub store_names: Option<bool>,
     pub store_clients: Option<bool>,
+    /// How long a query log row is kept, in days.
+    pub retention_days: Option<u32>,
 }
 
 /// `users.toml` as it is written: identities and roles, and nothing that proves
