@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use ariadne_core::{ChangeOrigin, CommandId, CommandState};
 use sha2::Digest;
-use state::{ControlStore, StoreError};
+use state::{ControlStore, Recorded, StoreError};
 
 use crate::atomic;
 use crate::error::ConfigError;
@@ -41,12 +41,29 @@ pub struct Command {
 
 /// What a command changes.
 ///
-/// A change, not a file. `Set` and `ZoneUpdate` are not here yet: `Set` needs
-/// the `toml_edit` path from `02-config-files.md`, and `ZoneUpdate` needs the
-/// zone engine and its journal marks from phase 09. The feature file says so
-/// beside their tasks.
+/// A change, not a file. `ZoneUpdate` is not here yet: it needs the zone engine
+/// and its journal marks from phase 09, and the feature file says so beside its
+/// task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Payload {
+    /// Change one setting and leave the rest of the file exactly as it is.
+    ///
+    /// This is what the API and the command line send for a single value, and it
+    /// goes through `toml_edit`, so the comments and the layout somebody wrote
+    /// survive a program changing one number (`02-config-files.md`). Replacing
+    /// the file with a serialized struct would lose them, and the comments are
+    /// the reason to open the file at all.
+    ///
+    /// `value` is TOML text, not a string: `3`, `true`, `["1.1.1.1"]`. What a
+    /// setting holds is the file's business, so this carries the value the way
+    /// the file spells it rather than a type this enum would have to enumerate.
+    Set {
+        path: PathBuf,
+        /// The setting's name, as it appears in the file.
+        setting: String,
+        /// The value, as TOML text.
+        value: String,
+    },
     /// Replace one file with this content, which is what a hand edit produces:
     /// a person editing a file has already made the whole content, and there is
     /// no smaller change to describe.
@@ -180,14 +197,20 @@ pub struct ConfigManager {
     /// lives in the binary. `config` cannot call `server` (the crate map runs the
     /// other way), so the binary hands the check in.
     preflight: Option<Preflight>,
-    /// What makes the published generation the one being served.
+    /// What makes the new generation the one being served.
     ///
-    /// Called straight after the publish, with the lock still held. That is what
-    /// makes the whole change one step: preflight, publish, commit, in order,
-    /// with nothing else applying in between. Doing it from a task woken by the
-    /// `watch` channel instead let two commands both preflight before either
-    /// committed, and the second one then decided against listeners that the
-    /// first was about to change. Found by review.
+    /// Called with the lock still held, **before** the publish. That is what makes
+    /// the whole change one step: preflight, commit, publish, in order, with
+    /// nothing else applying in between. Doing it from a task woken by the `watch`
+    /// channel instead let two commands both preflight before either committed,
+    /// and the second one then decided against listeners that the first was about
+    /// to change. Found by review.
+    ///
+    /// The hook is given the snapshot as an argument and must not read `Live` to
+    /// find it: the published pointer still holds the generation before this one
+    /// until the hook returns. That order is deliberate, so that a revision a
+    /// reader can see is a revision the query path is already running
+    /// (`07-hot-reload.md`).
     commit: Option<Committed>,
 }
 
@@ -200,11 +223,15 @@ pub struct ConfigManager {
 /// [`Committed`] apply: do not call back into the manager, and do not be slow.
 pub type Preflight = Box<dyn Fn(&Snapshot) -> Result<(), String> + Send + Sync>;
 
-/// Run after the generation is published, to make it the one being served.
+/// Run before the generation is published, to make it the one being served.
 ///
 /// It returns nothing, because there is nothing it can refuse: what could fail
 /// was done by the preflight, and everything here is a pointer write or handing
 /// an already-bound socket to a task.
+///
+/// The snapshot arrives as the argument, and reading `Live` instead would find the
+/// generation before this one: the publish follows this, so that a revision a
+/// reader can see is a revision the query path is already running.
 ///
 /// Called with the config manager's lock held. So it must not submit a command or
 /// reconcile, which would wait for a lock its own caller holds, and it must not
@@ -351,8 +378,18 @@ impl ConfigManager {
         read_set(directory).map_err(CommandError::Invalid)
     }
 
-    pub fn control(&self) -> &ControlStore {
-        &self.control
+    /// The audit trail, newest first.
+    ///
+    /// A read, not the store. Handing out `&ControlStore` would hand out its
+    /// write methods with it, and the single-writer rule would then rest on
+    /// everybody choosing not to call them (ADR-005). Found by review.
+    pub fn audit(&self, since: i64, limit: usize) -> Result<Vec<Recorded>, CommandError> {
+        self.control.audit(since, limit).map_err(CommandError::from)
+    }
+
+    /// The newest command that was refused, for `/health` to report.
+    pub fn last_failure(&self) -> Result<Option<Recorded>, CommandError> {
+        self.control.last_failure().map_err(CommandError::from)
     }
 
     /// Apply a list of changes, deciding and applying under one lock.
@@ -635,17 +672,23 @@ impl ConfigManager {
                 generation,
                 snapshot,
             }) => {
-                // Published and served before the row is written, and before the
-                // config root is. The pointer has moved, so this generation is
-                // what the server runs; a failure to write the audit row must
-                // not leave the server answering under the generation before it.
+                // Served before the row is written, and before the config root
+                // is. The pointer has moved, so this generation is what the
+                // server runs, and a failure to write the audit row must not
+                // leave the server answering under the generation before it.
                 // The row stays at `staged`, which recovery finishes.
                 // Found by review.
-                if let Some(live) = &self.live {
-                    live.publish(snapshot.clone());
-                }
+                //
+                // The commit runs before the publish, so a reader that sees the
+                // published revision sees one the query path is already using.
+                // The other order let `/health` report a revision the pipeline
+                // had not loaded yet. Both are inside the lock, so no other
+                // command interleaves either way. Found by review.
                 if let Some(commit) = &self.commit {
                     commit(&snapshot);
+                }
+                if let Some(live) = &self.live {
+                    live.publish(snapshot.clone());
                 }
 
                 self.control
@@ -696,6 +739,18 @@ impl ConfigManager {
         //    Without this, `ReplaceFile` with a broken `server.toml` activated
         //    and the next start refused to come up. Found by review.
         let files = self.next_files(command, current)?;
+        // What the older revision does not have, for a rollback. The manifest
+        // needs it, because an absent file is otherwise indistinguishable from one
+        // that failed to copy (`03-generations.md`).
+        let rolled_back_deletions = match command.payload {
+            Payload::Rollback { .. } => self
+                .current_files(current)?
+                .keys()
+                .filter(|path| !files.contains_key(*path))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
 
         // Validating **is** building what the server will run. A generation that
         // validated can therefore always be published, because the value was
@@ -718,7 +773,8 @@ impl ConfigManager {
             )));
         }
 
-        let deletions = deletions_in(&command.payload);
+        let mut deletions = deletions_in(&command.payload);
+        deletions.extend(rolled_back_deletions);
         let staged = self
             .generations
             .stage(revision, current, &files, deletions)?;
@@ -755,15 +811,34 @@ impl ConfigManager {
     /// The file set this command produces.
     fn next_files(&self, command: &Command, current: Option<u64>) -> Result<FileSet, CommandError> {
         if let Payload::Rollback { to } = command.payload {
-            return Err(CommandError::Invalid(ConfigError::invalid(
-                &self.roots.config.path,
-                "payload",
-                format!(
-                    "rolling back to revision {to} needs the generation's manifest, \
-                     which lives beside the command in the control database. \
-                     That lookup is the next piece of work"
-                ),
-            )));
+            // The content of an older revision, as a **new** one. The history
+            // stays append-only, so the audit log can say "revision 9 restored
+            // the content of revision 6" rather than a number going backwards
+            // (`03-generations.md`).
+            //
+            // Read from that generation's directory and checked against what the
+            // command log recorded for it, so a directory somebody edited by hand
+            // cannot become the configuration by being rolled back to.
+            if Some(to) == current {
+                return Err(CommandError::Invalid(ConfigError::invalid(
+                    &self.roots.config.path,
+                    "payload",
+                    format!("revision {to} is already running"),
+                )));
+            }
+            let generation = self.recorded_generation(to)?.ok_or_else(|| {
+                CommandError::Invalid(ConfigError::invalid(
+                    &self.generations.directory(to),
+                    "payload",
+                    format!(
+                        "there is no revision {to} in the command log, so there is \
+                         nothing to roll back to"
+                    ),
+                ))
+            })?;
+            let files = self.files_of(to)?;
+            verify_against(&generation, &files, &self.generations.directory(to))?;
+            return Ok(files);
         }
 
         let mut files = self.current_files(current)?;
@@ -1044,6 +1119,24 @@ fn apply_payload(
             let scope = scope_of(path);
             files.insert(path.clone(), (content.clone().into_bytes(), scope));
         }
+        Payload::Set {
+            path,
+            setting,
+            value,
+        } => {
+            let Some((current, scope)) = files.get(path) else {
+                return Err(missing(roots, path, "changed"));
+            };
+            let text = std::str::from_utf8(current).map_err(|_| {
+                CommandError::Invalid(ConfigError::invalid(
+                    &roots.config.path.join(path),
+                    "content",
+                    "is not text, so a setting cannot be changed in it",
+                ))
+            })?;
+            let changed = set_in_text(&roots.config.path.join(path), text, setting, value)?;
+            files.insert(path.clone(), (changed.into_bytes(), *scope));
+        }
         Payload::CreateFile { path, content } => {
             if files.contains_key(path) {
                 return Err(CommandError::Invalid(ConfigError::invalid(
@@ -1105,6 +1198,103 @@ fn apply_payload(
     Ok(())
 }
 
+/// One setting changed in a file's text, with everything else left alone.
+///
+/// `toml_edit` keeps a document tree with the comments and the whitespace in it,
+/// so what comes back is the operator's file with one value different. A setting
+/// that is not there yet is added at the end of the table, uncommented, which is
+/// what "set it" means for a file whose defaults are all commented out.
+fn set_in_text(
+    file: &std::path::Path,
+    text: &str,
+    setting: &str,
+    value: &str,
+) -> Result<String, CommandError> {
+    let mut document: toml_edit::DocumentMut =
+        text.parse().map_err(|error: toml_edit::TomlError| {
+            ConfigError::invalid(file, "content", error.to_string())
+        })?;
+
+    // The value is parsed as TOML rather than taken as a string, so `3` is a
+    // number and `"3"` is text, exactly as the file spells them. A caller that
+    // sends nonsense finds out here rather than at the next start.
+    let parsed = format!("value = {value}")
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|error: toml_edit::TomlError| {
+            ConfigError::invalid(
+                file,
+                setting,
+                format!("{value} is not a value this file can hold: {error}"),
+            )
+        })?;
+    let item = parsed
+        .get("value")
+        .ok_or_else(|| ConfigError::invalid(file, setting, "has no value"))?
+        .clone();
+
+    // A default file is prose and commented-out settings, so the first change to
+    // one has nowhere to go: the document has no keys at all, and a new key lands
+    // above the file's own banner while the commented default stays below saying
+    // something else. Uncommenting the line the setting is documented at puts the
+    // value where a person would have put it. Found by reading the file the API
+    // had just edited.
+    let path: Vec<&str> = setting.split('.').collect();
+    if path.len() == 1
+        && document.get(setting).is_none()
+        && let Some(uncommented) = uncomment_default(text, setting, value)
+        && let Ok(parsed) = uncommented.parse::<toml_edit::DocumentMut>()
+        && parsed.get(setting).is_some()
+    {
+        return Ok(uncommented);
+    }
+
+    // A dotted setting reaches into a table, which the files of this phase do not
+    // have and later ones do. One level at a time, and a name that is not a table
+    // is refused rather than replaced.
+    let mut table = document.as_table_mut();
+    let (last, parents) = path
+        .split_last()
+        .ok_or_else(|| ConfigError::invalid(file, setting, "is not a setting"))?;
+    for parent in parents {
+        table = table
+            .entry(parent)
+            .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| {
+                ConfigError::invalid(
+                    file,
+                    setting,
+                    format!("{parent} is a value in this file, not a group of settings"),
+                )
+            })?;
+    }
+    // The comment above a setting is the **key's** decoration, so replacing the
+    // pair takes the comment with it. Kept and put back, which is the whole point
+    // of editing the document rather than writing the file out again. Found by a
+    // test that asserted the comments survived and watched them go.
+    let decor = table.key(last).map(|key| key.leaf_decor().clone());
+    // And the comment **after** a value is the value's own decoration, so a
+    // setting written `max_retries = 3 # why` loses the why unless this carries
+    // it across too. Found by review.
+    let after = table
+        .get(last)
+        .and_then(toml_edit::Item::as_value)
+        .map(|value| value.decor().clone());
+    table.insert(last, item);
+    if let Some(decor) = decor
+        && let Some(mut key) = table.key_mut(last)
+    {
+        *key.leaf_decor_mut() = decor;
+    }
+    if let Some(after) = after
+        && let Some(value) = table.get_mut(last).and_then(toml_edit::Item::as_value_mut)
+    {
+        *value.decor_mut() = after;
+    }
+
+    Ok(document.to_string())
+}
+
 fn missing(roots: &Roots, path: &std::path::Path, verb: &str) -> CommandError {
     CommandError::Invalid(ConfigError::invalid(
         &roots.config.path.join(path),
@@ -1121,8 +1311,125 @@ fn deletions_in(payload: &Payload) -> Vec<PathBuf> {
     match payload {
         Payload::DeleteFile { path } => vec![path.clone()],
         Payload::Batch(members) => members.iter().flat_map(deletions_in).collect(),
+        // A rollback's deletions are whatever the older revision does not have,
+        // which the caller computes from the two file sets: this function sees the
+        // payload alone.
         _ => Vec::new(),
     }
+}
+
+/// The commented default line for a setting, turned into the setting itself.
+///
+/// `None` unless exactly one line before the first table header comments out this
+/// setting. One line, because two would make the choice a guess. Before the first
+/// header, because a commented line under `[a_table]` documents a setting in that
+/// table and not this one. The caller parses the result and edits the document
+/// instead when it does not hold.
+fn uncomment_default(text: &str, setting: &str, value: &str) -> Option<String> {
+    let mut found = None;
+    for (number, line) in text.split_inclusive('\n').enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('[') {
+            break;
+        }
+        // `#:` is a default file's prose, and `# key = ...` is a setting it wrote
+        // out commented. Only the second is a line to bring to life.
+        let Some(rest) = trimmed.strip_prefix('#') else {
+            continue;
+        };
+        let Some(after) = rest.trim_start().strip_prefix(setting) else {
+            continue;
+        };
+        if !after.trim_start().starts_with('=') {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(number);
+    }
+
+    let number = found?;
+    let mut written = String::with_capacity(text.len() + value.len());
+    // `split_inclusive` keeps each line's ending, so a file written with CRLF stays
+    // that way and a file with no last newline does not grow one. Rebuilding from
+    // `lines()` rewrote every ending in the file. Found by review.
+    for (at, line) in text.split_inclusive('\n').enumerate() {
+        if at == number {
+            written.push_str(setting);
+            written.push_str(" = ");
+            written.push_str(value);
+            written.push_str(ending(line));
+        } else {
+            written.push_str(line);
+        }
+    }
+    Some(written)
+}
+
+/// What a line ends with, which is nothing at the end of a file.
+fn ending(line: &str) -> &'static str {
+    if line.ends_with("\r\n") {
+        "\r\n"
+    } else if line.ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    }
+}
+
+/// Check a file set against what a generation was recorded as holding.
+///
+/// A rollback reads a directory, and a directory can be edited. The manifest in
+/// the command log is what says which bytes that revision had, so a rollback
+/// carries the recorded hashes rather than trusting the files it found.
+fn verify_against(
+    generation: &ConfigGeneration,
+    files: &FileSet,
+    directory: &std::path::Path,
+) -> Result<(), CommandError> {
+    use sha2::Digest as _;
+
+    // A file the manifest does not name. Every manifest entry being present does
+    // not say the set holds nothing else, and a generation restored with an extra
+    // file is a generation that is not what was recorded. Found by review.
+    //
+    // A file that is **missing** is left to the loop below, which names it. The
+    // first version of this compared counts and then guessed at "a file", which
+    // told an operator the opposite of what was wrong. Found by review.
+    let named: std::collections::BTreeSet<_> = generation
+        .manifest
+        .iter()
+        .map(|entry| &entry.path)
+        .collect();
+    if let Some(extra) = files.keys().find(|path| !named.contains(path)) {
+        return Err(CommandError::Invalid(ConfigError::invalid(
+            directory,
+            "generation",
+            format!(
+                "holds {}, which this revision was not recorded as holding",
+                extra.display()
+            ),
+        )));
+    }
+
+    for entry in &generation.manifest {
+        let Some((contents, _)) = files.get(&entry.path) else {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &directory.join(&entry.path),
+                "generation",
+                "is in what this revision was recorded as holding and is not there",
+            )));
+        };
+        if <[u8; 32]>::from(sha2::Sha256::digest(contents)) != entry.digest {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &directory.join(&entry.path),
+                "generation",
+                "is not what this revision was recorded as holding",
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// An identifier for a command, from what it carries and what is running.
@@ -1142,6 +1449,13 @@ pub fn command_id(prefix: &str, payload: &Payload, revision: u64) -> CommandId {
     let mut hasher = sha2::Sha256::new();
     hasher.update(revision.to_le_bytes());
     hash_payload(payload, &mut hasher);
+    named(prefix, hasher)
+}
+
+/// A hash, as the identifier a submitter is known by.
+fn named(prefix: &str, hasher: sha2::Sha256) -> CommandId {
+    use sha2::Digest as _;
+
     let digest: [u8; 32] = hasher.finalize().into();
     let hex: String = digest[..12]
         .iter()
@@ -1155,6 +1469,24 @@ pub fn command_id(prefix: &str, payload: &Payload, revision: u64) -> CommandId {
     })
 }
 
+/// An identifier from a key the client chose and the change it asked for.
+///
+/// The key alone would let one key answer for two different changes: a client
+/// that reuses a key by mistake would be told its second change was applied when
+/// the first one was. The revision is deliberately **not** in here. A client
+/// retrying after a timeout does not know whether its first attempt moved the
+/// revision, and an identifier that changed with it would apply the change twice
+/// (`09-http-api.md`). Found by review.
+pub fn command_id_for_key(prefix: &str, key: &str, payload: &Payload) -> CommandId {
+    use sha2::Digest as _;
+
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"keyed");
+    field(key.as_bytes(), &mut hasher);
+    hash_payload(payload, &mut hasher);
+    named(prefix, hasher)
+}
+
 /// Everything a payload carries, into a hash.
 ///
 /// Paths go in as **bytes** rather than through `Display`, which is lossy: two
@@ -1166,6 +1498,16 @@ fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
     use sha2::Digest as _;
 
     match payload {
+        Payload::Set {
+            path,
+            setting,
+            value,
+        } => {
+            hasher.update(b"set");
+            field(path.as_os_str().as_encoded_bytes(), hasher);
+            field(setting.as_bytes(), hasher);
+            field(value.as_bytes(), hasher);
+        }
         Payload::ReplaceFile { path, content } => {
             hasher.update(b"replace");
             field(path.as_os_str().as_encoded_bytes(), hasher);
@@ -1211,6 +1553,11 @@ fn field(bytes: &[u8], hasher: &mut sha2::Sha256) {
 /// What the audit log shows for a payload.
 fn summarize(payload: &Payload) -> String {
     match payload {
+        Payload::Set {
+            path,
+            setting,
+            value,
+        } => format!("set {setting} to {value} in {}", path.display()),
         Payload::ReplaceFile { path, .. } => format!("replace {}", path.display()),
         Payload::CreateFile { path, .. } => format!("create {}", path.display()),
         Payload::DeleteFile { path } => format!("delete {}", path.display()),
@@ -1642,6 +1989,91 @@ mod tests {
             .unwrap();
 
         assert_eq!(*seen.lock().unwrap(), vec![1, 2]);
+    }
+
+    /// A setting changed through `Set` keeps the comments and the layout around
+    /// it, which is the whole reason the write path has `Set` and not only
+    /// `ReplaceFile`.
+    #[test]
+    fn setting_one_value_keeps_the_rest_of_the_file() {
+        let (_dir, manager) = manager();
+        let written = "# what this file is for\n\n# max_retries = 2\nlatency_alpha = 20\n";
+        manager
+            .submit(command("c1", replace("server.toml", written)), 100)
+            .unwrap();
+
+        manager
+            .submit(
+                command(
+                    "c2",
+                    Payload::Set {
+                        path: PathBuf::from("server.toml"),
+                        setting: "latency_alpha".into(),
+                        value: "35".into(),
+                    },
+                ),
+                200,
+            )
+            .unwrap();
+
+        let after = running(&manager, "server.toml");
+        assert!(after.contains("# what this file is for"), "{after}");
+        assert!(after.contains("# max_retries = 2"), "{after}");
+        assert!(after.contains("latency_alpha = 35"), "{after}");
+        assert!(!after.contains("latency_alpha = 20"), "{after}");
+    }
+
+    /// A setting that is not in the file yet is added, which is what "set it"
+    /// means for a file whose defaults are all commented out.
+    #[test]
+    fn setting_a_value_that_is_not_there_adds_it() {
+        let (_dir, manager) = manager();
+        manager
+            .submit(
+                command(
+                    "c1",
+                    Payload::Set {
+                        path: PathBuf::from("server.toml"),
+                        setting: "max_retries".into(),
+                        value: "4".into(),
+                    },
+                ),
+                100,
+            )
+            .unwrap();
+
+        assert!(running(&manager, "server.toml").contains("max_retries = 4"));
+    }
+
+    /// A value that is not TOML, and a value the file refuses, are both refused
+    /// before anything is written.
+    #[test]
+    fn a_value_the_file_cannot_hold_is_refused() {
+        let (_dir, manager) = manager();
+        let set = |name: &str, setting: &str, value: &str| {
+            manager.submit(
+                command(
+                    name,
+                    Payload::Set {
+                        path: PathBuf::from("server.toml"),
+                        setting: setting.into(),
+                        value: value.into(),
+                    },
+                ),
+                100,
+            )
+        };
+
+        let error = set("c1", "max_retries", "not a value").expect_err("that is not TOML");
+        assert!(error.to_string().contains("max_retries"), "{error}");
+
+        let error = set("c2", "max_retries", "900").expect_err("900 is outside the range");
+        assert!(error.to_string().contains("max_retries"), "{error}");
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            None,
+            "a refused setting became a revision"
+        );
     }
 
     /// What is in the running generation, as text.
@@ -3148,20 +3580,308 @@ mod tests {
         assert_eq!(manager.generations.current().unwrap(), None);
     }
 
-    /// Rollback needs the manifest of the revision being restored, which lives
-    /// beside the command. Saying so beats a rollback that half works.
+    /// A rollback is a new revision with an older one's content, so the history
+    /// stays append-only and the audit log can say what happened
+    /// (`03-generations.md`).
     #[test]
-    fn rollback_says_what_it_still_needs() {
+    fn a_rollback_is_a_new_revision_with_the_old_content() {
         let (_dir, manager) = manager();
         manager
-            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .submit(command("c1", replace("server.toml", "# the first\n")), 100)
+            .unwrap();
+        manager
+            .submit(command("c2", replace("server.toml", "# the second\n")), 200)
+            .unwrap();
+
+        let applied = manager
+            .submit(command("c3", Payload::Rollback { to: 1 }), 300)
+            .expect("revision 1 is in the log");
+
+        assert_eq!(applied.revision, 3, "a rollback moved a number backwards");
+        assert_eq!(running(&manager, "server.toml"), "# the first\n");
+
+        let audit = manager.control.audit(0, 10).unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|row| row.revision == 3 && row.summary.contains("roll back to revision 1")),
+            "the audit log does not say what happened: {audit:?}"
+        );
+    }
+
+    /// A revision the command log does not know is not something to roll back to.
+    /// A directory that happens to be there proves nothing about what was in it.
+    #[test]
+    fn a_rollback_to_a_revision_that_was_never_recorded_is_refused() {
+        let (_dir, manager) = manager();
+        manager
+            .submit(command("c1", replace("server.toml", "# the first\n")), 100)
             .unwrap();
 
         let error = manager
-            .submit(command("c2", Payload::Rollback { to: 1 }), 200)
-            .expect_err("not built yet");
-        assert!(error.to_string().contains("manifest"), "{error}");
-        assert_eq!(manager.generations.current().unwrap(), Some(1));
+            .submit(command("c2", Payload::Rollback { to: 7 }), 200)
+            .expect_err("there is no revision 7");
+        assert!(
+            error.to_string().contains("nothing to roll back to"),
+            "{error}"
+        );
+    }
+
+    /// The files of the revision being restored are checked against what it was
+    /// recorded as holding, so a directory somebody edited cannot become the
+    /// configuration by being rolled back to.
+    #[test]
+    fn a_rollback_refuses_a_generation_that_was_changed_on_disk() {
+        let (_dir, manager) = manager();
+        manager
+            .submit(command("c1", replace("server.toml", "# the first\n")), 100)
+            .unwrap();
+        manager
+            .submit(command("c2", replace("server.toml", "# the second\n")), 200)
+            .unwrap();
+
+        std::fs::write(
+            manager.generations.directory(1).join("server.toml"),
+            "# somebody edited the history\n",
+        )
+        .unwrap();
+
+        let error = manager
+            .submit(command("c3", Payload::Rollback { to: 1 }), 300)
+            .expect_err("that generation is not what it was");
+        assert!(error.to_string().contains("recorded as holding"), "{error}");
+        assert_eq!(running(&manager, "server.toml"), "# the second\n");
+    }
+
+    /// A generation that grew a file it was never recorded as holding is refused
+    /// too. Checking every recorded file says nothing about what else is there,
+    /// and rolling that back would run a configuration nobody applied.
+    #[test]
+    fn a_rollback_refuses_a_generation_that_grew_a_file() {
+        let (_dir, manager) = manager();
+        manager
+            .submit(command("c1", replace("server.toml", "# the first\n")), 100)
+            .unwrap();
+        manager
+            .submit(command("c2", replace("server.toml", "# the second\n")), 200)
+            .unwrap();
+
+        std::fs::write(
+            manager.generations.directory(1).join("blocking.toml"),
+            "# a file that was never applied\n",
+        )
+        .unwrap();
+
+        let error = manager
+            .submit(command("c3", Payload::Rollback { to: 1 }), 300)
+            .expect_err("that generation holds more than it was recorded as holding");
+        assert!(error.to_string().contains("blocking.toml"), "{error}");
+        assert_eq!(running(&manager, "server.toml"), "# the second\n");
+    }
+
+    /// A file written with CRLF stays that way, and a file with no last newline
+    /// does not grow one. An edit that rewrote every line ending in the file would
+    /// show up as a change to every line in whatever the operator diffs it with.
+    #[test]
+    fn an_edit_keeps_the_line_endings_the_file_had() {
+        let crlf = "#: prose\r\n\r\n# max_retries = 2\r\n";
+        let after = set_in_text(
+            std::path::Path::new("server.toml"),
+            crlf,
+            "max_retries",
+            "4",
+        )
+        .unwrap();
+        assert_eq!(
+            after,
+            "#: prose\r\n\r\n max_retries = 4\r\n".replace(" max", "max")
+        );
+
+        let no_last_newline = "# max_retries = 2";
+        let after = set_in_text(
+            std::path::Path::new("server.toml"),
+            no_last_newline,
+            "max_retries",
+            "4",
+        )
+        .unwrap();
+        assert_eq!(after, "max_retries = 4");
+    }
+
+    /// A setting the file documents and leaves commented is brought to life where
+    /// it is documented, rather than added above the file's own banner.
+    #[test]
+    fn a_first_change_replaces_the_commented_default() {
+        let text = concat!(
+            "#: server.toml - how this server resolves.\n",
+            "\n",
+            "#: How many times to ask again.\n",
+            "\n",
+            "# max_retries = 2\n",
+        );
+        let after = set_in_text(
+            std::path::Path::new("server.toml"),
+            text,
+            "max_retries",
+            "4",
+        )
+        .unwrap();
+
+        assert_eq!(
+            after,
+            concat!(
+                "#: server.toml - how this server resolves.\n",
+                "\n",
+                "#: How many times to ask again.\n",
+                "\n",
+                "max_retries = 4\n",
+            )
+        );
+    }
+
+    /// A setting that is already written is edited in place, and the commented
+    /// line somewhere else in the file is left alone. Two candidates make the
+    /// choice a guess, so the document edit takes it.
+    #[test]
+    fn a_setting_that_is_written_is_not_looked_for_in_the_comments() {
+        let text = "# max_retries = 2\nmax_retries = 3\n";
+        let after = set_in_text(
+            std::path::Path::new("server.toml"),
+            text,
+            "max_retries",
+            "4",
+        )
+        .unwrap();
+        assert_eq!(after, "# max_retries = 2\nmax_retries = 4\n");
+
+        let twice = "# max_retries = 2\n# max_retries = 5\n";
+        let after = set_in_text(
+            std::path::Path::new("server.toml"),
+            twice,
+            "max_retries",
+            "4",
+        )
+        .unwrap();
+        assert!(after.contains("max_retries = 4"), "{after}");
+        assert!(after.contains("# max_retries = 2"), "{after}");
+    }
+
+    /// A commented setting under a table header documents that table's setting,
+    /// not the one being changed, so it is left alone.
+    #[test]
+    fn a_commented_line_inside_a_table_is_not_the_one_to_uncomment() {
+        let text = "[somewhere]\n# max_retries = 2\n";
+        let after = set_in_text(
+            std::path::Path::new("server.toml"),
+            text,
+            "max_retries",
+            "4",
+        )
+        .unwrap();
+
+        assert!(after.contains("# max_retries = 2"), "{after}");
+        let document: toml_edit::DocumentMut = after.parse().unwrap();
+        assert!(document.get("max_retries").is_some(), "{after}");
+    }
+
+    /// The commit runs before the publish, so a hook sees the generation before
+    /// this one still published and a reader never sees a revision the query path
+    /// is not running yet.
+    #[test]
+    fn the_commit_runs_before_the_snapshot_is_published() {
+        let (_dir, manager) = manager();
+        let live = Arc::new(Live::starting());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+
+        let manager = manager.with_live(Arc::clone(&live)).with_commit({
+            let live = Arc::clone(&live);
+            let seen = Arc::clone(&seen);
+            Box::new(move |snapshot: &Snapshot| {
+                seen.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((snapshot.revision, live.revision()));
+            })
+        });
+
+        manager.adopt(100).unwrap();
+        manager
+            .submit(command("c1", replace("server.toml", "# a change\n")), 200)
+            .unwrap();
+
+        let seen = seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(
+            seen,
+            vec![(1, Live::NOTHING_PUBLISHED), (2, 1)],
+            "the snapshot was published before the commit ran"
+        );
+        assert_eq!(live.revision(), 2);
+    }
+
+    /// A comment after a value belongs to the value, and an edit keeps it.
+    #[test]
+    fn an_inline_comment_survives_an_edit() {
+        let text = "# above\nmax_retries = 3 # and why\nlatency_alpha = 20\n";
+        let after = set_in_text(
+            std::path::Path::new("server.toml"),
+            text,
+            "max_retries",
+            "4",
+        )
+        .expect("4 is a number this file can hold");
+
+        assert_eq!(
+            after,
+            "# above\nmax_retries = 4 # and why\nlatency_alpha = 20\n"
+        );
+    }
+
+    /// Text this file cannot hold is refused with the setting named, and the file
+    /// is not touched.
+    #[test]
+    fn a_value_that_is_not_toml_is_refused_by_the_edit() {
+        let error = set_in_text(
+            std::path::Path::new("server.toml"),
+            "max_retries = 3\n",
+            "max_retries",
+            "= = =",
+        )
+        .expect_err("that is not a value");
+        assert!(matches!(error, CommandError::Invalid(_)), "{error}");
+    }
+
+    /// A key the client chose answers for the change it was sent with, and for no
+    /// other. The revision is not in it, so a retry after the revision moved is
+    /// still the same command.
+    #[test]
+    fn a_client_key_is_bound_to_what_it_asked_for() {
+        let set = |value: &str| Payload::Set {
+            path: PathBuf::from("server.toml"),
+            setting: String::from("max_retries"),
+            value: String::from(value),
+        };
+
+        assert_eq!(
+            command_id_for_key("api", "k", &set("4")),
+            command_id_for_key("api", "k", &set("4")),
+            "a retry became a second command"
+        );
+        assert_ne!(
+            command_id_for_key("api", "k", &set("4")),
+            command_id_for_key("api", "k", &set("5")),
+            "one key answered for two different changes"
+        );
+        assert_ne!(
+            command_id_for_key("api", "k", &set("4")),
+            command_id_for_key("api", "other", &set("4")),
+        );
+        // And a derived identifier is not a chosen one, whatever the revision.
+        assert_ne!(
+            command_id_for_key("api", "k", &set("4")),
+            command_id("api", &set("4"), 0)
+        );
     }
 }
 

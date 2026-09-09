@@ -121,6 +121,13 @@ again, and the answer is the outcome the first attempt had.
 Without this the retry after a timeout applies the change twice, which for a
 list-shaped setting means the entry appears twice.
 
+A submitter with nothing to choose from derives the identifier from the change and
+the revision it was written against. The revision is what keeps A, then B, then A
+again three commands rather than two. A submitter that chose a key, which is an
+API client, hashes the key with the change instead. One key then cannot answer for
+a change it was never sent with. A retry also stays one command after the revision
+moved underneath it (`09-http-api.md`).
+
 ### A stale revision is a conflict, not an overwrite
 
 A command carrying revision 7 when the current one is 9 was written against a

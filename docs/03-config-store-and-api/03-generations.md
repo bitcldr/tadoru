@@ -390,6 +390,10 @@ would be a second thing to keep in step. The cost is that persisting the
 manifest becomes part of the activation protocol rather than a side effect of
 writing the directory.
 
+A rollback checks the count as well as the hashes. Every recorded file being
+present says nothing about what else the directory holds, so a generation that
+grew a file is refused rather than restored. Found by review.
+
 ### Hashing
 
 SHA-256 over the file contents, and the manifest holds the hash and the length.

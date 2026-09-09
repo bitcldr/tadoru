@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 pub struct Node {
     pub listen: Option<Vec<String>>,
     pub metrics_listen: Option<String>,
+    pub api_listen: Option<String>,
     pub udp_workers: Option<u32>,
 }
 

@@ -10,6 +10,7 @@ description = "Where the configuration lives and what it says, and the one write
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 toml.workspace = true
+toml_edit.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
