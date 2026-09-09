@@ -45,6 +45,7 @@ So the resources follow the files:
 | `/api/v1/users/{u}/password`  | A password for an identity                 |
 | `/api/v1/revisions`           | The generation history and rollback       |
 | `/api/v1/queries`             | The query log (`11-query-log.md`)         |
+| `/api/v1/queries/redact`      | Clear a column (`12-privacy-levels.md`)   |
 | `/api/v1/stats`               | Aggregates (`13-stats.md`)                |
 | `/api/v1/health`              | Liveness, the running revision, failures  |
 

@@ -398,6 +398,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         &manager,
         &auth,
         queries.clone(),
+        telemetry.as_ref().map(|telemetry| telemetry.log.clone()),
         &roots.runtime.path,
         stopping,
     ));
@@ -557,7 +558,11 @@ impl Reload {
         // How long the log keeps a row, from the next pruning pass on
         // (`11-query-log.md`).
         if let Some(queries) = &self.queries {
-            queries.reload(retention(settings));
+            queries.reload(
+                retention(settings),
+                settings.store_names(),
+                settings.store_clients(),
+            );
         }
 
         self.listeners.commit(snapshot, &self.service);
@@ -617,6 +622,7 @@ async fn run(
     manager: &Arc<config::ConfigManager>,
     auth: &Arc<state::AuthStore>,
     queries: Option<Arc<state::TelemetryStore>>,
+    query_log: Option<state::QueryLog>,
     runtime_dir: &std::path::Path,
     mut stopping: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -652,6 +658,7 @@ async fn run(
         attempts: Arc::new(api::auth::Attempts::default()),
         hashing: Arc::new(tokio::sync::Semaphore::new(api::HASHING_AT_ONCE)),
         queries,
+        query_log,
     };
     let socket_dir = runtime_dir.to_path_buf();
     let serving_api = tokio::spawn(async move { api::serve(&socket_dir, api).await });
