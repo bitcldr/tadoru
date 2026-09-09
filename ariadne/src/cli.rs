@@ -288,6 +288,10 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
             state::backup::Root::Config => Path::new("config").join(&entry.path),
             state::backup::Root::State => Path::new("state").join(&entry.path),
         });
+        // A config file is never sealed by a backup this server writes: only the
+        // state secrets are encrypted. A sealed config entry means a crafted or a
+        // damaged archive, and reading its ciphertext here fails to parse, which is
+        // the refusal we want. So config files are always checked.
         if entry.root != state::backup::Root::Config {
             continue;
         }
@@ -307,7 +311,19 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
             format!("this archive's command log is not one this build can read: {error}")
         })?;
     }
-    if state_root.join(state::auth::FILE).exists() {
+    // A sealed credentials database is ciphertext, so opening it says it is not a
+    // database. What happened is that no passphrase was given, and the restore leaves
+    // the file alone for that reason. Checking it here refused a restore that was
+    // going to work (`14-backup-restore.md`).
+    //
+    // `sealed` names paths without the root, but `auth.sqlite` is a state-root file
+    // and a config file is always `*.toml`, so this match cannot mistake one for the
+    // other.
+    let sealed = staged
+        .sealed
+        .iter()
+        .any(|path| path == Path::new(state::auth::FILE));
+    if !sealed && state_root.join(state::auth::FILE).exists() {
         state::AuthStore::open(&state_root).map_err(|error| {
             format!("this archive's credentials are not ones this build can read: {error}")
         })?;
@@ -1155,6 +1171,56 @@ mod tests {
         // And the archive does not hold the key in the clear.
         let bytes = std::fs::read(&archive).unwrap();
         assert!(!String::from_utf8_lossy(&bytes).contains("a key"));
+    }
+
+    /// A restore without the passphrase succeeds when the archive's credentials are
+    /// encrypted. The staged `auth.sqlite` is ciphertext, so opening it as a database
+    /// fails, and the usability check has to leave a sealed secret alone. The
+    /// destination credentials survive untouched, rather than being overwritten with
+    /// ciphertext or wiped.
+    #[test]
+    fn a_restore_without_the_passphrase_keeps_the_existing_credentials() {
+        let (dir, roots) = adopted();
+        // A credentials database, so the archive carries one to encrypt.
+        state::AuthStore::open(&roots.state.path).unwrap();
+        let archive = dir.path().join("backup.tar.gz");
+        let passphrase_file = dir.path().join("passphrase");
+        std::fs::write(&passphrase_file, "a long enough passphrase\n").unwrap();
+
+        backup(
+            &roots,
+            Some(archive.clone()),
+            false,
+            Some(&passphrase_file),
+            "0.1.0",
+        )
+        .unwrap();
+
+        // The archive really carries the credentials, and encrypted. Without this the
+        // test would pass just as well on an archive that left `auth.sqlite` out.
+        let inspected = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        assert!(
+            inspected
+                .manifest
+                .entries
+                .iter()
+                .any(|entry| { entry.path == Path::new(state::auth::FILE) && entry.encrypted }),
+            "the archive did not carry an encrypted credentials database"
+        );
+        drop(inspected);
+
+        // The credentials on disk before the restore. A passphrase-less restore must
+        // leave this file exactly as it is.
+        let before = std::fs::read(roots.state.path.join(state::auth::FILE)).unwrap();
+
+        // No passphrase: the configuration comes back and the credentials stay sealed.
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        assert!(roots.config.path.join("server.toml").exists());
+        let after = std::fs::read(roots.state.path.join(state::auth::FILE)).unwrap();
+        assert_eq!(
+            before, after,
+            "a sealed credentials database was written back over the existing one"
+        );
     }
 
     /// An empty passphrase file is refused, rather than treated as no passphrase.
