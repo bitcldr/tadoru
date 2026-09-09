@@ -46,6 +46,13 @@ pub struct ApiState {
     pub auth: Arc<state::AuthStore>,
     /// Failed attempts, counted so that guessing a token is slow.
     pub attempts: Arc<auth::Attempts>,
+    /// How many changes may be waiting for the write path at once.
+    ///
+    /// Every change queues a blocking task that waits for the one write lock. A
+    /// client that gives up leaves its task queued, so without a bound a caller can
+    /// fill the blocking pool and hold up the watcher and the shutdown with it. Found
+    /// by review.
+    pub writing: Arc<tokio::sync::Semaphore>,
     /// How many passwords may be hashed at once.
     ///
     /// argon2id asks for 19 MiB and about 100 milliseconds each time, on purpose.
@@ -102,6 +109,13 @@ pub const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20
 /// `10-auth-tokens.md` arrives, and the group is what limits it meanwhile.
 pub const SOCKET_MODE: u32 = 0o660;
 
+/// How many changes may be waiting for the write path at once.
+///
+/// A change takes milliseconds, so eight waiting is already more than a healthy
+/// server has. Past this a caller is refused at once rather than joining a queue
+/// nobody is emptying.
+pub const WRITING_AT_ONCE: usize = 8;
+
 /// How many passwords this server hashes at once.
 ///
 /// Four. Each one takes 19 MiB and about 100 milliseconds, so four is 76 MiB and
@@ -122,9 +136,47 @@ pub const SOCKET: &str = "api.sock";
 ///
 /// A socket that answers is left alone, and this fails instead.
 pub async fn serve(runtime_dir: &std::path::Path, state: ApiState) -> std::io::Result<()> {
-    let listener = bind(&runtime_dir.join(SOCKET)).await?;
-    tracing::info!(socket = ?listener.local_addr().ok(), "the management API is listening");
+    listening_on(runtime_dir).await?.serve(state).await
+}
 
+/// A socket that is bound and not yet serving.
+///
+/// Two steps rather than one, so a caller can bind before it says the server is
+/// ready. Binding inside `serve` meant the start logged "ariadne started" and then
+/// found the socket taken, which is a readiness message for a server that is about
+/// to stop. Found by review.
+#[derive(Debug)]
+pub struct Listening {
+    listener: tokio::net::UnixListener,
+    path: std::path::PathBuf,
+}
+
+/// Take the socket in the runtime directory.
+pub async fn listening_on(runtime_dir: &std::path::Path) -> std::io::Result<Listening> {
+    let path = runtime_dir.join(SOCKET);
+    let listener = bind(&path).await?;
+    Ok(Listening { listener, path })
+}
+
+impl Listening {
+    /// Where it is, for the message that says so.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// Answer on it until the task is cancelled.
+    pub async fn serve(self, state: ApiState) -> std::io::Result<()> {
+        let Self { listener, path } = self;
+        // The published name, not the listener's own: the socket is bound under a
+        // private name and renamed into place, so its own address is the name nobody
+        // calls.
+        tracing::info!(socket = %path.display(), "the management API is listening");
+        serve_on(listener, state).await
+    }
+}
+
+/// The accept loop.
+async fn serve_on(listener: tokio::net::UnixListener, state: ApiState) -> std::io::Result<()> {
     let app = router(state);
     loop {
         let (stream, _) = listener.accept().await?;
@@ -322,6 +374,7 @@ pub(crate) mod testing {
             live,
             auth: store,
             attempts: Arc::new(auth::Attempts::default()),
+            writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
             queries: None,
             query_log: None,
@@ -423,6 +476,11 @@ pub(crate) mod testing {
         let telemetry =
             state::TelemetryStore::open(&roots.state.path, state::telemetry::Retention::default())
                 .expect("a query log");
+        // What may be written, the way a running server's first commit says it. The
+        // store opens knowing nothing (`12-privacy-levels.md`).
+        telemetry
+            .store
+            .reload(state::telemetry::Retention::default(), true, true);
         for (at, name) in [(1_000, "one.example."), (2_000, "two.example.")] {
             telemetry.log.record(state::QueryRow {
                 client: Some(std::net::IpAddr::from([192, 0, 2, 7])),
@@ -438,6 +496,7 @@ pub(crate) mod testing {
             live,
             auth: Arc::new(store),
             attempts: Arc::new(auth::Attempts::default()),
+            writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
             query_log: Some(telemetry.log.clone()),
             queries: Some(Arc::new(telemetry.store)),

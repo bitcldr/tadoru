@@ -314,26 +314,42 @@ pub struct Attempts {
 }
 
 impl Attempts {
-    /// Whether this identifier may try again.
+    /// Count an attempt, and refuse it when this identifier has had too many.
+    ///
+    /// Counting on the way **in** rather than on the way out. Checking first and
+    /// counting afterwards let a hundred wrong passwords sent at once all pass the
+    /// check before any of them was counted, which is a limit of ten that stops
+    /// nothing. Found by review.
+    ///
+    /// A success calls `succeeded`, which forgets the count, so an ordinary person
+    /// getting their password right never sees this.
     pub fn allow(&self, key: &str) -> Result<(), Problem> {
-        let counted = self.locked();
-        match counted.get(key) {
-            Some((failures, since)) if *failures >= FAILURES && since.elapsed() < WINDOW => {
-                Err(Problem::new(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "too-many-attempts",
-                    "Too many failed attempts",
-                    format!(
-                        "wait {} seconds and try again",
-                        WINDOW.saturating_sub(since.elapsed()).as_secs() + 1
-                    ),
-                ))
-            }
-            _ => Ok(()),
+        let mut counted = self.locked();
+        prune(&mut counted);
+        let entry = counted
+            .entry(key.to_string())
+            .or_insert((0, Instant::now()));
+        if entry.1.elapsed() >= WINDOW {
+            *entry = (0, Instant::now());
         }
+        if entry.0 >= FAILURES {
+            let waiting = WINDOW.saturating_sub(entry.1.elapsed()).as_secs() + 1;
+            return Err(Problem::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too-many-attempts",
+                "Too many failed attempts",
+                format!("wait {waiting} seconds and try again"),
+            ));
+        }
+        entry.0 = entry.0.saturating_add(1);
+        Ok(())
     }
 
-    /// Count a failure.
+    /// Count a failure that `allow` did not already count.
+    ///
+    /// Kept because a caller reads better for saying what happened, and because a
+    /// path that fails without having called `allow` still has to count. Counting
+    /// twice for one attempt only makes the limit stricter.
     pub fn failed(&self, key: &str) {
         let mut counted = self.locked();
         prune(&mut counted);
@@ -469,9 +485,10 @@ mod tests {
     fn too_many_failures_wait() {
         let attempts = Attempts::default();
 
+        // `allow` counts the attempt itself, so the limit is reached by trying rather
+        // than by reporting a failure afterwards.
         for _ in 0..FAILURES {
             attempts.allow("t1").expect("still allowed");
-            attempts.failed("t1");
         }
         let problem = attempts.allow("t1").expect_err("that is enough");
         assert_eq!(problem.status, StatusCode::TOO_MANY_REQUESTS.as_u16());
@@ -483,6 +500,20 @@ mod tests {
         attempts
             .allow("t1")
             .expect("a success forgets the failures");
+    }
+
+    /// A success forgets the attempts, so somebody who types their password wrong
+    /// twice and then right is not held up.
+    #[test]
+    fn a_success_forgets_the_attempts() {
+        let attempts = Attempts::default();
+        for _ in 0..(FAILURES - 1) {
+            attempts.allow("t1").expect("still allowed");
+        }
+        attempts.succeeded("t1");
+        for _ in 0..(FAILURES - 1) {
+            attempts.allow("t1").expect("the count started again");
+        }
     }
 
     /// The map cannot grow without bound, because a caller chooses the keys. And an
