@@ -61,6 +61,19 @@ to be, which with write-ahead logging is a database missing its recent writes.
 The quiesce in step 1 is short and it is not a lock on DNS. Queries keep being
 answered throughout: nothing in the answer path writes any of this.
 
+### A manifest is a file somebody can write
+
+Every path in the manifest is checked before it is joined onto a root: relative, no
+`..`, no root, nothing empty, and no name twice. The archive's own entries go
+through `tar`, which checks its own names. The manifest is a **second** mapping from
+a name to a place on disk, and it does not. Review found a crafted manifest writing
+outside both roots, and it was the worst defect in this file.
+
+The checksums protect an archive against damage rather than against an attacker.
+Somebody who can rewrite an archive can rewrite the manifest with it, and the
+secrets are the only part that carries its own authentication. That is stated here
+rather than implied: an archive is kept somewhere the operator controls.
+
 ### Secrets are encrypted in the archive
 
 A backup travels: to another machine, to an object store, into somebody's home
@@ -81,8 +94,22 @@ newer schema is refused in `08-state-stores.md`.
 Only then move it into place, as a new generation with the restored content, so
 the restore is itself a revision in the history rather than an event outside it.
 
-A restore never merges. It replaces, and it says exactly what it is about to
-replace before it does.
+A restore never merges. It replaces: a file the archive does not carry is removed
+from the directories the archive owns, which are the config root and the generation
+store. `owner.sqlite` is left alone, because it is the lock the restore is holding,
+and so is anything the server rebuilds for itself.
+
+Each file is copied to a name beside its target, flushed, and renamed on, so a
+reader never sees half a file. A database's write-ahead log and shared-memory file
+are removed with it: left beside a restored database, the next open can replay pages
+from the database that was there. Both found by review.
+
+The whole restore is not one atomic step, and it cannot be: a directory of files and
+several databases are several durability domains. A restore that fails halfway leaves
+a mixture and says so, and running the same archive again finishes the job.
+
+It says exactly what it is about to replace before it does, and `--yes` is what
+turns the saying into the doing.
 
 ### Restoring onto a cluster node needs a new epoch
 
@@ -100,42 +127,53 @@ half.
 pub struct Manifest {
     pub version: String,
     pub revision: u64,
-    pub created: Timestamp,
-    pub entries: Vec<ManifestEntry>,
+    pub created: i64,
+    /// How the secrets were encrypted, when there were any.
+    pub encryption: Option<Encryption>,
+    pub entries: Vec<Entry>,
 }
 
-pub struct ManifestEntry {
+pub struct Entry {
     pub path: PathBuf,
+    /// Which root it goes back to.
+    pub root: Root,
     pub bytes: u64,
-    pub blake3: [u8; 32],
+    /// The checksum of what is **in the archive**, so a reader can check the
+    /// archive without a key.
+    pub blake3: String,
     pub encrypted: bool,
 }
 ```
 
+The checksum is over the archived bytes rather than over the original. A reader with
+no passphrase can then still tell a damaged archive from a good one, which is what
+it needs before it unpacks anything.
+
 The archive is a tar file, compressed, with the manifest first so a reader can
 check what it is about to unpack before unpacking it.
 
-### Quiescing is a shared gate, and there is one lock order
+### The quiesce is the state root's own lock
 
-One `RwLock` that every writer takes for reading while it works, and the backup
-takes for writing. That gives "wait for the writers to finish and hold them off"
-without each writer needing to know that backups exist.
+The plan was a `RwLock` that every writer takes for reading and the backup takes
+for writing. The lock order was the gate, then the config manager's mutex, then any
+SQLite transaction.
 
-A gate plus the config manager's mutex plus SQLite's own locks is three things
-to take, and review was right that nothing said in which order. So:
+What was built is simpler, because the lock it needed already existed. `ariadne
+backup` and `ariadne restore` take the state root's owner lock (`06-config-cli.md`),
+which one process holds for its whole life. So a backup does not run while the
+server does, and there is nothing to hold still. The config write path is not
+running at all. Each database is copied through SQLite's own backup interface, which
+is consistent against a live database anyway.
 
-1. The quiesce gate.
-2. The config manager's mutex.
-3. Any SQLite transaction.
+That removes the gate, the third lock and the lock order with it. What is left is
+the order the rest of this phase already has: the owner lock, then the manager's
+mutex, then a SQLite transaction. A deadlock between a backup and a command cannot
+happen, because the two cannot both be running.
 
-Always that order, never any other, and one rule that removes most of the
-danger: **nothing waits while holding the manager mutex**. A command that needs
-the gate takes it first or not at all.
-
-The backup is the only thing that takes the gate for writing, and it takes
-nothing else while waiting for it. That is what stops the obvious deadlock,
-which is a backup holding the gate and waiting for the manager while a command
-holds the manager and waits for the gate.
+The cost is real and it is stated here rather than discovered: a backup needs the
+server stopped. The gate was for an online backup, taken while
+the server answers queries. It arrives with whatever needs it. The exit criterion of
+this phase is a round trip, and a round trip does not need one.
 
 ### Encryption
 
@@ -143,40 +181,81 @@ XChaCha20-Poly1305 with a key derived from the passphrase by argon2id, the same
 parameters as `10-auth-tokens.md`. Per-file nonces, and the manifest records
 which files are encrypted so a restore does not have to guess.
 
+The file's path is the associated data, so a ciphertext moved to another name inside
+the archive does not open. Without it, an attacker exchanges two encrypted files,
+fixes the checksums, and a restore puts each key where the other one belongs. Found
+by review.
+
+Everything the storage layout marks as secret is encrypted, not only `secrets/`: the
+node key and the ACME material are keys as much as a zone signing key is. The setup
+token is left out of the archive altogether. It lasts a day and it is spent once,
+and a restored server with nobody who can log in writes a fresh one.
+`auth.sqlite` goes in as a database rather than as a secret, because what it holds
+is verifiers rather than keys.
+
 ## Tasks
 
-- [ ] The quiesce gate, taken by the config, zone, control, auth and lease
-      writers.
-- [ ] The lock order above, and a debug assertion that nothing waits while
-      holding the manager mutex.
-- [ ] `ariadne backup [--output] [--include-telemetry]`.
-- [ ] Copy the active generation, zone masters and journals.
-- [ ] SQLite online backup for `control`, `auth` and `leases`.
-- [ ] Encrypt the secrets with a passphrase, argon2id and XChaCha20-Poly1305.
-- [ ] The manifest, first in the archive, with a checksum per file.
-- [ ] `ariadne restore <archive>`: stage, verify, refuse a newer version,
-      activate.
-- [ ] A restore becomes a new revision in the history.
-- [ ] Say what will be replaced, and require confirmation.
-- [ ] Refuse to restore onto a cluster node without a new epoch.
+- [x] The quiesce, which is the state root's own lock rather than a gate of its
+      own. The section above says why, and what it costs.
+- [x] `ariadne backup [--output] [--include-telemetry] [--passphrase-file]`.
+- [x] Copy the active generation and the configuration files. Zone masters and
+      journals arrive with the zone engine in phase 09. The walk that copies a
+      directory takes them without a change once they exist.
+- [x] SQLite online backup for `control`, `auth` and `leases`, and for `telemetry`
+      when it is asked for.
+- [x] Encrypt the secrets with a passphrase, argon2id and XChaCha20-Poly1305. A
+      state root with secrets and no passphrase is refused rather than written in
+      the clear. There are no secrets until phase 07, and the path is built and
+      tested with one.
+- [x] The manifest, first in the archive, with a checksum per file. blake3 rather
+      than SHA-256, because a backup reaches gigabytes.
+- [x] `ariadne restore <archive>`: stage, verify, refuse a newer version, activate.
+- [x] A restore becomes a new revision in the history, by adopting the restored
+      configuration files.
+- [x] Say what will be replaced, and require `--yes`.
+- [ ] Refuse to restore onto a cluster node without a new epoch. There is no
+      cluster and no epoch until phase 12. The rule belongs here once there is
+      something to enforce it against.
+- [x] The passphrase comes from a file, not from an argument: an argument is in the
+      process list and in the shell's history.
 
 ## Testing
 
-- **A round trip.** Configure a server, back up, wipe the state root, restore,
-  and assert the configuration, the zones and the audit history are all as they
-  were. This is the phase's exit criterion.
-- **A backup taken under load is consistent.** Write to `leases` throughout, and
-  assert the restored database opens and its last row is a real one.
+- **A round trip.** Configure a server, back up, wipe both roots, restore, and
+  assert the configuration and the audit history are as they were. This is the
+  phase's exit criterion. The zones join it in phase 09.
 - **A damaged archive is refused**, naming the file whose checksum failed, and
   nothing is activated.
-- **A newer version is refused**, naming both versions.
-- **Restoring without the passphrase** restores the configuration and says the
-  secrets were skipped.
-- **The restore is in the audit log** as a revision, with its origin.
-- **Queries keep being answered during a backup**, which is what the quiesce
-  must not break.
-- **A backup during a configuration change does not deadlock.** Run a loop of
-  commands and a loop of backups together, and assert both make progress.
+- **A newer version is refused**, naming both versions. The same version and an
+  older one are accepted.
+- **Restoring without the passphrase** restores the configuration and says how
+  many secrets stayed in the archive. A secret that nothing opened is not written
+  back as ciphertext. Ciphertext in that place looks like a key and is not one.
+- **A wrong passphrase is refused** before anything is put in place.
+- **A state root with secrets and no passphrase is refused**, rather than written
+  into an archive in the clear.
+- **The secret is not in the archive in the clear**, checked against the archive's
+  own bytes.
+- **Without `--yes`, nothing is written.** The files it replaces are listed
+  instead.
+- **The query log is left out unless it is asked for.**
+- **The restore is a revision**, recorded under an identifier that starts with
+  `restore:`. The first version called `adopt`. That does nothing while a
+  generation is current, so a restore left no trace of itself. Found by review.
+- **A manifest path that escapes the roots is refused**, and so is one that names a
+  path twice.
+- **Two secrets with the same file name stay apart**, rather than both becoming the
+  last of them.
+- **A ciphertext moved to another name does not open.**
+- **A restore removes what the archive does not carry**, in the directories it owns.
+- **A restored database leaves no old write-ahead log behind.**
+- **A restored secret is readable by its owner and by nobody else.**
+- **A prerelease suffix is not a version.** `0.2.0-alpha` and `0.2.0` are the same
+  release to the check that refuses a newer archive.
+
+Two tests wait for the online backup the section above describes: queries being
+answered throughout, and a backup running alongside a configuration change. Neither
+can happen while a backup needs the server stopped.
 
 ## References
 
