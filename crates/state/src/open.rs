@@ -64,6 +64,17 @@ pub(crate) fn open(
 
     narrow_mode(path)?;
 
+    // Space a deletion frees goes back to the filesystem rather than staying in
+    // the file as free pages. It only takes effect on a database with no tables
+    // yet, which is why it is here and not where the pruning is: the query log
+    // prunes by file size, and without this the file never shrinks and the
+    // pruning deletes every row trying to make it. Found by review.
+    //
+    // `execute_batch`, because this pragma returns nothing.
+    connection
+        .execute_batch("PRAGMA auto_vacuum = INCREMENTAL")
+        .map_err(|error| StoreError::unopenable(path, &error))?;
+
     // Write-ahead logging, so a reader does not block the writer. This is a
     // property of the database file and survives closing it, but setting it
     // every time costs nothing and means a file restored from a backup gets it.

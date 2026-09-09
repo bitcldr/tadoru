@@ -28,9 +28,9 @@ which databases exist.
 | Database    | Holds                                                | Loss costs         |
 | ----------- | ---------------------------------------------------- | ------------------ |
 | `control`   | Revisions, the command log, audit metadata           | The audit history  |
-| `auth`      | Credential verifiers, API tokens, sessions           | A credential change|
+| `auth`      | Credential verifiers, API tokens, second factors     | A credential change|
 | `leases`    | DHCP offers, leases, declines, the registration outbox| A double-allocated address |
-| `telemetry` | The query log and its aggregates                     | Some rows of a log |
+| `telemetry` | The query log, and the aggregates `13-stats.md` adds  | Some rows of a log |
 
 The last column is the argument for the durability settings below. These are not
 four copies of one decision.
@@ -210,10 +210,21 @@ not worth losing DNS.
 
 ## What is built
 
-`ControlStore` and the opening, migrating and durability machinery under it.
-`04-command-write-path.md` comes before this file and cannot be written without
-the control database, so that part was built early and the rest waits for the
-phases that fill it.
+All four stores, their schemas and their durability. `ControlStore` came first
+because `04-command-write-path.md` cannot be written without it.
+
+`AuthStore` holds credentials and tokens, and `10-auth-tokens.md` decides what
+the values mean: which algorithm writes a verifier, how a setup token is minted
+and spent, what a session is worth. `TelemetryStore` is whole, because the query
+log is the store whose shape decides its cost: the bounded queue, the writer
+thread, the batching and the retention are here, and `11-query-log.md` is what
+calls `record` and what redacts before it does. `LeaseStore` is the schema alone,
+because phase 13 builds the engine that fills it.
+
+There is one thing about the state root worth naming here, and it arrived with
+`06-config-cli.md`: `owner.sqlite`, whose only content is a lock. One process
+owns the state root, because two would each allocate revision numbers without
+seeing the other.
 
 ## Tasks
 
@@ -222,9 +233,10 @@ phases that fill it.
       than widening, in one place every store uses. `control` uses it; the
       other three arrive with the stores below.
 - [x] Write-ahead logging, and a durability per database: `Flush` for the ones
-      where a lost write is a wrong answer, `Relaxed` for the query log. Both
-      are built and tested; only `Flush` has a caller so far, because `control`
-      is the only store there is.
+      where a lost write is a wrong answer, `Relaxed` for the query log. Both have
+      callers now.
+- [x] `auto_vacuum = INCREMENTAL` at creation, because the query log prunes by
+      size and a database that never returns a page cannot be pruned to a size.
 - [x] `schema_version` and forward-only migrations, each in a transaction.
 - [x] Refuse to start on a schema newer than this binary knows, naming both.
 - [x] `ControlStore`: revisions, commands, outcomes, audit query. Built ahead of
@@ -233,13 +245,59 @@ phases that fill it.
 - [x] The opening and migrating machinery is private to the crate. It hands out
       a `rusqlite::Connection`, and a caller holding one is a way past every
       store, including deleting the rows a revision number comes from.
-- [ ] `AuthStore`: the shape only; `10-auth-tokens.md` fills it.
-- [ ] `LeaseStore`: the shape only; phase 13 fills it.
-- [ ] `TelemetryStore`: the shape only; `11-query-log.md` fills it.
-- [ ] A second read-only connection for `telemetry`.
-- [ ] `spawn_blocking` for `control`, `auth` and `leases`; a dedicated thread
-      for the telemetry writer. No transaction across an `await`.
-- [ ] A broken `telemetry` disables the log rather than stopping the server.
+- [x] `AuthStore`: credentials, tokens and their lifetimes. What the values mean
+      is `10-auth-tokens.md`.
+- [x] `LeaseStore`: the schema only, including the DNS outbox. Phase 13 fills it.
+- [x] `TelemetryStore`: the schema, the bounded queue, the batching writer, the
+      retention and the range query. What calls it is `11-query-log.md`.
+- [x] A second read-only connection for `telemetry`, opened read-only so a
+      reader cannot write however the statement is spelled.
+- [x] A dedicated thread for the telemetry writer, with a connection that never
+      leaves it. `spawn_blocking` for the other three is the caller's, and the
+      callers that need it are the API handlers in `09-http-api.md`: nothing in
+      this phase calls them from an async context.
+- [ ] A broken `telemetry` disables the log rather than stopping the server
+      (needs the wiring in `11-query-log.md`, which is what opens it).
+- [x] `owner.sqlite`: one process owns the state root, and the lock is a write
+      transaction the operating system releases however the process ends.
+
+### What the query log's limits mean exactly
+
+Three things about the size limit, because "512 megabytes" is not self-explaining
+and review found each of them.
+
+It is measured against the **data**, not the file. A deletion puts pages on a free
+list and SQLite reuses them before growing the file again, so a file that stopped
+growing is doing what the limit asks. Measuring the file instead deleted every row
+and still read as over the limit. The write-ahead log counts, because a long
+reader can pin one that grows past the main file.
+
+The file is rewritten only when it is mostly free space, which is what lowering
+the limit leaves behind. `VACUUM` needs room for a second copy while it runs, so
+it is not something to do every minute.
+
+Pruning is bounded per pass, at twenty thousand rows for the age limit and twenty
+thousand more for the size limit. The writer takes nothing off the queue while it
+deletes, so an unbounded delete over a month of rows is a stall the queue pays
+for. A pass that is still over the limit prunes again on the next one rather than
+waiting the minute, which is what makes it catch up.
+
+There is a rate above which it cannot catch up, and it is about twenty thousand
+rows per pass. A server writing faster than that stays over the limit, and the
+size gauge is what says so. That is the honest bound: the alternative is a delete
+that stalls ingestion for as long as it takes.
+
+A reader can hold the limit open. The write-ahead log cannot be folded back into
+the database while a reader holds a snapshot, so the space stays until that reader
+finishes. Every read here is one statement inside one short transaction, so this is
+a moment rather than a state, and the log says when it happens.
+
+### A gap has no client
+
+A dropped row was never stored, so nothing about it is known, including whose
+query it was. A range query for one client therefore reports every gap that
+overlaps the interval, not only the gaps that were that client's. Narrowing it
+would mean knowing what was thrown away.
 
 ## Testing
 

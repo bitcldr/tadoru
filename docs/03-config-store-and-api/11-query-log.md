@@ -96,14 +96,22 @@ The writer wakes on a full batch of 256 rows or after 500 milliseconds,
 whichever comes first, and writes the batch in one transaction. A transaction
 per query would be one flush per query.
 
-The 500 milliseconds is what bounds how much a crash loses, and it is why
-`08-state-stores.md` gives this database `synchronous=NORMAL`: half a second of
-a query log is not worth what durability costs.
+The 500 milliseconds bounds how long a **written** batch waits, which is why
+`08-state-stores.md` gives this database `synchronous=NORMAL`: half a second of a
+query log is not worth what durability costs.
+
+It does not bound what a crash loses. A writer that is behind has rows in the
+queue as well, and those are as old as the queue is deep. What bounds the loss is
+the queue's depth and the writer keeping up with it, and the drop counter is what
+says when it does not.
 
 ### Retention runs on both age and size
 
 An age limit, 30 days by default, and a size limit, 512 megabytes by default.
-Whichever is reached first prunes, oldest rows first.
+Whichever is reached first prunes, oldest rows first within each table. The gap
+records are pruned after the queries, not beside them: they are two tables with
+two clocks, and removing recent gaps while old queries stay leaves an interval
+that has a hole in it looking complete.
 
 Age alone is not a bound: a busy network fills a disk in a week. Size alone
 loses the ability to answer "what happened last month" on a quiet one. Both are
@@ -162,18 +170,23 @@ it arrives. The number is here because it is the one that decides the default.
 
 ## Tasks
 
-- [ ] `telemetry.sqlite` schema: the table above, and the three indexes.
-- [ ] `QueryRow` and `QueryLog`, with a bounded channel.
-- [ ] `record` never waits; a full queue drops and counts.
-- [ ] The writer task: batch of 256 or 500 milliseconds, one transaction.
-- [ ] Retention by age and by size, on a timer, oldest first.
-- [ ] Metrics: rows written, rows dropped, queue depth, database size.
-- [ ] Record which intervals had drops, so a range query can say it is
-      incomplete rather than looking complete.
+- [x] `telemetry.sqlite` schema: the table above, and the three indexes.
+- [x] `QueryRow` and `QueryLog`, with a bounded channel.
+- [x] `record` never waits; a full queue drops and counts.
+- [x] The writer thread: batch of 256 or 500 milliseconds, one transaction. A
+      thread rather than a task, for the reason in `08-state-stores.md`.
+- [x] Retention by age and by size, on a timer, oldest first, bounded per pass.
+- [x] Metrics: rows written, rows dropped, and the database size. Queue depth
+      needs a gauge the sender can read, and `std::sync::mpsc` does not offer
+      one; the drop counter is what says the queue was full.
+- [x] Record which intervals had drops, so a range query can say it is
+      incomplete rather than looking complete. As an interval, because the writer
+      notices a drop after it happened.
 - [ ] Call `record` from the pipeline, after the answer is sent.
-- [ ] The blocking columns, empty until phase 04, including the matched name
+- [x] The blocking columns, empty until phase 04, including the matched name
       and the alias chain that phase needs.
-- [ ] `GET /api/v1/queries` with a time range, a client filter and paging.
+- [ ] `GET /api/v1/queries` with a time range, a client filter and paging (needs
+      `09-http-api.md`).
 
 ## Testing
 
