@@ -36,13 +36,17 @@ persistence hacks.
       schema. Met 2026-09-09 for the files that exist, which are `node.toml` and
       `server.toml`. The endpoints for `blocking`, `clients`, `zones` and `users`
       arrive with the files, in phases 04 and 05.
-- [ ] Query log answers "everything client X asked between two timestamps" from
-      SQLite.
+- [x] Query log answers "everything client X asked between two timestamps" from
+      SQLite. Met 2026-09-09: every answered query becomes a row, and
+      `/api/v1/queries` takes a range, a client and a limit.
 - [x] First-boot setup token flow works in both a terminal and Docker. Met
       2026-09-09. A first boot with nobody in `users.toml` writes the token to a
       mode-0600 file, and prints it only from a terminal. One call to
       `/api/v1/setup` makes the first administrator and spends it.
-- [ ] `ariadne backup` and `ariadne restore` round-trip a full configuration.
+- [x] `ariadne backup` and `ariadne restore` round-trip a full configuration. Met
+      2026-09-09. Back up a configured server, wipe both roots, and restore. The
+      configuration, the credentials and the audit history come back, and the server
+      starts on them.
 
 ## Features
 
@@ -93,7 +97,9 @@ persistence hacks.
     dashboard-ready endpoints, Prometheus `/metrics`.
 14. `14-backup-restore.md` - manifest-based backup: quiesce writers, SQLite online
     backup API, active generation plus journals plus secrets, checksums; restore into
-    staging, validate, activate.
+    staging, validate, activate. Built with the state root's own lock as the
+    quiesce, so a backup needs the server stopped. The feature file says why and
+    what that costs.
 
 ## Key design notes
 

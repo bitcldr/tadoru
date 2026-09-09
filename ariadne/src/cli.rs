@@ -54,6 +54,242 @@ pub enum ConfigCommand {
     },
 }
 
+/// What a backup or a restore is asked for.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum ArchiveCommand {
+    /// Write one archive holding what a rebuilt server needs.
+    Backup {
+        /// Where to write it. The default is a name with the date in the current
+        /// directory.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Include the query log, which is the one an operator sometimes wants and
+        /// never needs.
+        #[arg(long)]
+        include_telemetry: bool,
+        /// A file holding the passphrase for the secrets. Needed only when this
+        /// state root holds any.
+        ///
+        /// A file rather than an argument, because an argument is in the process
+        /// list and in the shell's history.
+        #[arg(long, value_name = "PATH")]
+        passphrase_file: Option<PathBuf>,
+    },
+    /// Put an archive back, replacing what is there.
+    Restore {
+        /// The archive to read.
+        archive: PathBuf,
+        /// A file holding the passphrase. Without it the configuration is restored
+        /// and the secrets are not.
+        #[arg(long, value_name = "PATH")]
+        passphrase_file: Option<PathBuf>,
+        /// Do it. Without this, the files that would be replaced are listed and
+        /// nothing is written.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+/// Run a backup or a restore.
+pub fn archive(command: ArchiveCommand, roots: &Roots, version: &str) -> std::process::ExitCode {
+    let outcome = match command {
+        ArchiveCommand::Backup {
+            output,
+            include_telemetry,
+            passphrase_file,
+        } => backup(
+            roots,
+            output,
+            include_telemetry,
+            passphrase_file.as_deref(),
+            version,
+        )
+        .into(),
+        ArchiveCommand::Restore {
+            archive,
+            passphrase_file,
+            yes,
+        } => restore(roots, &archive, passphrase_file.as_deref(), yes, version).into(),
+    };
+
+    match outcome {
+        Outcome::Done => std::process::ExitCode::SUCCESS,
+        Outcome::Failed(problem) => {
+            eprintln!("ariadne: {problem}");
+            std::process::ExitCode::FAILURE
+        }
+        Outcome::FailedQuietly => std::process::ExitCode::FAILURE,
+    }
+}
+
+/// Write one archive.
+///
+/// It takes the state root's lock, so a backup and the server do not run at once.
+/// That is the quiesce: the writers this has to hold still are the ones the lock
+/// already holds still, and SQLite's own backup interface handles the databases
+/// (`14-backup-restore.md`).
+fn backup(
+    roots: &Roots,
+    output: Option<PathBuf>,
+    telemetry: bool,
+    passphrase_file: Option<&Path>,
+    version: &str,
+) -> Result<(), String> {
+    config::make_roots(roots).map_err(|error| error.to_string())?;
+    let _claim = claim(roots)?;
+    let manager = open(roots)?;
+    let revision = manager
+        .generations()
+        .current()
+        .map_err(|error| error.to_string())?
+        .unwrap_or(0);
+
+    let passphrase = read_passphrase(passphrase_file)?;
+    let archive = output.unwrap_or_else(|| {
+        PathBuf::from(format!(
+            "ariadne-backup-{}.tar.gz",
+            state::backup::stamp(state::backup::now())
+        ))
+    });
+
+    let what = state::backup::What {
+        config_root: roots.config.path.clone(),
+        state_root: roots.state.path.clone(),
+        telemetry,
+        passphrase,
+        revision,
+        version: version.to_string(),
+    };
+    let backed = state::backup::write(&what, &archive).map_err(|error| error.to_string())?;
+
+    println!("wrote {}", backed.archive.display());
+    println!(
+        "revision {}, {} files, {} of them encrypted",
+        backed.manifest.revision,
+        backed.manifest.entries.len(),
+        backed
+            .manifest
+            .entries
+            .iter()
+            .filter(|entry| entry.encrypted)
+            .count()
+    );
+    if backed.manifest.encryption.is_some() {
+        println!(
+            "the secrets are encrypted with the passphrase you gave. It is not stored, \
+             and an archive whose passphrase is lost is a backup of the configuration \
+             and not of the secrets"
+        );
+    }
+    Ok(())
+}
+
+/// Put an archive back.
+///
+/// It stages, checks every file against the manifest, says what it is about to
+/// replace, and only then writes. A restore replaces rather than merges: two
+/// configurations mixed together is a third that nobody chose.
+fn restore(
+    roots: &Roots,
+    archive: &Path,
+    passphrase_file: Option<&Path>,
+    yes: bool,
+    version: &str,
+) -> Result<(), String> {
+    // The directories first, then the lock. A restore is the one command whose
+    // whole point is that the state root may not be there, and the lock lives in it.
+    config::make_roots(roots).map_err(|error| error.to_string())?;
+    let _claim = claim(roots)?;
+
+    let passphrase = read_passphrase(passphrase_file)?;
+    let staged = state::backup::stage(archive, version, passphrase.as_ref())
+        .map_err(|error| error.to_string())?;
+
+    println!(
+        "{} holds revision {}, written by version {}",
+        archive.display(),
+        staged.manifest.revision,
+        staged.manifest.version
+    );
+    if !staged.sealed.is_empty() {
+        println!(
+            "{} secrets stay in the archive, because no passphrase opened them",
+            staged.sealed.len()
+        );
+    }
+
+    let replacing = state::backup::would_replace(&staged, &roots.config.path, &roots.state.path);
+    if replacing.is_empty() {
+        println!("nothing here will be replaced");
+    } else {
+        println!("this replaces {} files, including:", replacing.len());
+        for path in replacing.iter().take(REPLACING_SHOWN) {
+            println!("  {}", path.display());
+        }
+        if replacing.len() > REPLACING_SHOWN {
+            println!("  and {} more", replacing.len() - REPLACING_SHOWN);
+        }
+    }
+    if !yes {
+        println!("nothing was written. Run it again with --yes to do it");
+        return Ok(());
+    }
+
+    let written = state::backup::put_in_place(&staged, &roots.config.path, &roots.state.path)
+        .map_err(|error| error.to_string())?;
+    println!("restored {} files", written.len());
+
+    // The restored configuration becomes a revision of its own, so the restore is in
+    // the history rather than an event outside it. The command log came from the
+    // archive, so this is the first entry after whatever the archive held.
+    //
+    // Submitted rather than adopted: `adopt` does nothing when a generation is
+    // already current, and a restore has just put one there. Review found that,
+    // and it meant a restore left no trace of itself.
+    let manager = open(roots)?;
+    let now = state::backup::now();
+    let id = format!("restore:{}", state::backup::stamp(now));
+    let command = config::Command {
+        id: config::CommandId::new(&id)
+            .ok_or_else(|| String::from("could not name the command that records the restore"))?,
+        origin: config::ChangeOrigin::Filesystem,
+        revision: None,
+        payload: Payload::Adopt,
+    };
+    match manager.submit(command, now) {
+        Ok(applied) => println!(
+            "the restored configuration is revision {}, recorded as {id}",
+            applied.revision
+        ),
+        Err(error) => {
+            return Err(format!(
+                "the files are restored and the revision could not be recorded: {error}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// How many replaced files are listed before the count takes over.
+const REPLACING_SHOWN: usize = 10;
+
+/// The passphrase from a file, with the whitespace at the ends taken off.
+///
+/// From a file rather than from an argument, because an argument is in the process
+/// list and in the shell's history.
+fn read_passphrase(file: Option<&Path>) -> Result<Option<ariadne_core::Secret>, String> {
+    let Some(file) = file else {
+        return Ok(None);
+    };
+    let text =
+        std::fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(format!("{} is empty", file.display()));
+    }
+    Ok(Some(ariadne_core::Secret::new(text)))
+}
+
 /// What a subcommand did, as a process exit code.
 ///
 /// A failure is a message on standard error and a non-zero code, because these
@@ -544,9 +780,8 @@ fn unix_time() -> i64 {
 fn claim(roots: &Roots) -> Result<Owner, String> {
     Owner::take(&roots.state.path).map_err(|error| {
         format!(
-            "{error}\nchanging the configuration while the server runs needs the \
-             management API, which is not built yet. Stop the server, or edit the \
-             file and let the watcher pick it up"
+            "{error}\nthis needs the state root to itself. Use the management API \
+             while the server runs, or stop the server first"
         )
     })
 }
@@ -719,7 +954,7 @@ mod tests {
 
         let problem = apply(&roots, file.to_str().unwrap(), None).expect_err("it is held");
         assert!(problem.contains("another Ariadne process"), "{problem}");
-        assert!(problem.contains("watcher"), "{problem}");
+        assert!(problem.contains("management API"), "{problem}");
         drop(held);
 
         // And it works once the holder is gone.
@@ -781,5 +1016,110 @@ mod tests {
 
         let manager = ConfigManager::open(&roots).unwrap();
         assert_eq!(manager.generations().current().unwrap(), Some(1));
+    }
+
+    /// A backup and a restore round trip: configure, back up, wipe, restore, and
+    /// find the configuration and the history where they were. This is the phase's
+    /// exit criterion.
+    #[test]
+    fn a_backup_and_a_restore_round_trip() {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+
+        // Something to find again afterwards.
+        {
+            let manager = open(&roots).unwrap();
+            manager
+                .submit(
+                    config::Command {
+                        id: config::CommandId::new("before-the-backup").unwrap(),
+                        origin: config::ChangeOrigin::Filesystem,
+                        revision: None,
+                        payload: Payload::Set {
+                            path: PathBuf::from("server.toml"),
+                            setting: String::from("max_retries"),
+                            value: String::from("7"),
+                        },
+                    },
+                    100,
+                )
+                .unwrap();
+        }
+
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        assert!(archive.exists());
+
+        // Wipe both roots, the way a lost volume does.
+        std::fs::remove_dir_all(&roots.config.path).unwrap();
+        std::fs::remove_dir_all(&roots.state.path).unwrap();
+
+        // Without `--yes`, nothing is written.
+        restore(&roots, &archive, None, false, "0.1.0").unwrap();
+        assert!(
+            !roots.config.path.join("server.toml").exists(),
+            "a restore wrote something without being told to"
+        );
+
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        let text = std::fs::read_to_string(roots.config.path.join("server.toml")).unwrap();
+        assert!(text.contains("max_retries = 7"), "{text}");
+
+        // The history came back with it, and the restore is in the history too.
+        let manager = open(&roots).unwrap();
+        let audit = manager.audit(0, 10).unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|row| row.id.as_str() == "before-the-backup"),
+            "the audit history did not come back"
+        );
+        assert!(
+            audit
+                .iter()
+                .any(|row| row.id.as_str().starts_with("restore:")),
+            "the restore left no trace of itself: {:?}",
+            audit.iter().map(|row| row.id.as_str()).collect::<Vec<_>>()
+        );
+        assert!(manager.generations().current().unwrap().is_some());
+    }
+
+    /// A backup of a state root with secrets in it needs a passphrase, and the
+    /// passphrase comes from a file rather than from an argument.
+    #[test]
+    fn a_backup_with_secrets_needs_a_passphrase() {
+        let (dir, roots) = adopted();
+        std::fs::create_dir_all(roots.state.path.join("secrets/dnssec")).unwrap();
+        std::fs::write(roots.state.path.join("secrets/dnssec/key"), "a key").unwrap();
+        let archive = dir.path().join("backup.tar.gz");
+
+        let problem = backup(&roots, Some(archive.clone()), false, None, "0.1.0")
+            .expect_err("that would write a key in the clear");
+        assert!(problem.contains("passphrase"), "{problem}");
+
+        let passphrase_file = dir.path().join("passphrase");
+        std::fs::write(&passphrase_file, "a long enough passphrase\n").unwrap();
+        backup(
+            &roots,
+            Some(archive.clone()),
+            false,
+            Some(&passphrase_file),
+            "0.1.0",
+        )
+        .unwrap();
+
+        // And the archive does not hold the key in the clear.
+        let bytes = std::fs::read(&archive).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("a key"));
+    }
+
+    /// An empty passphrase file is refused, rather than treated as no passphrase.
+    #[test]
+    fn an_empty_passphrase_file_is_refused() {
+        let (dir, _roots) = adopted();
+        let file = dir.path().join("passphrase");
+        std::fs::write(&file, "   \n").unwrap();
+
+        let problem = read_passphrase(Some(&file)).expect_err("that file is empty");
+        assert!(problem.contains("empty"), "{problem}");
     }
 }
