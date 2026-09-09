@@ -260,8 +260,9 @@ seeing the other.
       leaves it. `spawn_blocking` for the other three is the caller's, and the
       callers that need it are the API handlers in `09-http-api.md`: nothing in
       this phase calls them from an async context.
-- [ ] A broken `telemetry` disables the log rather than stopping the server
-      (needs the wiring in `11-query-log.md`, which is what opens it).
+- [x] A broken `telemetry` disables the log rather than stopping the server. The
+      binary logs the reason and runs on, the query path records nothing, and the
+      endpoints that read the log answer 503 rather than an empty list.
 - [x] `owner.sqlite`: one process owns the state root, and the lock is a write
       transaction the operating system releases however the process ends.
 

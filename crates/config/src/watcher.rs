@@ -441,6 +441,14 @@ impl Change {
 /// plus the tilde files editors leave and the temporary names this server's own
 /// atomic write uses.
 pub(crate) fn ignored(path: &Path) -> bool {
+    // `bootstrap.toml` says where everything lives and nothing else. It is
+    // root-owned and read-only to the service account
+    // (`00-project/05-storage-layout.md`), so it is not a file this server writes:
+    // outside the generation model, no revision carries it, and a rollback or a
+    // restore cannot move the roots underneath a running server. Found by review.
+    if path == Path::new(crate::Bootstrap::FILE) {
+        return true;
+    }
     path.components().any(|component| {
         let name = component.as_os_str().to_string_lossy();
         name.starts_with('.') || name.ends_with('~') || name.ends_with(".tmp")

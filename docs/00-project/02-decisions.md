@@ -201,6 +201,8 @@ external model review (Codex) of the proposed reversal.
 - **Consequences:** Any interrupted change leaves the previous generation active and
   intact. Rollback is flipping the pointer back. Backups capture "the active
   generation" as a well-defined object rather than a directory scrape.
+- **Superseded in part by ADR-019:** the rollback sentence. A rollback is a new
+  generation holding the old content, not the pointer moved backwards.
 
 ## ADR-014: Hand edits are supported through a locking CLI, not through hash checks
 
@@ -331,3 +333,23 @@ the API was written to prevent.
   identifier rather than per address, for the same reason. Phase 08 lifts the
   refusal by giving the listener TLS, and the message names this decision so that
   whoever reads it knows what is missing rather than guessing.
+
+## ADR-019: A rollback is a new generation, not the pointer moved backwards
+
+- **Context:** ADR-013 says rollback is "flipping the pointer back". The write path
+  built in phase 03 does not do that: `Payload::Rollback` reads the target
+  revision's files, checks them against the manifest that revision was recorded
+  with, and applies them as a **new** revision. Review found the contradiction
+  between the code and the ADR that authorises it.
+- **Decision:** A rollback stays a new generation. Moving the pointer backwards
+  makes the revision sequence stop being a history. The audit log then holds
+  revisions after the target that describe nothing. Recovery has to decide which
+  direction the pointer last went. And "what is running" stops being "the newest
+  revision". A rollback that
+  is a new revision keeps one rule for everything: the running configuration is
+  the newest generation, and every change is an entry after the last one.
+- **Consequences:** A rollback to revision 3 produces revision 9 with revision 3's
+  content, and the audit row says what it was a rollback of. Rolling back a
+  rollback is another revision, which reads correctly rather than as an
+  oscillating pointer. ADR-013's other decisions stand: staged, fsynced, one
+  pointer flip forward, published afterwards.

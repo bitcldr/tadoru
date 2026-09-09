@@ -268,8 +268,9 @@ original outcome, so a retry gets the same answer as the attempt it is retrying.
       binary calls it before it reads the configuration, because recovery can
       change what the configuration is.
 - [x] `ConfigManager::submit`, holding the lock for one whole command.
-- [ ] `Set` through `toml_edit`, preserving comments and layout. Needs the
-      editing half of `02-config-files.md`, which is not built.
+- [x] `Set` through `toml_edit`, preserving comments and layout. A setting the file
+      documents and leaves commented is brought to life where its prose is, and a
+      comment after a value survives the edit (`02-config-files.md`).
 - [x] `ReplaceFile`, for what the watcher sends.
 - [x] `Batch`, validated together and applied as one revision.
 - [x] Refuse a change that would leave a configuration this server cannot read.
@@ -278,10 +279,10 @@ original outcome, so a retry gets the same answer as the attempt it is retrying.
 - [x] `CreateFile` and `DeleteFile`, the second becoming a generation deletion.
 - [ ] `ZoneUpdate`, carrying the journal mark. Needs the zone engine and its
       journal, which is phase 09.
-- [ ] `Rollback`, as a new revision copying an old one's content. `Generations`
-      has the operation; what is missing is the manifest of the revision being
-      restored. It lives beside the command in `control.sqlite` and nothing
-      reads it back yet, so the payload refuses and says so.
+- [x] `Rollback`, as a new revision copying an old one's content, checked against
+      the manifest that revision was recorded with. A generation that has grown or
+      lost a file since is refused rather than restored. ADR-019 records why a
+      rollback is a new revision rather than the pointer moved backwards.
 - [x] Refuse a stale revision, and say which is current.
 - [x] Recognise a repeated identifier and return the first outcome, whatever
       that outcome was. A retry of a refused command is refused with the same
@@ -289,8 +290,10 @@ original outcome, so a retry gets the same answer as the attempt it is retrying.
       rather than claiming either answer.
 - [x] Write an outcome row for a refusal as well as for a success.
 - [x] Audit query: every command, with origin, time, outcome and revision.
-- [ ] At startup, check that the pointer names the newest `activated` command's
-      revision, and activate it when it does not. Activating a generation flushes
+- [x] At startup, check that the pointer names the newest `activated` command's
+      revision, and activate it when it does not. A generation this machine cannot
+      serve now is written off rather than activated, so the pointer never advances
+      to a revision the next start refuses (`07-hot-reload.md`). Activating a generation flushes
       the directory entry as a warning rather than a failure
       (`01-storage-roots.md` says why), so a power failure straight afterwards
       can lose the rename while the command's row already reads `activated`.

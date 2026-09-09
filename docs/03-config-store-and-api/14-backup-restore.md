@@ -32,7 +32,7 @@ takes to implement.
 | The active config generation    | What the server is running                    |
 | Zone masters and their journals | The zone data, and the updates not yet folded |
 | `control.sqlite`                | Revisions and the audit history               |
-| `auth.sqlite`                   | Credentials, so a restore does not lock you out |
+| `auth.sqlite`                   | Credentials, so a restore does not lock you out. Encrypted where a passphrase is given |
 | `leases.sqlite`                 | So a restored server does not re-allocate addresses |
 | Secrets, encrypted              | Zone signing keys, the node key, ACME material |
 | The manifest                    | Checksums, the revision, the version          |
@@ -87,7 +87,12 @@ which is stated plainly rather than discovered at restore time.
 
 ### Restore stages, validates, then activates
 
-Unpack into a staging directory under the state root. Check every checksum.
+Unpack into a staging directory under the state root. Check every checksum. Then check that the staged files are ones this
+server can **run** on. The configuration files go through the same reader the write
+path uses. Each database is opened, which runs its migrations and refuses a schema
+from a newer build. Intact is not the same as usable: an archive that passes its
+checksums and holds a configuration this build cannot read replaces a working
+installation with one that will not start. Found by review.
 Check the version: a backup from a newer server is refused, for the reason a
 newer schema is refused in `08-state-stores.md`.
 
@@ -103,6 +108,13 @@ Each file is copied to a name beside its target, flushed, and renamed on, so a
 reader never sees half a file. A database's write-ahead log and shared-memory file
 are removed with it: left beside a restored database, the next open can replay pages
 from the database that was there. Both found by review.
+
+A restore is not itself a command, and it cannot be: the command log is one of the
+things it replaces. So it is recorded **afterwards**, as a revision whose identifier
+starts with `restore:`. A failure between the writing and the recording leaves
+files that no revision describes, and the message says so. Running the same archive
+again finishes the job. Found by review, which was right that this is a gap in ADR-005 and
+worth stating rather than implying.
 
 The whole restore is not one atomic step, and it cannot be: a directory of files and
 several databases are several durability domains. A restore that fails halfway leaves
@@ -190,8 +202,10 @@ Everything the storage layout marks as secret is encrypted, not only `secrets/`:
 node key and the ACME material are keys as much as a zone signing key is. The setup
 token is left out of the archive altogether. It lasts a day and it is spent once,
 and a restored server with nobody who can log in writes a fresh one.
-`auth.sqlite` goes in as a database rather than as a secret, because what it holds
-is verifiers rather than keys.
+The storage layout marks `auth.sqlite` as a secret, so a passphrase encrypts it too.
+Without one it still travels, in the clear. What it holds is password verifiers and
+token hashes rather than keys, and a backup nobody can take is a backup nobody has.
+Review was right that the layout and the first version of this file disagreed.
 
 ## Tasks
 

@@ -101,6 +101,19 @@ pub struct Users {
 }
 
 impl Users {
+    /// Nobody, from a file set that has no `users.toml` in it.
+    ///
+    /// A decision rather than a starting point: a generation without the file is
+    /// somebody's deletion, and what follows a change treats it as one. The default
+    /// value is the other case, which is the snapshot before anything is published.
+    /// Found by review.
+    pub fn declared_empty() -> Self {
+        Self {
+            users: BTreeMap::new(),
+            declared: true,
+        }
+    }
+
     /// Read the file, or take nobody when it is not there.
     ///
     /// A missing file is not an error here. A first boot writes it, and a server

@@ -38,6 +38,13 @@ const MAX_UDP_PAYLOAD: u16 = 1232;
 /// server that gave up at four and cached the answer nobody received.
 const ANSWER_ALLOWANCE: Duration = Duration::from_millis(500);
 
+/// How long a stop waits for the tasks to finish what they hold.
+///
+/// A query in flight has a deadline of its own, and this is longer than that. Past
+/// it the tasks are abandoned, because a stop that never finishes is worse than one
+/// that loses the last answer.
+const STOPPING: Duration = Duration::from_secs(5);
+
 /// Ariadne: a DNS and DHCP server.
 #[derive(Debug, Parser)]
 #[command(version, about)]
@@ -400,13 +407,22 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         return Err("no listener was started".into());
     }
 
-    // A metrics endpoint that was asked for and could not be served stops the
-    // start. It is not DNS, so a **change** to it does not refuse the change; at
-    // startup an operator asked for something this cannot give, and saying so is
-    // better than a server that quietly exports nothing.
+    // A metrics endpoint that was asked for and could not be served is reported and
+    // does not stop the start.
+    //
+    // It used to stop it, on the reasoning that an operator who asked for something
+    // this cannot give should hear about it. Review pointed out what that costs: the
+    // endpoint is installed after the generation is current, so a change that could
+    // not install it leaves a **running** server whose next restart refuses to come
+    // up. A server that will not answer DNS because a reporting port is taken is the
+    // wrong trade, and the log line is the way to hear about it.
     let snapshot = live.snapshot();
     if snapshot.node.metrics_listen().is_some() && !reload.serving_metrics() {
-        return Err("the metrics endpoint could not be served".into());
+        tracing::error!(
+            metrics = ?snapshot.node.metrics_listen(),
+            "the metrics endpoint could not be served, and this server is answering \
+             DNS without it"
+        );
     }
 
     // On its own clock, because reading the size costs a read lock on every
@@ -443,11 +459,28 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
-        api::setup::Setup::Kept => tracing::warn!(
-            path = %api::setup::path(&roots.state.path).display(),
-            "nobody can log in yet, and the setup token from an earlier start is \
-             still usable"
-        ),
+        // Kept, and printed all the same. The first commit of a first boot writes the
+        // token as part of the rule that credentials follow identities, so by the
+        // time this runs the token already exists and this call keeps it. Printing
+        // only on `Written` meant a first boot from a terminal never showed the
+        // token it had just made. Found by review.
+        api::setup::Setup::Kept => {
+            let file = api::setup::path(&roots.state.path);
+            tracing::warn!(
+                path = %file.display(),
+                "nobody can log in yet, so the one-time setup token in the state root \
+                 is what creates the first administrator"
+            );
+            if std::io::IsTerminal::is_terminal(&std::io::stdout())
+                && let Some(token) = api::setup::read(&file)
+            {
+                println!("setup token: {}", token.expose());
+                println!(
+                    "It works once, it lasts a day, and it is also in {}.",
+                    file.display()
+                );
+            }
+        }
         api::setup::Setup::NotNeeded => {}
     }
 
@@ -461,8 +494,16 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         stopping,
     ));
 
-    // Held until the runtime stops, because dropping either stops what it owns:
-    // the watcher stops watching, and the writer flushes what it holds and ends.
+    // The order here is what makes a stop clean, and it is the reverse of the order
+    // things were started in.
+    //
+    // The runtime first, because it owns the tasks that are still writing: a query
+    // being answered puts a row on the query log's queue, and the writer's drain
+    // cannot be the last word while a producer is still running. Then the watcher,
+    // which stops turning edits into commands. Then the writer, which flushes what
+    // it holds. Found by review, which pointed out that the writer was stopped while
+    // the listeners were still answering.
+    runtime.shutdown_timeout(STOPPING);
     drop(watcher);
     drop(telemetry);
     outcome
@@ -714,6 +755,7 @@ async fn run(
         live: Arc::clone(live),
         auth: Arc::clone(auth),
         attempts: Arc::new(api::auth::Attempts::default()),
+        writing: Arc::new(tokio::sync::Semaphore::new(api::WRITING_AT_ONCE)),
         hashing: Arc::new(tokio::sync::Semaphore::new(api::HASHING_AT_ONCE)),
         queries,
         query_log,
@@ -727,15 +769,65 @@ async fn run(
     //
     // The API is one of them. It is not DNS, but a management interface that
     // stopped without saying so is a server nobody can change.
+    //
+    // And a signal is the ordinary way a server stops: `docker stop` and
+    // `systemctl stop` both send one. Without this branch the process is killed
+    // where it stands, and the query log's queue goes with it. Found by review.
     let stopped = tokio::select! {
-        listener = stopping.recv() => listener.unwrap_or_else(|| "every listener stopped".to_string()),
-        api = serving_api => match api {
+        listener = stopping.recv() => Err(listener.unwrap_or_else(|| "every listener stopped".to_string())),
+        api = serving_api => Err(match api {
             Ok(Ok(())) => "the management API stopped".to_string(),
             Ok(Err(error)) => format!("the management API failed: {error}"),
             Err(error) => format!("the management API panicked: {error}"),
-        },
+        }),
+        signal = asked_to_stop() => {
+            tracing::info!(%signal, "stopping");
+            Ok(())
+        }
     };
-    Err(stopped.into())
+    stopped.map_err(Into::into)
+}
+
+/// Wait for the signal that means "stop", and say which one it was.
+///
+/// `SIGTERM` is what a supervisor sends and `SIGINT` is what a terminal sends. A
+/// signal this cannot listen for leaves the future pending, so the server keeps
+/// running rather than stopping for a reason nobody gave.
+async fn asked_to_stop() -> String {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let mut terminate = match signal(SignalKind::terminate()) {
+            Ok(terminate) => terminate,
+            Err(error) => {
+                tracing::warn!(%error, "cannot listen for SIGTERM, so a stop will be abrupt");
+                std::future::pending::<()>().await;
+                unreachable!("pending never finishes");
+            }
+        };
+        tokio::select! {
+            _ = terminate.recv() => String::from("SIGTERM"),
+            outcome = tokio::signal::ctrl_c() => match outcome {
+                Ok(()) => String::from("SIGINT"),
+                Err(error) => {
+                    tracing::warn!(%error, "cannot listen for SIGINT");
+                    std::future::pending::<()>().await;
+                    unreachable!("pending never finishes");
+                }
+            },
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match tokio::signal::ctrl_c().await {
+            Ok(()) => String::from("an interrupt"),
+            Err(_) => {
+                std::future::pending::<()>().await;
+                unreachable!("pending never finishes")
+            }
+        }
+    }
 }
 
 /// A revision as a gauge value.

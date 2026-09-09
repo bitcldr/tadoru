@@ -150,7 +150,8 @@ applied to the configuration and not to the log.
       column, how many rows, and who asked. There rather than in the
       configuration audit log, because that log records configuration commands
       and this changes state.
-- [ ] `13-stats.md` aggregates skip what is not stored, from new rows.
+- [x] `13-stats.md` aggregates skip what is not stored, and a list built before the
+      setting changed stays until a purge, the same way the rows do.
 - [x] The defaults are in the commented default file, with a sentence about what
       each one means. `retention_days` is there too, because it is the third
       setting in the table above.

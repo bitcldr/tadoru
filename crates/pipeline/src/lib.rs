@@ -2913,9 +2913,7 @@ mod tests {
     #[tokio::test]
     async fn an_answered_query_becomes_a_row() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry =
-            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
-                .expect("a query log");
+        let telemetry = query_log(dir.path());
         let service = DnsService::new().with_query_log(telemetry.log.clone());
 
         let query = query_for(b"\x07example\x04test\x00", RecordType::A);
@@ -2947,9 +2945,7 @@ mod tests {
     #[tokio::test]
     async fn a_query_that_is_dropped_becomes_no_row() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry =
-            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
-                .expect("a query log");
+        let telemetry = query_log(dir.path());
         let service = DnsService::new().with_query_log(telemetry.log.clone());
 
         let mut out = Vec::new();
@@ -2968,9 +2964,7 @@ mod tests {
     #[tokio::test]
     async fn with_names_off_the_client_is_still_there() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry =
-            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
-                .expect("a query log");
+        let telemetry = query_log(dir.path());
         let service = DnsService::new()
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
@@ -2996,9 +2990,7 @@ mod tests {
     #[tokio::test]
     async fn with_clients_off_the_name_is_still_there() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry =
-            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
-                .expect("a query log");
+        let telemetry = query_log(dir.path());
         let service = DnsService::new()
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
@@ -3023,9 +3015,7 @@ mod tests {
     #[tokio::test]
     async fn turning_a_switch_off_applies_to_the_next_query() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry =
-            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
-                .expect("a query log");
+        let telemetry = query_log(dir.path());
         let service = DnsService::new().with_query_log(telemetry.log.clone());
 
         let query = query_for(b"\x07example\x04test\x00", RecordType::A);
@@ -3061,9 +3051,7 @@ mod tests {
     #[tokio::test]
     async fn the_row_says_when_the_query_arrived() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry =
-            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
-                .expect("a query log");
+        let telemetry = query_log(dir.path());
         let service = DnsService::new().with_query_log(telemetry.log.clone());
 
         // A context that says the query arrived a second ago, which is what a slow
@@ -3092,9 +3080,7 @@ mod tests {
     #[tokio::test]
     async fn what_is_not_stored_is_not_in_the_row() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry =
-            state::TelemetryStore::open(dir.path(), state::telemetry::Retention::default())
-                .expect("a query log");
+        let telemetry = query_log(dir.path());
         let service = DnsService::new()
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
@@ -3121,6 +3107,17 @@ mod tests {
         // And what the row is for still works.
         assert_eq!(row.qtype, RecordType::A.value());
         assert_eq!(row.answers, 1);
+    }
+
+    /// A query log that may write everything, the way a running server's first
+    /// commit leaves it. The store opens knowing nothing about the privacy switches,
+    /// so a test that does not say what it allows records rows with the sensitive
+    /// columns empty (`12-privacy-levels.md`).
+    fn query_log(state_root: &std::path::Path) -> state::telemetry::Telemetry {
+        let retention = state::telemetry::Retention::default();
+        let telemetry = state::TelemetryStore::open(state_root, retention).expect("a query log");
+        telemetry.store.reload(retention, true, true);
+        telemetry
     }
 
     /// The rows the log holds, read the way the API reads them.

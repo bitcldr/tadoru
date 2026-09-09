@@ -210,7 +210,9 @@ it arrives. The number is here because it is the one that decides the default.
 ## Testing
 
 - **Every answered query becomes a row**, and a packet this server drops becomes
-  none. The sources a phase can produce are what it checks: `local` and `cache`
+  none. A row is written when the answer is written into the buffer, so an answer
+  the transport then fails to send still has a row. That is the boundary the
+  pipeline can see, and `elapsed_us` is measured at the same one. The sources a phase can produce are what it checks: `local` and `cache`
   and `forwarded` today, and `blocked` with phase 04.
 - **The endpoint answers a range**, filters by client, pages, and refuses a range
   that holds nothing and a client that is not an address.
