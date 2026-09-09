@@ -125,11 +125,50 @@ root, written as each file lands. That record is what a failed projection needs,
 and a revision number could not be it: a projection is per file, so half of one
 describes neither what is on disk nor what should be.
 
-It also settles two cases this watcher meets directly. A path that is recorded
-and now absent is a deletion somebody made, so a file removed while the server
-was stopped is a change to import rather than a write to redo. And a record that
-is missing or unreadable makes every file look like an edit, which hands all of
-them to this watcher rather than writing over them.
+It also settles a case this watcher meets directly. A path that is recorded and
+now absent is a deletion somebody made, so a file removed while the server was
+stopped is a change to import rather than a write to redo.
+
+A record that is missing or unreadable settles nothing at all, and that is its
+own state. The next section says what the pass does with it.
+
+### A record that cannot be trusted stops the pass
+
+The record tells a file somebody edited from a file this server wrote and did not
+finish writing. Without it the two are the same bytes on disk with opposite
+meanings, and the pass makes no commands at all.
+
+The first version guessed, and it guessed "everything is somebody's edit". Review
+found what that costs. An interrupted projection leaves the config root holding
+the older text this server wrote. If the record is lost after that, the pass
+imports the older text as an operator's save. The running configuration moves
+backwards, the audit row says a person did it, and ten later revisions prune the
+generation that held the newer text.
+
+So a pass with no usable record does one of two things. If the config root holds
+exactly what is running, nothing in it differs from what the server has, so
+nothing in it is anybody's edit. The record is rebuilt from it and the pass
+carries on, which is how a deleted state file heals. If the config root differs,
+the pass judges nothing and writes an error saying so. It leaves the config root
+and the running generation exactly as they are.
+
+One command through the write path ends the second case. The projection that
+follows a command writes the running generation over the config root. It keeps a
+copy of what it overwrites. The two agree afterwards, and the record is rebuilt
+with nothing guessed.
+
+Missing and unreadable are kept apart as well. A fresh record written over an
+unreadable one throws away whatever it held. So the message an operator reads
+names which of the two states it is. It also names the files that disagree, up
+to ten of them, because a refusal nobody can act on helps nobody.
+
+There is a limit worth stating. Nothing but this pass writes configuration today,
+so a refusal lasts until somebody makes the two agree by hand. The command that
+ends it is `ariadne config apply` in `06-config-cli.md`, and that file is not
+built yet.
+
+A refusal repeats every thirty seconds for as long as it lasts. That is
+deliberate: the server is not importing edits, and somebody has to know.
 
 ### Something has to make the first generation
 
@@ -290,6 +329,9 @@ timing, and a failure in one file would reject the other.
       went.
 - [x] Update the known hashes from the command's outcome. The projection does
       it, which is the only place that knows the command succeeded.
+- [x] A record that cannot be used stops the pass instead of guessing. If the
+      config root holds exactly what is running, the pass rebuilds the record. In
+      every other case a command through the write path rebuilds it.
 - [x] Reconcile every 30 seconds, and once at startup. The startup pass runs
       before the configuration is read, so an edit made while the server was
       stopped is already a revision by the time anything loads it.
@@ -334,6 +376,16 @@ timing, and a failure in one file would reject the other.
   `03-generations.md`, which is where the projection is.
 - **A refused edit is not retried for ever.** The same broken file makes one
   command; fixing it makes another.
+- **A lost record with a config root that agrees is rebuilt.** Take the record
+  away, run a pass, and assert the record is back and the next edit applies.
+- **A lost record with a config root that differs judges nothing.** Assert no
+  revision, no file written, and a reason the caller can report. One test for an
+  edited file and one for a deleted file, because the two used to take opposite
+  wrong turns.
+- **An unreadable record says which state it is in.** Write half a line into it
+  and assert the reason names the file rather than reading as an empty record.
+- **A command ends the refusal.** Submit one, and assert the record is rebuilt
+  and the next pass judges normally.
 - **The first generation comes from the config root**, and a config root that
   does not validate is refused rather than adopted.
 - All of it with a temporary directory per test, since these tests are about the
