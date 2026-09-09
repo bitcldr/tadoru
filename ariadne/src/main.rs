@@ -173,6 +173,10 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // anything this code remembers to do.
     let _owner = config::Owner::take(&roots.state.path)?;
 
+    // What proves a caller (`10-auth-tokens.md`). Opened here because two things
+    // need it: the API, and the setup token this start may have to write.
+    let auth = Arc::new(state::AuthStore::open(&roots.state.path)?);
+
     // The runtime first, because the listeners start their tasks on it and the
     // configuration write path can bring a listener up from its own thread.
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -200,6 +204,8 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         listeners: Arc::clone(&listeners),
         service: service.clone(),
         cache: Arc::clone(&cache),
+        auth: Arc::clone(&auth),
+        state_root: roots.state.path.clone(),
         metrics: std::sync::OnceLock::new(),
     });
 
@@ -334,7 +340,40 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // rather than only when it starts.
     let watcher = config::watcher::Watcher::start(Arc::clone(&manager), unix_time);
 
-    let outcome = runtime.block_on(run(&live, &manager, &roots.runtime.path, stopping));
+    // The one-time token that creates the first administrator, when there is
+    // nobody who can log in (ADR-008). Written to a file at mode 0600 and printed
+    // only when this is a terminal: a secret on standard output lives in
+    // `journalctl` and in `docker logs` for as long as those are kept.
+    match api::setup::ensure(
+        &roots.state.path,
+        &auth,
+        &live.snapshot().users,
+        unix_time(),
+    )? {
+        api::setup::Setup::Written(token) => {
+            let file = api::setup::path(&roots.state.path);
+            tracing::warn!(
+                path = %file.display(),
+                "nobody can log in yet, so a one-time setup token was written. It \
+                 lasts a day and it creates the first administrator"
+            );
+            if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                println!("setup token: {}", token.expose());
+                println!(
+                    "It works once, it lasts a day, and it is also in {}.",
+                    file.display()
+                );
+            }
+        }
+        api::setup::Setup::Kept => tracing::warn!(
+            path = %api::setup::path(&roots.state.path).display(),
+            "nobody can log in yet, and the setup token from an earlier start is \
+             still usable"
+        ),
+        api::setup::Setup::NotNeeded => {}
+    }
+
+    let outcome = runtime.block_on(run(&live, &manager, &auth, &roots.runtime.path, stopping));
 
     // Held until the runtime stops, because dropping it stops the watching.
     drop(watcher);
@@ -418,6 +457,12 @@ struct Reload {
     listeners: Arc<listeners::Listeners>,
     service: DnsService,
     cache: Arc<cache::Cache>,
+    /// What proves a caller. Held here because credentials follow identities: a
+    /// name that leaves `users.toml` must not keep a password that comes back to
+    /// life when the name is reused (`10-auth-tokens.md`).
+    auth: Arc<state::AuthStore>,
+    /// Where the setup token lives, for the same rule.
+    state_root: PathBuf,
     /// Where `/metrics` was installed, if it was.
     ///
     /// The exporter installs a process-wide recorder that can be installed once,
@@ -491,6 +536,11 @@ impl Reload {
             _ => {}
         }
 
+        // What proves an identity follows the identity, and a server left with no
+        // administrator who can log in gets a setup token without waiting for a
+        // restart (`10-auth-tokens.md`).
+        api::setup::follow_identities(&self.state_root, &self.auth, &snapshot.users, unix_time());
+
         gauge!(telemetry::RUNNING_REVISION).set(revision_as_f64(snapshot.revision));
 
         tracing::info!(
@@ -512,6 +562,7 @@ impl Reload {
 async fn run(
     live: &Arc<config::Live>,
     manager: &Arc<config::ConfigManager>,
+    auth: &Arc<state::AuthStore>,
     runtime_dir: &std::path::Path,
     mut stopping: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -539,11 +590,13 @@ async fn run(
 
     // The management API, on a socket in the runtime directory. Not a port: an
     // interface that can change what a network resolves has no business being
-    // reachable from that network by default, and nothing can authenticate a
-    // caller until `10-auth-tokens.md` (`09-http-api.md`).
+    // reachable from that network by default (`09-http-api.md`).
     let api = api::ApiState {
         config: Arc::clone(manager),
         live: Arc::clone(live),
+        auth: Arc::clone(auth),
+        attempts: Arc::new(api::auth::Attempts::default()),
+        hashing: Arc::new(tokio::sync::Semaphore::new(api::HASHING_AT_ONCE)),
         queries: None,
     };
     let socket_dir = runtime_dir.to_path_buf();
@@ -610,10 +663,13 @@ mod tests {
         let cache = Arc::new(cache::Cache::new(TtlLimits::default(), 1 << 20));
         let (listeners, _stopping) =
             listeners::Listeners::new(MAX_UDP_PAYLOAD, runtime.handle().clone());
+        let dir = tempfile::tempdir().unwrap();
         let reload = Reload {
             listeners,
             service: DnsService::new().with_cache(Arc::clone(&cache)),
             cache,
+            auth: Arc::new(state::AuthStore::open(dir.path()).unwrap()),
+            state_root: dir.path().to_path_buf(),
             metrics: std::sync::OnceLock::new(),
         };
 
@@ -635,6 +691,7 @@ mod tests {
                 free()
             )),
             config::Server::default(),
+            config::Users::default(),
         );
         let refusal = reload
             .bind_for(&asked)
@@ -649,6 +706,7 @@ mod tests {
             3,
             node(&format!("listen = [\"{}\"]\napi_listen = \"\"\n", free())),
             config::Server::default(),
+            config::Users::default(),
         );
         reload
             .bind_for(&allowed)

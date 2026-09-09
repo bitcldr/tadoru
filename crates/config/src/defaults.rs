@@ -27,18 +27,31 @@
 pub enum ConfigFile {
     Node,
     Server,
+    Users,
 }
 
 impl ConfigFile {
     /// Every file a first boot writes, in the order they are written.
-    pub const ALL: &'static [Self] = &[Self::Node, Self::Server];
+    pub const ALL: &'static [Self] = &[Self::Node, Self::Server, Self::Users];
 
     /// The name inside the config root.
     pub fn name(self) -> &'static str {
         match self {
             Self::Node => "node.toml",
             Self::Server => "server.toml",
+            Self::Users => "users.toml",
         }
+    }
+
+    /// Whether this file's contents are settings whose names this build knows.
+    ///
+    /// `users.toml` is the first file that is not: it holds entries an operator
+    /// names, so it ships with no settings at all and its prose documents the
+    /// shape of one instead. `blocking.toml`, `clients.toml` and the zone files
+    /// will be the same. The tests below need to know which kind a file is, or
+    /// they demand a documented default for a setting that does not exist.
+    pub const fn names_its_settings(self) -> bool {
+        !matches!(self, Self::Users)
     }
 
     /// The documented default content.
@@ -46,6 +59,7 @@ impl ConfigFile {
         match self {
             Self::Node => NODE,
             Self::Server => SERVER,
+            Self::Users => USERS,
         }
     }
 }
@@ -83,9 +97,10 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: command-line interface and a local dashboard reach this server. An address here
 #: is an extra listener on the network.
 #:
-#: Nothing can authenticate a caller yet, so a server started with this set
-#: refuses to start and says so. An interface that changes what a network resolves
-#: has no business being reachable from that network by anybody who asks.
+#: A server started with this set refuses to start, and says why. Authentication
+#: exists, and it is what makes a network listener possible rather than safe: a
+#: token or a session cookie sent over plain HTTP is one any machine on the path
+#: can read and reuse. The encrypted transports of phase 08 lift this (ADR-018).
 
 # api_listen = ""
 
@@ -215,6 +230,48 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: }}}
 "#;
 
+const USERS: &str = r#"#: users.toml - who can use the management interface.
+#:
+#: Shared. Every node in a cluster knows the same people.
+#:
+#: This file has no settings of its own. It holds entries you name, so there is
+#: nothing here to comment out at a default, and the prose below documents the
+#: shape of one instead.
+
+#: Users {{{
+#:
+#: Identities only. Nothing in this file proves an identity: a password verifier
+#: and a token hash live in auth.sqlite, which stays on this machine and which
+#: nothing reads but this server (ADR-012). That is what lets this file be an
+#: ordinary one, in the generation history and readable by anybody who can read
+#: the configuration directory.
+#:
+#: A first boot writes this file empty. The server then writes a one-time setup
+#: token to the state root and prints it when it is started from a terminal, and
+#: presenting that token once creates the first administrator (ADR-008).
+#:
+#: A user is a name, a role, and a display name that is optional:
+#:
+#:     [user.alice]
+#:     role = "admin"
+#:     display = "Alice"
+#:
+#: A name is lower case letters, digits, and - _ . so that one person cannot
+#: become two accounts.
+#:
+#: There are three roles and there will not be a fourth:
+#:
+#:     admin      does anything, including changing who exists
+#:     operator   changes the configuration, and not the users
+#:     viewer     reads, including the query log, and changes nothing
+#:
+#: A role is required. There is no safe value to assume: assuming admin hands out
+#: powers nobody wrote down, and assuming viewer gives somebody less than whoever
+#: wrote the file meant.
+
+#: }}}
+"#;
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -321,6 +378,21 @@ mod tests {
             "server.toml and the Server type do not name the same settings"
         );
 
+        // users.toml
+        let text = uncomment(ConfigFile::Users.default_text());
+        let written: raw::Users = toml::from_str(&text).expect("users.toml uncommented");
+        let users = crate::Users::validate(written, Path::new(crate::users::FILE))
+            .expect("users.toml is valid");
+        assert!(
+            users.is_empty(),
+            "the default users.toml names somebody as it ships"
+        );
+        assert!(users.declared(), "it came from a file, so it says so");
+        assert!(
+            keys(&text).is_empty(),
+            "the default users.toml names somebody"
+        );
+
         // A tripwire, because the comparison above has one blind spot: a field
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
@@ -407,7 +479,12 @@ mod tests {
             let text = uncomment(file.default_text());
             let parsed: toml::Table = toml::from_str(&text)
                 .unwrap_or_else(|e| panic!("{} uncommented: {e}\n{text}", file.name()));
-            assert!(!parsed.is_empty(), "{} has no settings at all", file.name());
+            assert_eq!(
+                !parsed.is_empty(),
+                file.names_its_settings(),
+                "{} disagrees with itself about whether it has settings",
+                file.name()
+            );
         }
     }
 

@@ -49,3 +49,25 @@ pub struct Server {
     pub store_names: Option<bool>,
     pub store_clients: Option<bool>,
 }
+
+/// `users.toml` as it is written: identities and roles, and nothing that proves
+/// one.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Users {
+    /// Keyed by name, because TOML refuses a duplicate key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<std::collections::BTreeMap<String, User>>,
+}
+
+/// One identity as the file writes it.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct User {
+    /// `admin`, `operator` or `viewer`. Required: there is no safe default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// What to show a person instead of the name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+}

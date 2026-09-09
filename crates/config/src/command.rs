@@ -295,7 +295,12 @@ impl ConfigManager {
     pub fn snapshot_of(&self, revision: u64) -> Result<Snapshot, CommandError> {
         let files = self.files_of(revision)?;
         let checked = validate(&files, &self.roots)?;
-        Ok(Snapshot::new(revision, checked.node, checked.server))
+        Ok(Snapshot::new(
+            revision,
+            checked.node,
+            checked.server,
+            checked.users,
+        ))
     }
 
     /// On a first boot, take the config root as the starting point.
@@ -758,7 +763,7 @@ impl ConfigManager {
         // generation current with the previous snapshot serving, so the running
         // revision and the reported one disagreed (`07-hot-reload.md`).
         let checked = validate(&files, &self.roots)?;
-        let snapshot = Snapshot::new(revision, checked.node, checked.server);
+        let snapshot = Snapshot::new(revision, checked.node, checked.server, checked.users);
 
         // What cannot be published, checked before anything moves. A listener
         // that cannot bind is a fact about the machine, and it fails here rather
@@ -1059,6 +1064,7 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     // for.
     let mut node = None;
     let mut server = None;
+    let mut users = None;
 
     for (path, (contents, _)) in files {
         let Some(name) = path.to_str() else { continue };
@@ -1085,6 +1091,10 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
             let raw: crate::raw::Server = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
             server = Some(crate::server::Server::validate(raw, &full)?);
+        } else if name == crate::users::FILE {
+            let raw: crate::raw::Users = toml::from_str(text)
+                .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
+            users = Some(crate::users::Users::validate(raw, &full)?);
         }
     }
 
@@ -1102,6 +1112,13 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     Ok(crate::Config {
         node: node.ok_or_else(|| missing_file(crate::node::FILE))?,
         server: server.ok_or_else(|| missing_file(crate::server::FILE))?,
+        // Not required, unlike the two above. A first boot writes it, and a
+        // server whose `users.toml` is gone has nobody rather than nothing to
+        // run: the setup token is what creates the first administrator, and it is
+        // written exactly when there is no administrator (ADR-008). Requiring the
+        // file instead would turn an upgrade that predates it into a server that
+        // refuses every change.
+        users: users.unwrap_or_default(),
     })
 }
 
@@ -1232,13 +1249,25 @@ fn set_in_text(
         .ok_or_else(|| ConfigError::invalid(file, setting, "has no value"))?
         .clone();
 
+    // The setting is a TOML key path, parsed the way TOML parses one rather than
+    // split on every dot. A name can hold a dot, and `user."first.last".role` is
+    // three keys and not four. Splitting on the character wrote a table whose name
+    // was the quotation marks. Found by a test that added a user.
+    let path = toml_edit::Key::parse(setting).map_err(|error| {
+        ConfigError::invalid(
+            file,
+            setting,
+            format!("is not a setting this file can hold: {error}"),
+        )
+    })?;
+    let path: Vec<String> = path.into_iter().map(|key| key.get().to_string()).collect();
+
     // A default file is prose and commented-out settings, so the first change to
     // one has nowhere to go: the document has no keys at all, and a new key lands
     // above the file's own banner while the commented default stays below saying
     // something else. Uncommenting the line the setting is documented at puts the
     // value where a person would have put it. Found by reading the file the API
     // had just edited.
-    let path: Vec<&str> = setting.split('.').collect();
     if path.len() == 1
         && document.get(setting).is_none()
         && let Some(uncommented) = uncomment_default(text, setting, value)
@@ -1257,7 +1286,7 @@ fn set_in_text(
         .ok_or_else(|| ConfigError::invalid(file, setting, "is not a setting"))?;
     for parent in parents {
         table = table
-            .entry(parent)
+            .entry(parent.as_str())
             .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
             .as_table_mut()
             .ok_or_else(|| {
@@ -1267,11 +1296,17 @@ fn set_in_text(
                     format!("{parent} is a value in this file, not a group of settings"),
                 )
             })?;
+        // An intermediate table with nothing of its own in it is not written out.
+        // Setting `user."alice".role` otherwise produced an empty `[user]` header
+        // above the entry, which is noise in a file people read. A table that does
+        // hold values of its own still prints its header.
+        table.set_implicit(true);
     }
     // The comment above a setting is the **key's** decoration, so replacing the
     // pair takes the comment with it. Kept and put back, which is the whole point
     // of editing the document rather than writing the file out again. Found by a
     // test that asserted the comments survived and watched them go.
+    let last = last.as_str();
     let decor = table.key(last).map(|key| key.leaf_decor().clone());
     // And the comment **after** a value is the value's own decoration, so a
     // setting written `max_retries = 3 # why` loses the why unless this carries
@@ -3706,6 +3741,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(after, "max_retries = 4");
+    }
+
+    /// A dotted setting writes the table it names and no empty header above it.
+    /// A name may hold a dot, and the key path is parsed the way TOML parses one.
+    #[test]
+    fn a_dotted_setting_writes_one_table() {
+        let after = set_in_text(
+            std::path::Path::new("users.toml"),
+            "",
+            "user.\"first.last\".role",
+            "\"admin\"",
+        )
+        .unwrap();
+
+        assert_eq!(after, "[user.\"first.last\"]\nrole = \"admin\"\n");
+        let document: toml_edit::DocumentMut = after.parse().unwrap();
+        assert_eq!(
+            document["user"]["first.last"]["role"].as_str(),
+            Some("admin"),
+            "{after}"
+        );
     }
 
     /// A setting the file documents and leaves commented is brought to life where
