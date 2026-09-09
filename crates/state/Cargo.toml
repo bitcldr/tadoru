@@ -3,12 +3,13 @@ name = "state"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The SQLite stores, one concrete type per concern and no shared trait. Holds the command log today; auth, leases and telemetry follow."
+description = "The SQLite stores, one concrete type per concern and no shared trait: the command log, what proves an identity, DHCP leases, and the query log."
 
 # Rule: the SQLite stores, one concrete type per concern. It persists domain
 # types from `ariadne-core` and knows nothing about DNS or about the shape of a
 # configuration file (`docs/00-project/01-architecture.md`).
 [dependencies]
+metrics.workspace = true
 ariadne-core.workspace = true
 rusqlite.workspace = true
 thiserror.workspace = true
