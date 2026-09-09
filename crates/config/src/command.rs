@@ -526,9 +526,12 @@ impl ConfigManager {
         let files = self.current_files(None)?;
         let mut hasher = sha2::Sha256::new();
         for (path, (contents, _)) in &files {
-            hasher.update(path.to_string_lossy().as_bytes());
-            hasher.update([0]);
-            hasher.update(contents);
+            // Bytes and lengths, not `to_string_lossy` and a separator. Two
+            // config roots that differ only outside UTF-8, or whose names and
+            // contents happen to line up across the separator, would otherwise
+            // share an identifier. Found by review.
+            field(path.as_os_str().as_encoded_bytes(), &mut hasher);
+            field(contents, &mut hasher);
         }
         let digest: [u8; 32] = hasher.finalize().into();
         let hex: String = digest[..12]
@@ -804,7 +807,7 @@ const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 /// Bounded in depth, count and bytes, because this reads a directory a person
 /// writes into. Found by review: the first version walked without a limit, and
 /// its comment claimed a depth it did not enforce.
-fn read_set(directory: &std::path::Path) -> Result<FileSet, ConfigError> {
+pub(crate) fn read_set(directory: &std::path::Path) -> Result<FileSet, ConfigError> {
     let mut files = FileSet::new();
     let mut total = 0u64;
     collect_into(directory, directory, 0, &mut total, &mut files)?;
@@ -1120,6 +1123,89 @@ fn deletions_in(payload: &Payload) -> Vec<PathBuf> {
         Payload::Batch(members) => members.iter().flat_map(deletions_in).collect(),
         _ => Vec::new(),
     }
+}
+
+/// An identifier for a command, from what it carries and what is running.
+///
+/// Derived rather than chosen, for the submitters that have nothing to choose
+/// from: the file watcher and the command line. Two properties matter and both
+/// come from what goes into it. Submitting the same change twice at the same
+/// revision is one command, so a retry after a timeout is answered rather than
+/// applied again. And the same content at a **later** revision is a different
+/// command, so saving A, then B, then A again applies all three.
+///
+/// `prefix` says which submitter it was, which is what keeps the two from
+/// colliding on one identifier for one change.
+pub fn command_id(prefix: &str, payload: &Payload, revision: u64) -> CommandId {
+    use sha2::Digest as _;
+
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(revision.to_le_bytes());
+    hash_payload(payload, &mut hasher);
+    let digest: [u8; 32] = hasher.finalize().into();
+    let hex: String = digest[..12]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    CommandId::new(format!("{prefix}:{hex}")).unwrap_or_else(|| {
+        // The format above is never empty and never long, so this cannot run. It
+        // is here because the alternative is `expect`, which the workspace lints
+        // deny outside tests.
+        CommandId::new("derived").unwrap_or_else(|| unreachable!("seven characters"))
+    })
+}
+
+/// Everything a payload carries, into a hash.
+///
+/// Paths go in as **bytes** rather than through `Display`, which is lossy: two
+/// different paths can display the same, and two different changes would then
+/// share an identifier and one of them would be answered as a repeat of the
+/// other. Every member of a batch goes in with its content, for the same reason.
+/// Found by review.
+fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
+    use sha2::Digest as _;
+
+    match payload {
+        Payload::ReplaceFile { path, content } => {
+            hasher.update(b"replace");
+            field(path.as_os_str().as_encoded_bytes(), hasher);
+            field(content.as_bytes(), hasher);
+        }
+        Payload::CreateFile { path, content } => {
+            hasher.update(b"create");
+            field(path.as_os_str().as_encoded_bytes(), hasher);
+            field(content.as_bytes(), hasher);
+        }
+        Payload::DeleteFile { path } => {
+            hasher.update(b"delete");
+            field(path.as_os_str().as_encoded_bytes(), hasher);
+        }
+        Payload::Batch(members) => {
+            hasher.update(b"batch");
+            hasher.update((members.len() as u64).to_le_bytes());
+            for member in members {
+                hash_payload(member, hasher);
+            }
+        }
+        Payload::Rollback { to } => {
+            hasher.update(b"rollback");
+            hasher.update(to.to_le_bytes());
+        }
+        Payload::Adopt => hasher.update(b"adopt"),
+    }
+}
+
+/// One field into a hash, with its length in front.
+///
+/// A separator byte is not enough, because a field can contain that byte: review
+/// showed two different payload lists producing one byte stream that way. A
+/// length cannot be forged by the content that follows it, and it is written as a
+/// fixed eight bytes so a 32-bit build hashes the same as a 64-bit one.
+fn field(bytes: &[u8], hasher: &mut sha2::Sha256) {
+    use sha2::Digest as _;
+
+    hasher.update((bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
 }
 
 /// What the audit log shows for a payload.

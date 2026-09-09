@@ -180,7 +180,11 @@ impl Roots {
     ///
     /// Development on macOS uses the working directory, because somebody
     /// running the binary from a checkout does not need root to try it.
-    fn platform_defaults() -> Self {
+    ///
+    /// Public because a command that reads no configuration still has to be
+    /// given roots, and the platform's are the honest ones to give it
+    /// (`06-config-cli.md`).
+    pub fn platform_defaults() -> Self {
         let (config, state, runtime) = if cfg!(target_os = "linux") {
             ("/etc/ariadne", "/var/lib/ariadne", "/run/ariadne")
         } else {
