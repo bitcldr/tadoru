@@ -173,8 +173,24 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
     // deletion. Found by review.
     let manager = Arc::new(manager);
     let reconciler = config::watcher::Reconciler::new(Arc::clone(&manager));
-    if let Err(error) = reconciler.reconcile(unix_time()) {
-        tracing::error!(%error, "could not read the configuration files at startup");
+    match reconciler.reconcile(unix_time()) {
+        // The pass judged nothing, so an edit made while the server was stopped
+        // is not a revision, and what `load` reads below is whatever the config
+        // root holds. The server still starts: refusing to answer over this
+        // turns a recoverable problem into an outage, and the message says what
+        // an operator has to put right.
+        Ok(done) => {
+            if let Some(why) = done.unjudged {
+                tracing::error!(
+                    %why,
+                    "the configuration files were not judged at startup, so no \
+                     edit made while this server was stopped became a revision"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::error!(%error, "could not read the configuration files at startup");
+        }
     }
 
     // No fallback to the defaults here, and that is the point. Once a
