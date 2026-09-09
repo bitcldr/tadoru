@@ -44,6 +44,7 @@ pub struct Server {
     failure_ttl: u32,
     store_names: bool,
     store_clients: bool,
+    retention_days: u32,
 }
 
 impl Server {
@@ -110,6 +111,11 @@ impl Server {
         self.store_clients
     }
 
+    /// How long a query log row is kept.
+    pub fn retention_days(&self) -> u32 {
+        self.retention_days
+    }
+
     /// Milliseconds a resolution can be given. Below 100 nothing finishes, and
     /// above 10000 every client has given up first.
     const DEADLINE_MS: (u64, u64) = (100, 10_000);
@@ -127,6 +133,13 @@ impl Server {
     const MAXIMUM_TTL: (u32, u32) = (60, 604_800);
     /// RFC 9520 section 3.2 allows one second to five minutes.
     const FAILURE_TTL: (u32, u32) = (1, 300);
+
+    /// How long a query log row may be kept, in days.
+    ///
+    /// One day at the bottom, because zero would mean the log writes rows and
+    /// prunes them in the same pass, and turning the log off is not this setting's
+    /// job. Ten years at the top, which is longer than the disk.
+    const RETENTION: (u32, u32) = (1, 3650);
 
     /// Every setting whose prose in the default file must state a range, and
     /// the range it must state.
@@ -301,6 +314,12 @@ impl Server {
             failure_ttl,
             store_names: raw.store_names.unwrap_or(defaults.store_names),
             store_clients: raw.store_clients.unwrap_or(defaults.store_clients),
+            retention_days: match raw.retention_days {
+                None => defaults.retention_days,
+                Some(days) => {
+                    check::in_range(file, "retention_days", days, Self::RETENTION, " days")?
+                }
+            },
         })
     }
 }
@@ -332,6 +351,7 @@ impl Default for Server {
             failure_ttl: 60,
             store_names: true,
             store_clients: true,
+            retention_days: 30,
         }
     }
 }
@@ -354,6 +374,7 @@ impl From<&Server> for raw::Server {
             failure_ttl: Some(server.failure_ttl),
             store_names: Some(server.store_names),
             store_clients: Some(server.store_clients),
+            retention_days: Some(server.retention_days),
         }
     }
 }

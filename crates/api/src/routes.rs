@@ -44,6 +44,7 @@ pub fn router() -> Router<ApiState> {
         .route("/tokens", get(list_tokens).post(create_token))
         .route("/tokens/{token}", axum::routing::delete(revoke_token))
         .route("/users/{user}/password", axum::routing::put(set_password))
+        .route("/queries", get(queries))
 }
 
 /// What the paths are, for the test that asserts the schema covers them.
@@ -60,6 +61,7 @@ pub const PATHS: &[&str] = &[
     "/api/v1/tokens",
     "/api/v1/tokens/{token}",
     "/api/v1/users/{user}/password",
+    "/api/v1/queries",
 ];
 
 /// Whether the server is answering, and what it is answering with.
@@ -796,6 +798,140 @@ async fn log_out(State(state): State<ApiState>, headers: HeaderMap) -> axum::res
         .into_response()
 }
 
+/// What a range query asks for.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+pub struct Range {
+    /// From this moment, in milliseconds since the Unix epoch.
+    pub from: Option<i64>,
+    /// To this moment. The default is now.
+    pub to: Option<i64>,
+    /// One client's address, or every client.
+    pub client: Option<String>,
+    /// How many rows at most, newest first.
+    pub limit: Option<usize>,
+}
+
+/// One row of the query log, as the API answers it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Query {
+    pub at: i64,
+    /// Absent when `store_clients` was off when the row was written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    /// Absent when `store_names` was off when the row was written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub qtype: u16,
+    pub rcode: u16,
+    pub answers: u32,
+    pub elapsed_us: u64,
+    /// `cache`, `forwarded`, `local` or `blocked`.
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
+}
+
+/// What a range query answered, and whether it is the whole answer.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Queries {
+    pub rows: Vec<Query>,
+    /// How many rows were dropped inside the interval asked for.
+    ///
+    /// Not zero means the answer is incomplete, and by how much. A log with gaps
+    /// and no way to know is worse than one that says how many rows it lost.
+    pub dropped_in_range: u64,
+}
+
+/// The most rows one question answers with.
+///
+/// A month of a busy server is millions of rows, and a caller asking for all of
+/// them asks this server to read them into memory. A page at a time, with the
+/// caller moving `to` to one millisecond before the oldest row it has: rows are
+/// ordered by time and then by their own identifier, so a `to` on the same
+/// millisecond as a row shows that row twice (`11-query-log.md`).
+pub const MAX_QUERY_ROWS: usize = 1000;
+
+/// What was asked, and answered, between two moments.
+#[utoipa::path(
+    get,
+    path = "/api/v1/queries",
+    params(Range),
+    responses(
+        (status = 200, body = Queries, description = "The rows, newest first"),
+        (status = 400, body = Problem, description = "A range or a client this cannot read"),
+        (status = 401, body = Problem, description = "No credentials, or none this server knows"),
+        (status = 503, body = Problem, description = "The query log is not running"),
+    ),
+)]
+async fn queries(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    axum::extract::Query(asked): axum::extract::Query<Range>,
+) -> axum::response::Response {
+    // Every role reads the log, including `viewer`. That is what `viewer` is for
+    // (`10-auth-tokens.md`).
+    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+        return problem.into_response();
+    }
+
+    let Some(store) = state.queries.clone() else {
+        return Problem::unavailable(
+            "the query log is not running, so there is nothing to read. Its database \
+             could not be opened, and the log says why",
+        )
+        .into_response();
+    };
+
+    let to = asked
+        .to
+        .unwrap_or_else(|| now_seconds().saturating_mul(1000));
+    let from = asked.from.unwrap_or(0);
+    if from > to {
+        return Problem::bad_request(format!("{from} is after {to}, so that range holds nothing"))
+            .into_response();
+    }
+    let client = match asked.client.as_deref().map(str::parse) {
+        None => None,
+        Some(Ok(address)) => Some(address),
+        Some(Err(_)) => {
+            return Problem::bad_request("the client has to be an IP address").into_response();
+        }
+    };
+    let limit = asked.limit.unwrap_or(MAX_QUERY_ROWS).min(MAX_QUERY_ROWS);
+
+    // On a blocking thread, and through the read-only connection: a month of
+    // history is a slow query and it must not stall ingestion
+    // (`08-state-stores.md`).
+    let read =
+        tokio::task::spawn_blocking(move || store.reader()?.between(from, to, client, limit)).await;
+
+    match read {
+        Ok(Ok(answered)) => Json(Queries {
+            rows: answered
+                .rows
+                .into_iter()
+                .map(|row| Query {
+                    at: row.at,
+                    client: row.client.map(|address| address.to_string()),
+                    name: row.name,
+                    qtype: row.qtype,
+                    rcode: row.rcode,
+                    answers: row.answers,
+                    elapsed_us: row.elapsed_us,
+                    source: row.source.label().to_string(),
+                    upstream: row.upstream,
+                })
+                .collect(),
+            dropped_in_range: answered.dropped_in_range,
+        })
+        .into_response(),
+        Ok(Err(error)) => {
+            Problem::storage("The query log could not be read", error).into_response()
+        }
+        Err(error) => Problem::storage("The query log could not be read", error).into_response(),
+    }
+}
+
 /// What a password change is asked for.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 pub struct NewPassword {
@@ -1490,6 +1626,7 @@ fn now_seconds() -> i64 {
         create_token,
         revoke_token,
         set_password,
+        queries,
     ),
     components(schemas(
         Health,
@@ -2984,6 +3121,82 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         assert_eq!(call(&router, revoke).await.0, StatusCode::NO_CONTENT);
+    }
+
+    /// The query log answers a range, filters by client, and pages. Every role
+    /// reads it, which is what `viewer` is for.
+    #[tokio::test]
+    async fn the_query_log_answers_a_range() {
+        let (_dir, router, _) = served();
+
+        let (status, body) = call(&router, get("/api/v1/queries")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let rows = answered["rows"].as_array().expect("rows");
+        assert_eq!(rows.len(), 2, "{body}");
+        // Newest first, which is the order somebody reading a log wants.
+        assert_eq!(rows[0]["at"], 2000);
+        assert_eq!(rows[0]["name"], "two.example.");
+        assert_eq!(rows[0]["source"], "forwarded");
+        assert_eq!(answered["dropped_in_range"], 0);
+
+        // A range that holds one of them.
+        let (_, body) = call(&router, get("/api/v1/queries?from=1500&to=2500")).await;
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(answered["rows"].as_array().unwrap().len(), 1, "{body}");
+
+        // A client that asked nothing.
+        let (_, body) = call(&router, get("/api/v1/queries?client=198.51.100.9")).await;
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(answered["rows"].as_array().unwrap().is_empty(), "{body}");
+
+        // And a limit.
+        let (_, body) = call(&router, get("/api/v1/queries?limit=1")).await;
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(answered["rows"].as_array().unwrap().len(), 1, "{body}");
+    }
+
+    /// A range that holds nothing, and a client that is not an address, are
+    /// refused rather than answered with an empty list.
+    #[tokio::test]
+    async fn a_range_that_cannot_be_read_is_refused() {
+        let (_dir, router, _) = served();
+
+        let (status, body) = call(&router, get("/api/v1/queries?from=2000&to=1000")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        let (status, body) = call(&router, get("/api/v1/queries?client=not-an-address")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    /// A viewer reads the log, and a stranger does not.
+    #[tokio::test]
+    async fn the_query_log_needs_credentials_and_any_role() {
+        let (_dir, state, _manager, _) = crate::testing::served_as(config::Role::Viewer);
+        let router = crate::router(state);
+
+        assert_eq!(
+            call(&router, get("/api/v1/queries")).await.0,
+            StatusCode::OK
+        );
+
+        let bare = Request::builder()
+            .uri("/api/v1/queries")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(call(&router, bare).await.0, StatusCode::UNAUTHORIZED);
+    }
+
+    /// With no query log, the endpoint says so rather than answering an empty
+    /// list. An empty answer and a log that is not running are different things.
+    #[tokio::test]
+    async fn no_query_log_is_not_an_empty_log() {
+        let (_dir, mut state, _manager, _) = crate::testing::served();
+        state.queries = None;
+        let router = crate::router(state);
+
+        let (status, body) = call(&router, get("/api/v1/queries")).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     }
 
     /// A body that is not an object of settings is refused before anything is
