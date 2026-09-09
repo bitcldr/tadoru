@@ -96,6 +96,16 @@ installation with one that will not start. Found by review.
 Check the version: a backup from a newer server is refused, for the reason a
 newer schema is refused in `08-state-stores.md`.
 
+The sealed credentials database is the exception, and it has to be. `auth.sqlite`
+encrypted with a passphrase, restored without one, stays ciphertext on disk and the
+restore leaves it alone. So the usability check skips a sealed `auth.sqlite`. Opening
+ciphertext as a database says it is not a database, and that refused a restore that was
+going to work.
+
+A configuration file is always checked, sealed or not. A backup this server writes
+never encrypts one. So a sealed configuration file means a damaged or a crafted
+archive. Reading its ciphertext fails to parse, and that refusal is the one we want.
+
 Only then move it into place, as a new generation with the restored content, so
 the restore is itself a revision in the history rather than an event outside it.
 
