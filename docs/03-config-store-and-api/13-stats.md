@@ -42,10 +42,27 @@ A task runs every five minutes and folds the rows since the last watermark into
 buckets. It is idempotent: running it twice over one range produces the same
 buckets, because it writes with an upsert keyed by the bucket.
 
+Each hour with a new row is rebuilt from the rows of that hour, rather than added
+to. Adding makes a second pass over one range count everything twice. The percentiles
+are not something two passes can add up anyway. The cost is reading the
+current hour again on every pass, which for the networks this server is for is
+thousands of rows. A histogram per bucket makes it incremental, at the price of
+percentiles that are approximate. Exactness comes first here. This paragraph names the other way, for
+whoever finds the cost too high.
+
 Not a trigger on insert, for the reason `11-query-log.md` gives about pruning:
 an insert on the query path must be one insert.
 
-The watermark is stored, so a restart resumes rather than rebuilding.
+The watermark is stored, so a restart resumes rather than rebuilding. It follows
+**insertion** order rather than the row's own time. Rows are written in the order the
+answers finished. A row's time is when its query arrived. So a slow query is written
+after rows with a later time, and a watermark on the time skipped that row for ever.
+Found by review.
+
+A pass rebuilds a day of hours at most, and a pass that reaches that bound is
+followed by another at once. The writer takes nothing off its queue while it folds.
+One transaction over a month of hours is a stall the query path pays for in dropped
+rows.
 
 ### The top lists are bounded per bucket
 
@@ -57,6 +74,14 @@ again with extra steps.
 The `other` row is what keeps the totals correct. Without it the top list sums
 to less than the total and every percentage on the dashboard is wrong.
 
+It counts the rows with no key as well, which are the ones whose name or client was
+not stored. A row that carries no name cannot be attributed to one. Leaving it
+out of the remainder as well puts the totals wrong again.
+
+An answer with a limit of its own carries its own remainder. A caller asking for the
+top ten otherwise gets ten rows that sum to less than the total. Both found by
+review.
+
 ### Retention: buckets outlive rows
 
 | Data            | Kept        |
@@ -65,6 +90,13 @@ to less than the total and every percentage on the dashboard is wrong.
 | Hourly buckets  | 400 days    |
 
 400 rather than 365, so a year-on-year comparison has both ends.
+
+### The percentile is the nearest rank
+
+The 50th percentile of a bucket is the smallest value that at least half the queries
+are at or below. Four queries make the second one the median. The first version took
+the position one place further along, so two queries reported the slower one as the
+median. Found by review.
 
 ### Latency is percentiles, not an average
 
@@ -114,21 +146,25 @@ second way to do a thing that already works.
 
 ## Tasks
 
-- [ ] `stats_hourly`, `stats_clients`, `stats_domains`, and the watermark.
-- [ ] The aggregation job, every five minutes, idempotent, resuming from the
-      watermark.
-- [ ] Top 1000 per bucket, with an `other` row carrying the remainder.
-- [ ] Latency percentiles per bucket: 50th, 95th, 99th.
-- [ ] Retention: 400 days for buckets, on the same timer as the row pruning.
-- [ ] Skip the client and domain aggregates when `12-privacy-levels.md` says the
+- [x] `stats_hourly`, `stats_clients`, `stats_domains`, and the watermark.
+- [x] The aggregation job, every five minutes, idempotent, resuming from the
+      watermark. It rebuilds each hour that has a new row, rather than adding to a
+      bucket. That is what makes running it twice write the same thing.
+- [x] Top 1000 per bucket, with an `other` row carrying the remainder.
+- [x] Latency percentiles per bucket: 50th, 95th, 99th.
+- [x] Retention: 400 days for buckets, on the same timer as the row pruning.
+- [x] Skip the client and domain aggregates when `12-privacy-levels.md` says the
       value is not stored.
-- [ ] `GET /stats/hourly` and `GET /stats/top`.
-- [ ] Aggregate on the writer task; query on the read-only connection.
+- [x] `GET /stats/hourly` and `GET /stats/top`.
+- [x] Aggregate on the writer thread, through the same queue a row goes through,
+      so that thread stays the only writer. Query on the read-only connection.
 
 ## Testing
 
 - **Running the job twice produces the same buckets.** This is the idempotence
   that lets it resume after a crash.
+- **A viewer reads the stats and a stranger does not**, and a server with no query
+  log says so rather than answering an empty list.
 - **A restart resumes from the watermark**, and does not rebuild.
 - **The `other` row makes the totals add up.** Feed 2000 distinct domains into
   one hour and assert the top list plus `other` equals the bucket total.
@@ -137,7 +173,18 @@ second way to do a thing that already works.
 - **Buckets outlive rows.** Prune the rows and assert the buckets are still
   answerable.
 - **With names not stored, no domain aggregate is built**, rather than one built
-  from older rows.
+  from older rows. A list built before the setting changed stays until a purge, the
+  same way the rows do.
+- **A row written late is still folded**, which is what the watermark on insertion
+  order is for.
+- **Two rows give the smaller value as the median**, which is the nearest-rank
+  convention.
+- **A limited answer carries its own remainder**, so the totals add up whatever the
+  caller asked for.
+- **A purge drops the lists as well as the column**, and leaves the other column's
+  list alone.
+- **A rebuild drops a key that has left the rows**, rather than leaving it at its
+  old count for ever.
 - **A range query over a year** answers from buckets and does not touch the rows
   table.
 

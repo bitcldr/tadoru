@@ -35,4 +35,6 @@ pub use error::StoreError;
 pub use leases::LeaseStore;
 pub use open::DATABASE_MODE;
 pub use owner::Owner;
-pub use telemetry::{Answered, QueryLog, QueryRow, Retention, Source, TelemetryStore};
+pub use telemetry::{
+    Answered, Folded, Hourly, QueryLog, QueryRow, Ranked, Retention, Source, TelemetryStore, Top,
+};
