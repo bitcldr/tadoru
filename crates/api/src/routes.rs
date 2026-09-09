@@ -45,6 +45,7 @@ pub fn router() -> Router<ApiState> {
         .route("/tokens/{token}", axum::routing::delete(revoke_token))
         .route("/users/{user}/password", axum::routing::put(set_password))
         .route("/queries", get(queries))
+        .route("/queries/redact", post(redact))
 }
 
 /// What the paths are, for the test that asserts the schema covers them.
@@ -62,6 +63,7 @@ pub const PATHS: &[&str] = &[
     "/api/v1/tokens/{token}",
     "/api/v1/users/{user}/password",
     "/api/v1/queries",
+    "/api/v1/queries/redact",
 ];
 
 /// Whether the server is answering, and what it is answering with.
@@ -264,7 +266,15 @@ async fn patch_users(
     if let Err(problem) = caller.may_manage_users() {
         return problem.into_response();
     }
-    patch_file(&state, &headers, config::users::FILE, &body, &caller).await
+    patch_file(
+        &state,
+        &headers,
+        config::users::FILE,
+        &body,
+        &caller,
+        Vec::new(),
+    )
+    .await
 }
 
 /// Change the settings this names, and leave the rest of the file alone.
@@ -289,7 +299,110 @@ async fn patch_server(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    patch_file(&state, &headers, config::server::FILE, &body, &caller).await
+    // Which settings this change turns off, decided before it applies because that
+    // is when the old value is still readable. The counting happens after, so a row
+    // written in between is in the number (`12-privacy-levels.md`).
+    let turned_off = turning_off(&state, &body);
+    patch_file(
+        &state,
+        &headers,
+        config::server::FILE,
+        &body,
+        &caller,
+        turned_off,
+    )
+    .await
+}
+
+/// Which privacy settings this change turns off.
+///
+/// Read before the change applies, because that is when the value it replaces is
+/// still there. Empty when the body turns nothing off.
+fn turning_off(state: &ApiState, body: &str) -> Vec<state::telemetry::Column> {
+    let Ok(asked) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let running = state.live.snapshot();
+
+    let mut turned_off = Vec::new();
+    for (setting, column, was_on) in [
+        (
+            "store_names",
+            state::telemetry::Column::Name,
+            running.server.store_names(),
+        ),
+        (
+            "store_clients",
+            state::telemetry::Column::Client,
+            running.server.store_clients(),
+        ),
+    ] {
+        if was_on && asked.get(setting).and_then(serde_json::Value::as_bool) == Some(false) {
+            turned_off.push(column);
+        }
+    }
+    turned_off
+}
+
+/// What the log still carries for each of those columns.
+///
+/// Counted **after** the change, so a row written between the request and the
+/// change is in the number. A column whose count cannot be read is still reported,
+/// without a number: absent is not zero. Found by review.
+async fn still_carried(
+    state: &ApiState,
+    columns: Vec<state::telemetry::Column>,
+) -> Vec<StillStored> {
+    if columns.is_empty() {
+        return Vec::new();
+    }
+    let clear_with = String::from("POST /api/v1/queries/redact");
+    let Some(store) = state.queries.clone() else {
+        return columns
+            .into_iter()
+            .map(|column| StillStored {
+                column: column.label().to_string(),
+                rows: None,
+                clear_with: clear_with.clone(),
+            })
+            .collect();
+    };
+
+    // Counting is a read of the database, so it goes to a blocking thread.
+    let counted = tokio::task::spawn_blocking(move || {
+        columns
+            .into_iter()
+            .map(|column| (column, store.carrying(column)))
+            .collect::<Vec<_>>()
+    })
+    .await;
+
+    match counted {
+        Ok(counted) => counted
+            .into_iter()
+            .filter_map(|(column, rows)| match rows {
+                // Nothing carries it, so there is nothing to tell anybody about.
+                Ok(0) => None,
+                Ok(rows) => Some(StillStored {
+                    column: column.label().to_string(),
+                    rows: Some(rows),
+                    clear_with: clear_with.clone(),
+                }),
+                Err(error) => {
+                    tracing::warn!(%error, "could not count what the query log still carries");
+                    Some(StillStored {
+                        column: column.label().to_string(),
+                        rows: None,
+                        clear_with: clear_with.clone(),
+                    })
+                }
+            })
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "the count of what the query log carries did not finish");
+            Vec::new()
+        }
+    }
 }
 
 #[utoipa::path(
@@ -313,7 +426,15 @@ async fn patch_node(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    patch_file(&state, &headers, config::node::FILE, &body, &caller).await
+    patch_file(
+        &state,
+        &headers,
+        config::node::FILE,
+        &body,
+        &caller,
+        Vec::new(),
+    )
+    .await
 }
 
 /// Replace the whole file with the text in the body.
@@ -932,6 +1053,125 @@ async fn queries(
     }
 }
 
+/// What a redaction asks for.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+pub struct Redact {
+    /// `name` or `client`.
+    pub column: String,
+    /// Also drop the aggregates built from that column. Nothing builds one yet, so
+    /// this changes nothing until `13-stats.md`, and it is here because an operator
+    /// asking for a value to be gone means gone.
+    #[serde(default)]
+    pub purge: bool,
+}
+
+/// What a redaction did.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Redacted {
+    pub column: String,
+    /// How many rows changed.
+    pub rows: usize,
+    /// What is left that carries the value, which is zero unless something was
+    /// written while this ran.
+    pub still_carried: u64,
+}
+
+/// Clear a column in the rows already written.
+///
+/// Turning a privacy setting off stops new rows carrying a value
+/// (`12-privacy-levels.md`). This is what an operator asks for when the old rows
+/// have to go as well, and it is written down in the query log's own record of
+/// redactions, because clearing a column is a thing somebody did.
+#[utoipa::path(
+    post,
+    path = "/api/v1/queries/redact",
+    request_body = Redact,
+    responses(
+        (status = 200, body = Redacted, description = "The column is clear"),
+        (status = 400, body = Problem, description = "A column this build does not know"),
+        (status = 401, body = Problem, description = "No credentials, or none this server knows"),
+        (status = 403, body = Problem, description = "A role that may not change anything"),
+        (status = 503, body = Problem, description = "The query log is not running"),
+    ),
+)]
+async fn redact(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Json(asked): Json<Redact>,
+) -> axum::response::Response {
+    // A change to what is stored, so it needs a role that changes things. Not the
+    // administrator role: removing data is what an operator does with the log they
+    // are responsible for.
+    let caller = match auth::writer(&state, &headers, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+
+    let Some(column) = state::telemetry::Column::from_label(&asked.column) else {
+        return Problem::bad_request(format!(
+            "{:?} is not a column this server can clear. It is name or client",
+            asked.column
+        ))
+        .into_response();
+    };
+    let (Some(log), Some(store)) = (state.query_log.clone(), state.queries.clone()) else {
+        return Problem::unavailable("the query log is not running, so there is nothing to clear")
+            .into_response();
+    };
+
+    let who = caller.name.clone();
+    let at = now_seconds().saturating_mul(1000);
+    // On a blocking thread: this waits for the writer thread to reach the request,
+    // and the writer is finishing whatever batch it holds.
+    let clearing = tokio::task::spawn_blocking(move || {
+        let rows = log.redact(column, &who, at)?;
+        let still_carried = store.carrying(column)?;
+        Ok::<(usize, u64), state::StoreError>((rows, still_carried))
+    });
+
+    // The same honest answer a slow configuration change gets. Giving up on the
+    // wait does not cancel the clearing, so this says the outcome is unknown rather
+    // than that it failed. Found by review.
+    let done = match tokio::time::timeout(WRITE_TIMEOUT, clearing).await {
+        Ok(done) => done,
+        Err(_) => {
+            return Problem::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "still-clearing",
+                "The column may still be being cleared",
+                format!(
+                    "the query log's writer has held this for {} seconds. Read \
+                     /api/v1/queries to see whether the column is clear",
+                    WRITE_TIMEOUT.as_secs()
+                ),
+            )
+            .into_response();
+        }
+    };
+
+    match done {
+        Ok(Ok((rows, still_carried))) => {
+            tracing::warn!(
+                by = %caller.name,
+                column = column.label(),
+                rows,
+                purge = asked.purge,
+                "cleared a column in the query log"
+            );
+            Json(Redacted {
+                column: column.label().to_string(),
+                rows,
+                still_carried,
+            })
+            .into_response()
+        }
+        Ok(Err(error)) => {
+            Problem::storage("The column could not be cleared", error).into_response()
+        }
+        Err(error) => Problem::storage("The column could not be cleared", error).into_response(),
+    }
+}
+
 /// What a password change is asked for.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 pub struct NewPassword {
@@ -1356,6 +1596,29 @@ pub struct Applied {
     pub revision: u64,
     /// The identifier it was recorded under, so a client can ask about it.
     pub command: String,
+    /// What the rows already written still carry, when this change turned a privacy
+    /// setting off.
+    ///
+    /// Turning `store_names` off stops new rows carrying the name. It does not erase
+    /// the ones already there, and saying nothing would leave an operator believing
+    /// it did (`12-privacy-levels.md`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub still_stored: Vec<StillStored>,
+}
+
+/// A value the log still holds after the setting that writes it was turned off.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct StillStored {
+    /// `name` or `client`.
+    pub column: String,
+    /// How many rows carry it, or absent when the count could not be read. Absent
+    /// is not zero: a column nobody could count is still a column with something in
+    /// it. Found by review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u64>,
+    /// What to call to clear them. Keeping them is the default, and this is the
+    /// other choice.
+    pub clear_with: String,
 }
 
 /// Turn a JSON body into one `Set` per setting it names, and apply them together.
@@ -1369,6 +1632,7 @@ async fn patch_file(
     file: &str,
     body: &str,
     caller: &auth::Caller,
+    turned_off: Vec<state::telemetry::Column>,
 ) -> axum::response::Response {
     let asked: serde_json::Value = match serde_json::from_str(body) {
         Ok(value) => value,
@@ -1407,7 +1671,7 @@ async fn patch_file(
     } else {
         Payload::Batch(members)
     };
-    apply(state, headers, payload, caller).await
+    apply_and_say(state, headers, payload, caller, turned_off).await
 }
 
 /// One JSON value as the TOML text a configuration file holds.
@@ -1456,6 +1720,17 @@ async fn apply(
     headers: &HeaderMap,
     payload: Payload,
     caller: &auth::Caller,
+) -> axum::response::Response {
+    apply_and_say(state, headers, payload, caller, Vec::new()).await
+}
+
+/// The same, with something extra to say in the answer.
+async fn apply_and_say(
+    state: &ApiState,
+    headers: &HeaderMap,
+    payload: Payload,
+    caller: &auth::Caller,
+    turned_off: Vec<state::telemetry::Column>,
 ) -> axum::response::Response {
     let against = match revision_from(headers) {
         Ok(revision) => revision,
@@ -1542,6 +1817,9 @@ async fn apply(
             Json(Applied {
                 revision: applied.revision,
                 command: applied.id.to_string(),
+                // After the change, so a row written between the request and the
+                // change is counted.
+                still_stored: still_carried(state, turned_off).await,
             }),
         )
             .into_response(),
@@ -1552,6 +1830,9 @@ async fn apply(
             Json(Applied {
                 revision: applied.revision,
                 command: applied.id.to_string(),
+                // A retry is answered with what the first attempt got, and what the
+                // log still carries is a fact about now rather than about then.
+                still_stored: Vec::new(),
             }),
         )
             .into_response(),
@@ -1627,6 +1908,7 @@ fn now_seconds() -> i64 {
         revoke_token,
         set_password,
         queries,
+        redact,
     ),
     components(schemas(
         Health,
@@ -1664,6 +1946,25 @@ mod tests {
     ) {
         let (dir, state, manager, _) = crate::testing::served();
         (dir, crate::router(state), manager)
+    }
+
+    /// Wait until the query log holds this many rows.
+    ///
+    /// The writer batches, so a test that records rows and reads them at once reads
+    /// none. This is the same wait a dashboard would see.
+    async fn wait_for_rows(router: &Router, want: usize) {
+        for _ in 0..40 {
+            let (_, body) = call(router, get("/api/v1/queries")).await;
+            let answered: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            if answered["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.len() >= want)
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the query log never held {want} rows");
     }
 
     /// A request that carries the test server's token.
@@ -3197,6 +3498,161 @@ mod tests {
 
         let (status, body) = call(&router, get("/api/v1/queries")).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    }
+
+    /// Turning a privacy setting off says how many rows still carry the value, and
+    /// how to clear them. The setting alone does not erase the past.
+    #[tokio::test]
+    async fn turning_a_setting_off_says_what_is_still_there() {
+        let (_dir, state, _manager, _, writer) =
+            crate::testing::served_with_writer(config::Role::Admin);
+        let router = crate::router(state);
+        wait_for_rows(&router, 2).await;
+
+        let (status, body) = call(&router, patch(r#"{"store_names":false}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let applied: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let still = applied["still_stored"].as_array().expect("a list");
+        assert_eq!(still.len(), 1, "{body}");
+        assert_eq!(still[0]["column"], "name");
+        assert_eq!(still[0]["rows"], 2);
+        assert!(
+            still[0]["clear_with"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("redact"),
+            "{body}"
+        );
+
+        // A change that turns nothing off says nothing.
+        let (_, body) = call(&router, patch(r#"{"max_retries":4}"#)).await;
+        let applied: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(applied.get("still_stored").is_none(), "{body}");
+        drop(writer);
+    }
+
+    /// A redaction clears the column in the rows already written, keeps the rows,
+    /// and says how many changed.
+    #[tokio::test]
+    async fn a_redaction_clears_the_old_rows() {
+        let (_dir, state, _manager, _, writer) =
+            crate::testing::served_with_writer(config::Role::Admin);
+        let router = crate::router(state);
+        wait_for_rows(&router, 2).await;
+
+        let ask = |body: &str| {
+            signed()
+                .method("POST")
+                .uri("/api/v1/queries/redact")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let (status, body) = call(&router, ask(r#"{"column":"name"}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let done: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(done["column"], "name");
+        assert_eq!(done["rows"], 2);
+        assert_eq!(done["still_carried"], 0);
+
+        // The rows are still there, without the name, and the client is untouched:
+        // the two are separate decisions.
+        let (_, body) = call(&router, get("/api/v1/queries")).await;
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let rows = answered["rows"].as_array().expect("rows");
+        assert_eq!(rows.len(), 2, "{body}");
+        assert!(rows.iter().all(|row| row.get("name").is_none()), "{body}");
+        assert!(
+            rows.iter().all(|row| row["client"] == "192.0.2.7"),
+            "{body}"
+        );
+        drop(writer);
+    }
+
+    /// An operator clears a column, because the log is theirs to manage. The client
+    /// column is cleared the same way as the name.
+    #[tokio::test]
+    async fn an_operator_can_clear_the_client_column() {
+        let (_dir, state, _manager, _, writer) =
+            crate::testing::served_with_writer(config::Role::Operator);
+        let router = crate::router(state);
+        wait_for_rows(&router, 2).await;
+
+        let request = signed()
+            .method("POST")
+            .uri("/api/v1/queries/redact")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"column":"client"}"#))
+            .unwrap();
+        let (status, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let done: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(done["column"], "client");
+        assert_eq!(done["rows"], 2);
+
+        let (_, body) = call(&router, get("/api/v1/queries")).await;
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let rows = answered["rows"].as_array().expect("rows");
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.get("client").is_none()), "{body}");
+        // The name is a separate decision and it is still there.
+        assert!(rows.iter().all(|row| row["name"].is_string()), "{body}");
+        drop(writer);
+    }
+
+    /// Keeping is the default: turning a setting off says what is still there and
+    /// changes nothing about the rows.
+    #[tokio::test]
+    async fn keeping_is_what_happens_without_a_redaction() {
+        let (_dir, state, _manager, _, writer) =
+            crate::testing::served_with_writer(config::Role::Admin);
+        let router = crate::router(state);
+        wait_for_rows(&router, 2).await;
+
+        call(&router, patch(r#"{"store_names":false}"#)).await;
+
+        let (_, body) = call(&router, get("/api/v1/queries")).await;
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let rows = answered["rows"].as_array().expect("rows");
+        assert_eq!(rows.len(), 2, "{body}");
+        assert!(
+            rows.iter().all(|row| row["name"].is_string()),
+            "turning the setting off erased the past: {body}"
+        );
+        drop(writer);
+    }
+
+    /// A column this build does not know is refused, and a viewer cannot clear
+    /// anything.
+    #[tokio::test]
+    async fn a_redaction_is_checked_and_needs_a_role_that_writes() {
+        let (_dir, state, _manager, _, writer) =
+            crate::testing::served_with_writer(config::Role::Admin);
+        let router = crate::router(state);
+
+        let request = signed()
+            .method("POST")
+            .uri("/api/v1/queries/redact")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"column":"qtype"}"#))
+            .unwrap();
+        let (status, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        drop(writer);
+
+        let (_dir, state, _manager, _, writer) =
+            crate::testing::served_with_writer(config::Role::Viewer);
+        let router = crate::router(state);
+        let request = signed()
+            .method("POST")
+            .uri("/api/v1/queries/redact")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"column":"name"}"#))
+            .unwrap();
+        let (status, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        drop(writer);
     }
 
     /// A body that is not an object of settings is refused before anything is

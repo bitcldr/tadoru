@@ -62,6 +62,44 @@ pub struct Retention {
     pub max_bytes: u64,
 }
 
+/// What the writer may write, which a change can move.
+///
+/// The pipeline already leaves out what is turned off, and this is the last point
+/// before the disk. Both, because a query in flight read the old settings and
+/// finishes after the change: without this, a row written a moment after
+/// `store_names` was turned off still carries a name, and a redaction that ran in
+/// between has been undone. Found by review.
+#[derive(Debug)]
+pub struct Privacy {
+    names: std::sync::atomic::AtomicBool,
+    clients: std::sync::atomic::AtomicBool,
+}
+
+impl Default for Privacy {
+    fn default() -> Self {
+        Self {
+            names: std::sync::atomic::AtomicBool::new(true),
+            clients: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
+}
+
+impl Privacy {
+    /// Write these from the next row on.
+    pub fn set(&self, names: bool, clients: bool) {
+        self.names.store(names, Ordering::Relaxed);
+        self.clients.store(clients, Ordering::Relaxed);
+    }
+
+    /// Whether a column may be written.
+    fn allows(&self, column: Column) -> bool {
+        match column {
+            Column::Name => self.names.load(Ordering::Relaxed),
+            Column::Client => self.clients.load(Ordering::Relaxed),
+        }
+    }
+}
+
 /// The retention the writer is using, which a change can move.
 ///
 /// Two atomics rather than a lock, for the same reason the cache's bounds are:
@@ -209,10 +247,23 @@ impl QueryRow {
     }
 }
 
+/// The writer thread is not there, which is what a caller needs to be told.
+#[derive(Debug)]
+struct Gone;
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the query log's writer is not running")
+    }
+}
+
+impl std::error::Error for Gone {}
+
 /// Every migration, in order. Append only; never edit one that has shipped.
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    statements: "
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        statements: "
         CREATE TABLE queries (
             at           INTEGER NOT NULL,
             client       TEXT,
@@ -254,7 +305,31 @@ const MIGRATIONS: &[Migration] = &[Migration {
 
         CREATE INDEX drops_by_time ON drops (last_at, first_at);
     ",
-}];
+    },
+    Migration {
+        version: 2,
+        statements: "
+        -- What was cleared, when, and by whom. Turning a privacy setting off stops
+        -- new rows carrying a value, and an operator can ask for the old ones to be
+        -- cleared as well. That is a thing somebody did, so it is written down
+        -- (`12-privacy-levels.md`).
+        --
+        -- Here rather than in the configuration audit log, because that log records
+        -- configuration commands and this changes state rather than configuration.
+        CREATE TABLE redactions (
+            id          INTEGER PRIMARY KEY,
+            at          INTEGER NOT NULL,
+            -- `name` or `client`. Read back into a type, so a value this build does
+            -- not know is a refusal rather than something taken for one of these.
+            column_name TEXT    NOT NULL,
+            -- How many rows changed.
+            rows        INTEGER NOT NULL,
+            -- Who asked. A name from `users.toml`, or the command line.
+            who         TEXT    NOT NULL
+        ) STRICT;
+    ",
+    },
+];
 
 /// The query log's database.
 ///
@@ -266,6 +341,8 @@ pub struct TelemetryStore {
     /// What the writer prunes to. Shared, so a configuration change moves it
     /// without a restart (`07-hot-reload.md`).
     limits: Arc<Limits>,
+    /// What the writer may write, shared for the same reason.
+    privacy: Arc<Privacy>,
 }
 
 /// What a caller needs to write rows, and what it needs to read them.
@@ -311,8 +388,56 @@ fn cut(field: &mut Option<String>, limit: usize) {
 /// path without changing how that path is written.
 #[derive(Debug, Clone)]
 pub struct QueryLog {
-    rows: std::sync::mpsc::SyncSender<QueryRow>,
+    rows: std::sync::mpsc::SyncSender<Work>,
     dropped: Arc<Dropped>,
+}
+
+/// What a column holds, for a redaction that clears it.
+///
+/// An enum and not a column name, so a caller cannot ask this store to write a
+/// statement of their own choosing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    /// The name that was asked for.
+    Name,
+    /// The address that asked.
+    Client,
+}
+
+impl Column {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Client => "client",
+        }
+    }
+
+    /// The column a label names, or `None` for one this build does not know.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "name" => Some(Self::Name),
+            "client" => Some(Self::Client),
+            _ => None,
+        }
+    }
+}
+
+/// One piece of work for the writer thread.
+///
+/// A redaction goes through the same queue as a row, because the writer thread is
+/// the only thing that writes this database (`08-state-stores.md`). A second
+/// connection writing rows would be a second writer, whatever SQLite allows.
+#[derive(Debug)]
+enum Work {
+    Row(QueryRow),
+    /// Clear a column in every row that has it, and say how many changed.
+    Redact {
+        column: Column,
+        who: String,
+        at: i64,
+        /// Where the answer goes. The caller waits on this, on a blocking thread.
+        done: std::sync::mpsc::Sender<Result<usize, StoreError>>,
+    },
 }
 
 impl QueryLog {
@@ -335,7 +460,7 @@ impl QueryLog {
         cut(&mut row.chain, MAX_CHAIN_TEXT);
 
         let at = row.at;
-        if self.rows.try_send(row).is_err() {
+        if self.rows.try_send(Work::Row(row)).is_err() {
             // The row's own moment, so the gap is recorded against the interval
             // it fell in rather than the moment the writer noticed.
             self.dropped.record(at);
@@ -346,6 +471,31 @@ impl QueryLog {
     /// How many rows have been dropped and not yet written down.
     pub fn dropped(&self) -> u64 {
         self.dropped.total()
+    }
+
+    /// Clear a column in every row that carries it, and say how many changed.
+    ///
+    /// This **waits**, unlike `record`, and it is called from a blocking thread. It
+    /// goes through the writer's own queue, so there is still one thing writing
+    /// this database. Turning a privacy setting off stops new rows carrying a
+    /// value; this is what an operator asks for when they want the old ones gone
+    /// too (`12-privacy-levels.md`).
+    ///
+    /// `who` goes into the record of the redaction, because clearing a column is a
+    /// thing somebody did.
+    pub fn redact(&self, column: Column, who: &str, at: i64) -> Result<usize, StoreError> {
+        let (done, answer) = std::sync::mpsc::channel();
+        self.rows
+            .send(Work::Redact {
+                column,
+                who: who.to_string(),
+                at,
+                done,
+            })
+            .map_err(|_| StoreError::failed("asking for a redaction", &Gone))?;
+        answer
+            .recv()
+            .map_err(|_| StoreError::failed("waiting for a redaction", &Gone))?
     }
 }
 
@@ -487,6 +637,8 @@ impl TelemetryStore {
         let told_to_stop = Arc::clone(&stopping);
         let limits = Arc::new(Limits::new(retention));
         let held_by_the_writer = Arc::clone(&limits);
+        let privacy = Arc::new(Privacy::default());
+        let switches = Arc::clone(&privacy);
 
         let thread = std::thread::Builder::new()
             .name("query-log".into())
@@ -496,6 +648,7 @@ impl TelemetryStore {
                     &waiting,
                     &counted,
                     &held_by_the_writer,
+                    &switches,
                     &written_to,
                     &told_to_stop,
                 );
@@ -507,6 +660,7 @@ impl TelemetryStore {
             store: Self {
                 path,
                 limits: Arc::clone(&limits),
+                privacy: Arc::clone(&privacy),
             },
             writer: Writer {
                 thread: Some(thread),
@@ -519,14 +673,39 @@ impl TelemetryStore {
         &self.path
     }
 
-    /// Keep rows to these bounds from the next pass on.
-    pub fn reload(&self, retention: Retention) {
+    /// Keep rows to these bounds from the next pass on, and write these columns
+    /// from the next row on.
+    ///
+    /// The switches are here as well as in the pipeline on purpose. The pipeline
+    /// leaves out what is turned off as it makes the row, and this is the last point
+    /// before the disk, which is where a query that read the old settings and
+    /// finished after the change is caught (`12-privacy-levels.md`).
+    pub fn reload(&self, retention: Retention, store_names: bool, store_clients: bool) {
         self.limits.set(retention);
+        self.privacy.set(store_names, store_clients);
     }
 
     /// What the writer is pruning to now.
     pub fn retention(&self) -> Retention {
         self.limits.get()
+    }
+
+    /// How many rows still carry a column's value.
+    ///
+    /// What the API says when a privacy setting is turned off: the change stops new
+    /// rows carrying it, and this is how many old ones still do
+    /// (`12-privacy-levels.md`). A count over an index, on the reader's connection.
+    pub fn carrying(&self, column: Column) -> Result<u64, StoreError> {
+        let statement = match column {
+            Column::Name => "SELECT COUNT(*) FROM queries WHERE name IS NOT NULL",
+            Column::Client => "SELECT COUNT(*) FROM queries WHERE client IS NOT NULL",
+        };
+        let reader = self.reader()?;
+        reader
+            .connection
+            .query_row(statement, [], |row| row.get::<_, i64>(0))
+            .map(|count| u64::try_from(count).unwrap_or(0))
+            .map_err(|error| StoreError::failed("counting what is stored", &error))
     }
 
     /// A read-only connection, for a query that takes a while.
@@ -683,9 +862,10 @@ impl Reader {
 /// true by construction rather than by agreement.
 fn write_rows(
     connection: Connection,
-    waiting: &std::sync::mpsc::Receiver<QueryRow>,
+    waiting: &std::sync::mpsc::Receiver<Work>,
     dropped: &Arc<Dropped>,
     retention: &Arc<Limits>,
+    privacy: &Arc<Privacy>,
     path: &Path,
     stopping: &Arc<std::sync::atomic::AtomicBool>,
 ) {
@@ -705,7 +885,13 @@ fn write_rows(
                 break;
             }
             match waiting.recv_timeout(left) {
-                Ok(row) => batch.push(row),
+                Ok(Work::Row(row)) => batch.push(row),
+                // The batch first, so a redaction never runs before rows that were
+                // recorded ahead of it and would then keep the value.
+                Ok(work @ Work::Redact { .. }) => {
+                    write_and_clear(&connection, &mut batch, dropped, privacy);
+                    do_work(&connection, work);
+                }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     open = false;
@@ -714,26 +900,7 @@ fn write_rows(
             }
         }
 
-        if !batch.is_empty() {
-            let count = batch.len();
-            match write_batch(&connection, &batch) {
-                Ok(()) => metrics::counter!(names::ROWS).increment(count as u64),
-                Err(error) => {
-                    // The rows are gone either way, and the log says how many. A
-                    // failure to write the log must not stop the writer: the next
-                    // batch can succeed, and the alternative is a thread that
-                    // dies quietly and a log that stops without saying so.
-                    tracing::error!(%error, rows = count, "could not write query log rows");
-                    metrics::counter!(names::DROPPED).increment(count as u64);
-                    // Recorded against the interval the rows were about, which is
-                    // what a reader asking about that interval needs to know.
-                    for row in &batch {
-                        dropped.record(row.at);
-                    }
-                }
-            }
-            batch.clear();
-        }
+        write_and_clear(&connection, &mut batch, dropped, privacy);
 
         // Whatever the query path dropped since the last pass, written down once
         // rather than per row: the row that was dropped is gone, and what a reader
@@ -765,7 +932,7 @@ fn write_rows(
             // Only what is there now. A sender that keeps sending is not waited
             // for, because a shutdown that waits for the query path is a shutdown
             // that never finishes.
-            drain(&connection, waiting, dropped);
+            drain(&connection, waiting, dropped, privacy);
             return;
         }
 
@@ -777,6 +944,102 @@ fn write_rows(
     }
 }
 
+/// Write a batch and empty it, whatever the outcome.
+///
+/// The rows are gone either way, and the log says how many. A failure to write must
+/// not stop the writer: the next batch can succeed, and the alternative is a thread
+/// that dies quietly and a log that stops without saying so.
+fn write_and_clear(
+    connection: &Connection,
+    batch: &mut Vec<QueryRow>,
+    dropped: &Arc<Dropped>,
+    privacy: &Privacy,
+) {
+    if batch.is_empty() {
+        return;
+    }
+    let count = batch.len();
+    match write_batch(connection, batch, privacy) {
+        Ok(()) => metrics::counter!(names::ROWS).increment(count as u64),
+        Err(error) => {
+            tracing::error!(%error, rows = count, "could not write query log rows");
+            metrics::counter!(names::DROPPED).increment(count as u64);
+            // Recorded against the interval the rows were about, which is what a
+            // reader asking about that interval needs to know.
+            for row in batch.iter() {
+                dropped.record(row.at);
+            }
+        }
+    }
+    batch.clear();
+}
+
+/// Do one piece of work that is not a row.
+fn do_work(connection: &Connection, work: Work) {
+    let Work::Redact {
+        column,
+        who,
+        at,
+        done,
+    } = work
+    else {
+        return;
+    };
+    let answer = redact_column(connection, column, &who, at);
+    match &answer {
+        Ok(rows) => tracing::warn!(
+            column = column.label(),
+            rows,
+            %who,
+            "cleared a column in the query log"
+        ),
+        Err(error) => tracing::error!(%error, column = column.label(), "could not clear a column"),
+    }
+    // A caller that gave up is not an error: the work is done either way, and the
+    // record of it is in the database.
+    let _ = done.send(answer);
+}
+
+/// Clear one column in every row that has it, and write down that it happened.
+fn redact_column(
+    connection: &Connection,
+    column: Column,
+    who: &str,
+    at: i64,
+) -> Result<usize, StoreError> {
+    // One transaction, so the rows and the record of the redaction cannot disagree
+    // about whether it happened.
+    let statement = match column {
+        Column::Name => "UPDATE queries SET name = NULL WHERE name IS NOT NULL",
+        Column::Client => "UPDATE queries SET client = NULL WHERE client IS NOT NULL",
+    };
+    connection
+        .execute_batch("BEGIN IMMEDIATE")
+        .map_err(|error| StoreError::failed("starting a redaction", &error))?;
+    let cleared = match connection.execute(statement, []) {
+        Ok(cleared) => cleared,
+        Err(error) => {
+            let _ = connection.execute_batch("ROLLBACK");
+            return Err(StoreError::failed("clearing a column", &error));
+        }
+    };
+    if let Err(error) = connection.execute(
+        "INSERT INTO redactions (at, column_name, rows, who) VALUES (?1, ?2, ?3, ?4)",
+        params![at, column.label(), cleared as i64, who],
+    ) {
+        let _ = connection.execute_batch("ROLLBACK");
+        return Err(StoreError::failed("recording a redaction", &error));
+    }
+    if let Err(error) = connection.execute_batch("COMMIT") {
+        // A commit that failed can leave the transaction open, and every `BEGIN`
+        // after it then fails as well: one failure would stop the writer for good.
+        // Found by review.
+        let _ = connection.execute_batch("ROLLBACK");
+        return Err(StoreError::failed("finishing a redaction", &error));
+    }
+    Ok(cleared)
+}
+
 /// Write what is on the queue now, and stop when it is empty.
 ///
 /// For the shutdown path. A bounded number of passes, because a sender that keeps
@@ -784,14 +1047,27 @@ fn write_rows(
 /// counted as dropped, which is what the counter is for.
 fn drain(
     connection: &Connection,
-    waiting: &std::sync::mpsc::Receiver<QueryRow>,
+    waiting: &std::sync::mpsc::Receiver<Work>,
     dropped: &Arc<Dropped>,
+    privacy: &Privacy,
 ) {
     for _ in 0..DRAIN_PASSES {
         let mut batch = Vec::with_capacity(BATCH);
-        while batch.len() < BATCH {
+        // Counted by what this took off the queue, not by what went into the batch.
+        // A redaction adds nothing to the batch, so counting the batch let a stream
+        // of them hold this loop open and the shutdown with it. Found by review.
+        let mut handled = 0;
+        while handled < BATCH {
+            handled += 1;
             match waiting.try_recv() {
-                Ok(row) => batch.push(row),
+                Ok(Work::Row(row)) => batch.push(row),
+                // A redaction asked for as the server stops is still done, because
+                // somebody asking for a value to go does not mean "unless you are
+                // busy".
+                Ok(work @ Work::Redact { .. }) => {
+                    write_and_clear(connection, &mut batch, dropped, privacy);
+                    do_work(connection, work);
+                }
                 Err(_) => break,
             }
         }
@@ -800,7 +1076,7 @@ fn drain(
         }
 
         let count = batch.len();
-        match write_batch(connection, &batch) {
+        match write_batch(connection, &batch, privacy) {
             Ok(()) => metrics::counter!(names::ROWS).increment(count as u64),
             Err(error) => {
                 tracing::error!(%error, rows = count, "could not write query log rows at shutdown");
@@ -820,7 +1096,11 @@ fn drain(
 const DRAIN_PASSES: usize = QUEUE_DEPTH / BATCH + 4;
 
 /// One batch, in one transaction.
-fn write_batch(connection: &Connection, rows: &[QueryRow]) -> Result<(), StoreError> {
+fn write_batch(
+    connection: &Connection,
+    rows: &[QueryRow],
+    privacy: &Privacy,
+) -> Result<(), StoreError> {
     let write = |connection: &Connection| -> rusqlite::Result<()> {
         let mut statement = connection.prepare_cached(
             "INSERT INTO queries
@@ -829,10 +1109,15 @@ fn write_batch(connection: &Connection, rows: &[QueryRow]) -> Result<(), StoreEr
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         )?;
         for row in rows {
+            // The last point before the disk. A query that read the old settings
+            // and finished after the change reaches here with a value the operator
+            // has turned off, and this is where it goes. Found by review.
             statement.execute(params![
                 row.at,
-                row.client.map(|address| address.to_string()),
-                row.name,
+                row.client
+                    .filter(|_| privacy.allows(Column::Client))
+                    .map(|address| address.to_string()),
+                row.name.as_deref().filter(|_| privacy.allows(Column::Name)),
                 row.qtype,
                 row.rcode,
                 row.answers,
@@ -1340,6 +1625,7 @@ mod tests {
         let store = TelemetryStore {
             path,
             limits: Arc::new(Limits::new(Retention::default())),
+            privacy: Arc::new(Privacy::default()),
         };
         let reader = store.reader().unwrap();
         assert_eq!(reader.count().unwrap(), 50, "rows in flight were lost");
@@ -1536,7 +1822,136 @@ mod tests {
             max_age: Duration::from_secs(60),
             max_bytes: 1024,
         };
-        telemetry.store.reload(tighter);
+        telemetry.store.reload(tighter, true, true);
         assert_eq!(telemetry.store.retention(), tighter);
+    }
+
+    /// A redaction clears the column in the rows already written, leaves the rows,
+    /// and writes down that it happened.
+    #[test]
+    fn a_redaction_clears_a_column_and_keeps_the_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        for at in [1000, 2000] {
+            telemetry.log.record(QueryRow {
+                name: Some(String::from("example.test.")),
+                client: Some(std::net::IpAddr::from([192, 0, 2, 9])),
+                answers: 1,
+                ..QueryRow::new(at, 1, 0, Source::Cache)
+            });
+        }
+
+        assert_eq!(
+            telemetry.log.redact(Column::Name, "alice", 3000).unwrap(),
+            2
+        );
+        assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 0);
+        // The client is a separate decision, so it is untouched.
+        assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 2);
+
+        let rows = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .between(0, i64::MAX, None, 10)
+            .unwrap()
+            .rows;
+        assert_eq!(rows.len(), 2, "a redaction removed rows");
+        assert!(rows.iter().all(|row| row.name.is_none()));
+        assert!(rows.iter().all(|row| row.answers == 1));
+
+        // And a second redaction has nothing left to clear.
+        assert_eq!(
+            telemetry.log.redact(Column::Name, "alice", 4000).unwrap(),
+            0
+        );
+    }
+
+    /// A redaction runs after the rows recorded before it, so a row on the queue
+    /// does not survive with its value.
+    #[test]
+    fn a_row_on_the_queue_is_redacted_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        telemetry.log.record(QueryRow {
+            name: Some(String::from("example.test.")),
+            ..QueryRow::new(1000, 1, 0, Source::Cache)
+        });
+        // No wait between the two: the row is still on the queue.
+        assert_eq!(
+            telemetry.log.redact(Column::Name, "alice", 2000).unwrap(),
+            1
+        );
+        assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 0);
+    }
+
+    /// A column label this build does not know is refused rather than guessed at.
+    #[test]
+    fn a_column_this_build_does_not_know_is_refused() {
+        assert_eq!(Column::from_label("name"), Some(Column::Name));
+        assert_eq!(Column::from_label("client"), Some(Column::Client));
+        assert_eq!(Column::from_label("qtype"), None);
+        assert_eq!(Column::from_label(""), None);
+    }
+
+    /// A row written after a setting is turned off carries nothing, even when the
+    /// row itself was made with the value. That is the query in flight when the
+    /// change applied.
+    #[test]
+    fn a_row_made_before_the_change_is_written_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+
+        // Names off, then a row that still carries one.
+        telemetry.store.reload(Retention::default(), false, true);
+        telemetry.log.record(QueryRow {
+            name: Some(String::from("example.test.")),
+            client: Some(std::net::IpAddr::from([192, 0, 2, 9])),
+            ..QueryRow::new(1000, 1, 0, Source::Cache)
+        });
+        drop(telemetry.writer);
+
+        let rows = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .between(0, i64::MAX, None, 10)
+            .unwrap()
+            .rows;
+        assert_eq!(rows.len(), 1, "the row went as well as the name");
+        assert_eq!(
+            rows[0].name, None,
+            "a name was written after names went off"
+        );
+        // The client is a separate switch, and it was left on.
+        assert!(rows[0].client.is_some());
+    }
+
+    /// The redaction is written down: when, which column, how many rows, and who
+    /// asked. In the same transaction as the clearing, so the two cannot disagree.
+    #[test]
+    fn a_redaction_is_written_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        telemetry.log.record(QueryRow {
+            client: Some(std::net::IpAddr::from([192, 0, 2, 9])),
+            ..QueryRow::new(1000, 1, 0, Source::Cache)
+        });
+        telemetry.log.redact(Column::Client, "alice", 5000).unwrap();
+        drop(telemetry.writer);
+
+        let reader = telemetry.store.reader().unwrap();
+        let (at, column, rows, who): (i64, String, i64, String) = reader
+            .connection
+            .query_row(
+                "SELECT at, column_name, rows, who FROM redactions",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (at, column.as_str(), rows, who.as_str()),
+            (5000, "client", 1, "alice")
+        );
     }
 }
