@@ -342,6 +342,27 @@ impl ControlStore {
         collect(rows)
     }
 
+    /// The newest command that was refused, or `None` when none was.
+    ///
+    /// One row rather than a page of them, because `/health` asks this on every
+    /// check (`09-http-api.md`). Reading the audit page to find it would read two
+    /// hundred rows to use one.
+    pub fn last_failure(&self) -> Result<Option<Recorded>, StoreError> {
+        let connection = self.lock();
+        connection
+            .query_row(
+                "SELECT id, revision, origin, actor, summary, state, problem, generation,
+                        received_at, finished_at
+                 FROM commands WHERE state = ?1
+                 ORDER BY received_at DESC, revision DESC LIMIT 1",
+                params![CommandState::Failed.label()],
+                row_to_recorded,
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading the last failure", &error))?
+            .transpose()
+    }
+
     /// The audit trail: every command, newest first, with its origin, its time,
     /// its outcome and its revision.
     pub fn audit(&self, since: i64, limit: usize) -> Result<Vec<Recorded>, StoreError> {

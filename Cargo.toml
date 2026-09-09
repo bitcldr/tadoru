@@ -27,8 +27,27 @@ thiserror = "2"
 # before being validated into domain types (ADR-012).
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
+# Programmatic edits keep the comments and the layout somebody wrote
+# (`02-config-files.md`), which serializing a struct over the file cannot.
+toml_edit = "0.23"
 # The command line: `--data-dir` and the `config` subcommands.
 clap = { version = "4", features = ["derive"] }
+# The management API (ADR-001 permits the HTTP stack; the DNS path stays clear of
+# it). `utoipa` derives the OpenAPI document from the handlers' own types, so the
+# schema cannot drift from the code.
+axum = { version = "0.8", default-features = false, features = [
+  "http1",
+  "json",
+  "tokio",
+  "matched-path",
+  "query",
+] }
+tower = { version = "0.5", features = ["timeout", "limit"] }
+tower-http = { version = "0.6", features = ["limit", "timeout"] }
+utoipa = { version = "5", features = ["axum_extras"] }
+serde_json = "1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "http1"] }
 tempfile = "3"
 # Transaction identifiers must be unpredictable (RFC 5452 section 9.2), so this
 # is a security dependency rather than a convenience one.
@@ -54,6 +73,7 @@ pipeline = { path = "crates/pipeline" }
 resolver = { path = "crates/resolver" }
 state = { path = "crates/state" }
 server = { path = "crates/server" }
+api = { path = "crates/api" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -674,7 +674,7 @@ mod tests {
             "# typed by hand\n"
         );
 
-        let row = manager.control().audit(0, 10).unwrap();
+        let row = manager.audit(0, 10).unwrap();
         assert_eq!(row[0].origin, ChangeOrigin::Filesystem);
         assert_eq!(row[0].revision, 2);
     }
@@ -739,7 +739,7 @@ mod tests {
         );
 
         // The reason is in the log, which is what an operator reads.
-        let audit = manager.control().audit(0, 10).unwrap();
+        let audit = manager.audit(0, 10).unwrap();
         assert!(
             audit.iter().any(|row| row.problem.is_some()),
             "the refusal was not recorded"
@@ -757,12 +757,12 @@ mod tests {
 
         std::fs::write(&target, "forwarders = \n").unwrap();
         reconciler.reconcile(200).unwrap();
-        let after_first = manager.control().audit(0, 100).unwrap().len();
+        let after_first = manager.audit(0, 100).unwrap().len();
 
         // The same broken content, again. No new command.
         reconciler.reconcile(300).unwrap();
         assert_eq!(
-            manager.control().audit(0, 100).unwrap().len(),
+            manager.audit(0, 100).unwrap().len(),
             after_first,
             "the same broken file was recorded twice"
         );
