@@ -53,7 +53,7 @@ Reconciliation can fail in a way a snapshot swap cannot. Binding a new address
 fails when something else holds it, and that is a fact about the machine rather
 than about the configuration.
 
-### Preflight, then publish, then commit
+### Preflight, then commit, then publish
 
 The first version of this file published the snapshot and then reconciled, and
 rolled back when reconciling failed. Review was right that this leaves a window
@@ -64,16 +64,23 @@ So the binding happens **before** anything is published:
 
 1. **Preflight.** Bind every new listener, without serving on it. Anything that
    cannot bind fails here, where nothing has changed yet.
-2. **Publish.** Swap the snapshot pointer.
-3. **Commit.** Start serving on the new listeners and close the ones that are
-   gone.
+2. **Commit.** Reload the query path, start serving on the new listeners, and
+   close the ones that are gone.
+3. **Publish.** Swap the snapshot pointer.
 
 A failure in step 1 is a failure of the whole activation, reported before the
-generation becomes current, and nothing has moved. Step 2 is a pointer write and
-cannot fail. Step 3 hands an already-bound socket to a task, which cannot fail
-either, and it has one part that can: installing the metrics endpoint. That part
-is not DNS, so it is reported rather than allowed to refuse a change, and a start
-that was asked for one and could not serve it stops.
+generation becomes current, and nothing has moved. Step 2 hands an already-bound
+socket to a task, which cannot fail, and it has one part that can: installing the
+metrics endpoint. That part is not DNS, so it is reported rather than allowed to
+refuse a change, and a start that was asked for one and could not serve it stops.
+Step 3 is a pointer write and cannot fail.
+
+The commit comes before the publish, and review found why it matters. The published
+snapshot is what a read answers from (`09-http-api.md`). Publishing first let
+`/health` report a revision the query path had not loaded yet. In this
+order, a reader that sees a revision sees one the server is already running. Both
+steps are inside the write path's lock, so no other command interleaves either
+way.
 
 That removes the rollback rather than making it work. A rollback that has to
 succeed for correctness is a second path with the same failure modes as the
@@ -231,7 +238,9 @@ next query.
       reading of the files and not two that can disagree.
 - [x] Preflight: bind new listeners before publishing, and fail the activation
       there when one cannot bind.
-- [x] Publish, then commit: serve on the new listeners, close the ones gone.
+- [x] Commit, then publish: serve on the new listeners, close the ones gone, and
+      publish the snapshot last so a read never sees a revision that is not
+      running.
 - [x] Report the running revision as a metric, `dns_config_running_revision`. On
       `/health` when `09-http-api.md` builds it.
 - [x] Replace the phase 02 constants with reads from the snapshot: the cache

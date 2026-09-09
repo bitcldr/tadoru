@@ -1,0 +1,30 @@
+[package]
+name = "api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The management API: HTTP over a Unix socket, every change a command, and an OpenAPI document generated from the handlers."
+
+# Rule: maps requests to control-plane commands and never writes a file or a
+# database row itself (`docs/00-project/01-architecture.md`).
+[dependencies]
+axum.workspace = true
+config.workspace = true
+state.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+utoipa.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "macros"] }
+tower.workspace = true
+tower-http.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tracing.workspace = true
+toml_edit.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["full"] }
+
+[lints]
+workspace = true

@@ -25,6 +25,9 @@ const DEVELOPMENT_PORT: u16 = 5300;
 /// Where the metrics endpoint listens when the address names no port.
 const METRICS_PORT: u16 = 9153;
 
+/// Where the management API listens when an address names no port.
+const API_PORT: u16 = 8053;
+
 /// How many UDP workers to run.
 ///
 /// An enum rather than a number with a magic zero in it. The file writes zero
@@ -59,6 +62,7 @@ impl Workers {
 pub struct Node {
     listen: Vec<SocketAddr>,
     metrics_listen: Option<SocketAddr>,
+    api_listen: Option<SocketAddr>,
     udp_workers: Workers,
 }
 
@@ -77,6 +81,18 @@ impl Node {
 
     pub fn udp_workers(&self) -> Workers {
         self.udp_workers
+    }
+
+    /// Where the management API listens on the network, or `None` for the socket
+    /// alone.
+    ///
+    /// The socket in the runtime directory is always served. This is the extra
+    /// one, and until something can authenticate a caller the server refuses to
+    /// start with it set: a management interface on a network address that nobody
+    /// has to prove anything to is worse than one that is not there
+    /// (`09-http-api.md`).
+    pub fn api_listen(&self) -> Option<SocketAddr> {
+        self.api_listen
     }
 
     /// How many UDP workers can be asked for. Past the top the sockets cost
@@ -167,6 +183,35 @@ impl Node {
             ));
         }
 
+        // The same rules as the metrics endpoint: an empty string is a decision,
+        // a missing line is the default, and a port has to be written.
+        let api_listen = match raw.api_listen.as_deref() {
+            None => defaults.api_listen,
+            Some("") => None,
+            Some(text) => {
+                let address = check::address(file, "api_listen", text, API_PORT)?;
+                check::not_port_zero(file, "api_listen", address)?;
+                if listen.contains(&address) {
+                    return Err(ConfigError::invalid(
+                        file,
+                        "api_listen",
+                        format!(
+                            "{address} is also a DNS listener, and one address serves \
+                             one of them"
+                        ),
+                    ));
+                }
+                if metrics_listen == Some(address) {
+                    return Err(ConfigError::invalid(
+                        file,
+                        "api_listen",
+                        format!("{address} is also the metrics endpoint"),
+                    ));
+                }
+                Some(address)
+            }
+        };
+
         let udp_workers = match raw.udp_workers {
             None => defaults.udp_workers,
             Some(n) => {
@@ -178,6 +223,7 @@ impl Node {
         Ok(Self {
             listen,
             metrics_listen,
+            api_listen,
             udp_workers,
         })
     }
@@ -192,6 +238,9 @@ impl Default for Node {
         Self {
             listen: vec![SocketAddr::from(([127, 0, 0, 1], DEVELOPMENT_PORT))],
             metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 9153))),
+            // The socket alone. An address here is the operator's decision and it
+            // needs authentication to be one this server will act on.
+            api_listen: None,
             udp_workers: Workers::PerCore,
         }
     }
@@ -208,6 +257,12 @@ impl From<&Node> for raw::Node {
             // Off is written as the empty string, which is how the file says it.
             metrics_listen: Some(
                 node.metrics_listen
+                    .map(|address| address.to_string())
+                    .unwrap_or_default(),
+            ),
+            // Off is written as the empty string, which is how the file says it.
+            api_listen: Some(
+                node.api_listen
                     .map(|address| address.to_string())
                     .unwrap_or_default(),
             ),
@@ -374,5 +429,41 @@ mod tests {
         let error = ConfigError::unparsable(Path::new("node.toml"), &source, text);
         assert!(error.to_string().contains("udp_worker"), "{error}");
         assert!(error.line.is_some(), "the parser gave no place");
+    }
+
+    /// The API listener is off by default, reads an address, and cannot share one
+    /// with something else that wants the same socket.
+    #[test]
+    fn the_api_listener_is_off_until_an_address_says_otherwise() {
+        assert!(parse("").unwrap().api_listen.is_none());
+        assert!(parse(r#"api_listen = """#).unwrap().api_listen.is_none());
+
+        let node = parse(r#"api_listen = "127.0.0.1:8053""#).unwrap();
+        assert_eq!(node.api_listen.unwrap().port(), 8053);
+        // The port is optional, as it is everywhere else in this file.
+        assert_eq!(
+            parse(r#"api_listen = "10.0.0.1""#)
+                .unwrap()
+                .api_listen
+                .unwrap()
+                .port(),
+            8053
+        );
+
+        for (text, expected) in [
+            (r#"api_listen = "127.0.0.1:0""#, "port"),
+            (
+                "listen = [\"127.0.0.1:5300\"]\napi_listen = \"127.0.0.1:5300\"",
+                "DNS listener",
+            ),
+            (
+                "metrics_listen = \"127.0.0.1:9153\"\napi_listen = \"127.0.0.1:9153\"",
+                "metrics",
+            ),
+        ] {
+            let error = parse(text).expect_err("that address is taken");
+            assert_eq!(error.setting.as_deref(), Some("api_listen"), "{text}");
+            assert!(error.problem.contains(expected), "{}", error.problem);
+        }
     }
 }
