@@ -12,8 +12,10 @@
 //!
 //! See `docs/03-config-store-and-api/08-state-stores.md`.
 
+pub mod auth;
 pub mod control;
 pub mod error;
+pub mod leases;
 /// How a database is opened and migrated.
 ///
 /// Crate-private on purpose. It returns a `rusqlite::Connection`, and a caller
@@ -23,10 +25,14 @@ pub mod error;
 /// that. Found by review.
 mod open;
 pub mod owner;
+pub mod telemetry;
 
+pub use auth::{AuthStore, Token, TokenKind};
 pub use control::{
     ControlStore, MAX_AUDIT_ROWS, MAX_GENERATION_BYTES, MAX_TEXT, Outcome, Recorded,
 };
 pub use error::StoreError;
+pub use leases::LeaseStore;
 pub use open::DATABASE_MODE;
 pub use owner::Owner;
+pub use telemetry::{Answered, QueryLog, QueryRow, Retention, Source, TelemetryStore};
