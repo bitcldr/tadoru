@@ -22,7 +22,7 @@ use ariadne_core::{ChangeOrigin, CommandId};
 use sha2::{Digest, Sha256};
 
 use crate::command::{Command, CommandError, CommandOutcome, ConfigManager, Payload};
-use crate::projected::Projection;
+use crate::projected::{Projection, Record};
 
 /// How long a path must be quiet before it is read.
 ///
@@ -44,6 +44,11 @@ const POLL: Duration = Duration::from_millis(20);
 /// that delivers no events at all, which is most network filesystems.
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(30);
 
+/// How many differing paths a refusal names in the log.
+///
+/// A config root can hold ten thousand files, and this goes in one line.
+const DIFFERING_SHOWN: usize = 10;
+
 /// What one pass over the config root did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Reconciled {
@@ -55,11 +60,54 @@ pub struct Reconciled {
     /// Files this server wrote that are not what it wrote, so the projection
     /// has them to put back.
     pub restored: Vec<PathBuf>,
+    /// Why the pass judged nothing, when it judged nothing. Nothing was
+    /// applied, refused or restored in that case, and what an operator has to
+    /// do about it is in the message.
+    pub unjudged: Option<Unjudged>,
 }
 
 impl Reconciled {
+    /// Whether the pass changed anything. A pass that judged nothing changed
+    /// nothing, so this is `true` and [`Reconciled::unjudged`] says why.
     pub fn is_empty(&self) -> bool {
         self.applied.is_empty() && self.refused.is_empty() && self.restored.is_empty()
+    }
+}
+
+/// Why a pass judged nothing at all.
+///
+/// The record of what this server last wrote into the config root is what tells
+/// a file somebody edited from a file this server wrote and did not finish
+/// writing (`03-generations.md`). Without it the two are the same bytes on disk
+/// with opposite meanings, and the pass makes no commands rather than guess.
+///
+/// Guessing was the first version, and it guessed "everything is somebody's
+/// edit". An interrupted projection plus a lost record then imported this
+/// server's own older text as an operator's save, so the running configuration
+/// moved backwards and the audit log said a person did it. Found by review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unjudged {
+    /// There is no record, and the config root is not what is running.
+    NoRecord,
+    /// The record is there and cannot be read or parsed.
+    ///
+    /// The problem as a sentence rather than the [`ConfigError`] it came from,
+    /// so that [`Reconciled`] can be compared in a test. The error is logged
+    /// where it is read, with the file and the line it has.
+    RecordUnusable(String),
+}
+
+impl std::fmt::Display for Unjudged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoRecord => {
+                f.write_str("there is no record of what this server wrote into the config root")
+            }
+            Self::RecordUnusable(problem) => write!(
+                f,
+                "the record of what this server wrote cannot be read: {problem}"
+            ),
+        }
     }
 }
 
@@ -89,44 +137,21 @@ impl Reconciler {
         let root = self.manager.roots().config.path.clone();
         let manager = Arc::clone(&self.manager);
 
-        // What the pass decided to do, so the caller can be told about the
-        // files it left alone as well as the ones it changed.
-        let stale = std::sync::Mutex::new(Vec::new());
-        // Which commands were deletions, so a refusal can be told from a
-        // refused edit without guessing.
-        let deleted: std::sync::Mutex<std::collections::HashMap<CommandId, PathBuf>> =
-            std::sync::Mutex::new(std::collections::HashMap::new());
+        let (outcomes, pass) = self
+            .manager
+            .apply_all(|revision| decide(&manager, &root, revision), now)?;
 
-        let outcomes = self.manager.apply_all(
-            |revision| {
-                let record = Projection::read(&manager.roots().state.path);
-                let (changes, left) = changes(&manager, &root, revision, &record)?;
-                if let Ok(mut stale) = stale.lock() {
-                    *stale = left;
-                }
-                let mut commands = Vec::with_capacity(changes.len());
-                for change in changes {
-                    let removed = matches!(change, Change::Removed(_));
-                    let path = change.path().to_path_buf();
-                    let command = change.into_command(revision);
-                    if removed && let Ok(mut deleted) = deleted.lock() {
-                        deleted.insert(command.id.clone(), path);
-                    }
-                    commands.push(command);
-                }
-                Ok(commands)
-            },
-            now,
-        )?;
-
-        let mut reconciled = Reconciled::default();
-        let deleted = deleted.into_inner().unwrap_or_default();
+        let mut reconciled = Reconciled {
+            unjudged: pass.unjudged,
+            ..Reconciled::default()
+        };
+        let deleted = pass.deleted;
         let mut refused_deletions = Vec::new();
 
         // Files this server wrote and did not finish writing. Noticing them was
         // not enough: nothing put them back until the next command or the next
         // start. Found by review.
-        let stale = stale.into_inner().unwrap_or_default();
+        let stale = pass.stale;
         if !stale.is_empty() {
             match self.manager.reproject() {
                 Ok(done) => {
@@ -193,29 +218,143 @@ impl Reconciler {
     }
 }
 
-/// Every file in the config root that differs from what is running, split into
-/// what a person did and what this server did not finish.
-fn changes(
+/// What one pass worked out, beside the commands it made.
+///
+/// It travels out of the closure `apply_all` runs, because the caller needs it
+/// and the commands are not the whole of what the pass learned.
+#[derive(Debug, Default)]
+struct Pass {
+    /// Files this server wrote and did not finish writing.
+    stale: Vec<PathBuf>,
+    /// Which commands are deletions, so a refused deletion can be told from a
+    /// refused edit without guessing.
+    deleted: std::collections::HashMap<CommandId, PathBuf>,
+    /// Why nothing was judged, when nothing was.
+    unjudged: Option<Unjudged>,
+}
+
+/// Turn what is in the config root into the commands that make it the running
+/// configuration.
+fn decide(
     manager: &ConfigManager,
     root: &Path,
     revision: u64,
-    record: &Projection,
-) -> Result<(Vec<Change>, Vec<PathBuf>), CommandError> {
+) -> Result<(Vec<Command>, Pass), CommandError> {
     let running = manager.files_of(revision)?;
     let on_disk = manager.files_in(root)?;
 
-    // A generation is running and nothing says what was written into the config
-    // root. Every difference is then the person's, which is the same answer
-    // `03-generations.md` gives: it is what they have, and it is recorded,
-    // audited and reversible through the generation history.
-    let lost = record.is_empty();
-    if lost {
-        tracing::error!(
-            "there is no record of what was written into the config root, so \
-             every difference is taken as somebody's own change"
-        );
+    let record = match Record::read(&manager.roots().state.path) {
+        Record::Kept(record) => record,
+        Record::Absent => {
+            return without_a_record(manager, &running, &on_disk, Unjudged::NoRecord);
+        }
+        Record::Unusable(error) => {
+            return without_a_record(
+                manager,
+                &running,
+                &on_disk,
+                Unjudged::RecordUnusable(error.to_string()),
+            );
+        }
+    };
+
+    let changes = changes(&running, &on_disk, &record);
+    let mut commands = Vec::with_capacity(changes.changes.len());
+    let mut deleted = std::collections::HashMap::new();
+    for change in changes.changes {
+        let removed = matches!(change, Change::Removed(_));
+        let path = change.path().to_path_buf();
+        let command = change.into_command(revision);
+        if removed {
+            deleted.insert(command.id.clone(), path);
+        }
+        commands.push(command);
     }
 
+    Ok((
+        commands,
+        Pass {
+            stale: changes.stale,
+            deleted,
+            unjudged: None,
+        },
+    ))
+}
+
+/// What a pass does when there is no record to judge with.
+///
+/// Two cases, and only one of them can be settled here. A config root that is
+/// **exactly** what is running holds nothing that differs from what the server
+/// has, so nothing in it is anybody's edit, and the record is rebuilt from it
+/// with nothing guessed. That is the ordinary way this heals: somebody deleted
+/// the state file, or it never survived a copy.
+///
+/// A config root that differs is the case that must not be guessed. The
+/// difference is either a save somebody made or text this server wrote and did
+/// not finish writing, the two want opposite treatment, and nothing on disk
+/// tells them apart. So the pass judges nothing, says so, and leaves both the
+/// config root and the running generation exactly as they are. One command
+/// through the write path puts the two in step and the record comes back with
+/// it (`ConfigManager::project`).
+fn without_a_record(
+    manager: &ConfigManager,
+    running: &crate::generation::FileSet,
+    on_disk: &crate::generation::FileSet,
+    why: Unjudged,
+) -> Result<(Vec<Command>, Pass), CommandError> {
+    if running == on_disk {
+        manager.record_files(on_disk)?;
+        tracing::warn!(
+            %why,
+            "rebuilt it from the config root, which holds exactly what is running"
+        );
+        return Ok((Vec::new(), Pass::default()));
+    }
+
+    // Which files disagree, because a refusal an operator cannot act on is a
+    // refusal that helps nobody. Bounded, since the list is a log line and a
+    // config root can hold ten thousand files.
+    let mut differing: Vec<String> = running
+        .keys()
+        .chain(on_disk.keys())
+        .filter(|path| running.get(*path) != on_disk.get(*path))
+        .map(|path| path.display().to_string())
+        .collect();
+    differing.sort_unstable();
+    differing.dedup();
+    let listed = differing.len().min(DIFFERING_SHOWN);
+
+    tracing::error!(
+        %why,
+        files = differing.len(),
+        differing = differing[..listed].join(", "),
+        "and the config root is not what is running, so nothing can say which \
+         files somebody edited and which this server wrote and did not finish. \
+         No edit is imported until the two agree or a command puts them in step"
+    );
+    Ok((
+        Vec::new(),
+        Pass {
+            unjudged: Some(why),
+            ..Pass::default()
+        },
+    ))
+}
+
+/// Every file in the config root that differs from what is running, split into
+/// what a person did and what this server did not finish.
+struct Changes {
+    /// What a person did: an edit, a file they added, or one they deleted.
+    changes: Vec<Change>,
+    /// Files this server wrote and did not finish writing.
+    stale: Vec<PathBuf>,
+}
+
+fn changes(
+    running: &crate::generation::FileSet,
+    on_disk: &crate::generation::FileSet,
+    record: &Projection,
+) -> Changes {
     let mut changes = Vec::new();
     let mut stale = Vec::new();
     let mut paths: Vec<PathBuf> = running.keys().chain(on_disk.keys()).cloned().collect();
@@ -234,13 +373,9 @@ fn changes(
 
         // It differs. Whether it is a person's or this server's unfinished work
         // is the question `03-generations.md` answers, and the answer is the
-        // record of what this server last wrote.
-        //
-        // A record that is lost answers nothing, so everything is the person's.
-        // Consulting it anyway said a file nobody wrote and that is not there
-        // is "nothing missing", which read a deletion as an unfinished write
-        // and put the file back without judging it. Found by review.
-        if !lost && record.matches(&path, here.map(|bytes| bytes.as_slice())) {
+        // record of what this server last wrote. A record that cannot answer it
+        // never reaches here: the pass judges nothing instead.
+        if record.matches(&path, here.map(|bytes| bytes.as_slice())) {
             // This server's. Nothing here turns it into a command, or the
             // server would keep undoing its own configuration. The projection
             // is what puts it back.
@@ -267,7 +402,7 @@ fn changes(
             (None, None) => {}
         }
     }
-    Ok((changes, stale))
+    Changes { changes, stale }
 }
 
 /// What a person did to one file.
@@ -544,6 +679,16 @@ mod tests {
         panic!("waited ten seconds for {what}");
     }
 
+    /// The record of what this server wrote, for a test that reads it.
+    ///
+    /// Panics when there is none, because a test that means to inspect the
+    /// record and finds nothing has already failed.
+    fn record(manager: &ConfigManager) -> Projection {
+        Record::read(&manager.roots().state.path)
+            .usable()
+            .expect("there is a record to read")
+    }
+
     /// Wait until this revision is the running one.
     fn wait_for(manager: &ConfigManager, revision: u64) {
         wait_until(&format!("revision {revision} to be running"), || {
@@ -735,7 +880,7 @@ mod tests {
         // saying this server wrote it.
         let target = config(&dir).join("server.toml");
         std::fs::write(&target, "# older\n").unwrap();
-        let mut record = Projection::read(&manager.roots().state.path);
+        let mut record = record(&manager);
         record.set(Path::new("server.toml"), b"# older\n");
         record.write(&manager.roots().state.path).unwrap();
 
@@ -878,7 +1023,7 @@ mod tests {
         // What an interrupted projection leaves.
         let target = config(&dir).join("server.toml");
         std::fs::write(&target, "# older\n").unwrap();
-        let mut record = Projection::read(&manager.roots().state.path);
+        let mut record = record(&manager);
         record.set(Path::new("server.toml"), b"# older\n");
         record.write(&manager.roots().state.path).unwrap();
 
@@ -1005,43 +1150,182 @@ mod tests {
         assert!(manager.restore_missing(&[]).unwrap().is_empty());
     }
 
-    /// With the record lost, a deleted file is still somebody's deletion.
+    /// Take the record away, which is what losing the state file looks like.
+    fn lose_the_record(manager: &ConfigManager) {
+        std::fs::remove_file(manager.roots().state.path.join(crate::projected::FILE)).unwrap();
+        assert!(
+            Record::read(&manager.roots().state.path).usable().is_none(),
+            "the record is still there"
+        );
+    }
+
+    /// With the record lost and the config root exactly what is running, the
+    /// record is rebuilt and the pass carries on.
     ///
-    /// Consulting the record anyway said a path nobody wrote and that is not
-    /// there is "nothing missing", so the pass read a deletion as an unfinished
-    /// write and put the file back without ever judging it. Found by review.
+    /// Nothing in the config root differs from what the server has, so nothing
+    /// in it is anybody's edit and nothing is guessed. This is the ordinary way
+    /// a lost record heals, and it has to work, or the refusal below would be
+    /// permanent for anybody whose state file went missing.
     #[test]
-    fn a_deletion_is_still_a_deletion_when_the_record_is_lost() {
+    fn a_lost_record_is_rebuilt_when_the_config_root_is_what_is_running() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        lose_the_record(&manager);
+
+        let done = reconciler.reconcile(200).unwrap();
+        assert!(done.is_empty(), "{done:?}");
+        assert_eq!(done.unjudged, None, "it refused a config root that agrees");
+        assert!(
+            record(&manager).matches(Path::new("server.toml"), Some(b"# the beginning\n")),
+            "the record was not rebuilt"
+        );
+
+        // And the next edit goes through, because the record is back.
+        std::fs::write(config(&dir).join("server.toml"), "# after the rebuild\n").unwrap();
+        assert_eq!(reconciler.reconcile(300).unwrap().applied.len(), 1);
+        assert_eq!(manager.generations().current().unwrap(), Some(2));
+    }
+
+    /// With the record lost and the config root differing, the pass judges
+    /// nothing at all.
+    ///
+    /// The difference is either a save somebody made or text this server wrote
+    /// and did not finish writing. Nothing on disk tells those apart, and the
+    /// two want opposite treatment. The first version guessed "somebody's
+    /// edit", which imported this server's own older text and moved the running
+    /// configuration backwards with an audit row saying a person did it. Found
+    /// by review.
+    #[test]
+    fn a_lost_record_judges_nothing_while_the_config_root_differs() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        let target = config(&dir).join("server.toml");
+
+        // What an interrupted projection leaves behind, with no record to say
+        // that this server wrote it.
+        std::fs::write(&target, "# older, and this server wrote it\n").unwrap();
+        lose_the_record(&manager);
+
+        let done = reconciler.reconcile(200).unwrap();
+        assert_eq!(done.unjudged, Some(Unjudged::NoRecord), "{done:?}");
+        assert!(done.applied.is_empty(), "{done:?}");
+        assert!(done.restored.is_empty(), "{done:?}");
+        assert_eq!(
+            manager.generations().current().unwrap(),
+            Some(1),
+            "the running configuration moved on a guess"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "# older, and this server wrote it\n",
+            "the config root was written over on a guess"
+        );
+    }
+
+    /// A deletion is not judged either, while the record is lost.
+    ///
+    /// It reads exactly like a file whose projection never wrote it, and the
+    /// answers are opposite: import the deletion, or put the file back. This
+    /// used to import it, which is right for a deletion somebody made and wrong
+    /// for the other case, and nothing here can tell which it is.
+    #[test]
+    fn a_deletion_is_not_judged_while_the_record_is_lost() {
         let (dir, manager, reconciler) = setup();
 
         let zone = config(&dir).join("zones/example.test");
         std::fs::create_dir_all(&zone).unwrap();
         std::fs::write(zone.join("zone.toml"), "# a zone\n").unwrap();
         manager.adopt(100).unwrap();
-
-        // The record goes, which is what a lost or unreadable file looks like.
-        std::fs::remove_file(manager.roots().state.path.join(crate::projected::FILE)).unwrap();
-        assert!(Projection::read(&manager.roots().state.path).is_empty());
+        lose_the_record(&manager);
 
         std::fs::remove_file(zone.join("zone.toml")).unwrap();
         let done = reconciler.reconcile(200).unwrap();
 
-        assert_eq!(
-            done.applied.len(),
-            1,
-            "the deletion was not judged: {done:?}"
-        );
-        assert!(
-            !zone.join("zone.toml").exists(),
-            "a deletion was undone rather than applied"
-        );
+        assert_eq!(done.unjudged, Some(Unjudged::NoRecord), "{done:?}");
         let revision = manager.generations().current().unwrap().unwrap();
         assert!(
-            !manager
+            manager
                 .files_of(revision)
                 .unwrap()
                 .contains_key(&PathBuf::from("zones/example.test/zone.toml")),
-            "the file is still in the running generation"
+            "the deletion was applied on a guess"
+        );
+        assert!(
+            !zone.join("zone.toml").exists(),
+            "the file was put back on a guess"
+        );
+    }
+
+    /// A record that is there and will not parse refuses the same way, and says
+    /// which of the two it is.
+    ///
+    /// Absent and unusable are different states. A fresh record written over an
+    /// unusable one throws away whatever it held, so the two are told apart
+    /// rather than both read as "nothing was ever written".
+    #[test]
+    fn an_unusable_record_says_so_rather_than_reading_as_empty() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+
+        std::fs::write(config(&dir).join("server.toml"), "# somebody typed this\n").unwrap();
+        std::fs::write(
+            manager.roots().state.path.join(crate::projected::FILE),
+            "files = ",
+        )
+        .unwrap();
+
+        let done = reconciler.reconcile(200).unwrap();
+        let Some(Unjudged::RecordUnusable(problem)) = &done.unjudged else {
+            panic!("an unusable record was not reported as one: {done:?}");
+        };
+        assert!(problem.contains(crate::projected::FILE), "{problem}");
+        assert_eq!(manager.generations().current().unwrap(), Some(1));
+    }
+
+    /// One command puts the two in step and the record comes back with it.
+    ///
+    /// This is what ends the refusal. The projection that follows a command
+    /// writes the running generation over the config root, keeping a copy of
+    /// anything it overwrites, and afterwards the config root holds exactly what
+    /// is running. A record saying so guesses at nothing.
+    #[test]
+    fn a_command_rebuilds_the_record_and_ends_the_refusal() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        let target = config(&dir).join("server.toml");
+
+        std::fs::write(&target, "# of unknown origin\n").unwrap();
+        lose_the_record(&manager);
+        assert!(reconciler.reconcile(200).unwrap().unjudged.is_some());
+
+        // A command through the write path, which is what the API and the
+        // command-line interface send.
+        manager
+            .submit(
+                Command {
+                    id: CommandId::new("api").unwrap(),
+                    origin: ChangeOrigin::Api {
+                        user: "test".into(),
+                    },
+                    revision: None,
+                    payload: Payload::ReplaceFile {
+                        path: PathBuf::from("node.toml"),
+                        content: "# through the api\n".into(),
+                    },
+                },
+                300,
+            )
+            .unwrap();
+
+        // The text of unknown origin was kept rather than dropped.
+        let rescued = dir.path().join("run").join("overwritten");
+        assert!(rescued.is_dir(), "no copy was kept");
+
+        let done = reconciler.reconcile(400).unwrap();
+        assert_eq!(done.unjudged, None, "the refusal outlived the command");
+        assert!(
+            record(&manager).matches(Path::new("node.toml"), Some(b"# through the api\n")),
+            "the record was not rebuilt"
         );
     }
 
@@ -1124,8 +1408,7 @@ mod tests {
         let watcher = Watcher::start(Arc::clone(&manager), || 100);
         wait_until("the pass at startup to apply the edit it was given", || {
             manager.generations().current().unwrap() == Some(2)
-                && Projection::read(&manager.roots().state.path)
-                    .matches(Path::new("server.toml"), Some(before.as_bytes()))
+                && record(&manager).matches(Path::new("server.toml"), Some(before.as_bytes()))
         });
 
         // Two writes inside the quiet period, which is what an editor that

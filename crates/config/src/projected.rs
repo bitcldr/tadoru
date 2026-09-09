@@ -36,29 +36,59 @@ pub struct Projection {
     files: BTreeMap<String, String>,
 }
 
-impl Projection {
-    /// Read it, or the empty one when nothing has been projected.
-    ///
-    /// Unreadable text is the empty one rather than a failure to start. Every
-    /// file then looks like somebody's, which leaves them alone and hands the
-    /// question to the reconcile: the cautious direction, since the alternative
-    /// is writing over saves on the strength of a file that will not parse.
+/// What the record says, or why it says nothing.
+///
+/// Three states, and they are kept apart on purpose. The first version returned
+/// an empty [`Projection`] for all three, and every defect this area has
+/// produced came from that one collapse: "this server has written nothing here"
+/// and "nobody knows what this server wrote" are opposite answers, and an empty
+/// record made the second one behave like the first. It answered every question
+/// with "not mine", so a pass read this server's own unfinished work as
+/// somebody's edit and wrote an older configuration over a newer one. Found by
+/// review.
+#[derive(Debug)]
+pub enum Record {
+    /// Read, and it names what this server last wrote, file by file.
+    Kept(Projection),
+    /// There is no record file. On a first boot that is ordinary, because
+    /// nothing has been projected yet. With a generation running it means the
+    /// record is lost.
+    Absent,
+    /// There is a record file and it cannot be read or parsed. Not the same as
+    /// absent: something is there, and a fresh record written over it throws
+    /// away whatever it held.
+    Unusable(ConfigError),
+}
+
+impl Record {
+    /// Read the record, saying which of the three states it is in.
     pub fn read(state_root: &Path) -> Self {
         let path = state_root.join(FILE);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Self::default();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Self::Absent,
+            Err(error) => return Self::Unusable(ConfigError::unreadable(&path, &error)),
         };
-        toml::from_str(&text).unwrap_or_else(|error| {
-            tracing::warn!(
-                file = %path.display(),
-                %error,
-                "cannot read what was last written into the config root; \
-                 treating every file as somebody's edit"
-            );
-            Self::default()
-        })
+        match toml::from_str(&text) {
+            Ok(projection) => Self::Kept(projection),
+            Err(error) => Self::Unusable(ConfigError::unparsable(&path, &error, &text)),
+        }
     }
 
+    /// The record when there is one to use, and `None` when there is not.
+    ///
+    /// For the callers that need only "can this be trusted". Both of the other
+    /// states become `None`, which is a collapse the caller has to handle rather
+    /// than a map that answers questions it does not know the answers to.
+    pub fn usable(self) -> Option<Projection> {
+        match self {
+            Self::Kept(projection) => Some(projection),
+            Self::Absent | Self::Unusable(_) => None,
+        }
+    }
+}
+
+impl Projection {
     pub fn write(&self, state_root: &Path) -> Result<(), ConfigError> {
         let path = state_root.join(FILE);
         let text = toml::to_string(self).map_err(|error| {
@@ -159,26 +189,55 @@ mod tests {
         projection.set(Path::new("zones/a/zone.toml"), b"# zone\n");
         projection.write(dir.path()).unwrap();
 
-        let back = Projection::read(dir.path());
+        let back = Record::read(dir.path()).usable().expect("it was written");
         assert_eq!(back, projection);
         assert!(back.matches(Path::new("node.toml"), Some(b"# node\n")));
     }
 
+    /// No file at all is `Absent`, which on a first boot is ordinary.
     #[test]
-    fn nothing_written_reads_back_as_nothing() {
+    fn nothing_written_reads_back_as_absent() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(Projection::read(dir.path()).is_empty());
+        assert!(matches!(Record::read(dir.path()), Record::Absent));
+        assert!(Record::read(dir.path()).usable().is_none());
     }
 
-    /// Text that will not parse leaves every file looking like somebody's, so
-    /// the reconcile decides rather than this writing over saves.
+    /// A record that will not parse is `Unusable`, and that is a different
+    /// state from `Absent`.
+    ///
+    /// Both used to read back as an empty record, which answers "not mine"
+    /// about every file in the config root. That answer is a guess, and acting
+    /// on it wrote an older configuration over a newer one. The caller decides
+    /// now, and it has the two states to decide with. Found by review.
     #[test]
-    fn text_that_will_not_parse_is_the_cautious_answer() {
+    fn text_that_will_not_parse_is_unusable_rather_than_empty() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(FILE), "files = ").unwrap();
 
-        let projection = Projection::read(dir.path());
-        assert!(projection.is_empty());
-        assert!(!projection.matches(Path::new("server.toml"), Some(b"anything\n")));
+        let record = Record::read(dir.path());
+        let Record::Unusable(error) = &record else {
+            panic!("half a line parsed as a record: {record:?}");
+        };
+        assert!(error.to_string().contains(FILE), "{error}");
+        assert!(record.usable().is_none());
+    }
+
+    /// A record that is there and cannot be read is unusable too, rather than
+    /// absent. A permission problem is not an empty record.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_that_cannot_be_read_is_unusable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        // Running as root reads it anyway, and then this proves nothing.
+        if std::fs::read_to_string(&path).is_ok() {
+            return;
+        }
+        assert!(matches!(Record::read(dir.path()), Record::Unusable(_)));
     }
 }
