@@ -5,7 +5,8 @@
 A REST interface at `/api/v1` for reading and changing everything the server
 does, with a published OpenAPI schema. Resources are grouped the way the
 configuration is grouped, not flattened into one settings blob. It listens on a
-Unix domain socket by default, and on a TCP address when an operator asks.
+Unix domain socket, and on a TCP address once the encrypted transports of phase 08 can
+give that address TLS (ADR-018).
 
 ## Why
 
@@ -256,7 +257,9 @@ history must not delay a configuration change.
 - [x] `api` crate with `axum`, and `ApiState` holding the manager, the snapshot
       and the stores.
 - [x] Unix domain socket listener in the runtime directory, mode 0660.
-- [x] Optional TCP listener, refused when authentication is not configured.
+- [x] Optional TCP listener, refused. Authentication was the first reason and TLS is
+      the one that stands: a token on plain HTTP is a token any machine on the path
+      can reuse (ADR-018).
 - [ ] The resource groups above, `GET` for each. `server`, `node`, `users`,
       `revisions`, `queries` and `health` are served, with `setup`, `session` and
       `tokens` from `10-auth-tokens.md`. `blocking`, `clients` and `zones` need the
@@ -298,7 +301,7 @@ history must not delay a configuration change.
   `If-Match`.
 - **A refusal reaches `/health`** as the last failure, and does not move the
   revision.
-- **A TCP listener without authentication is refused** by the preflight the write
+- **A TCP listener is refused** by the preflight the write
   path runs, naming the setting to fix. `node.toml` refuses to hold an address
   that is already a DNS listener or the metrics endpoint.
 - **A `PATCH` keeps the comments** and a `PUT` replaces the file, which is the

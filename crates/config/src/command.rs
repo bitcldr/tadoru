@@ -1118,7 +1118,13 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
         // written exactly when there is no administrator (ADR-008). Requiring the
         // file instead would turn an upgrade that predates it into a server that
         // refuses every change.
-        users: users.unwrap_or_default(),
+        //
+        // Absent **from a file set** is still a decision, though, and it is marked as
+        // one: a generation that carries no `users.toml` is somebody's deletion, and
+        // the credentials of the names it used to hold go with it
+        // (`10-auth-tokens.md`). Only the snapshot before anything is published has
+        // no decision behind it. Found by review.
+        users: users.unwrap_or_else(crate::users::Users::declared_empty),
     })
 }
 
@@ -1671,6 +1677,25 @@ impl ConfigManager {
                         );
                         recovered.finished.push(command.id);
                     }
+                    // Staged by the last run and not servable now. The pointer
+                    // stays where it is, so the server starts on what it was
+                    // running, and the row says why this one did not land.
+                    Ok(Finished::Unservable(problem)) => {
+                        self.control.set_state(
+                            &command.id,
+                            CommandState::Failed,
+                            Some(&problem),
+                            now,
+                        )?;
+                        tracing::error!(
+                            command = %command.id,
+                            revision = command.revision,
+                            %problem,
+                            "a command left staged cannot be served now, so it was \
+                             written off rather than activated"
+                        );
+                        recovered.unfinishable.push((command.id, problem));
+                    }
                     // It reached the pointer and something newer replaced it
                     // since. Activating it now would put the older
                     // configuration back over the newer one.
@@ -1820,18 +1845,41 @@ impl ConfigManager {
         }
 
         let staged = self.generations.reopen(&generation)?;
+
+        // The preflight, before the pointer moves. A generation staged by the last
+        // run may be one this machine cannot serve now: a port it listens on can have
+        // been taken while the server was down. Activating it anyway advanced the
+        // pointer to a revision the next start refuses to run, and an operator was
+        // then left editing files to get back to a server that starts. Found by
+        // review.
+        if let Some(preflight) = &self.preflight {
+            let files = self.generations.files(generation.revision)?;
+            let checked = validate(&files, &self.roots)?;
+            let snapshot = Snapshot::new(
+                generation.revision,
+                checked.node,
+                checked.server,
+                checked.users,
+            );
+            if let Err(problem) = preflight(&snapshot) {
+                return Ok(Finished::Unservable(problem));
+            }
+        }
+
         self.generations.activate(staged)?;
         Ok(Finished::Activated)
     }
 }
 
 /// What recovery did with one staged command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Finished {
     /// Its generation is now the running one.
     Activated,
     /// Something newer is running, so this one is history rather than work.
     Superseded,
+    /// This machine cannot serve it now, and it carries the reason.
+    Unservable(String),
 }
 
 #[cfg(test)]
@@ -3874,6 +3922,71 @@ mod tests {
             "the snapshot was published before the commit ran"
         );
         assert_eq!(live.revision(), 2);
+    }
+
+    /// A generation the last run staged is not activated when this machine cannot
+    /// serve it now. The pointer stays where it is, so the server starts on what it
+    /// was running, and the row says why.
+    #[test]
+    fn a_staged_generation_this_machine_cannot_serve_is_written_off() {
+        let (_dir, manager) = manager();
+        manager
+            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .unwrap();
+
+        // Staged, recorded as staged, and the pointer not moved: what a crash
+        // between the two leaves.
+        let mut files = manager.current_files(Some(1)).unwrap();
+        files.insert(
+            PathBuf::from("server.toml"),
+            (b"# staged\n".to_vec(), Scope::Shared),
+        );
+        let staged = manager
+            .generations
+            .stage(2, Some(1), &files, Vec::new())
+            .unwrap();
+        let generation = staged.generation().clone();
+        drop(staged);
+        manager
+            .control
+            .record(&id("c2"), &api(), "replace server.toml", 200)
+            .unwrap();
+        manager
+            .control
+            .stage(&id("c2"), &generation.to_bytes().unwrap())
+            .unwrap();
+
+        // A preflight that refuses, which is what a port taken while the server was
+        // down looks like.
+        let manager = manager.with_preflight(Box::new(|_: &Snapshot| {
+            Err(String::from("127.0.0.1:5300 is already in use"))
+        }));
+        let recovered = manager.recover(300).unwrap();
+
+        assert_eq!(recovered.unfinishable.len(), 1, "{recovered:?}");
+        assert!(
+            recovered.unfinishable[0].1.contains("already in use"),
+            "{recovered:?}"
+        );
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(1),
+            "the pointer moved to a generation nothing can serve"
+        );
+        let row = manager
+            .audit(0, 10)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == id("c2"))
+            .expect("the command is in the log");
+        assert_eq!(row.state, CommandState::Failed);
+        assert!(
+            row.problem
+                .as_deref()
+                .unwrap_or_default()
+                .contains("in use"),
+            "{row:?}"
+        );
     }
 
     /// A comment after a value belongs to the value, and an edit keeps it.

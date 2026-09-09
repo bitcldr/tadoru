@@ -107,6 +107,12 @@ pub struct What {
 ///
 /// The cache snapshot, the compiled blocklists, the signed zone output and the
 /// secondary zone data are all left out, because the server rebuilds them.
+/// The one file in the config root an archive never carries.
+///
+/// It says where everything lives, it is root-owned, and it is read to find the
+/// roots before anything else runs (`00-project/05-storage-layout.md`).
+const BOOTSTRAP: &str = "bootstrap.toml";
+
 /// The directories whose files are encrypted in the archive.
 ///
 /// Everything the storage layout marks with an `S`, except `auth.sqlite`, which is
@@ -162,6 +168,12 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
     // copy of it, and a restore that put back only the generation would leave
     // somebody looking at the configuration of the machine that died.
     for (relative, full) in walk(&what.config_root, &what.config_root)? {
+        // `bootstrap.toml` says where everything lives. It is root-owned and outside
+        // the generation model, so an archive that carried it could move the roots of
+        // the machine it is restored onto. Found by review.
+        if relative == Path::new(BOOTSTRAP) {
+            continue;
+        }
         let copy = copy_into(staging.path().join("config"), &relative, &full)?;
         files.push((relative, Root::Config, copy));
     }
@@ -179,7 +191,8 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
         .map(|name| what.state_root.join(name))
         .filter(|path| path.exists())
         .collect();
-    let encryption = if !secret_roots.is_empty() {
+    let mut encrypted_auth = false;
+    let mut encryption = if !secret_roots.is_empty() {
         let Some(passphrase) = what.passphrase.as_ref() else {
             return Err(StoreError::failed(
                 "encrypting the secrets",
@@ -220,6 +233,41 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
         None
     };
 
+    // What proves an identity, encrypted when there is a passphrase to encrypt it
+    // with. The storage layout marks `auth.sqlite` as a secret, and what it holds is
+    // verifiers and token hashes rather than keys, so an archive without a passphrase
+    // still carries it: a backup nobody can take is a backup nobody has. Found by
+    // review, which was right that the layout and this file disagreed.
+    if let Some(passphrase) = what.passphrase.as_ref()
+        && let Some((_, _, staged_auth)) = files
+            .iter()
+            .find(|(relative, _, _)| relative == Path::new(crate::auth::FILE))
+            .cloned()
+    {
+        let salt = encryption
+            .as_ref()
+            .map(|encryption| encryption.salt.clone())
+            .unwrap_or_else(|| ariadne_core::Secret::generate(16).expose().to_string());
+        let key = derive(passphrase, &salt)?;
+        let sealed = staging.path().join("sealed").join(crate::auth::FILE);
+        if let Some(parent) = sealed.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                StoreError::failed("making a place for the credentials", &error)
+            })?;
+        }
+        seal(&staged_auth, &sealed, &key, Path::new(crate::auth::FILE))?;
+        for entry in &mut files {
+            if entry.0 == Path::new(crate::auth::FILE) {
+                entry.2 = sealed.clone();
+            }
+        }
+        encryption = Some(Encryption {
+            cipher: String::from(CIPHER),
+            salt,
+        });
+        encrypted_auth = true;
+    }
+
     // The checksums, over what is in the archive rather than over the original, so
     // a reader can check the archive without a key.
     for (relative, root, full) in &files {
@@ -233,7 +281,8 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
             blake3: checksum(full)?,
             encrypted: SECRET_DIRECTORIES
                 .iter()
-                .any(|directory| relative.starts_with(directory)),
+                .any(|directory| relative.starts_with(directory))
+                || (encrypted_auth && relative == Path::new(crate::auth::FILE)),
         });
     }
 
@@ -472,7 +521,26 @@ pub fn put_in_place(
             Root::State => state_root.join(&entry.path),
         })
         .collect();
-    for owned in [config_root.to_path_buf(), state_root.join("generations")] {
+    // The secret directories are owned only when the archive carried them **and**
+    // they could be opened. A restore that carries no key must not delete the only
+    // copy of one, and a restore that carries a key it cannot open must not either.
+    // Found by review: a restore from another machine left that machine's old keys
+    // in place beside the new configuration.
+    let carries_secrets = |directory: &str| {
+        staged.manifest.entries.iter().any(|entry| {
+            entry.root == Root::State
+                && entry.path.starts_with(directory)
+                && !staged.sealed.contains(&entry.path)
+        })
+    };
+    let mut owned_directories = vec![config_root.to_path_buf(), state_root.join("generations")];
+    for directory in SECRET_DIRECTORIES {
+        if carries_secrets(directory) {
+            owned_directories.push(state_root.join(directory));
+        }
+    }
+
+    for owned in owned_directories {
         if !owned.exists() {
             continue;
         }
@@ -1340,5 +1408,72 @@ mod tests {
                 .all(|entry| entry.path != Path::new("setup-token")),
             "the setup token is in the archive"
         );
+    }
+
+    /// With a passphrase, what proves an identity is encrypted in the archive too.
+    /// The storage layout marks that database as a secret.
+    #[test]
+    fn the_credentials_are_encrypted_when_there_is_a_passphrase() {
+        let (dir, what) = a_server();
+        let store = crate::AuthStore::open(&what.state_root).unwrap();
+        store
+            .put_credential(
+                "alice",
+                "$argon2id$a-verifier-nobody-should-read",
+                None,
+                100,
+            )
+            .unwrap();
+        drop(store);
+
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        let entry = backed
+            .manifest
+            .entries
+            .iter()
+            .find(|entry| entry.path == Path::new(crate::auth::FILE))
+            .expect("the credentials are in the archive");
+        assert!(entry.encrypted, "the credentials are in the clear");
+
+        // Not readable in the archive, and readable again after a restore.
+        let unpacked = tempfile::tempdir().unwrap();
+        let file = std::fs::File::open(&archive).unwrap();
+        tar::Archive::new(flate2::read::GzDecoder::new(file))
+            .unpack(unpacked.path())
+            .unwrap();
+        let sealed = std::fs::read(unpacked.path().join("state").join(crate::auth::FILE)).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&sealed).contains("a-verifier-nobody-should-read"),
+            "the verifier is in the archive in the clear"
+        );
+
+        std::fs::remove_file(what.state_root.join(crate::auth::FILE)).unwrap();
+        let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        put_in_place(&staged, &what.config_root, &what.state_root).unwrap();
+        let store = crate::AuthStore::open(&what.state_root).unwrap();
+        assert!(store.credential("alice").unwrap().is_some());
+    }
+
+    /// Without a passphrase the credentials still travel, because a backup nobody can
+    /// take is a backup nobody has. The archive then holds verifiers, which are
+    /// hashes rather than passwords.
+    #[test]
+    fn the_credentials_travel_without_a_passphrase() {
+        let (dir, mut what) = a_server();
+        drop(crate::AuthStore::open(&what.state_root).unwrap());
+        std::fs::remove_dir_all(what.state_root.join("secrets")).unwrap();
+        what.passphrase = None;
+
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        let entry = backed
+            .manifest
+            .entries
+            .iter()
+            .find(|entry| entry.path == Path::new(crate::auth::FILE))
+            .expect("the credentials are in the archive");
+        assert!(!entry.encrypted);
+        assert!(backed.manifest.encryption.is_none());
     }
 }

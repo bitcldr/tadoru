@@ -19,10 +19,12 @@ persistence hacks.
       2026-09-08: a first boot under `--data-dir` writes `node.toml` and
       `server.toml` and serves on the defaults in them, and a second boot
       changes nothing.
-- [x] `ariadne config edit server.toml` opens an editor, validates on save, and
-      applies without a restart. Met 2026-09-09 by `06-config-cli.md`: the editor
-      is `$EDITOR`, a file that does not validate is refused with the line, and
-      the change applies through the running server.
+- [ ] `ariadne config edit server.toml` opens an editor, validates on save, and
+      applies without a restart. Half met, and the tick was wrong. The editor is
+      `$EDITOR`, and a file that does not validate is refused with the line. But the
+      command takes the state root's own lock, so it works with the server stopped
+      and is refused while it runs. Submitting through the socket is the open task in
+      `06-config-cli.md`. Found by review.
 - [x] A hand edit made with `vim` over SSH is detected, validated, applied, and
       appears in the audit log with origin `filesystem`. Met 2026-09-09 by
       `05-file-watcher.md` and `07-hot-reload.md`: the edit becomes a revision and
@@ -145,6 +147,23 @@ reasoning and the open tasks.
 14. **Backup and restore.** One archive with a checksum per file and the secrets
     encrypted, and a restore that stages, checks, says what it will replace, and
     becomes a revision of its own.
+
+## Starting and stopping
+
+The order is the reverse of itself, and it is worth writing down because the seams are
+where a phase like this goes wrong.
+
+Starting, in order: the roots. The owner lock. What proves a caller, and the query log.
+The cache and the query path. The live pointer with its preflight and commit hooks. The
+config manager. The default files, on a first boot only. Recovery, then adopt, then one
+reconcile pass. Then bind, commit and publish the generation that is current. Then the
+setup token. Then the watcher.
+
+Stopping: the runtime first, because it owns the tasks that are still writing. Then the
+watcher, which stops turning edits into commands. Then the query log's writer, which
+flushes what it holds. A signal is what starts that, and `SIGTERM` and `SIGINT` both
+reach it: without them a `docker stop` killed the process where it stood and the
+queued rows went with it. Found by review.
 
 ## Key design notes
 
