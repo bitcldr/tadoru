@@ -57,7 +57,50 @@ pub async fn serve(
     service: DnsService,
     max_udp_payload: u16,
 ) -> io::Result<()> {
-    let listener = TcpListener::bind(address).await?;
+    serve_bound(bind(address)?, service, max_udp_payload).await
+}
+
+/// A listener bound to one address, not yet accepting.
+///
+/// The pair of this and [`serve_bound`] is what lets a configuration change bind
+/// before it publishes anything (`07-hot-reload.md`).
+#[derive(Debug)]
+pub struct Bound {
+    address: SocketAddr,
+    listener: std::net::TcpListener,
+}
+
+impl Bound {
+    /// The address the listener is actually on.
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+}
+
+/// Bind the listener, and accept nothing yet.
+///
+/// Synchronous, and it holds the standard library's listener for that reason:
+/// the caller is the configuration write path, which holds a lock rather than an
+/// async runtime. [`serve_bound`] hands it to tokio.
+pub fn bind(address: SocketAddr) -> io::Result<Bound> {
+    let listener = std::net::TcpListener::bind(address)?;
+    // Tokio requires this of a listener it adopts, and a blocking accept inside
+    // the runtime would stop the worker thread it ran on.
+    listener.set_nonblocking(true)?;
+    // Read back rather than kept from the request, so a configured port of zero
+    // reports the port the operating system chose.
+    let address = listener.local_addr()?;
+    Ok(Bound { address, listener })
+}
+
+/// Accept on a listener that is already bound.
+pub async fn serve_bound(
+    bound: Bound,
+    service: DnsService,
+    max_udp_payload: u16,
+) -> io::Result<()> {
+    let Bound { address, listener } = bound;
+    let listener = TcpListener::from_std(listener)?;
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     debug!(%address, "TCP listener started");
 
@@ -248,6 +291,46 @@ mod tests {
     use super::*;
     use dns_proto::{Class, Message, Rcode, RecordType};
     use tokio::io::DuplexStream;
+
+    /// A held address refuses a second bind, which is what a preflight reports
+    /// instead of publishing a listener that does not exist.
+    #[test]
+    fn a_second_bind_of_one_address_fails() {
+        let held = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let error = bind(held.address()).expect_err("the address is held");
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+    }
+
+    /// A bound listener serves after it is handed to the runtime, so binding
+    /// early costs nothing.
+    #[tokio::test]
+    async fn a_bound_listener_answers_once_it_is_served() {
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address();
+        let serving = tokio::spawn(serve_bound(bound, DnsService::new(), 1232));
+
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let query = query_bytes(0x2211, b"\x07example\x04test\x00");
+        let mut framed = u16::try_from(query.len()).unwrap().to_be_bytes().to_vec();
+        framed.extend_from_slice(&query);
+        tokio::io::AsyncWriteExt::write_all(&mut stream, &framed)
+            .await
+            .unwrap();
+
+        let mut length = [0u8; 2];
+        tokio::io::AsyncReadExt::read_exact(&mut stream, &mut length)
+            .await
+            .unwrap();
+        let mut answer = vec![0u8; usize::from(u16::from_be_bytes(length))];
+        tokio::io::AsyncReadExt::read_exact(&mut stream, &mut answer)
+            .await
+            .unwrap();
+
+        let response = Message::parse(&answer).unwrap();
+        assert_eq!(response.rcode(), Rcode::NOERROR);
+        assert_eq!(response.questions.len(), 1);
+        serving.abort();
+    }
 
     fn query_bytes(id: u16, name: &[u8]) -> Vec<u8> {
         let mut bytes = id.to_be_bytes().to_vec();

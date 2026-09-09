@@ -391,6 +391,48 @@ impl Shard {
             .estimate(self.names.get(key).map_or(0, |held| held.hash))
     }
 
+    /// Give the shard a new share of the budget, and make it fit.
+    ///
+    /// A budget that shrinks has to evict now rather than at the next insert.
+    /// An operator who lowers the cache size does it because the machine is
+    /// short of memory, and holding the old bytes until the next query is the
+    /// opposite of what they asked for.
+    ///
+    /// The counting table is sized from the budget, so it is rebuilt at the new
+    /// size. Its own bytes count towards the bound, and one built for a larger
+    /// cache can cost more than the whole new budget. The frequency counts go
+    /// with it: a name that had earned its place earns it again, which is one
+    /// more query per name and the honest price of a table that fits.
+    pub(crate) fn set_budget(&mut self, budget: usize, tick: u64) {
+        if budget == self.budget {
+            return;
+        }
+        self.budget = budget;
+
+        // Evicting and handing back buckets feed each other. The map's spare
+        // buckets are counted, and they can only be returned once the entries
+        // that needed them are gone, so one pass of each is not enough. Two are:
+        // the second runs against the capacity the first handed back.
+        //
+        // A budget below what the tables alone cost empties the shard. That is
+        // the truthful answer rather than a shard sitting over a bound it was
+        // just given, and the room the tables give back is what it refills into.
+        //
+        // The counting table is rebuilt **after** the first pass, not before it.
+        // Eviction picks the least valuable of a sample, and it needs the counts
+        // to do that. Rebuilding first threw them away and left the pass choosing
+        // victims with no evidence. Found by review.
+        self.evict_to_budget(tick);
+        self.asked = Sketch::for_budget(budget);
+        self.names.shrink_to_fit();
+        self.sample.shrink_to_fit();
+        if self.accounted_bytes() > self.budget {
+            self.evict_to_budget(tick);
+            self.names.shrink_to_fit();
+            self.sample.shrink_to_fit();
+        }
+    }
+
     /// Drop names until the shard fits, the least valuable of a sample first.
     fn evict_to_budget(&mut self, tick: u64) {
         while self.accounted_bytes() > self.budget {

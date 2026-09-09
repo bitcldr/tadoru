@@ -43,6 +43,13 @@ pub const TCP_CONNECTIONS: &str = "dns_tcp_connections_open";
 /// TCP connections refused because the server is at its limit.
 pub const TCP_REFUSED: &str = "dns_tcp_connections_refused_total";
 
+/// The configuration generation the server is answering under.
+///
+/// A gauge rather than a counter: it is a number to read, not one to add up. It
+/// is how an operator sees that an edit took effect without a restart, and until
+/// `09-http-api.md` builds `/health` it is the only place that says so.
+pub const RUNNING_REVISION: &str = "dns_config_running_revision";
+
 /// Bucket edges for [`QUERY_DURATION`], in seconds.
 ///
 /// The default buckets of most exporters start at a few milliseconds, which is
@@ -71,6 +78,7 @@ mod tests {
         TCP_CONNECTIONS,
         TCP_REFUSED,
         FORWARD_FAILURES,
+        RUNNING_REVISION,
     ];
 
     /// Counters, named apart from the rest because only they end in `_total`.
