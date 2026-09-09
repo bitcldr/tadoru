@@ -18,13 +18,14 @@ pub mod projected;
 pub mod raw;
 pub mod roots;
 pub mod server;
+pub mod users;
 pub mod watcher;
 
 use std::path::Path;
 
 pub use command::{
-    Applied, Command, CommandError, ConfigManager, Overwrite, Payload, Projected, command_id,
-    command_id_for_key,
+    Applied, Command, CommandError, CommandOutcome, ConfigManager, Overwrite, Payload, Projected,
+    command_id, command_id_for_key,
 };
 // Re-exported so a caller that builds a command does not need `ariadne-core`
 // for one enum. There stays one definition of it.
@@ -39,6 +40,7 @@ pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
 // `state` for one type (`06-config-cli.md`).
 pub use server::Server;
 pub use state::Owner;
+pub use users::{Role, User, Users};
 
 /// The mode a config file is created with.
 ///
@@ -104,6 +106,7 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
     Ok(Config {
         node: Node::read(&roots.config.path.join(node::FILE))?,
         server: Server::read(&roots.config.path.join(server::FILE))?,
+        users: Users::read(&roots.config.path.join(users::FILE))?,
     })
 }
 
@@ -130,6 +133,11 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
             let raw: raw::Server = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
             Server::validate(raw, path)?;
+        }
+        users::FILE => {
+            let raw: raw::Users = toml::from_str(text)
+                .map_err(|error| ConfigError::unparsable(path, &error, text))?;
+            Users::validate(raw, path)?;
         }
         _ => {}
     }
@@ -199,6 +207,10 @@ fn toml_text(value: &toml::Value) -> String {
 pub struct Config {
     pub node: Node,
     pub server: Server,
+    /// Who can use the management interface. Empty when `users.toml` is not
+    /// there, which is the state a first boot is in until the setup token is
+    /// redeemed (ADR-008).
+    pub users: Users,
 }
 
 /// What `prepare` did.

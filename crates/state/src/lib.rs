@@ -27,7 +27,7 @@ mod open;
 pub mod owner;
 pub mod telemetry;
 
-pub use auth::{AuthStore, Token, TokenKind};
+pub use auth::{AuthStore, Session, Token, TokenKind};
 pub use control::{
     ControlStore, MAX_AUDIT_ROWS, MAX_GENERATION_BYTES, MAX_TEXT, Outcome, Recorded,
 };

@@ -15,6 +15,7 @@ pipeline.workspace = true
 cache.workspace = true
 clap.workspace = true
 api.workspace = true
+state.workspace = true
 config.workspace = true
 metrics.workspace = true
 resolver.workspace = true

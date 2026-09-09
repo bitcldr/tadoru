@@ -17,6 +17,7 @@ use tokio::sync::watch;
 
 use crate::node::Node;
 use crate::server::Server;
+use crate::users::Users;
 
 /// Everything the running server reads, from one generation.
 ///
@@ -30,14 +31,18 @@ pub struct Snapshot {
     pub revision: u64,
     pub node: Node,
     pub server: Server,
+    /// Who can use the management interface, which is what the API authorizes
+    /// against (`10-auth-tokens.md`).
+    pub users: Users,
 }
 
 impl Snapshot {
-    pub fn new(revision: u64, node: Node, server: Server) -> Self {
+    pub fn new(revision: u64, node: Node, server: Server, users: Users) -> Self {
         Self {
             revision,
             node,
             server,
+            users,
         }
     }
 }
@@ -72,6 +77,7 @@ impl Live {
             Self::NOTHING_PUBLISHED,
             Node::default(),
             Server::default(),
+            Users::default(),
         ))
     }
 
@@ -126,7 +132,12 @@ mod tests {
     use super::*;
 
     fn snapshot(revision: u64) -> Snapshot {
-        Snapshot::new(revision, Node::default(), Server::default())
+        Snapshot::new(
+            revision,
+            Node::default(),
+            Server::default(),
+            Users::default(),
+        )
     }
 
     #[test]

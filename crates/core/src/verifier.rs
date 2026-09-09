@@ -1,0 +1,212 @@
+//! What proves a secret, without keeping the secret.
+//!
+//! Two algorithms on purpose, and the difference is the entropy of what they
+//! protect. A password is short and guessable, so it is hashed with argon2id,
+//! which is slow by design. A token is 32 random bytes, so guessing it is not a
+//! threat and a slow hash would only make every API request cost 100 milliseconds.
+//! It is hashed with SHA-256 and compared in constant time.
+//!
+//! Nothing here reads or writes a file. `state` keeps the strings this produces
+//! (`08-state-stores.md`), and this decides what they are.
+//!
+//! See `docs/03-config-store-and-api/10-auth-tokens.md`.
+
+use argon2::password_hash::phc::PasswordHash;
+use argon2::password_hash::{Error as HashError, PasswordHasher as _, PasswordVerifier as _};
+use argon2::{Algorithm, Argon2, Params, Version};
+use subtle::ConstantTimeEq as _;
+
+use crate::secret::Secret;
+
+/// Why a password could not be hashed or a stored verifier could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum VerifierError {
+    #[error("the password could not be hashed: {0}")]
+    Hashing(String),
+    /// A stored verifier this build cannot read. A password is not wrong because
+    /// of it, so it must not be reported as though it were.
+    #[error("the stored verifier is not one this build understands: {0}")]
+    Unreadable(String),
+}
+
+/// How hard the password hash is to compute.
+///
+/// The OWASP numbers that `argon2` ships as its own default: 19 MiB of memory,
+/// two passes, one lane. That is about 100 milliseconds on the hardware this
+/// server runs on, which is the target `10-auth-tokens.md` sets.
+///
+/// The parameters are written **into** the hash, in the PHC string format. So
+/// raising them later applies to new passwords and every old one keeps working,
+/// with no migration and no forced reset.
+fn argon2() -> Argon2<'static> {
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::DEFAULT)
+}
+
+/// A password, as the string that is stored for it.
+///
+/// The result is a PHC string: the algorithm, its parameters, the salt and the
+/// hash, in one line. The salt is new every time, so two people with one password
+/// have two verifiers.
+pub fn hash_password(password: &Secret) -> Result<String, VerifierError> {
+    // The salt comes from the operating system through `password_hash`, which is
+    // the one place it can be got right: a salt this code chose would be one more
+    // generator to keep honest.
+    argon2()
+        .hash_password(password.expose().as_bytes())
+        .map(|hash: PasswordHash| hash.to_string())
+        .map_err(|error| VerifierError::Hashing(error.to_string()))
+}
+
+/// Whether this password is the one that verifier was made from.
+///
+/// The comparison is inside `argon2`, which does it in constant time. A verifier
+/// this build cannot parse is an error rather than `false`: the password may well
+/// be right, and reporting "wrong password" for a broken row sends somebody
+/// looking in the wrong place.
+pub fn verify_password(password: &Secret, verifier: &str) -> Result<bool, VerifierError> {
+    let parsed = PasswordHash::new(verifier)
+        .map_err(|error| VerifierError::Unreadable(error.to_string()))?;
+    match argon2().verify_password(password.expose().as_bytes(), &parsed) {
+        Ok(()) => Ok(true),
+        Err(HashError::PasswordInvalid) => Ok(false),
+        Err(error) => Err(VerifierError::Unreadable(error.to_string())),
+    }
+}
+
+/// A token, as the string that is stored for it.
+///
+/// SHA-256 in hexadecimal. No salt, and that is not an oversight: a salt defends
+/// a low-entropy secret against a precomputed table, and there is no table of 32
+/// random bytes. A salt here would only stop this from being a lookup.
+pub fn hash_token(secret: &Secret) -> String {
+    use sha2::Digest as _;
+
+    let digest: [u8; 32] = sha2::Sha256::digest(secret.expose().as_bytes()).into();
+    digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
+}
+
+/// Whether this token is the one that hash was made from.
+///
+/// Constant time over the two hashes. A timing difference on this comparison is a
+/// way to learn a token one byte at a time, because a caller controls what is
+/// presented and can measure the answer.
+pub fn token_matches(presented: &Secret, stored: &str) -> bool {
+    let computed = hash_token(presented);
+    computed.len() == stored.len() && computed.as_bytes().ct_eq(stored.as_bytes()).into()
+}
+
+/// A token as it is presented: which row, and what proves it.
+///
+/// `<id>.<secret>`. The identifier is what finds the row, and without it every
+/// token in the table would have to be hashed against every request. It is not a
+/// secret and it is what the audit log records.
+#[derive(Debug, Clone)]
+pub struct Presented {
+    pub id: String,
+    pub secret: Secret,
+}
+
+impl Presented {
+    /// The two halves of a presented token, or `None` when it is not one.
+    ///
+    /// Split at the **first** dot, so a secret containing one is still read whole.
+    pub fn parse(presented: &str) -> Option<Self> {
+        let (id, secret) = presented.split_once('.')?;
+        if id.is_empty() || secret.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id: id.to_string(),
+            secret: Secret::new(secret),
+        })
+    }
+
+    /// A new token: an identifier, a secret, and the text to hand over once.
+    pub fn generate() -> (Self, Secret) {
+        let id = Secret::generate(6);
+        let secret = Secret::generate(32);
+        let whole = Secret::new(format!("{}.{}", id.expose(), secret.expose()));
+        (
+            Self {
+                id: id.expose().to_string(),
+                secret,
+            },
+            whole,
+        )
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// A password verifies against its own hash and not against another one, and
+    /// the same password twice gives two different verifiers.
+    #[test]
+    fn a_password_verifies_against_its_own_hash() {
+        let password = Secret::new("a long enough passphrase");
+        let verifier = hash_password(&password).unwrap();
+
+        assert!(verify_password(&password, &verifier).unwrap());
+        assert!(!verify_password(&Secret::new("something else"), &verifier).unwrap());
+
+        let again = hash_password(&password).unwrap();
+        assert_ne!(verifier, again, "the salt is not new every time");
+        assert!(verify_password(&password, &again).unwrap());
+    }
+
+    /// The hash carries its own parameters, which is what lets them be raised
+    /// later without invalidating every password.
+    #[test]
+    fn the_verifier_carries_its_parameters() {
+        let verifier = hash_password(&Secret::new("passphrase")).unwrap();
+
+        assert!(verifier.starts_with("$argon2id$"), "{verifier}");
+        assert!(verifier.contains("$m=19456,t=2,p=1$"), "{verifier}");
+        // And the password itself is nowhere in it.
+        assert!(!verifier.contains("passphrase"));
+    }
+
+    /// A verifier this build cannot read is an error and not a wrong password.
+    #[test]
+    fn a_damaged_verifier_is_not_a_wrong_password() {
+        let error = verify_password(&Secret::new("passphrase"), "not a PHC string")
+            .expect_err("that cannot be read");
+        assert!(matches!(error, VerifierError::Unreadable(_)), "{error}");
+    }
+
+    /// A token matches its own hash and nothing else, and the hash is not the
+    /// token.
+    #[test]
+    fn a_token_matches_its_own_hash() {
+        let (presented, whole) = Presented::generate();
+        let stored = hash_token(&presented.secret);
+
+        assert!(token_matches(&presented.secret, &stored));
+        assert!(!token_matches(&Secret::generate(32), &stored));
+        assert!(!stored.contains(presented.secret.expose()));
+        assert!(whole.expose().starts_with(&format!("{}.", presented.id)));
+    }
+
+    /// A presented token is read back into the halves it was made of, and
+    /// something that is not one is refused rather than guessed at.
+    #[test]
+    fn a_presented_token_is_two_halves() {
+        let (made, whole) = Presented::generate();
+        let read = Presented::parse(whole.expose()).expect("that is a token");
+
+        assert_eq!(read.id, made.id);
+        assert_eq!(read.secret, made.secret);
+
+        for text in ["", ".", "no-dot", "a.", ".b"] {
+            assert!(
+                Presented::parse(text).is_none(),
+                "{text:?} was read as a token"
+            );
+        }
+    }
+}
