@@ -56,6 +56,25 @@ impl TtlLimits {
     fn clamp(&self, ttl: Ttl) -> Ttl {
         ttl.max(self.minimum).min(self.maximum)
     }
+
+    /// The pair as one number, so it can live in one atomic.
+    ///
+    /// Both bounds are read together on every insert, and a configuration
+    /// change writes both. Two atomics would let an insert read the new floor
+    /// with the old ceiling, which is a pair of rules that never held together.
+    /// One word cannot tear.
+    const fn to_bits(self) -> u64 {
+        ((self.minimum.seconds() as u64) << 32) | self.maximum.seconds() as u64
+    }
+
+    /// The pair back from [`TtlLimits::to_bits`].
+    fn from_bits(bits: u64) -> Self {
+        let seconds = |value: u64| Ttl::new(value as u32).unwrap_or(Ttl::ZERO);
+        Self {
+            minimum: seconds(bits >> 32),
+            maximum: seconds(bits & u64::from(u32::MAX)),
+        }
+    }
 }
 
 impl Default for TtlLimits {
@@ -315,7 +334,12 @@ impl Hit {
 #[derive(Debug)]
 pub struct Cache {
     shards: Vec<RwLock<Shard>>,
-    limits: TtlLimits,
+    /// The operator's TTL bounds, as one word so the pair cannot tear.
+    ///
+    /// Atomic rather than fixed at construction, because changing them must not
+    /// mean building a new cache: a new cache is an empty one, and emptying the
+    /// cache is what hot reload exists to avoid (`07-hot-reload.md`).
+    limits: AtomicU64,
     /// Where the entries' timestamps count from. An `Instant` cannot be turned
     /// into a number on its own, and eviction needs one it can store in an
     /// atomic, so every entry records milliseconds since this moment.
@@ -394,9 +418,38 @@ impl Cache {
             shards: (0..shards)
                 .map(|_| RwLock::new(Shard::new(budget)))
                 .collect(),
-            limits,
+            limits: AtomicU64::new(limits.to_bits()),
             origin: Instant::now(),
             hasher: RandomState::new(),
+        }
+    }
+
+    /// The TTL bounds in force right now.
+    fn limits(&self) -> TtlLimits {
+        TtlLimits::from_bits(self.limits.load(Ordering::Relaxed))
+    }
+
+    /// Put new bounds and a new size in force, keeping what is stored.
+    ///
+    /// Called when a generation activates (`07-hot-reload.md`). Entries already
+    /// held keep the TTL they were stored with: a bound applies to what arrives
+    /// after it, and rewriting the expiry of what is already cached would mean
+    /// walking every shard to enforce a number that was not in force when the
+    /// answer came.
+    ///
+    /// The size is enforced now rather than at the next insert. An operator who
+    /// lowers it does it because the machine is short of memory.
+    pub fn reload(&self, limits: TtlLimits, bytes: usize) {
+        self.limits.store(limits.to_bits(), Ordering::Relaxed);
+
+        let budget = (bytes / self.shards.len()).max(Self::MIN_SHARD_BYTES);
+        let tick = self.tick(Instant::now());
+        for shard in &self.shards {
+            let mut shard = match shard.write() {
+                Ok(shard) => shard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            shard.set_budget(budget, tick);
         }
     }
 
@@ -422,7 +475,7 @@ impl Cache {
         if set.ttl() == Ttl::ZERO {
             return false;
         }
-        let ttl = self.limits.clamp(set.ttl());
+        let ttl = self.limits().clamp(set.ttl());
         let expires_at = now + Duration::from_secs(u64::from(ttl.seconds()));
 
         // The key is built from the set rather than passed in. A caller with
@@ -500,7 +553,7 @@ impl Cache {
         if answer.ttl == Ttl::ZERO {
             return false;
         }
-        let ttl = self.limits.clamp(answer.ttl);
+        let ttl = self.limits().clamp(answer.ttl);
         let expires_at = now + Duration::from_secs(u64::from(ttl.seconds()));
         let key = CacheKey::new(answer.name.clone(), answer.class, generation);
 
@@ -712,6 +765,151 @@ mod tests {
     /// name landed where.
     fn cache() -> Cache {
         Cache::with_shards(1, TtlLimits::default(), Cache::DEFAULT_BYTES)
+    }
+
+    /// New limits apply to what arrives after them, and what is already stored
+    /// keeps the TTL it was stored with.
+    ///
+    /// The second half is the rule worth pinning. A bound is a statement about
+    /// answers as they arrive, and rewriting the expiry of what is already held
+    /// would enforce a number that was not in force when the answer came.
+    #[test]
+    fn reloading_the_limits_bounds_what_arrives_next() {
+        let cache = cache();
+        let now = Instant::now();
+        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 3600, 1), now);
+        let before = cache
+            .get(&key(EXAMPLE), RecordType::A, now)
+            .expect("it was stored");
+
+        cache.reload(
+            TtlLimits {
+                minimum: Ttl::ZERO,
+                maximum: Ttl::new(60).unwrap(),
+            },
+            Cache::DEFAULT_BYTES,
+        );
+
+        assert_eq!(
+            cache
+                .get(&key(EXAMPLE), RecordType::A, now)
+                .expect("it is still there")
+                .ttl,
+            before.ttl,
+            "a new ceiling rewrote an entry that was already stored"
+        );
+
+        // What arrives now is bounded by the new ceiling.
+        let other = host(1);
+        cache.insert(Generation::INITIAL, addresses(&other, 3600, 1), now);
+        assert_eq!(
+            cache
+                .get(&key(&other), RecordType::A, now)
+                .expect("it was stored")
+                .ttl,
+            Ttl::new(60).unwrap()
+        );
+    }
+
+    /// A smaller budget evicts now rather than at the next insert.
+    ///
+    /// An operator who lowers the cache size does it because the machine is
+    /// short of memory, so holding the old bytes until something else arrives is
+    /// the opposite of what they asked for.
+    #[test]
+    fn reloading_a_smaller_budget_evicts_at_once() {
+        const ROOMY: usize = 256 * 1024;
+        let cache = Cache::with_shards(1, TtlLimits::default(), ROOMY);
+        let now = Instant::now();
+
+        // Through the admission check, because a name is stored only after it
+        // has been asked for. Inserting without asking stores nothing, and the
+        // test would then prove that an empty cache fits in any budget.
+        for n in 0..2_000 {
+            miss_then_insert(&cache, addresses(&host(n), 3600, 4), now);
+        }
+        const HALVED: usize = ROOMY / 2;
+        let filled = cache.accounted_bytes();
+        assert!(
+            filled > HALVED,
+            "the cache holds {filled} bytes, which is already inside the smaller \
+             budget, so this test would prove nothing"
+        );
+        let held = cache.len();
+
+        cache.reload(TtlLimits::default(), HALVED);
+
+        assert!(
+            cache.accounted_bytes() <= HALVED,
+            "{} bytes after a budget of {HALVED}",
+            cache.accounted_bytes()
+        );
+        assert!(cache.len() < held, "nothing was evicted");
+        assert!(
+            !cache.is_empty(),
+            "it emptied the cache instead of trimming it"
+        );
+    }
+
+    /// A budget below what the shard's own tables cost empties it, rather than
+    /// leaving it over a bound it was just given.
+    ///
+    /// The counting table and the map's buckets are counted, and they were
+    /// bought for the old budget. Dropping every entry is what makes the new
+    /// bound true, and handing the tables back is what gives the shard room to
+    /// refill into.
+    #[test]
+    fn a_budget_below_what_the_tables_cost_empties_the_shard() {
+        let cache = Cache::with_shards(1, TtlLimits::default(), 4 * 1024 * 1024);
+        let now = Instant::now();
+        for n in 0..20_000 {
+            miss_then_insert(&cache, addresses(&host(n), 3600, 4), now);
+        }
+        assert!(cache.accounted_bytes() > Cache::MIN_SHARD_BYTES);
+
+        cache.reload(TtlLimits::default(), Cache::MIN_SHARD_BYTES);
+        assert!(
+            cache.accounted_bytes() <= Cache::MIN_SHARD_BYTES,
+            "{} bytes after a budget of {}",
+            cache.accounted_bytes(),
+            Cache::MIN_SHARD_BYTES
+        );
+        assert!(
+            cache.is_empty(),
+            "the tables alone cost more than the new budget, so nothing can stay: \
+             {} entries",
+            cache.len()
+        );
+
+        // And it works afterwards, which is the point of handing the tables
+        // back rather than sitting over the bound.
+        let fresh = host(999_999);
+        miss_then_insert(&cache, addresses(&fresh, 300, 1), now);
+        assert!(
+            cache.get(&key(&fresh), RecordType::A, now).is_some(),
+            "the shard cannot hold anything after the shrink"
+        );
+    }
+
+    /// The limits are one word, so an insert cannot read a new floor with an old
+    /// ceiling.
+    #[test]
+    fn the_limits_survive_the_trip_through_one_word() {
+        for limits in [
+            TtlLimits::default(),
+            TtlLimits {
+                minimum: Ttl::new(30).unwrap(),
+                maximum: Ttl::new(86_400).unwrap(),
+            },
+            TtlLimits {
+                minimum: Ttl::ZERO,
+                // The largest a TTL can be: the top bit must be zero, because
+                // the wire treats it as signed (RFC 2181 section 8).
+                maximum: Ttl::new(Ttl::MAX).unwrap(),
+            },
+        ] {
+            assert_eq!(TtlLimits::from_bits(limits.to_bits()), limits);
+        }
     }
 
     const EXAMPLE: &[u8] = b"\x07example\x03com\x00";

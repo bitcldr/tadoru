@@ -57,7 +57,8 @@ persistence hacks.
 6. `06-config-cli.md` - `ariadne config edit|apply|show|validate`, taking the config
    manager lock so hand editing has a conflict-free path (ADR-014).
 7. `07-hot-reload.md` - snapshot builder, `arc_swap` publish, `watch` notification,
-   listener reconciliation with rollback.
+   listener reconciliation. Binding happens before the generation is published, so
+   there is no rollback to get right.
 8. `08-state-stores.md` - SQLite setup: `control`, `auth`, `leases`, `telemetry`;
    WAL mode, per-database durability settings, schema migrations, concrete
    `ControlStore` / `AuthStore` / `LeaseStore` / `TelemetryStore` types (no universal

@@ -16,17 +16,16 @@ The alternative promise, that you must restart after editing, is worse for a DNS
 server than for most things. Restarting drops the cache, so every client on the
 network pays for a change to one setting.
 
-## What this does not do yet
+## What happens after the edit becomes a revision
 
-An edit becomes a revision, and the revision is what the server will run. It is
-not what the server **is** running: nothing rebuilds the cache, the forwarder
-list or the listeners from a new generation while the process is up. That is
-`07-hot-reload.md`, and until it exists an edit takes effect at the next start.
+An edit becomes a revision, and the revision is what the server runs from that
+moment. `07-hot-reload.md` is the other half, and it is built: the generation is
+published, the query path reads it on the next query, and the listeners are
+reconciled. A restart is needed for two settings only, and that file names them.
 
-The promise this file makes is therefore half kept. The edit is validated,
-recorded, audited and durable the moment it is saved, and a broken one is
-refused with the previous configuration still serving. What waits is the last
-step.
+So the promise here is kept end to end. The edit is validated, recorded, audited
+and durable the moment it is saved. A broken one is refused with the previous
+configuration still serving. A good one is answering queries a moment later.
 
 ## Spec
 

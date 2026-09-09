@@ -14,7 +14,7 @@
 //! See `docs/03-config-store-and-api/04-command-write-path.md`.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use ariadne_core::{ChangeOrigin, CommandId, CommandState};
 use sha2::Digest;
@@ -23,6 +23,7 @@ use state::{ControlStore, StoreError};
 use crate::atomic;
 use crate::error::ConfigError;
 use crate::generation::{ConfigGeneration, FileSet, Generations, Scope};
+use crate::live::{Live, Snapshot};
 use crate::projected::{Projection, Record};
 use crate::roots::Roots;
 
@@ -163,7 +164,53 @@ pub struct ConfigManager {
     /// and the alternative is a carefully argued interleaving that nobody will
     /// re-derive in two years.
     applying: Mutex<()>,
+    /// Where an activated generation is published, when the server is running.
+    ///
+    /// `None` for a command-line tool that only writes files: nothing is serving,
+    /// so there is nothing to publish to (`07-hot-reload.md`).
+    live: Option<Arc<Live>>,
+    /// What has to succeed before a generation becomes current.
+    ///
+    /// Binding a listener is the case this exists for. It fails for reasons that
+    /// are facts about the machine rather than about the configuration, and it
+    /// must fail **before** anything is published: a snapshot promising a
+    /// listener that does not exist is worse than a change that did not happen.
+    ///
+    /// A closure rather than a trait, because there is one implementation and it
+    /// lives in the binary. `config` cannot call `server` (the crate map runs the
+    /// other way), so the binary hands the check in.
+    preflight: Option<Preflight>,
+    /// What makes the published generation the one being served.
+    ///
+    /// Called straight after the publish, with the lock still held. That is what
+    /// makes the whole change one step: preflight, publish, commit, in order,
+    /// with nothing else applying in between. Doing it from a task woken by the
+    /// `watch` channel instead let two commands both preflight before either
+    /// committed, and the second one then decided against listeners that the
+    /// first was about to change. Found by review.
+    commit: Option<Committed>,
 }
+
+/// Checked after validation and before anything is written.
+///
+/// `Ok` means the change can be served. `Err` carries what to tell the operator,
+/// and the command is refused with it in the audit log.
+///
+/// Called with the config manager's lock held, so the same two rules as
+/// [`Committed`] apply: do not call back into the manager, and do not be slow.
+pub type Preflight = Box<dyn Fn(&Snapshot) -> Result<(), String> + Send + Sync>;
+
+/// Run after the generation is published, to make it the one being served.
+///
+/// It returns nothing, because there is nothing it can refuse: what could fail
+/// was done by the preflight, and everything here is a pointer write or handing
+/// an already-bound socket to a task.
+///
+/// Called with the config manager's lock held. So it must not submit a command or
+/// reconcile, which would wait for a lock its own caller holds, and it must not
+/// do anything slow: a configuration change is rare, and this is the window in
+/// which no other change can be applied.
+pub type Committed = Box<dyn Fn(&Snapshot) + Send + Sync>;
 
 impl ConfigManager {
     /// Open the store and the generations under the roots.
@@ -177,9 +224,51 @@ impl ConfigManager {
             generations,
             control,
             applying: Mutex::new(()),
+            live: None,
+            preflight: None,
+            commit: None,
         };
         manager.record_a_first_boot()?;
         Ok(manager)
+    }
+
+    /// Publish every activated generation here.
+    #[must_use]
+    pub fn with_live(mut self, live: Arc<Live>) -> Self {
+        self.live = Some(live);
+        self
+    }
+
+    /// Check this before a generation becomes current, and refuse the command
+    /// when it fails.
+    #[must_use]
+    pub fn with_preflight(mut self, preflight: Preflight) -> Self {
+        self.preflight = Some(preflight);
+        self
+    }
+
+    /// Run this after a generation is published, to start serving it.
+    #[must_use]
+    pub fn with_commit(mut self, commit: Committed) -> Self {
+        self.commit = Some(commit);
+        self
+    }
+
+    /// What is running, when a snapshot has been published.
+    pub fn live(&self) -> Option<&Arc<Live>> {
+        self.live.as_ref()
+    }
+
+    /// What running one revision means, read from the generation itself.
+    ///
+    /// The generation is the truth and the config root is a copy of it
+    /// (`03-generations.md`), so this is what a start publishes. Reading the
+    /// config root instead would run the server on a copy that a half-finished
+    /// projection or an unimported edit can differ from.
+    pub fn snapshot_of(&self, revision: u64) -> Result<Snapshot, CommandError> {
+        let files = self.files_of(revision)?;
+        let checked = validate(&files, &self.roots)?;
+        Ok(Snapshot::new(revision, checked.node, checked.server))
     }
 
     /// On a first boot, take the config root as the starting point.
@@ -539,7 +628,23 @@ impl ConfigManager {
                 );
                 Err(error)
             }
-            Ok((generation, _before)) => {
+            Ok(Flipped {
+                generation,
+                snapshot,
+            }) => {
+                // Published and served before the row is written, and before the
+                // config root is. The pointer has moved, so this generation is
+                // what the server runs; a failure to write the audit row must
+                // not leave the server answering under the generation before it.
+                // The row stays at `staged`, which recovery finishes.
+                // Found by review.
+                if let Some(live) = &self.live {
+                    live.publish(snapshot.clone());
+                }
+                if let Some(commit) = &self.commit {
+                    commit(&snapshot);
+                }
+
                 self.control
                     .set_state(&command.id, CommandState::Activated, None, now)?;
 
@@ -576,11 +681,7 @@ impl ConfigManager {
     /// Everything here is undoable by not having happened: a failure leaves the
     /// pointer where it was. Step 5 is the caller's, because a failure there is
     /// a different thing.
-    fn stage_and_flip(
-        &self,
-        command: &Command,
-        revision: u64,
-    ) -> Result<(ConfigGeneration, FileSet), CommandError> {
+    fn stage_and_flip(&self, command: &Command, revision: u64) -> Result<Flipped, CommandError> {
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         self.check_not_stale(command, current)?;
 
@@ -591,11 +692,29 @@ impl ConfigManager {
         //    what was meant to be written and nothing about whether it parses.
         //    Without this, `ReplaceFile` with a broken `server.toml` activated
         //    and the next start refused to come up. Found by review.
-        // What was there before this command, kept so the projection can tell
-        // an edit from a file this server wrote.
-        let before = self.current_files(current)?;
         let files = self.next_files(command, current)?;
-        validate(&files, &self.roots)?;
+
+        // Validating **is** building what the server will run. A generation that
+        // validated can therefore always be published, because the value was
+        // already made here. Building it after activation instead left the
+        // generation current with the previous snapshot serving, so the running
+        // revision and the reported one disagreed (`07-hot-reload.md`).
+        let checked = validate(&files, &self.roots)?;
+        let snapshot = Snapshot::new(revision, checked.node, checked.server);
+
+        // What cannot be published, checked before anything moves. A listener
+        // that cannot bind is a fact about the machine, and it fails here rather
+        // than after a snapshot has promised it.
+        if let Some(preflight) = &self.preflight
+            && let Err(problem) = preflight(&snapshot)
+        {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &self.roots.config.path,
+                "configuration",
+                problem,
+            )));
+        }
+
         let deletions = deletions_in(&command.payload);
         let staged = self
             .generations
@@ -610,7 +729,10 @@ impl ConfigManager {
         //    `staged`, which is why recovery for `staged` is "activate it":
         //    doing that again writes the pointer the value it already holds.
         self.generations.activate(staged)?;
-        Ok((generation, before))
+        Ok(Flipped {
+            generation,
+            snapshot,
+        })
     }
 
     /// Refuse a command written against a configuration that has moved on.
@@ -790,13 +912,25 @@ fn scope_of(relative: &std::path::Path) -> Scope {
     }
 }
 
-/// Check that a file set is a configuration this server can run on.
+/// A generation that flipped, and what the server runs because of it.
+struct Flipped {
+    generation: ConfigGeneration,
+    /// Built while validating, so publishing it cannot fail.
+    snapshot: Snapshot,
+}
+
+/// Check that a file set is a configuration this server can run on, and return
+/// what running on it means.
 ///
 /// Only the files this crate knows how to read. A zone file is the zone
 /// engine's to validate, and a file no version knows about is somebody's note.
 /// What this catches is the one that stops the server: a `node.toml` or a
 /// `server.toml` that does not parse or holds a value out of range.
-fn validate(files: &FileSet, roots: &Roots) -> Result<(), CommandError> {
+///
+/// It returns the checked values rather than `()`, which is what makes "a
+/// generation that validated can be published" true by construction rather than
+/// by a second parse that could disagree with this one.
+fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandError> {
     // The files the server cannot start without. Deleting one passed every
     // other check and left a configuration the next start refused to load,
     // because validation looked only at what was there. Found by review.
@@ -841,6 +975,13 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<(), CommandError> {
         }
     }
 
+    // Both are in the set: the loop above refuses a set without them. They are
+    // options here only until the loop below fills them, and the check after it
+    // turns "the loop did not" into an error rather than a default nobody asked
+    // for.
+    let mut node = None;
+    let mut server = None;
+
     for (path, (contents, _)) in files {
         let Some(name) = path.to_str() else { continue };
         let text = match std::str::from_utf8(contents) {
@@ -861,14 +1002,29 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<(), CommandError> {
         if name == crate::node::FILE {
             let raw: crate::raw::Node = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            crate::node::Node::validate(raw, &full)?;
+            node = Some(crate::node::Node::validate(raw, &full)?);
         } else if name == crate::server::FILE {
             let raw: crate::raw::Server = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            crate::server::Server::validate(raw, &full)?;
+            server = Some(crate::server::Server::validate(raw, &full)?);
         }
     }
-    Ok(())
+
+    // Not `unwrap_or_default`. A default here would run the server on settings
+    // nobody wrote because a file the set was checked for went missing between
+    // the two loops, which cannot happen and must not be papered over if it
+    // ever does.
+    let missing_file = |name: &str| {
+        CommandError::Invalid(ConfigError::invalid(
+            &roots.config.path.join(name),
+            "configuration",
+            "was in the file set and did not reach the reader",
+        ))
+    };
+    Ok(crate::Config {
+        node: node.ok_or_else(|| missing_file(crate::node::FILE))?,
+        server: server.ok_or_else(|| missing_file(crate::server::FILE))?,
+    })
 }
 
 /// Change a file set the way a payload says.
@@ -1307,6 +1463,99 @@ mod tests {
             path: PathBuf::from(path),
             content: content.to_string(),
         }
+    }
+
+    /// A command applied to a manager that publishes what it activates.
+    ///
+    /// The snapshot is built while validating, so what is published is what the
+    /// files say rather than a second reading of them.
+    #[test]
+    fn an_applied_command_publishes_what_the_files_say() {
+        let (_dir, manager) = manager();
+        let live = Arc::new(Live::starting());
+        let manager = manager.with_live(Arc::clone(&live));
+        assert_eq!(live.revision(), Live::NOTHING_PUBLISHED);
+
+        manager
+            .submit(
+                command("c1", replace("server.toml", "max_retries = 7\n")),
+                100,
+            )
+            .unwrap();
+
+        let published = live.snapshot();
+        assert_eq!(published.revision, 1);
+        assert_eq!(
+            published.server.max_retries(),
+            7,
+            "the published snapshot is not what the command wrote"
+        );
+    }
+
+    /// A preflight that refuses stops the change before anything moves.
+    ///
+    /// This is what a listener that cannot bind does. Nothing is staged, the
+    /// pointer does not move, no snapshot is published, and the reason is in the
+    /// audit log (`07-hot-reload.md`).
+    #[test]
+    fn a_preflight_that_fails_refuses_the_command_before_anything_moves() {
+        let (_dir, manager) = manager();
+        let live = Arc::new(Live::starting());
+        let manager = manager
+            .with_live(Arc::clone(&live))
+            .with_preflight(Box::new(|_snapshot| {
+                Err("127.0.0.1:53 is held by something else".to_string())
+            }));
+
+        let error = manager
+            .submit(command("c1", replace("server.toml", "# fine\n")), 100)
+            .expect_err("the preflight refused it");
+        assert!(
+            error.to_string().contains("held by something else"),
+            "{error}"
+        );
+
+        assert_eq!(manager.generations.current().unwrap(), None, "it activated");
+        assert!(
+            !manager.generations.directory(1).exists(),
+            "a generation was staged for a change that was refused"
+        );
+        assert_eq!(live.revision(), Live::NOTHING_PUBLISHED, "it published");
+
+        let audit = manager.control.audit(0, 10).unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|row| row.problem.as_deref().is_some_and(|p| p.contains("held"))),
+            "the refusal is not in the audit log: {audit:?}"
+        );
+    }
+
+    /// The preflight sees the revision it is being asked to bind for.
+    ///
+    /// The reconciler that binds has to match sockets to the revision it will
+    /// serve, so a preflight without the number could bind for one generation
+    /// and serve under another.
+    #[test]
+    fn the_preflight_sees_the_snapshot_it_will_serve() {
+        let (_dir, manager) = manager();
+        let seen: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&seen);
+        let manager = manager.with_preflight(Box::new(move |snapshot| {
+            if let Ok(mut seen) = recorder.lock() {
+                seen.push(snapshot.revision);
+            }
+            Ok(())
+        }));
+
+        manager
+            .submit(command("c1", replace("server.toml", "# one\n")), 100)
+            .unwrap();
+        manager
+            .submit(command("c2", replace("server.toml", "# two\n")), 200)
+            .unwrap();
+
+        assert_eq!(*seen.lock().unwrap(), vec![1, 2]);
     }
 
     /// What is in the running generation, as text.
