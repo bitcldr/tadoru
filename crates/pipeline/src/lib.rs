@@ -17,6 +17,8 @@ pub mod telemetry;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+
+use arc_swap::ArcSwap;
 use std::time::{Duration, Instant};
 
 use ariadne_core::{Generation, NegativeAnswer, RecordSet};
@@ -99,24 +101,97 @@ pub enum Response {
 /// configuration snapshot, that state goes behind an `Arc` and this stays cheap.
 #[derive(Debug, Clone)]
 pub struct DnsService {
-    deadline: Duration,
-    /// The questions being asked upstream right now, so fifty clients wanting
-    /// one name in one moment cost one query rather than fifty.
-    asking: Arc<InFlight<Arc<Answer<'static>>>>,
     /// Answers already known, so the same question is not asked upstream twice.
     ///
     /// Shared by every clone, because a cache per transport worker would divide
     /// the hit ratio by the number of workers.
     cache: Arc<Cache>,
+    /// What the running generation says, and what was built from it.
+    ///
+    /// One pointer, read once per query and swapped whole when a generation
+    /// activates (`07-hot-reload.md`). Whole is the point: a query that read the
+    /// deadline from one generation and the upstream list from another would be
+    /// answered under a configuration that never existed.
+    policy: Arc<ArcSwap<Policy>>,
+}
+
+/// The settings a generation gives the query path.
+///
+/// Plain data, so it can be compared and carried. What is **built** from it, the
+/// forwarder and its latency history, lives in [`Policy`] beside it.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// How long one query gets before the server gives up and answers SERVFAIL.
+    pub deadline: Duration,
     /// How long a resolution failure is remembered, so an upstream outage does
     /// not become a flood this server aims at itself.
-    failure_ttl: Ttl,
+    pub failure_ttl: Ttl,
+    pub forwarding: Forwarding,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            deadline: DnsService::DEFAULT_DEADLINE,
+            failure_ttl: DnsService::DEFAULT_FAILURE_TTL,
+            forwarding: Forwarding::to(Vec::new()),
+        }
+    }
+}
+
+/// One generation's settings, and what was built from them.
+#[derive(Debug)]
+struct Policy {
+    /// Which generation this came from, so a reload can tell what changed. Zero
+    /// before anything has been published.
+    revision: u64,
+    settings: Settings,
     /// Where to send a question this server cannot answer itself.
     ///
     /// `None` means no recursion is offered, which is what the transports get
     /// until an upstream list is configured. Behind an `Arc` so every transport
     /// worker's clone shares one socket budget.
     forwarder: Option<Arc<Forwarder>>,
+    /// What the cache keys entries under, from the settings that decide what an
+    /// answer **is** rather than how it was fetched.
+    ///
+    /// The upstream list is one of those: two upstreams can answer one name
+    /// differently, which is what split horizon means. An answer fetched from
+    /// the old list is not an answer under the new one, so the key changes and
+    /// the old entries stop being found. Everything else here is about timing
+    /// and retries, and changing those does not make a stored answer wrong, so
+    /// the key does not move and the cache survives (`07-hot-reload.md`).
+    cache_generation: Generation,
+    /// The questions being asked upstream right now, for this generation.
+    ///
+    /// Per generation rather than per server, so a waiter never receives an
+    /// answer that a different upstream list produced. Review found that: with
+    /// one map, a query under the new list could join a query in flight under
+    /// the old one and be answered from the upstream the operator had just
+    /// replaced.
+    asking: Arc<InFlight<Arc<Answer<'static>>>>,
+}
+
+impl Policy {
+    /// The generation a fresh policy starts at.
+    ///
+    /// One rather than [`Generation::INITIAL`], which means "before any
+    /// configuration was read".
+    const FIRST_CACHE_GENERATION: Generation = Generation::new(1);
+
+    /// The cache generation to use, given what is running.
+    ///
+    /// A counter, moved when the upstream list changes and left alone otherwise.
+    /// Not a hash of the list: a hash is 64 bits of identity, and two lists that
+    /// collided would share their cached answers, which is the one thing this
+    /// exists to prevent. A counter cannot collide. Found by review, which also
+    /// pointed out that the standard hasher promises nothing across releases.
+    fn cache_generation_after(running: &Self, forwarding: &Forwarding) -> Generation {
+        if running.settings.forwarding.upstreams == forwarding.upstreams {
+            return running.cache_generation;
+        }
+        Generation::new(running.cache_generation.value().wrapping_add(1))
+    }
 }
 
 /// Everything the forwarding path is configured with.
@@ -146,6 +221,29 @@ impl Forwarding {
     }
 }
 
+/// Build the forwarder a forwarding configuration asks for.
+///
+/// `keep` is the forwarder in force when its latency history is still about the
+/// same upstreams under the same rules, and `None` when it is not.
+fn build_forwarder(forwarding: &Forwarding, keep: Option<&Forwarder>) -> Option<Arc<Forwarder>> {
+    if forwarding.upstreams.is_empty() {
+        // Nowhere to forward to, so no recursion is offered. Not the same as an
+        // unchanged list: dropping the forwarder is the change.
+        return None;
+    }
+    let health = match keep {
+        Some(old) => Arc::clone(&old.health),
+        None => Arc::new(
+            UpstreamHealth::new(&forwarding.upstreams).with_alpha(forwarding.latency_alpha),
+        ),
+    };
+    Some(Arc::new(Forwarder {
+        resolution: forwarding.resolution.clone(),
+        upstreams: forwarding.upstreams.clone(),
+        health,
+    }))
+}
+
 /// The upstream list and the policy for spending it.
 #[derive(Debug)]
 struct Forwarder {
@@ -154,7 +252,14 @@ struct Forwarder {
     /// How fast each of them has been answering. Read on every query and
     /// written on every answer, so it holds one atomic per upstream rather
     /// than anything a lock would guard.
-    health: UpstreamHealth,
+    ///
+    /// Behind an `Arc` so a reload that changed nothing it was measured against
+    /// can keep it. Latency is measured rather than configured, and a new one
+    /// starts with no samples at all, which sends the next queries to whichever
+    /// upstream comes first rather than to the one answering fastest. What it is
+    /// measured against is the upstream list, the alpha and the timeout, and
+    /// [`DnsService::reload`] compares all three.
+    health: Arc<UpstreamHealth>,
 }
 
 impl Default for DnsService {
@@ -171,12 +276,16 @@ impl DnsService {
     pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(4);
 
     pub fn new() -> Self {
+        let settings = Settings::default();
         Self {
-            deadline: Self::DEFAULT_DEADLINE,
-            asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             cache: Arc::new(Cache::new(TtlLimits::default(), Cache::DEFAULT_BYTES)),
-            failure_ttl: Self::DEFAULT_FAILURE_TTL,
-            forwarder: None,
+            policy: Arc::new(ArcSwap::from_pointee(Policy {
+                revision: 0,
+                cache_generation: Policy::FIRST_CACHE_GENERATION,
+                settings,
+                forwarder: None,
+                asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
+            })),
         }
     }
 
@@ -196,25 +305,99 @@ impl DnsService {
         &self.cache
     }
 
+    /// What this service keys cache entries under right now.
+    ///
+    /// It moves when a setting that decides what an answer **is** changes, which
+    /// today is the upstream list (`07-hot-reload.md`). Whoever reads the cache
+    /// from outside the query path needs it, or they look under a key nothing is
+    /// stored at.
+    pub fn cache_generation(&self) -> Generation {
+        self.policy.load().cache_generation
+    }
+
     /// Forward what this server cannot answer, as `forwarding` describes.
     ///
     /// An empty upstream list is the same as none: there is nowhere to forward
     /// to, so the server does not claim recursion it cannot provide.
     #[must_use]
-    pub fn with_forwarding(mut self, forwarding: Forwarding) -> Self {
-        let Forwarding {
-            upstreams,
-            resolution,
-            latency_alpha,
-        } = forwarding;
-        self.forwarder = (!upstreams.is_empty()).then(|| {
-            Arc::new(Forwarder {
-                resolution,
-                health: UpstreamHealth::new(&upstreams).with_alpha(latency_alpha),
-                upstreams,
-            })
-        });
+    pub fn with_forwarding(self, forwarding: Forwarding) -> Self {
+        let mut settings = self.settings();
+        settings.forwarding = forwarding;
+        self.built_with(settings)
+    }
+
+    /// This value with new settings, and a pointer of its own.
+    ///
+    /// A builder must not change what a clone of this service answers with.
+    /// `reload` is the opposite: every clone shares one pointer, which is what
+    /// makes a configuration change reach every transport worker. So a builder
+    /// replaces the pointer and `reload` replaces what it points at. Found by
+    /// review, which caught `with_deadline` changing the service it was cloned
+    /// from.
+    #[must_use]
+    fn built_with(mut self, settings: Settings) -> Self {
+        let running = self.policy.load();
+        self.policy = Arc::new(ArcSwap::from_pointee(Policy {
+            revision: running.revision,
+            cache_generation: Policy::cache_generation_after(&running, &settings.forwarding),
+            forwarder: build_forwarder(&settings.forwarding, None),
+            asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
+            settings,
+        }));
         self
+    }
+
+    /// The settings in force, as a value a caller can change one field of.
+    fn settings(&self) -> Settings {
+        self.policy.load().settings.clone()
+    }
+
+    /// Which generation the settings in force came from.
+    pub fn revision(&self) -> u64 {
+        self.policy.load().revision
+    }
+
+    /// Put a generation's settings in force, without a restart.
+    ///
+    /// One pointer swap, so a query in flight finishes under the settings it
+    /// started with and the next one uses these (`07-hot-reload.md`).
+    ///
+    /// The latency history is carried over when the upstream list and the alpha
+    /// are unchanged. Those two are what the history is measured against: a
+    /// changed timeout does not invalidate what has been measured, and throwing
+    /// the measurements away would send the next queries to whichever upstream
+    /// comes first in the list rather than to the one answering fastest.
+    pub fn reload(&self, revision: u64, settings: Settings) {
+        let running = self.policy.load();
+
+        // Kept when nothing it was measured against changed. The upstream list
+        // and the alpha are two of those. So is the timeout: a sample of an
+        // upstream that did not answer is the timeout itself, so raising the
+        // timeout leaves averages that were taken against a smaller one, and a
+        // silent upstream then looks faster than a healthy one. Found by review.
+        let unchanged = running.forwarder.as_ref().filter(|old| {
+            old.upstreams == settings.forwarding.upstreams
+                && running.settings.forwarding.latency_alpha == settings.forwarding.latency_alpha
+                && running.settings.forwarding.resolution.upstream_timeout()
+                    == settings.forwarding.resolution.upstream_timeout()
+        });
+        let forwarder = build_forwarder(&settings.forwarding, unchanged.map(Arc::as_ref));
+
+        let cache_generation = Policy::cache_generation_after(&running, &settings.forwarding);
+
+        self.policy.store(Arc::new(Policy {
+            revision,
+            settings,
+            forwarder,
+            cache_generation,
+            // One map per policy. Carrying it while the upstream list was
+            // unchanged looked like a saving and let a query under new timeouts
+            // wait on a leader running the old ones, so the answer it got was
+            // fetched under a policy it never saw. Found by review. The cost is
+            // that a reload stops the questions in flight being shared with the
+            // ones that arrive next, which lasts as long as those questions do.
+            asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
+        }));
     }
 
     /// Forward to these upstreams, with the defaults for everything else.
@@ -236,14 +419,17 @@ impl DnsService {
 
     /// How long a resolution failure is remembered.
     #[must_use]
-    pub fn with_failure_ttl(mut self, ttl: Ttl) -> Self {
-        self.failure_ttl = ttl;
-        self
+    pub fn with_failure_ttl(self, ttl: Ttl) -> Self {
+        let mut settings = self.settings();
+        settings.failure_ttl = ttl;
+        self.built_with(settings)
     }
 
-    pub fn with_deadline(mut self, deadline: Duration) -> Self {
-        self.deadline = deadline;
-        self
+    #[must_use]
+    pub fn with_deadline(self, deadline: Duration) -> Self {
+        let mut settings = self.settings();
+        settings.deadline = deadline;
+        self.built_with(settings)
     }
 
     /// Answer one query.
@@ -275,8 +461,18 @@ impl DnsService {
 
         let budget = self.budget(&request, &ctx);
 
+        // Read once, for the whole of this query. A second read could land on
+        // the other side of a generation change, and the answer would then be
+        // built from two configurations (`07-hot-reload.md`).
+        let policy = self.policy.load_full();
+
         // Policy and routing. Both are stubs in phase 01.
-        let answer = match tokio::time::timeout(self.deadline, self.route(&request, &ctx)).await {
+        let answer = match tokio::time::timeout(
+            policy.settings.deadline,
+            self.route(&request, &ctx, &policy),
+        )
+        .await
+        {
             Ok(answer) => answer,
             Err(_) => Answer::code(Rcode::SERVFAIL),
         };
@@ -290,7 +486,7 @@ impl DnsService {
             .with_authoritative(answer.authoritative)
             // We offer recursion when a forwarder is configured, and saying so
             // is what tells a client it can ask us for names we do not own.
-            .with_recursion_available(self.forwarder.is_some());
+            .with_recursion_available(policy.forwarder.is_some());
 
         // Finalize. A message we cannot serialize is a bug on our side, so the
         // client gets SERVFAIL rather than silence.
@@ -307,7 +503,7 @@ impl DnsService {
                 // replaces the whole message rather than only its code. It is
                 // assigned back to `response` so the counter below records the
                 // code the client received.
-                response = self.failure(&request, &ctx);
+                response = self.failure(&request, &ctx, &policy);
                 out.clear();
                 match response.write_within(out, budget) {
                     Ok(_) => Response::Answered,
@@ -356,7 +552,12 @@ impl DnsService {
     /// address, and `big.example.test`, whose answer is too large for a UDP
     /// datagram. Phase 02 puts the cache and the forwarder here; phase 04 puts
     /// the zone lookup here.
-    async fn route<'a>(&self, request: &Message<'a>, _ctx: &QueryContext) -> Answer<'a> {
+    async fn route<'a>(
+        &self,
+        request: &Message<'a>,
+        _ctx: &QueryContext,
+        policy: &Arc<Policy>,
+    ) -> Answer<'a> {
         // An EDNS version we do not implement is answered with BADVERS and
         // nothing else (RFC 6891 section 6.1.3). The response advertises
         // version 0, which is the only one ever defined. Forwarding such a
@@ -400,7 +601,7 @@ impl DnsService {
         if question.name != name && !is_big_name {
             // Not a name we hold. Ask somebody who might, if we were given
             // anybody to ask.
-            let Some(forwarder) = self.forwarder.clone() else {
+            let Some(forwarder) = policy.forwarder.clone() else {
                 return Answer::code(Rcode::NXDOMAIN);
             };
 
@@ -414,7 +615,7 @@ impl DnsService {
             let Some(forward) = Request::from_query(request) else {
                 return Answer::code(Rcode::FORMERR);
             };
-            return self.resolve(&forwarder, &forward).await;
+            return self.resolve(&forwarder, &forward, policy).await;
         }
 
         if question.qtype != RecordType::A {
@@ -440,7 +641,12 @@ impl DnsService {
     /// `now` is when the query arrived, so an answer's remaining time to live
     /// is measured from the moment the client started waiting rather than from
     /// the moment this function reached it.
-    async fn resolve(&self, forwarder: &Arc<Forwarder>, request: &Request<'_>) -> Answer<'static> {
+    async fn resolve(
+        &self,
+        forwarder: &Arc<Forwarder>,
+        request: &Request<'_>,
+        policy: &Arc<Policy>,
+    ) -> Answer<'static> {
         // Two kinds of query go past the cache in both directions, and both
         // stay that way until phase 07 gives the cache a DNSSEC story.
         //
@@ -458,7 +664,7 @@ impl DnsService {
         // these share the cache later.
         let bypass = request.checking_disabled || request.dnssec_ok;
 
-        if !bypass && let Some(answer) = self.cached(request) {
+        if !bypass && let Some(answer) = self.cached(request, policy) {
             return answer;
         }
 
@@ -472,7 +678,7 @@ impl DnsService {
         // and CD bits, so a query that asked to see what validation hides can
         // only ever share with another that asked the same.
         let request = request.clone().into_owned();
-        match self.asking.join(&request) {
+        match policy.asking.join(&request) {
             Joined::Leader(leader) => {
                 // In a task of its own, so no client's disconnection ends a
                 // query that others are waiting for. The leader then waits on
@@ -480,8 +686,13 @@ impl DnsService {
                 let mut answer = leader.subscribe();
                 let service = self.clone();
                 let forwarder = Arc::clone(forwarder);
+                // The task outlives this call, so it owns the policy it was
+                // started under rather than borrowing it. That is also what
+                // makes the coalesced answer consistent: every waiter gets the
+                // answer the leader fetched under one generation.
+                let policy = Arc::clone(policy);
                 tokio::spawn(async move {
-                    let fetched = service.fetch(&forwarder, &request, bypass).await;
+                    let fetched = service.fetch(&forwarder, &request, bypass, policy).await;
                     // The cache is written before the answer is sent and the
                     // question is forgotten after it, which is what lets a
                     // late waiter find the answer rather than wait for one
@@ -508,7 +719,7 @@ impl DnsService {
                 // answer in the cache needs another thread to write between
                 // them. `resolver::inflight` has the test that shows why the
                 // window exists, which is that a late subscriber hears nothing.
-                if !bypass && let Some(answer) = self.cached(&request) {
+                if !bypass && let Some(answer) = self.cached(&request, policy) {
                     return answer;
                 }
                 match answer.recv().await {
@@ -523,7 +734,7 @@ impl DnsService {
     }
 
     /// The answer the cache already holds, if it holds one.
-    fn cached(&self, request: &Request<'_>) -> Option<Answer<'static>> {
+    fn cached(&self, request: &Request<'_>, policy: &Policy) -> Option<Answer<'static>> {
         // One hit or one miss for one query, however many lookups the answer
         // took. An answer behind an alias is a chain of them, and an operator
         // reading a hit ratio means "how many queries did this save", not "how
@@ -531,7 +742,7 @@ impl DnsService {
         let Some(cached) = assemble(
             &self.cache,
             &request.question,
-            Generation::INITIAL,
+            policy.cache_generation,
             Instant::now(),
         ) else {
             counter!(cache::telemetry::MISSES).increment(1);
@@ -568,6 +779,7 @@ impl DnsService {
         forwarder: &Forwarder,
         request: &Request<'_>,
         bypass: bool,
+        policy: Arc<Policy>,
     ) -> Answer<'static> {
         let answer = forwarder.forward(request).await;
         if bypass {
@@ -581,10 +793,11 @@ impl DnsService {
         // a two second upstream.
         let arrived = Instant::now();
         for set in &answer.cacheable {
-            self.cache.insert(Generation::INITIAL, set.clone(), arrived);
+            self.cache
+                .insert(policy.cache_generation, set.clone(), arrived);
         }
         if let Some(denial) = &answer.denial {
-            self.cache.deny(Generation::INITIAL, denial, arrived);
+            self.cache.deny(policy.cache_generation, denial, arrived);
         }
         // Only when the **whole** resolution failed, which is what the
         // forwarder reports: every upstream tried, or the deadline spent. A
@@ -593,11 +806,11 @@ impl DnsService {
         // resolution gave up rather than after an attempt did.
         if answer.failed
             && self.cache.fail(
-                Generation::INITIAL,
+                policy.cache_generation,
                 request.question.name.clone().into_owned(),
                 request.question.qclass,
                 request.question.qtype,
-                self.failure_ttl,
+                policy.settings.failure_ttl,
                 arrived,
             )
         {
@@ -621,7 +834,12 @@ impl DnsService {
     ///
     /// When even the failure does not fit, silence is all that is left. The
     /// client asked for an answer it cannot receive.
-    fn failure<'a>(&self, request: &Message<'a>, ctx: &QueryContext) -> Message<'a> {
+    fn failure<'a>(
+        &self,
+        request: &Message<'a>,
+        ctx: &QueryContext,
+        policy: &Policy,
+    ) -> Message<'a> {
         let mut response = Message::response_to(request, ctx.max_udp_payload);
         response.set_rcode(Rcode::SERVFAIL);
         // The same recursion flag the successful path sets. A client that reads
@@ -629,7 +847,7 @@ impl DnsService {
         // recursion because one answer failed to serialize.
         response.flags = response
             .flags
-            .with_recursion_available(self.forwarder.is_some());
+            .with_recursion_available(policy.forwarder.is_some());
         response
     }
 }
@@ -1604,11 +1822,289 @@ mod tests {
         );
     }
 
+    /// A generation that changed the upstream list changes where the next query
+    /// goes, without a restart.
+    #[tokio::test]
+    async fn a_reload_changes_where_the_next_query_goes() {
+        let (first, asked_first) = counting_upstream([192, 0, 2, 1]).await;
+        let (second, asked_second) = counting_upstream([192, 0, 2, 2]).await;
+
+        let service = DnsService::new().with_upstreams(vec![first]);
+        let mut out = Vec::new();
+        service
+            .handle(
+                &query_for(b"\x03one\x07example\x03com\x00", RecordType::A),
+                context(Transport::Udp),
+                &mut out,
+            )
+            .await;
+        assert_eq!(asked_first.load(Ordering::Relaxed), 1);
+
+        service.reload(
+            2,
+            Settings {
+                forwarding: Forwarding::to(vec![second]),
+                ..Settings::default()
+            },
+        );
+
+        // A different name, so the cache cannot answer it and the question has
+        // to go somewhere.
+        let mut out = Vec::new();
+        service
+            .handle(
+                &query_for(b"\x03two\x07example\x03com\x00", RecordType::A),
+                context(Transport::Udp),
+                &mut out,
+            )
+            .await;
+
+        assert_eq!(asked_second.load(Ordering::Relaxed), 1, "the new upstream");
+        assert_eq!(
+            asked_first.load(Ordering::Relaxed),
+            1,
+            "the old upstream was asked after it was replaced"
+        );
+        assert_eq!(service.revision(), 2);
+    }
+
+    /// The cache survives a reload, which is the whole point of hot reload.
+    #[tokio::test]
+    async fn the_cache_survives_a_reload() {
+        let (upstream, asked) = counting_upstream([192, 0, 2, 1]).await;
+        let service = DnsService::new().with_upstreams(vec![upstream]);
+        let question = query_for(b"\x04kept\x07example\x03com\x00", RecordType::A);
+
+        let mut out = Vec::new();
+        service
+            .handle(&question, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+
+        // A new generation that changes a setting the answer does not depend on.
+        let mut settings = service.settings();
+        settings.deadline = Duration::from_secs(3);
+        service.reload(2, settings);
+
+        let mut again = Vec::new();
+        service
+            .handle(&question, context(Transport::Udp), &mut again)
+            .await;
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the reload emptied the cache, so the question went upstream again"
+        );
+
+        // The same answer, from the cache. Not the same bytes: a cached answer
+        // is served with the time it has left rather than the time it arrived
+        // with (RFC 2181 section 8), so the TTL is one second shorter or less.
+        let first = Message::parse(&out).unwrap();
+        let second = Message::parse(&again).unwrap();
+        assert_eq!(second.answers[0].rdata, first.answers[0].rdata);
+        assert!(second.answers[0].ttl <= first.answers[0].ttl);
+    }
+
+    /// A reload that leaves the upstreams alone keeps what has been measured
+    /// about them.
+    ///
+    /// Latency is measured, not configured. Rebuilding it because a retry count
+    /// changed would send the next queries to whichever upstream comes first in
+    /// the list instead of to the one answering fastest.
+    ///
+    /// The upstream **timeout** is the exception, and it is why this test
+    /// changes two things separately. A sample of an upstream that did not answer
+    /// is the timeout itself, so averages taken under one timeout say something
+    /// different from averages taken under another. Found by review.
+    #[tokio::test]
+    async fn a_reload_keeps_the_latency_history_unless_it_stops_being_comparable() {
+        let (upstream, _) = counting_upstream([192, 0, 2, 1]).await;
+        let service = DnsService::new().with_upstreams(vec![upstream.clone()]);
+
+        // A real sample, so what is kept or dropped is a measurement rather than
+        // an empty table.
+        let mut out = Vec::new();
+        service
+            .handle(
+                &query_for(b"\x07sampled\x03com\x00", RecordType::A),
+                context(Transport::Udp),
+                &mut out,
+            )
+            .await;
+        let before = service.policy.load().forwarder.clone().expect("forwarding");
+        let measured = before
+            .health
+            .smoothed(0)
+            .expect("a sample was taken, or this test proves nothing");
+
+        // A retry count is not what latency was measured against.
+        let mut settings = service.settings();
+        settings.forwarding.resolution = Resolution::new(
+            resolver::UpstreamClient::new().with_timeout(before.resolution.upstream_timeout()),
+            resolver::RetryPolicy {
+                max_retries: 7,
+                ..resolver::RetryPolicy::default()
+            },
+        );
+        service.reload(2, settings);
+        let kept = service.policy.load().forwarder.clone().expect("forwarding");
+        assert!(
+            Arc::ptr_eq(&before.health, &kept.health),
+            "a changed retry count threw away what had been measured"
+        );
+        assert_eq!(kept.health.smoothed(0), Some(measured));
+
+        // The timeout is. A sample of a silent upstream is the timeout, so the
+        // old averages stop being comparable with the new ones.
+        let mut settings = service.settings();
+        settings.forwarding.resolution = Resolution::new(
+            resolver::UpstreamClient::new().with_timeout(Duration::from_secs(5)),
+            resolver::RetryPolicy::default(),
+        );
+        service.reload(3, settings);
+        let fresh = service.policy.load().forwarder.clone().expect("forwarding");
+        assert!(
+            !Arc::ptr_eq(&kept.health, &fresh.health),
+            "measurements taken against another timeout were kept"
+        );
+
+        // A changed list is a different set of upstreams, so what was measured
+        // about the old ones says nothing about the new ones.
+        let (other, _) = counting_upstream([192, 0, 2, 2]).await;
+        let mut settings = service.settings();
+        settings.forwarding = Forwarding::to(vec![upstream, other]);
+        service.reload(4, settings);
+        let changed = service.policy.load().forwarder.clone().expect("forwarding");
+        assert!(
+            !Arc::ptr_eq(&fresh.health, &changed.health),
+            "a new upstream inherited a history that was not about it"
+        );
+    }
+
+    /// A query already in flight finishes under the configuration it started
+    /// with, whatever is published while it waits.
+    #[tokio::test]
+    async fn a_query_in_flight_finishes_on_the_settings_it_started_with() {
+        let (slow, asked_slow) = slow_upstream(Duration::from_millis(300), [192, 0, 2, 1]).await;
+        let (fast, asked_fast) = counting_upstream([192, 0, 2, 2]).await;
+
+        let service = DnsService::new().with_upstreams(vec![slow]);
+        let question = query_for(b"\x08inflight\x07example\x03com\x00", RecordType::A);
+
+        let answering = {
+            let service = service.clone();
+            tokio::spawn(async move {
+                let mut out = Vec::new();
+                service
+                    .handle(&question, context(Transport::Udp), &mut out)
+                    .await;
+                out
+            })
+        };
+
+        // Long enough for the query to have reached the slow upstream, and well
+        // short of its answer.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        service.reload(
+            2,
+            Settings {
+                forwarding: Forwarding::to(vec![fast]),
+                ..Settings::default()
+            },
+        );
+
+        let out = answering.await.unwrap();
+        let answer = Message::parse(&out).unwrap();
+        assert_eq!(answer.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            asked_slow.load(Ordering::Relaxed),
+            1,
+            "the query did not reach the upstream it started against"
+        );
+        assert_eq!(
+            asked_fast.load(Ordering::Relaxed),
+            0,
+            "a query in flight was moved onto the new upstream"
+        );
+    }
+
+    /// Queries and reloads at the same time. Every answer is a whole answer.
+    ///
+    /// What this is looking for is a torn read: a query that took the deadline
+    /// from one generation and the forwarder from another. The policy is one
+    /// pointer for exactly that reason, and a test that only reloaded between
+    /// queries could not tell the difference.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn queries_and_reloads_at_once_answer_completely() {
+        let (upstream, _) = counting_upstream([192, 0, 2, 1]).await;
+        let service = DnsService::new().with_upstreams(vec![upstream.clone()]);
+
+        // Both sides wait here, so the reloads certainly overlap the queries.
+        // Without it the queries can all finish before the first reload, and the
+        // test then proves that reloading an idle server is safe.
+        let start = Arc::new(tokio::sync::Barrier::new(41));
+
+        let reloading = {
+            let service = service.clone();
+            let upstream = upstream.clone();
+            let start = Arc::clone(&start);
+            tokio::spawn(async move {
+                start.wait().await;
+                for revision in 2..60 {
+                    let mut settings = service.settings();
+                    // Alternate between two lists, so the forwarder is rebuilt
+                    // half the time and kept the other half.
+                    settings.forwarding = if revision % 2 == 0 {
+                        Forwarding::to(vec![upstream.clone()])
+                    } else {
+                        Forwarding::to(Vec::new())
+                    };
+                    settings.deadline = Duration::from_millis(500 + revision);
+                    service.reload(revision, settings);
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
+
+        let mut asking = tokio::task::JoinSet::new();
+        for n in 0..40u8 {
+            let service = service.clone();
+            let start = Arc::clone(&start);
+            asking.spawn(async move {
+                start.wait().await;
+                // Built as wire bytes: one length byte per label. A distinct
+                // name per task, so no two of them share a cache entry.
+                let label = format!("load{n:03}");
+                let mut wire = vec![u8::try_from(label.len()).unwrap()];
+                wire.extend_from_slice(label.as_bytes());
+                wire.extend_from_slice(b"\x07example\x03com\x00");
+                let mut out = Vec::new();
+                let response = service
+                    .handle(
+                        &query_for(&wire, RecordType::A),
+                        context(Transport::Udp),
+                        &mut out,
+                    )
+                    .await;
+                (response, out)
+            });
+        }
+
+        reloading.await.unwrap();
+        while let Some(answered) = asking.join_next().await {
+            let (response, out) = answered.unwrap();
+            assert_eq!(response, Response::Answered, "a query was refused");
+            let message = Message::parse(&out).expect("every answer is a whole message");
+            assert_eq!(message.questions.len(), 1);
+        }
+    }
+
     /// An empty list is no forwarding, whatever policy came with it.
     #[test]
     fn forwarding_to_nowhere_is_not_forwarding() {
         let empty = Forwarding::to(Vec::new());
-        assert!(DnsService::new().with_forwarding(empty).forwarder.is_none());
+        let service = DnsService::new().with_forwarding(empty);
+        assert!(service.policy.load().forwarder.is_none());
     }
 
     /// The other way a resolution fails: the resolver itself reports an error
@@ -1640,7 +2136,7 @@ mod tests {
                 .0
                 .into_owned(),
             Class::IN,
-            Generation::INITIAL,
+            service.cache_generation(),
         );
         assert!(
             service
@@ -1678,12 +2174,21 @@ mod tests {
         );
     }
 
-    /// A remembered failure answers until it expires, even when an upstream
-    /// that works appears in the meantime. That is the suppression RFC 9520
-    /// asks for, and the cost of it: the failure's lifetime is how long a
-    /// recovery takes to be noticed.
+    /// A remembered failure answers until it expires, and a new upstream list
+    /// is not "until it expires".
+    ///
+    /// The suppression RFC 9520 asks for is about asking the same upstreams the
+    /// same question again. An operator who changes the upstream list has
+    /// changed what the question is asked of, so the failure recorded against
+    /// the old list says nothing about the new one. It is left where it is and
+    /// stops being found, because the list is part of the cache key.
+    ///
+    /// The first version of this test asserted the opposite, from a phase where
+    /// the list could not change while the server ran. Review found that a
+    /// failure cached against a dead upstream then suppressed every query after
+    /// a working one replaced it.
     #[tokio::test]
-    async fn a_remembered_failure_answers_until_it_expires() {
+    async fn a_new_upstream_list_is_not_covered_by_the_old_ones_failure() {
         let (refusing, _) = denying_upstream(Rcode::SERVFAIL).await;
         let query = query_for(b"\x07example\x03com\x00", RecordType::A);
 
@@ -1696,17 +2201,23 @@ mod tests {
 
         // The same cache, now with an upstream that answers.
         let (working, asked) = counting_upstream([203, 0, 113, 50]).await;
-        let recovered = service.with_upstreams(vec![working]);
+        let mut settings = service.settings();
+        settings.forwarding = Forwarding::to(vec![working]);
+        service.reload(2, settings);
         out.clear();
-        recovered
+        service
             .handle(&query, context(Transport::Udp), &mut out)
             .await;
 
-        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
+        assert_eq!(
+            Message::parse(&out).unwrap().rcode(),
+            Rcode::NOERROR,
+            "the failure of the upstreams that were replaced was still served"
+        );
         assert_eq!(
             asked.load(Ordering::Relaxed),
-            0,
-            "the working upstream was asked while a failure was remembered"
+            1,
+            "the new upstream was not asked"
         );
     }
 
@@ -1896,7 +2407,7 @@ mod tests {
         .unwrap();
         service
             .cache()
-            .insert(Generation::INITIAL, set, Instant::now());
+            .insert(service.cache_generation(), set, Instant::now());
 
         // A second client joins the question in flight and must not wait.
         let started = Instant::now();

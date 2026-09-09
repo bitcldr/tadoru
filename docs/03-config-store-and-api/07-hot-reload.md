@@ -3,9 +3,10 @@
 ## What
 
 Turn an activated generation into the running server without a restart. One
-immutable snapshot is built from the generation and published; the query path
+immutable snapshot is built from the generation and published, and the query path
 reads it without a lock. What cannot change by swapping a snapshot, such as a
-listening socket, is reconciled separately and can be rolled back.
+listening socket, is bound before the generation is published and served after
+it.
 
 ## Why
 
@@ -68,24 +69,35 @@ So the binding happens **before** anything is published:
    gone.
 
 A failure in step 1 is a failure of the whole activation, reported before the
-generation becomes current, and nothing has moved. Steps 2 and 3 cannot fail:
-one is a pointer write and the other is handing an already-bound socket to a
-task.
+generation becomes current, and nothing has moved. Step 2 is a pointer write and
+cannot fail. Step 3 hands an already-bound socket to a task, which cannot fail
+either, and it has one part that can: installing the metrics endpoint. That part
+is not DNS, so it is reported rather than allowed to refuse a change, and a start
+that was asked for one and could not serve it stops.
 
 That removes the rollback rather than making it work. A rollback that has to
 succeed for correctness is a second path with the same failure modes as the
 first, and this design has one path.
 
-`SO_REUSEPORT`, which the UDP transport already uses, is what makes step 1
-possible: the old listener still holds the address while the new one binds it.
+An address that is already being served is not bound again. The generation that
+follows keeps the sockets that address already has, so `SO_REUSEPORT` is not what
+makes step 1 possible here: it is what lets several UDP workers share one address.
+Rebinding a served address is what a restart does.
 
 ### Notification, not polling
 
-`tokio::sync::watch` tells the reconcilers that a new revision exists. Watch
+`tokio::sync::watch` tells anything that watches that a new revision exists. Watch
 channels can skip intermediate values, which is exactly right here and exactly
-wrong for anything ordered: a reconciler that missed revision 8 and sees 9 does
-the right thing, because 9 is the truth. That is why this channel carries "there
-is a new revision" and never carries the changes themselves.
+wrong for anything ordered: a watcher that missed revision 8 and sees 9 does the
+right thing, because 9 is the truth. That is why this channel carries "there is a
+new revision" and never carries the changes themselves.
+
+The listeners and the query path do not use it. They are committed inside the
+write path, under its lock, which is stronger: the commit cannot be late and two
+changes cannot overtake each other. Review found what the weaker version costs.
+Two commands could both bind before either committed, and the second one then
+decided against listeners the first was about to change, which left the server
+listening nowhere.
 
 ### What a client sees during a change
 
@@ -93,9 +105,32 @@ Queries in flight finish under the configuration they started with. Queries that
 arrive after the swap use the new one. There is no window in which a query sees
 half of each, and no query is refused because a change is happening.
 
-The cache is not cleared. Entries carry the generation in their key (ADR-004),
-so a lookup under the new generation misses and the old entries age out.
-Clearing would be simpler and would empty the cache on every settings change.
+The cache is not cleared, and it is not keyed by the revision either. It is keyed
+by the settings that decide what an answer **is**, which today is the upstream
+list. That is ADR-004's rule applied to the thing it protects rather than to every
+change.
+
+Two upstreams can answer one name differently, which is what split horizon means.
+So an answer fetched from the old list is not an answer under the new one: the key
+moves, the old entries stop being found, and they age out. A cached **failure**
+goes the same way, and that is the case that made the rule necessary. Review found
+that a failure recorded against a dead upstream otherwise suppressed every query
+after a working upstream replaced it.
+
+Everything else in this phase is about timing and retries. A changed deadline does
+not make a stored answer wrong, so the key does not move and the cache survives,
+which is the point of the whole feature.
+
+The questions in flight are per policy, which is stricter. Fifty clients still
+cost one upstream query, and a client whose policy is not the leader's is not one
+of the fifty. Sharing them across a change let a query under new timeouts wait for
+a leader running the old ones, and the answer it got was fetched under a policy it
+never saw.
+
+The TTL bounds are the one place where a change reaches what is already stored,
+and it does not. New bounds apply to what arrives after them. An entry already
+stored keeps the TTL it was stored with, because a bound that rewrote it enforces
+a number that was not in force when the answer came.
 
 ## Design
 
@@ -134,28 +169,121 @@ logged. Review pointed out that this leaves the generation active with the old
 snapshot serving, so `/health` reports a revision the server is not running.
 Building during validation means that state does not exist.
 
+### What was built, and where it differs from the sketch above
+
+`Snapshot` holds `revision`, `node` and `server`. `clients` and `blocking` arrive
+with phase 04, which is where those files arrive. `node` is in it because the
+listener reconciler reads it. A reconciler that read the file instead acts on
+whatever the file says, which is not always the generation being published.
+
+`Live` is what the sketch says: an `ArcSwap<Snapshot>` and a `watch::Sender<u64>`.
+It lives in `config`, and the config manager publishes into it after the pointer
+flip.
+
+The query path does **not** read `Live`. `pipeline` keeps its own
+`ArcSwap<Policy>`, and the binary translates a snapshot into it with
+`DnsService::reload`. Two reasons. The pipeline stays free of `config`, so a test
+of the query path builds settings rather than a configuration store. And the
+policy holds what was **built** from the settings beside them, which is the
+forwarder and its latency history. That history is measured rather than
+configured, so it is carried across a reload when nothing it was measured against
+changed. That is the upstream list, the alpha, and the upstream timeout. The
+timeout is in the list because a sample of an upstream that did not answer is the
+timeout itself, so averages taken under one timeout are not comparable with
+averages taken under another. Review found that one. Rebuilding the history for
+any other change sends the next queries to whichever upstream comes first in the
+list instead of to the one answering fastest.
+
+The cache reloads its bounds and its budget in place, through `Cache::reload`.
+The bounds are one atomic word rather than two. Both are read on every insert, and
+a pair read from two words can be a floor from one generation with a ceiling from
+another. A smaller budget evicts at once rather than at the next insert. It also
+rebuilds the counting table, whose own bytes count towards the budget.
+
 ### The reconcilers
 
 One per thing that cannot be swapped: listeners now, and later the blocklist
 downloader and the zone loader. Each takes the new snapshot, compares, and
-returns whether it succeeded.
+changes the difference.
 
-They run in a fixed order, and a failure stops the rest: half-reconciled is
-worse than not reconciled, and the rollback that follows has less to undo.
+The listener reconciler lives in the **binary**, not in `config`. It has to bind
+sockets, which means calling `server`, and `config` is below `server` in the crate
+map. So the config manager takes a preflight closure and the binary hands one in.
+
+Two things are restart-only, and both are named here rather than left to be
+discovered. The metrics endpoint installs a process-wide recorder that takes one
+address for the life of the process, so moving it **or turning it off** is a
+restart. The UDP worker count is read when an
+address is bound. Changing it for an address that is already served is a restart
+as well. Every other setting in `node.toml` and `server.toml` takes effect on the
+next query.
 
 ## Tasks
 
-- [ ] `Snapshot`, built from a generation, holding everything the query path
+- [x] `Snapshot`, built from a generation, holding everything the query path
       reads.
-- [ ] `Live` over `arc_swap`, with `load` on the query path.
-- [ ] `watch` channel carrying the revision number and nothing else.
-- [ ] Build the snapshot during validation, so activation cannot fail on it.
-- [ ] Preflight: bind new listeners before publishing, and fail the activation
+- [x] `Live` over `arc_swap`, with `load` on the query path. The query path reads
+      the pipeline's own pointer, which the binary fills from the snapshot. See
+      the Design section for why.
+- [x] `watch` channel carrying the revision number and nothing else.
+- [x] Build the snapshot during validation, so activation cannot fail on it.
+      `validate` returns the checked values rather than `()`, so there is one
+      reading of the files and not two that can disagree.
+- [x] Preflight: bind new listeners before publishing, and fail the activation
       there when one cannot bind.
-- [ ] Publish, then commit: serve on the new listeners, close the ones gone.
-- [ ] Report the running revision on `/health` and as a metric.
-- [ ] Replace the phase 02 constants with reads from the snapshot: the cache
-      budget, the TTL limits, `alpha`, concurrent forwarding, the upstream list.
+- [x] Publish, then commit: serve on the new listeners, close the ones gone.
+- [x] Report the running revision as a metric, `dns_config_running_revision`. On
+      `/health` when `09-http-api.md` builds it.
+- [x] Replace the phase 02 constants with reads from the snapshot: the cache
+      budget, the TTL limits, `alpha`, the retry policy, the upstream list.
+- [x] A start reads the **generation** rather than the config root. A
+      half-finished projection, or an edit the pass left unjudged, then changes
+      what an operator reads and not what the server answers with.
+
+### Limits worth naming
+
+Seven things this does not do, found by review and left as they are rather than
+half fixed.
+
+The TTL bounds an insert applies come from the cache rather than from the policy
+the query is holding. So a query that started under the previous generation and
+stores its answer after a change stores it under the new bounds. The answer is the
+same either way, and what differs is how long this server keeps it, by one query.
+Threading the bounds through every cache call would make the cache stateless about
+policy, which is the better shape and a change to its API rather than to this
+feature.
+
+A shrink can evict more than the new budget strictly needs. The map's spare
+buckets are counted, and they can only be given back once the entries that needed
+them are gone, so the first pass measures a cost the second pass removes.
+
+The preflight and the commit run with the configuration lock held, so they must
+not call back into the config manager, and a long eviction under a shrink holds
+that lock for as long as it takes. A configuration change is rare and this is
+milliseconds; a comment on each hook says so.
+
+At startup a pass with several edited files applies one command per file, and each
+one commits as it goes. So the server can answer under an intermediate revision
+for a moment, which is what happens while it runs as well.
+
+A TCP connection open on an address the new generation dropped keeps working
+until it goes idle. That is ten seconds at most (`06-tcp-transport.md`).
+Committing a generation stops the accept loop, and each connection it accepted
+belongs to its own task. Killing those means the accept loop owning them, which
+is a change to the transport rather than to this feature.
+
+`store_names` and `store_clients` are settings nothing reads yet. They arrive in
+the snapshot and take effect for the query log in `11-query-log.md`, which is
+what writes the rows they are about.
+
+`cache_bytes` is a budget per shard with a floor of 32 kibibytes. The shard count
+comes from the machine, so a small number asks for less than it gets. The prose
+above the setting in the default `server.toml` says so. The floor is what a shard
+costs before it holds anything.
+
+A revision is a bare `u64` here, and `06-rust-style.md` asks for a newtype. Every
+layer already spells it that way, from `control.sqlite` to the audit rows. So the
+newtype is one change across the whole write path rather than part of this one.
 
 ## Testing
 

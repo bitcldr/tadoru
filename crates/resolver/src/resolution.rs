@@ -103,6 +103,16 @@ impl Resolution {
         Self { client, policy }
     }
 
+    /// How long one attempt waits before this gives up on it.
+    ///
+    /// Read by a caller that keeps latency measurements across a configuration
+    /// change. An attempt that timed out is sampled as the timeout itself, so
+    /// measurements taken under one timeout say something different from
+    /// measurements taken under another (`07-hot-reload.md`).
+    pub const fn upstream_timeout(&self) -> Duration {
+        self.client.timeout()
+    }
+
     /// What is left of the deadline, or `None` when it is spent.
     ///
     /// One place, called twice: once before waiting out a backoff and once
