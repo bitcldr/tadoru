@@ -101,6 +101,51 @@ persistence hacks.
     quiesce, so a backup needs the server stopped. The feature file says why and
     what that costs.
 
+## What was built
+
+One line per feature file, for whoever reads this next. The feature files carry the
+reasoning and the open tasks.
+
+1. **Storage roots.** `bootstrap.toml`, `--data-dir`, the three roots, and the
+   commented default files a first boot writes. Nothing in the bootstrap file can
+   move the directory it is looked for in.
+2. **Config files.** `node.toml`, `server.toml` and `users.toml`, parsed into raw
+   types and validated into domain types whose fields are private. Every setting has
+   prose above it in the default file, and a test compares the two.
+3. **Generations.** A change stages a whole file set, fsyncs it, and flips one
+   pointer. The manifest lives beside the command, so damage to the files cannot
+   damage the chain.
+4. **The write path.** One `Command` for every change, from the API, the command
+   line, the watcher or a rollback. A repeated identifier answers with the first
+   outcome, and every attempt is in the audit log with its origin.
+5. **The file watcher.** An edit made with an editor becomes a command. Events are
+   hints and content hashes are the truth, and a file that will not parse is left
+   alone rather than replaced with a default.
+6. **The command line.** `ariadne config validate|show|apply|edit`, taking the state
+   root's lock so a hand edit has a path that cannot race the server.
+7. **Hot reload.** Preflight, commit, publish, in that order and under one lock. A
+   listener is bound before the generation becomes current, so there is no rollback
+   to get right.
+8. **State stores.** `control`, `auth`, `leases` and `telemetry`, one SQLite database
+   per concern, with their own durability and their own writers.
+9. **The HTTP API.** `/api/v1` on a socket in the runtime directory, with an OpenAPI
+   document generated from the handlers. Reads answer from the published snapshot and
+   every change is a command.
+10. **Authentication.** A one-time setup token makes the first administrator, then
+    API tokens and session cookies. Identities are in `users.toml` and what proves
+    them is in `auth.sqlite`, and a name that leaves the file loses both.
+11. **The query log.** Every answered query becomes a row, written in batches from a
+    bounded queue that never waits. `/api/v1/queries` reads a range back.
+12. **Privacy levels.** What an operator turns off is never written, at the point the
+    row is made and again before the disk. What is already written is cleared on
+    request, and that is written down.
+13. **Statistics.** Hourly buckets folded from the rows on the writer thread, with a
+    bounded top list and a remainder row that keeps the totals right. Buckets outlive
+    the rows they came from.
+14. **Backup and restore.** One archive with a checksum per file and the secrets
+    encrypted, and a restore that stages, checks, says what it will replace, and
+    becomes a revision of its own.
+
 ## Key design notes
 
 - The config manager is the **single writer** of every config file. API, CLI,
