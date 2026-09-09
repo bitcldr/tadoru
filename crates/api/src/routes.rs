@@ -616,7 +616,9 @@ async fn setup(
     // password. Found by review.
     let auth = std::sync::Arc::clone(&state.auth);
     let secret = ariadne_core::Secret::new(asked.password);
-    let permit = state.hashing.clone().acquire_owned().await;
+    let Some(permit) = waiting_to_hash(&state).await else {
+        return busy_hashing().into_response();
+    };
     let redeemed = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         // The check above is repeated here, inside the step that spends the token,
@@ -797,7 +799,9 @@ async fn log_in(
     let user = name.clone();
     // A permit before the hash, because argon2id asks for 19 MiB each time and a
     // caller can start as many logins as they like. Found by review.
-    let permit = state.hashing.clone().acquire_owned().await;
+    let Some(permit) = waiting_to_hash(&state).await else {
+        return busy_hashing().into_response();
+    };
     let checked = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let stored = auth.credential(&user)?;
@@ -1420,29 +1424,39 @@ async fn set_password(
         .into_response();
     }
 
+    // Guessing the current password is guessing a password, so an attempt is counted
+    // whether it succeeds or not.
+    if own && let Err(problem) = state.attempts.allow(&caller.name) {
+        return problem.into_response();
+    }
+
     let auth = std::sync::Arc::clone(&state.auth);
+    let live = std::sync::Arc::clone(&state.live);
     let secret = ariadne_core::Secret::new(asked.password);
     let current = asked.current.map(ariadne_core::Secret::new);
     let target = user.clone();
     let now = now_seconds();
-    let permit = state.hashing.clone().acquire_owned().await;
+    let Some(permit) = waiting_to_hash(&state).await else {
+        return busy_hashing().into_response();
+    };
     let changed = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        // Changing your own password needs the one being replaced. Otherwise a
+        // Changing your own password needs the one being replaced, always. Otherwise a
         // borrowed session, or a token somebody left in a script, is enough to lock
         // its owner out of their own account.
+        //
+        // A name with no credential cannot reach this: nothing can authenticate as
+        // it, so its first password is an administrator's to set. Treating "no
+        // credential" as nothing to prove let a request in flight while the name was
+        // removed write a credential for a name that had left. Found by review.
         if own {
-            let stored = auth.credential(&target)?.map(|(verifier, _)| verifier);
-            let matches = match (&current, &stored) {
-                (Some(current), Some(verifier)) => {
-                    ariadne_core::verify_password(current, verifier).unwrap_or(false)
-                }
-                // No credential yet, so there is nothing to prove. That is the
-                // account an administrator has just created.
-                (_, None) => true,
-                (None, Some(_)) => false,
+            let Some((verifier, _)) = auth.credential(&target)? else {
+                return Ok(false);
             };
-            if !matches {
+            let Some(current) = current else {
+                return Ok(false);
+            };
+            if !ariadne_core::verify_password(&current, &verifier).unwrap_or(false) {
                 return Ok(false);
             }
         }
@@ -1451,10 +1465,24 @@ async fn set_password(
             Ok(verifier) => verifier,
             Err(error) => return Err(Refusal::Hashing(error.to_string())),
         };
+
+        // The name again, as late as possible, because the hash above takes about a
+        // tenth of a second and a change can land inside it.
+        if live.snapshot().users.get(&target).is_none() {
+            return Ok(false);
+        }
         auth.put_credential(&target, &verifier, None, now)?;
         // And the sessions opened with the old password end, because a password
         // changed after a leak has to take them with it.
         auth.forget_sessions_of(&target)?;
+
+        // One window is left, between the check above and the write, so the rule is
+        // applied again: a credential written for a name that has left is taken back
+        // before anybody can use it. Found by review.
+        if live.snapshot().users.get(&target).is_none() {
+            auth.forget_credential(&target)?;
+            return Ok(false);
+        }
         Ok(true)
     })
     .await;
@@ -1647,6 +1675,32 @@ async fn revoke_token(
         }
         Err(error) => Problem::storage("The token could not be revoked", error).into_response(),
     }
+}
+
+/// A place in the queue for the password hash, or nothing.
+///
+/// The hash itself is limited to a few at once, and waiting for a turn is bounded by
+/// **time** rather than by a queue length: a flood of logins otherwise leaves
+/// thousands of requests waiting, each holding its body in memory. Found by review.
+async fn waiting_to_hash(state: &ApiState) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    tokio::time::timeout(HASHING_WAIT, state.hashing.clone().acquire_owned())
+        .await
+        .ok()?
+        .ok()
+}
+
+/// How long a request waits for its turn at the password hash.
+const HASHING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The one answer when too many people are logging in at once.
+fn busy_hashing() -> Problem {
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "too-busy",
+        "Too many passwords are being checked at once",
+        "this server checks a few passwords at a time on purpose, because the check is \
+         deliberately slow. Try again in a moment",
+    )
 }
 
 /// The one answer every failed redemption gives.
@@ -1959,10 +2013,30 @@ async fn apply_and_say(
         payload,
     };
 
+    // A place in the queue, taken before the task is started. A client that gives up
+    // leaves its task waiting for the write lock, and without this a caller can fill
+    // the blocking pool with work nobody is waiting for. Found by review.
+    let Ok(place) = state.writing.clone().try_acquire_owned() else {
+        return Problem::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too-many-changes",
+            "Too many changes are waiting",
+            format!(
+                "{} changes are already waiting for the write path. Try again in a \
+                 moment",
+                crate::WRITING_AT_ONCE
+            ),
+        )
+        .into_response();
+    };
+
     let config = std::sync::Arc::clone(&state.config);
     let now = now_seconds();
     let id_for_answer = command.id.to_string();
-    let writing = tokio::task::spawn_blocking(move || config.submit(command, now));
+    let writing = tokio::task::spawn_blocking(move || {
+        let _place = place;
+        config.submit(command, now)
+    });
 
     // A change takes milliseconds and waits for one lock. Past this, something is
     // holding the write path, and the honest answer says the outcome is unknown:

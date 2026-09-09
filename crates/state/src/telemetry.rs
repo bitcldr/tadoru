@@ -18,7 +18,7 @@
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -71,15 +71,37 @@ pub struct Retention {
 /// between has been undone. Found by review.
 #[derive(Debug)]
 pub struct Privacy {
-    names: std::sync::atomic::AtomicBool,
-    clients: std::sync::atomic::AtomicBool,
+    /// Both switches in one value, as two bits. Two atomics let a row see a name
+    /// allowed and a client refused when the operator had turned both off, which is
+    /// a configuration that never existed. Found by review, and it is the same
+    /// mistake the retention pair made.
+    switches: AtomicU8,
 }
 
+/// The bit that says a name may be written.
+const NAMES: u8 = 0b001;
+
+/// The bit that says a client address may be written.
+const CLIENTS: u8 = 0b010;
+
+/// The bit that says a generation has spoken.
+///
+/// The store opens before the configuration is read, so there is a moment when this
+/// does not know what may be written. Nothing sensitive is written in it, and no
+/// aggregate is built from what is already there: a top list built in that moment
+/// would carry names the running configuration had turned off. Found by review.
+const KNOWN: u8 = 0b100;
+
 impl Default for Privacy {
+    /// Nothing, until a generation says otherwise.
+    ///
+    /// Fail closed. The store opens before the configuration is read, and its first
+    /// folding pass can run before the first commit, so defaulting to "write
+    /// everything" meant a top list built from names the running configuration had
+    /// turned off. Found by review.
     fn default() -> Self {
         Self {
-            names: std::sync::atomic::AtomicBool::new(true),
-            clients: std::sync::atomic::AtomicBool::new(true),
+            switches: AtomicU8::new(0),
         }
     }
 }
@@ -87,16 +109,28 @@ impl Default for Privacy {
 impl Privacy {
     /// Write these from the next row on.
     pub fn set(&self, names: bool, clients: bool) {
-        self.names.store(names, Ordering::Relaxed);
-        self.clients.store(clients, Ordering::Relaxed);
+        let mut switches = KNOWN;
+        if names {
+            switches |= NAMES;
+        }
+        if clients {
+            switches |= CLIENTS;
+        }
+        self.switches.store(switches, Ordering::Relaxed);
     }
 
     /// Whether a column may be written.
     fn allows(&self, column: Column) -> bool {
+        let switches = self.switches.load(Ordering::Relaxed);
         match column {
-            Column::Name => self.names.load(Ordering::Relaxed),
-            Column::Client => self.clients.load(Ordering::Relaxed),
+            Column::Name => switches & NAMES != 0,
+            Column::Client => switches & CLIENTS != 0,
         }
+    }
+
+    /// Whether a generation has said what may be written.
+    fn known(&self) -> bool {
+        self.switches.load(Ordering::Relaxed) & KNOWN != 0
     }
 }
 
@@ -1216,21 +1250,29 @@ fn drain(
         // A redaction adds nothing to the batch, so counting the batch let a stream
         // of them hold this loop open and the shutdown with it. Found by review.
         let mut handled = 0;
+        let mut empty = true;
         while handled < BATCH {
             handled += 1;
             match waiting.try_recv() {
-                Ok(Work::Row(row)) => batch.push(row),
+                Ok(Work::Row(row)) => {
+                    batch.push(row);
+                    empty = false;
+                }
                 // A redaction asked for as the server stops is still done, because
                 // somebody asking for a value to go does not mean "unless you are
                 // busy".
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     write_and_clear(connection, &mut batch, dropped, privacy);
                     do_work(connection, work, privacy);
+                    empty = false;
                 }
                 Err(_) => break,
             }
         }
-        if batch.is_empty() {
+        // Whether the **queue** was empty, not whether the batch was. A pass that
+        // handled a fold and nothing else left the batch empty, and stopping there
+        // left the rows behind it unwritten. Found by review.
+        if empty {
             return;
         }
 
@@ -1550,6 +1592,15 @@ pub mod names {
 mod tests {
     use super::*;
 
+    /// A query log that may write everything, the way a running server's first
+    /// commit leaves it. The store opens knowing nothing, so a test that does not
+    /// say what it allows records rows with the sensitive columns empty.
+    fn opened(state_root: &std::path::Path, retention: Retention) -> Telemetry {
+        let telemetry = TelemetryStore::open(state_root, retention).unwrap();
+        telemetry.store.reload(retention, true, true);
+        telemetry
+    }
+
     fn row(at: i64, client: &str, name: &str) -> QueryRow {
         QueryRow {
             client: Some(client.parse().unwrap()),
@@ -1578,7 +1629,7 @@ mod tests {
     #[test]
     fn a_recorded_query_is_written_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
 
         telemetry
             .log
@@ -1598,7 +1649,7 @@ mod tests {
     #[test]
     fn one_clients_queries_come_back_in_a_range() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
 
         telemetry
             .log
@@ -1655,7 +1706,7 @@ mod tests {
     #[test]
     fn a_range_with_drops_reports_them() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
 
         // What a full queue leaves behind: the counter moved, and the writer
         // writes that down on its next pass.
@@ -1681,14 +1732,13 @@ mod tests {
     #[test]
     fn retention_by_age_removes_the_oldest() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(
+        let telemetry = opened(
             dir.path(),
             Retention {
                 max_age: Duration::from_secs(60),
                 ..Retention::default()
             },
-        )
-        .unwrap();
+        );
 
         let now = now_millis();
         telemetry
@@ -1730,7 +1780,7 @@ mod tests {
     #[test]
     fn a_gap_belongs_to_the_interval_it_fell_in() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
 
         // Dropped at a moment long past, which is nothing like now.
         telemetry.log.dropped.record(1_000);
@@ -1767,7 +1817,7 @@ mod tests {
     fn what_is_queued_at_shutdown_is_written() {
         let dir = tempfile::tempdir().unwrap();
         let path = {
-            let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+            let telemetry = opened(dir.path(), Retention::default());
             for at in 0..50 {
                 telemetry
                     .log
@@ -1801,7 +1851,7 @@ mod tests {
             max_bytes: 200 * 1024,
             ..Retention::default()
         };
-        let telemetry = TelemetryStore::open(dir.path(), limit).unwrap();
+        let telemetry = opened(dir.path(), limit);
 
         // Fewer rows than the queue is deep, so none is dropped, and a long name
         // in each so the file passes the limit anyway.
@@ -1862,7 +1912,7 @@ mod tests {
     #[test]
     fn the_reading_connection_is_read_only() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
         let reader = telemetry.store.reader().unwrap();
 
         let refused = reader
@@ -1876,7 +1926,7 @@ mod tests {
     #[test]
     fn a_source_this_build_does_not_know_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
         {
             let connection = open(&telemetry.store.path, Durability::Relaxed, MIGRATIONS).unwrap();
             connection
@@ -1916,7 +1966,7 @@ mod tests {
     #[test]
     fn stopping_writes_the_whole_queue() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
 
         // More than one batch, and fewer than the queue holds.
         let rows = BATCH * 3;
@@ -1945,7 +1995,7 @@ mod tests {
     #[test]
     fn rows_in_one_millisecond_have_an_order() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
         for name in ["first", "second", "third"] {
             telemetry.log.record(QueryRow {
                 name: Some(name.to_string()),
@@ -1974,7 +2024,7 @@ mod tests {
     #[test]
     fn the_retention_can_be_changed_while_running() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
         assert_eq!(telemetry.store.retention(), Retention::default());
 
         let tighter = Retention {
@@ -1990,7 +2040,7 @@ mod tests {
     #[test]
     fn a_redaction_clears_a_column_and_keeps_the_rows() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
         for at in [1000, 2000] {
             telemetry.log.record(QueryRow {
                 name: Some(String::from("example.test.")),
@@ -2037,7 +2087,7 @@ mod tests {
     #[test]
     fn a_row_on_the_queue_is_redacted_too() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
         telemetry.log.record(QueryRow {
             name: Some(String::from("example.test.")),
             ..QueryRow::new(1000, 1, 0, Source::Cache)
@@ -2068,7 +2118,7 @@ mod tests {
     #[test]
     fn a_row_made_before_the_change_is_written_without_it() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
 
         // Names off, then a row that still carries one.
         telemetry.store.reload(Retention::default(), false, true);
@@ -2100,7 +2150,7 @@ mod tests {
     #[test]
     fn a_redaction_is_written_down() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
         telemetry.log.record(QueryRow {
             client: Some(std::net::IpAddr::from([192, 0, 2, 9])),
             ..QueryRow::new(1000, 1, 0, Source::Cache)
@@ -2129,7 +2179,7 @@ mod tests {
     /// A fixture with rows spread over two hours, folded into buckets.
     fn folded() -> (tempfile::TempDir, Telemetry) {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
 
         // The first hour: four queries, one blocked, one from the cache, one failed.
         let hour = 400 * 24 * HOUR_MS;
@@ -2245,7 +2295,7 @@ mod tests {
     #[test]
     fn the_remainder_row_makes_the_total_add_up() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
         let hour = 400 * 24 * HOUR_MS;
 
         // More distinct names than the list keeps.
@@ -2319,7 +2369,7 @@ mod tests {
     #[test]
     fn a_list_is_not_built_for_what_is_not_stored() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
         let hour = 400 * 24 * HOUR_MS;
         telemetry.log.record(QueryRow {
             name: Some(String::from("one.example.")),
@@ -2353,7 +2403,7 @@ mod tests {
     #[test]
     fn a_row_written_late_is_still_folded() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
         let hour = 400 * 24 * HOUR_MS;
 
         telemetry.log.record(QueryRow {
@@ -2398,7 +2448,7 @@ mod tests {
     #[test]
     fn two_rows_have_the_smaller_median() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
         let hour = 400 * 24 * HOUR_MS;
         for (at, elapsed) in [(hour + 10, 100), (hour + 20, 900)] {
             telemetry.log.record(QueryRow {
@@ -2423,7 +2473,7 @@ mod tests {
     #[test]
     fn a_limited_answer_carries_its_remainder() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
         let hour = 400 * 24 * HOUR_MS;
         // Five names, with a different number of queries each.
         for (n, name) in ["a", "b", "c", "d", "e"].into_iter().enumerate() {
@@ -2454,7 +2504,7 @@ mod tests {
     #[test]
     fn a_purge_drops_the_lists_too() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
         let hour = 400 * 24 * HOUR_MS;
         telemetry.log.record(QueryRow {
             name: Some(String::from("one.example.")),
@@ -2499,7 +2549,7 @@ mod tests {
     #[test]
     fn a_rebuild_drops_a_key_that_left_the_list() {
         let dir = tempfile::tempdir().unwrap();
-        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
         let hour = 400 * 24 * HOUR_MS;
         telemetry.log.record(QueryRow {
             name: Some(String::from("one.example.")),
@@ -2764,6 +2814,17 @@ impl Reader {
 /// incremental, and it would also make the percentiles approximate. Exactness first,
 /// and `13-stats.md` says which way to go if this ever hurts.
 fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, StoreError> {
+    // Not before a generation has said what may be written. The store opens before
+    // the configuration is read, and a pass in that moment would build a top list of
+    // names the operator had turned off. Found by review.
+    if !privacy.known() {
+        return Ok(Folded {
+            hours: 0,
+            folded_to: 0,
+            more: true,
+        });
+    }
+
     let watermark: i64 = connection
         .query_row(
             "SELECT folded_rowid FROM stats_watermark WHERE id = 1",

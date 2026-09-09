@@ -72,8 +72,12 @@ A failure in step 1 is a failure of the whole activation, reported before the
 generation becomes current, and nothing has moved. Step 2 hands an already-bound
 socket to a task, which cannot fail, and it has one part that can: installing the
 metrics endpoint. That part is not DNS, so it is reported rather than allowed to
-refuse a change, and a start that was asked for one and could not serve it stops.
-Step 3 is a pointer write and cannot fail.
+refuse a change. A start that was asked for one and cannot serve it says so and
+carries on. It used to stop, and review showed what that costs. The
+endpoint is installed after the generation is current. A change that failed to install it therefore left a
+running server whose next restart refused to come up. A server that will not answer
+DNS because a reporting port is taken is the wrong trade. Step 3 is a pointer write
+and cannot fail.
 
 The commit comes before the publish, and review found why it matters. The published
 snapshot is what a read answers from (`09-http-api.md`). Publishing first let
@@ -90,6 +94,29 @@ An address that is already being served is not bound again. The generation that
 follows keeps the sockets that address already has, so `SO_REUSEPORT` is not what
 makes step 1 possible here: it is what lets several UDP workers share one address.
 Rebinding a served address is what a restart does.
+
+### What the commit reloads, and in which order
+
+The query log's switches go first, then the query path, then the cache. Both the
+pipeline and the query log's writer leave out what the operator turned off, and the
+writer is the last point before the disk: set this way round, the stricter of the two
+is always the one nearer the disk. The other order left a moment where the pipeline
+was stricter and the writer was not. A row made under the old settings was then
+written under them. Found by review (`12-privacy-levels.md`).
+
+The query log's writer also starts knowing nothing. It opens before the configuration
+is read, so until the first commit it writes no name and no address, and it folds
+nothing into an aggregate. A default of "write everything" meant a top list built in
+that moment from names the running configuration had turned off.
+
+### A recovered generation goes through the preflight
+
+Recovery finishes a command the last run left staged. That generation is not always one
+this machine can serve now: a port it listens on can have been taken while the server
+was down. So recovery runs the same preflight a change does, and a generation
+that cannot be served is written off with the reason rather than activated. Without
+it the pointer advanced to a revision the next start refused, and an operator was left
+editing files to get a server that starts. Found by review.
 
 ### Notification, not polling
 

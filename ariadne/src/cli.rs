@@ -211,6 +211,12 @@ fn restore(
         staged.manifest.revision,
         staged.manifest.version
     );
+
+    // Intact is not the same as usable. The checksums say the archive is what it was
+    // written as; these say the server can run on it. A configuration file that will
+    // not parse, or a database this build cannot read, is refused here rather than
+    // after it has replaced a working installation. Found by review.
+    usable(&staged)?;
     if !staged.sealed.is_empty() {
         println!(
             "{} secrets stay in the archive, because no passphrase opened them",
@@ -266,6 +272,45 @@ fn restore(
                 "the files are restored and the revision could not be recorded: {error}"
             ));
         }
+    }
+    Ok(())
+}
+
+/// Check that a staged restore is one this server can run on.
+///
+/// The configuration files go through the same reader the write path uses, and each
+/// database is opened, which is what runs its migrations and refuses a schema from a
+/// newer build. Both happen on the staged copies, so nothing has been replaced when
+/// this refuses.
+fn usable(staged: &state::backup::Staged) -> Result<(), String> {
+    for entry in &staged.manifest.entries {
+        let path = staged.directory.path().join(match entry.root {
+            state::backup::Root::Config => Path::new("config").join(&entry.path),
+            state::backup::Root::State => Path::new("state").join(&entry.path),
+        });
+        if entry.root != state::backup::Root::Config {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("{}: {error}", entry.path.display()))?;
+        config::check_file(&entry.path, &text).map_err(|error| {
+            format!(
+                "this archive holds a configuration this server cannot use, so nothing \
+                 was replaced: {error}"
+            )
+        })?;
+    }
+
+    let state_root = staged.directory.path().join("state");
+    if state_root.join(state::control::FILE).exists() {
+        state::ControlStore::open(&state_root).map_err(|error| {
+            format!("this archive's command log is not one this build can read: {error}")
+        })?;
+    }
+    if state_root.join(state::auth::FILE).exists() {
+        state::AuthStore::open(&state_root).map_err(|error| {
+            format!("this archive's credentials are not ones this build can read: {error}")
+        })?;
     }
     Ok(())
 }

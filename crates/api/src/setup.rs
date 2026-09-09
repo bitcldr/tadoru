@@ -226,8 +226,7 @@ pub fn follow_identities(
     match ensure(state_root, auth, users, now) {
         Ok(Setup::Written(_)) => tracing::warn!(
             path = %path(state_root).display(),
-            "nobody can administer this server any more, so a one-time setup token \
-             was written"
+            "nobody can administer this server, so a one-time setup token was written"
         ),
         Ok(_) => {}
         Err(error) => tracing::error!(%error, "could not settle the setup token"),

@@ -67,8 +67,10 @@ durable generations (ADR-013):
 API request / CLI / watcher / cluster
   -> Command { id, origin, revision, payload }
   -> validate
+  -> preflight (bind what the new generation needs, and refuse it here)
   -> stage generation (temp dir) -> fsync -> flip `current` pointer
-  -> rebuild immutable snapshot -> publish via arc_swap
+  -> commit (serve on the new listeners, reload the query path)
+  -> publish the immutable snapshot via arc_swap
   -> record in control.sqlite (audit)
 ```
 
@@ -81,12 +83,19 @@ replication channel (ADR-007, ADR-013).
 
 ## Hot reload
 
-1. A generation activates (see above).
-2. A builder assembles one immutable, validated runtime snapshot from the generation.
-3. The snapshot is published atomically via `arc_swap`; the hot path reads it lock-free.
-4. `tokio::sync::watch` notifies reconcilers (for example the listener manager) that a
-   new revision exists. Watch channels may skip intermediate values, so they carry only
-   "latest revision" signals, never ordered mutations or purge events.
+1. A builder assembles one immutable, validated runtime snapshot from the generation.
+2. The preflight binds every new listener without serving on it. Anything that cannot
+   bind fails here, before the generation is current, so there is no rollback to get
+   right.
+3. The generation activates: one pointer flip.
+4. The commit starts serving on the new listeners, closes the ones that are gone, and
+   reloads the query path.
+5. The snapshot is published atomically via `arc_swap`; the hot path reads it lock-free.
+   Publishing **last** is deliberate: a reader that sees a revision sees one the query
+   path is already running (`03-config-store-and-api/07-hot-reload.md`).
+6. `tokio::sync::watch` notifies anything else that a new revision exists. Watch
+   channels may skip intermediate values, so they carry only "latest revision"
+   signals, never ordered mutations or purge events.
 
 A generation that fails validation never activates: the previous snapshot stays live,
 the failure is logged and surfaced on the health endpoint. A bad hand edit must never

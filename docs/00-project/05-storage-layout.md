@@ -94,6 +94,10 @@ Rules:
   since a lost query log row is harmless.
 - Blocklist content is state, not config. Config holds only the source URLs. A list
   with millions of domains has no business in a file a human edits.
+- `auth.sqlite` is marked `S` and it is not a file of keys: what it holds is password
+  verifiers and token hashes. A backup carries it either way: a backup nobody can
+  take is a backup nobody has. It is encrypted where the operator gives a passphrase
+  (`03-config-store-and-api/14-backup-restore.md`).
 - `setup-token` exists only while nobody can log in. If `auth.sqlite` holds no credential, a start writes
   it at mode 0600. A start keeps a usable one from an
   earlier start, and takes it away once somebody can log in (ADR-008). It is a secret in a
