@@ -311,3 +311,23 @@ the API was written to prevent.
 - **Consequences:** `Message::response_to` plus field assignment stays the
   construction path until then. If that proves awkward in the pipeline, this ADR
   is the trigger to act rather than to rediscover the question.
+
+## ADR-018: The management API keeps to its socket until the transports carry TLS
+
+- **Context:** `09-http-api.md` refuses `api_listen`, the setting that puts the
+  management API on a network address, and says that `10-auth-tokens.md` is what
+  makes an address possible. Authentication now exists: API tokens, session
+  cookies with a forgery token, three roles, and a rate limit on failed attempts.
+  So the reason written into that refusal has been met.
+- **Decision:** Keep refusing `api_listen`, and change the reason. A bearer token
+  on plain HTTP is a bearer token any machine on the path can read and reuse, and
+  a session cookie without `Secure` is one a browser sends over plain HTTP as
+  well. Authentication makes a network listener **possible** and TLS is what makes
+  it **safe**, and TLS arrives with the encrypted transports in phase 08. Until
+  then the API is served on the socket in the runtime directory, at mode 0660,
+  where the caller is already a local user in the service group.
+- **Consequences:** `X-Forwarded-For` handling stays unbuilt, because nothing
+  reaches the socket through a proxy. The failed-attempt limit counts per
+  identifier rather than per address, for the same reason. Phase 08 lifts the
+  refusal by giving the listener TLS, and the message names this decision so that
+  whoever reads it knows what is missing rather than guessing.

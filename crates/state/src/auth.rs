@@ -38,9 +38,10 @@ pub const FILE: &str = "auth.sqlite";
 pub const MAX_TEXT: usize = 1024;
 
 /// Every migration, in order. Append only; never edit one that has shipped.
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    statements: "
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        statements: "
         -- What proves a person is who they say they are. One row per user named
         -- in `users.toml`; the row here holds no roles and no display name,
         -- because those are configuration and this is not.
@@ -105,7 +106,48 @@ const MIGRATIONS: &[Migration] = &[Migration {
 
         CREATE INDEX tokens_by_user ON tokens (user);
     ",
-}];
+    },
+    Migration {
+        version: 2,
+        statements: "
+        -- A logged-in browser. A program sends a token on every request and needs
+        -- none of this; a browser sends a cookie, and a cookie is sent by the
+        -- browser whether or not the page meant to send it. So a session carries
+        -- a second value that only a page which read it can send back, which is
+        -- what stops another site from making a request in this user's name
+        -- (`10-auth-tokens.md`).
+        CREATE TABLE sessions (
+            -- Public. It is in the cookie and it is what finds the row.
+            id          TEXT    PRIMARY KEY,
+            -- What the rest of the cookie is checked against. Never the cookie.
+            verifier    TEXT    NOT NULL,
+            user        TEXT    NOT NULL,
+            -- The value a page echoes in a header. Compared in constant time, the
+            -- same as any other secret.
+            csrf        TEXT    NOT NULL,
+            created_at  INTEGER NOT NULL,
+            -- A session always expires. A browser tab left open for a month is
+            -- not consent to stay logged in for a month.
+            expires_at  INTEGER NOT NULL,
+
+            -- A session cannot name a user who does not exist, and it goes when
+            -- the credential does. So changing a password is not enough to end
+            -- other sessions, and deleting the account is.
+            FOREIGN KEY (user) REFERENCES credentials (user) ON DELETE CASCADE
+        ) STRICT;
+
+        CREATE INDEX sessions_by_user ON sessions (user);
+        CREATE INDEX sessions_by_expiry ON sessions (expires_at);
+
+        -- What a token is for, in the operator's words. Somebody deciding which
+        -- token to revoke reads this; without it the list is a column of
+        -- identifiers and a date. Added rather than written into the table above,
+        -- because that migration has shipped and a shipped migration is never
+        -- edited. Null for the setup token, which is for one thing.
+        ALTER TABLE tokens ADD COLUMN label TEXT;
+    ",
+    },
+];
 
 /// What a token is for.
 ///
@@ -145,6 +187,8 @@ pub struct Token {
     /// What a presented token is checked against. Never the token itself.
     pub verifier: String,
     pub kind: TokenKind,
+    /// What it is for, in the words of whoever made it.
+    pub label: Option<String>,
     /// Who it acts as, or `None` for the setup token, which acts as nobody.
     pub user: Option<String>,
     pub created_at: i64,
@@ -160,6 +204,28 @@ impl Token {
     /// dead.
     pub fn usable_at(&self, now: i64) -> bool {
         self.spent_at.is_none() && self.expires_at.is_none_or(|expiry| now < expiry)
+    }
+}
+
+/// A logged-in browser.
+///
+/// `id` is public and in the cookie. `verifier` is what the rest of the cookie is
+/// checked against, and `csrf` is the value a page has to echo, which a request
+/// from another site cannot read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    pub id: String,
+    pub verifier: String,
+    pub user: String,
+    pub csrf: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+impl Session {
+    /// Whether this session can still be presented, at this moment.
+    pub fn usable_at(&self, now: i64) -> bool {
+        now < self.expires_at
     }
 }
 
@@ -264,8 +330,8 @@ impl AuthStore {
         connection
             .execute(
                 "INSERT INTO tokens
-                     (id, verifier, kind, user, created_at, expires_at, spent_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                     (id, verifier, kind, user, created_at, expires_at, spent_at, label)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     token.id,
                     token.verifier,
@@ -274,6 +340,7 @@ impl AuthStore {
                     token.created_at,
                     token.expires_at,
                     token.spent_at,
+                    token.label,
                 ],
             )
             .map_err(|error| StoreError::failed("writing a token", &error))?;
@@ -350,7 +417,7 @@ impl AuthStore {
         let connection = self.locked();
         connection
             .query_row(
-                "SELECT id, verifier, kind, user, created_at, expires_at, spent_at
+                "SELECT id, verifier, kind, user, created_at, expires_at, spent_at, label
                  FROM tokens WHERE id = ?1",
                 params![id],
                 read_token,
@@ -381,7 +448,7 @@ impl AuthStore {
         let connection = self.locked();
         let mut statement = connection
             .prepare(
-                "SELECT id, verifier, kind, user, created_at, expires_at, spent_at
+                "SELECT id, verifier, kind, user, created_at, expires_at, spent_at, label
                  FROM tokens ORDER BY created_at DESC, id",
             )
             .map_err(|error| StoreError::failed("listing tokens", &error))?;
@@ -394,6 +461,142 @@ impl AuthStore {
             tokens.push(row.map_err(|error| StoreError::failed("listing tokens", &error))??);
         }
         Ok(tokens)
+    }
+
+    /// Whether anybody at all can log in.
+    ///
+    /// The question the setup token flow asks (ADR-008): a state root with no
+    /// credential has nobody, so a first boot writes a token and a second boot
+    /// does not.
+    pub fn any_credential(&self) -> Result<bool, StoreError> {
+        let connection = self.locked();
+        connection
+            .query_row("SELECT EXISTS (SELECT 1 FROM credentials)", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map(|found| found == 1)
+            .map_err(|error| StoreError::failed("looking for a credential", &error))
+    }
+
+    /// Every name that has a credential.
+    ///
+    /// For the rule that credentials follow identities: a name that is no longer in
+    /// `users.toml` must not keep a password that comes back to life when the name
+    /// is reused (`10-auth-tokens.md`).
+    pub fn credential_names(&self) -> Result<Vec<String>, StoreError> {
+        let connection = self.locked();
+        let mut statement = connection
+            .prepare("SELECT user FROM credentials ORDER BY user")
+            .map_err(|error| StoreError::failed("listing credentials", &error))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| StoreError::failed("listing credentials", &error))?;
+
+        let mut names = Vec::new();
+        for row in rows {
+            names.push(row.map_err(|error| StoreError::failed("listing credentials", &error))?);
+        }
+        Ok(names)
+    }
+
+    /// End every session this user has, and say how many went.
+    ///
+    /// What a password change does. Somebody changing a password because it leaked
+    /// means the sessions opened with it as well.
+    pub fn forget_sessions_of(&self, user: &str) -> Result<usize, StoreError> {
+        let connection = self.locked();
+        connection
+            .execute("DELETE FROM sessions WHERE user = ?1", params![user])
+            .map_err(|error| StoreError::failed("ending a user's sessions", &error))
+    }
+
+    /// Revoke a token. `false` means there was no such token.
+    ///
+    /// Deleting the row rather than marking it, because a revoked token that is
+    /// still in the table is a token somebody can un-revoke, and there is nothing
+    /// to keep: what it did is in the audit log, which is a different database.
+    pub fn forget_token(&self, id: &str) -> Result<bool, StoreError> {
+        let connection = self.locked();
+        let removed = connection
+            .execute("DELETE FROM tokens WHERE id = ?1", params![id])
+            .map_err(|error| StoreError::failed("revoking a token", &error))?;
+        Ok(removed > 0)
+    }
+
+    /// Start a session, or replace one with the same identifier.
+    pub fn put_session(&self, session: &Session) -> Result<(), StoreError> {
+        short_enough("session", &session.id)?;
+        short_enough("verifier", &session.verifier)?;
+        short_enough("user", &session.user)?;
+        short_enough("csrf", &session.csrf)?;
+
+        let connection = self.locked();
+        connection
+            .execute(
+                "INSERT INTO sessions (id, verifier, user, csrf, created_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (id) DO UPDATE SET
+                     verifier = excluded.verifier,
+                     user = excluded.user,
+                     csrf = excluded.csrf,
+                     created_at = excluded.created_at,
+                     expires_at = excluded.expires_at",
+                params![
+                    session.id,
+                    session.verifier,
+                    session.user,
+                    session.csrf,
+                    session.created_at,
+                    session.expires_at,
+                ],
+            )
+            .map_err(|error| StoreError::failed("starting a session", &error))?;
+        Ok(())
+    }
+
+    /// One session, whatever its state. The caller decides about expiry, because
+    /// it has the clock.
+    pub fn session(&self, id: &str) -> Result<Option<Session>, StoreError> {
+        let connection = self.locked();
+        connection
+            .query_row(
+                "SELECT id, verifier, user, csrf, created_at, expires_at
+                 FROM sessions WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok(Session {
+                        id: row.get(0)?,
+                        verifier: row.get(1)?,
+                        user: row.get(2)?,
+                        csrf: row.get(3)?,
+                        created_at: row.get(4)?,
+                        expires_at: row.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading a session", &error))
+    }
+
+    /// End one session. `false` means there was no such session.
+    pub fn forget_session(&self, id: &str) -> Result<bool, StoreError> {
+        let connection = self.locked();
+        let removed = connection
+            .execute("DELETE FROM sessions WHERE id = ?1", params![id])
+            .map_err(|error| StoreError::failed("ending a session", &error))?;
+        Ok(removed > 0)
+    }
+
+    /// Remove every session that has expired, and say how many went.
+    ///
+    /// A session that is over is not usable, so this is housekeeping rather than
+    /// enforcement: the read above is what refuses one, and a table nobody prunes
+    /// grows for ever.
+    pub fn prune_sessions(&self, now: i64) -> Result<usize, StoreError> {
+        let connection = self.locked();
+        connection
+            .execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now])
+            .map_err(|error| StoreError::failed("pruning sessions", &error))
     }
 
     /// The lock, taking it back from a panic rather than refusing every call
@@ -410,21 +613,22 @@ impl AuthStore {
 /// not know.
 fn read_token(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Token, StoreError>> {
     let id: String = row.get(0)?;
-    let label: String = row.get(2)?;
-    let Some(kind) = TokenKind::from_label(&label) else {
+    let kind_label: String = row.get(2)?;
+    let Some(kind) = TokenKind::from_label(&kind_label) else {
         // A newer build writing a kind this one does not know must not have its
         // rows read as something else. The same rule as refusing a newer schema,
         // one row at a time.
         return Ok(Err(StoreError::unreadable(
             "tokens",
             id,
-            format!("a token kind this build does not know: {label}"),
+            format!("a token kind this build does not know: {kind_label}"),
         )));
     };
     Ok(Ok(Token {
         id,
         verifier: row.get(1)?,
         kind,
+        label: row.get(7)?,
         user: row.get(3)?,
         created_at: row.get(4)?,
         expires_at: row.get(5)?,
@@ -507,6 +711,7 @@ mod tests {
                 id: "token-1".into(),
                 verifier: "hashed".into(),
                 kind: TokenKind::Api,
+                label: None,
                 user: Some("dfisenko".into()),
                 created_at: 100,
                 expires_at: None,
@@ -533,6 +738,7 @@ mod tests {
                 id: "setup".into(),
                 verifier: "hashed".into(),
                 kind: TokenKind::Setup,
+                label: None,
                 user: None,
                 created_at: 100,
                 expires_at: Some(1_000),
@@ -559,6 +765,7 @@ mod tests {
             id: "api".into(),
             verifier: "hashed".into(),
             kind: TokenKind::Api,
+            label: None,
             user: Some("dfisenko".into()),
             created_at: 100,
             expires_at: Some(500),
@@ -609,6 +816,7 @@ mod tests {
                     id: id.into(),
                     verifier: "hashed".into(),
                     kind: TokenKind::Api,
+                    label: None,
                     user: Some("dfisenko".into()),
                     created_at: at,
                     expires_at: None,
@@ -635,6 +843,7 @@ mod tests {
             id: format!("{}-{user:?}-{expires_at:?}", kind.label()),
             verifier: "hashed".into(),
             kind,
+            label: None,
             user: user.map(ToString::to_string),
             created_at: 100,
             expires_at,
@@ -668,6 +877,7 @@ mod tests {
                 id: "api".into(),
                 verifier: "hashed".into(),
                 kind: TokenKind::Api,
+                label: None,
                 user: Some("dfisenko".into()),
                 created_at: 100,
                 expires_at: None,
@@ -698,6 +908,7 @@ mod tests {
                 id: "api".into(),
                 verifier: "hashed".into(),
                 kind: TokenKind::Api,
+                label: None,
                 user: Some("dfisenko".into()),
                 created_at: 100,
                 expires_at: None,
@@ -725,6 +936,7 @@ mod tests {
                 id: "setup".into(),
                 verifier: "hashed".into(),
                 kind: TokenKind::Setup,
+                label: None,
                 user: None,
                 created_at: 100,
                 expires_at: Some(1_000),
@@ -753,6 +965,7 @@ mod tests {
                 id: "orphan".into(),
                 verifier: "hashed".into(),
                 kind: TokenKind::Api,
+                label: None,
                 user: Some("nobody".into()),
                 created_at: 100,
                 expires_at: None,
@@ -794,6 +1007,7 @@ mod tests {
                 id: "setup".into(),
                 verifier: "hashed".into(),
                 kind: TokenKind::Setup,
+                label: None,
                 user: None,
                 created_at: 100,
                 expires_at: Some(1_000),
@@ -831,6 +1045,7 @@ mod tests {
                 id: "stale".into(),
                 verifier: "hashed".into(),
                 kind: TokenKind::Setup,
+                label: None,
                 user: None,
                 created_at: 100,
                 expires_at: Some(200),
@@ -845,6 +1060,7 @@ mod tests {
                 id: "api".into(),
                 verifier: "hashed".into(),
                 kind: TokenKind::Api,
+                label: None,
                 user: Some("dfisenko".into()),
                 created_at: 100,
                 expires_at: None,
@@ -879,5 +1095,172 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, crate::DATABASE_MODE, "{mode:o}");
+    }
+
+    /// A session is written, read back, and gone when it is ended.
+    #[test]
+    fn a_session_lasts_until_it_is_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::open(dir.path()).unwrap();
+        store
+            .put_credential("alice", "verifier", None, 100)
+            .unwrap();
+
+        let session = Session {
+            id: String::from("s1"),
+            verifier: String::from("hashed"),
+            user: String::from("alice"),
+            csrf: String::from("forgery-token"),
+            created_at: 100,
+            expires_at: 200,
+        };
+        store.put_session(&session).unwrap();
+
+        assert_eq!(store.session("s1").unwrap().as_ref(), Some(&session));
+        assert!(session.usable_at(199));
+        assert!(!session.usable_at(200), "it is over at its expiry");
+
+        assert!(store.forget_session("s1").unwrap());
+        assert!(store.session("s1").unwrap().is_none());
+        assert!(!store.forget_session("s1").unwrap(), "it went twice");
+    }
+
+    /// A session cannot name somebody who does not exist, and it goes when they
+    /// do. Otherwise a session written for a forgotten name comes back to life
+    /// when that name is reused.
+    #[test]
+    fn a_session_goes_when_the_credential_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::open(dir.path()).unwrap();
+
+        let session = |user: &str| Session {
+            id: String::from("s1"),
+            verifier: String::from("hashed"),
+            user: user.to_string(),
+            csrf: String::from("forgery-token"),
+            created_at: 100,
+            expires_at: 200,
+        };
+        store
+            .put_session(&session("nobody"))
+            .expect_err("that user does not exist");
+
+        store
+            .put_credential("alice", "verifier", None, 100)
+            .unwrap();
+        store.put_session(&session("alice")).unwrap();
+        assert!(store.forget_credential("alice").unwrap());
+        assert!(
+            store.session("s1").unwrap().is_none(),
+            "the session outlived the account"
+        );
+    }
+
+    /// Expired sessions are pruned, and the ones still running are left.
+    #[test]
+    fn pruning_takes_the_sessions_that_are_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::open(dir.path()).unwrap();
+        store
+            .put_credential("alice", "verifier", None, 100)
+            .unwrap();
+
+        for (id, expires_at) in [("old", 150), ("older", 120), ("live", 500)] {
+            store
+                .put_session(&Session {
+                    id: id.to_string(),
+                    verifier: String::from("hashed"),
+                    user: String::from("alice"),
+                    csrf: String::from("forgery-token"),
+                    created_at: 100,
+                    expires_at,
+                })
+                .unwrap();
+        }
+
+        assert_eq!(store.prune_sessions(200).unwrap(), 2);
+        assert!(store.session("live").unwrap().is_some());
+        assert!(store.session("old").unwrap().is_none());
+    }
+
+    /// Whether anybody can log in, which is what decides a setup token.
+    #[test]
+    fn a_state_root_with_nobody_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::open(dir.path()).unwrap();
+
+        assert!(!store.any_credential().unwrap());
+        store
+            .put_credential("alice", "verifier", None, 100)
+            .unwrap();
+        assert!(store.any_credential().unwrap());
+        store.forget_credential("alice").unwrap();
+        assert!(!store.any_credential().unwrap());
+    }
+
+    /// A revoked token stops working at once, because the row is gone.
+    #[test]
+    fn revoking_a_token_removes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::open(dir.path()).unwrap();
+        store
+            .put_credential("alice", "verifier", None, 100)
+            .unwrap();
+        store
+            .put_token(&Token {
+                id: String::from("t1"),
+                verifier: String::from("hashed"),
+                kind: TokenKind::Api,
+                label: Some(String::from("a script")),
+                user: Some(String::from("alice")),
+                created_at: 100,
+                expires_at: None,
+                spent_at: None,
+            })
+            .unwrap();
+
+        assert!(store.token("t1").unwrap().is_some());
+        assert!(store.forget_token("t1").unwrap());
+        assert!(store.token("t1").unwrap().is_none());
+        assert!(!store.forget_token("t1").unwrap(), "it went twice");
+    }
+
+    /// Every name with a credential, for the rule that credentials follow
+    /// identities.
+    #[test]
+    fn the_names_with_credentials_are_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::open(dir.path()).unwrap();
+
+        assert!(store.credential_names().unwrap().is_empty());
+        store.put_credential("bob", "verifier", None, 100).unwrap();
+        store
+            .put_credential("alice", "verifier", None, 100)
+            .unwrap();
+        assert_eq!(store.credential_names().unwrap(), vec!["alice", "bob"]);
+    }
+
+    /// A password change ends that user's sessions and leaves everybody else's.
+    #[test]
+    fn ending_one_users_sessions_leaves_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::open(dir.path()).unwrap();
+        for user in ["alice", "bob"] {
+            store.put_credential(user, "verifier", None, 100).unwrap();
+            store
+                .put_session(&Session {
+                    id: format!("{user}-session"),
+                    verifier: String::from("hashed"),
+                    user: user.to_string(),
+                    csrf: String::from("forgery-token"),
+                    created_at: 100,
+                    expires_at: 500,
+                })
+                .unwrap();
+        }
+
+        assert_eq!(store.forget_sessions_of("alice").unwrap(), 1);
+        assert!(store.session("alice-session").unwrap().is_none());
+        assert!(store.session("bob-session").unwrap().is_some());
     }
 }

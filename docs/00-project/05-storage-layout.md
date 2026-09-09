@@ -57,6 +57,7 @@ STATE_ROOT/
   owner.sqlite                      L    the lock that says which process owns this root
   control.sqlite                    L    revisions, command log, audit metadata
   auth.sqlite                       L,S  credential verifiers, API tokens, TOTP seeds, sessions
+  setup-token                       L,S  the one-time token that makes the first administrator (ADR-008)
   leases.sqlite                     L    DHCP offers, leases, declines, DNS registration outbox
   telemetry.sqlite                  L,G  query log and stats aggregates
   generations/<revision>/           L    staged config generations (ADR-013)
@@ -93,6 +94,11 @@ Rules:
   since a lost query log row is harmless.
 - Blocklist content is state, not config. Config holds only the source URLs. A list
   with millions of domains has no business in a file a human edits.
+- `setup-token` exists only while nobody can log in. If `auth.sqlite` holds no credential, a start writes
+  it at mode 0600. A start keeps a usable one from an
+  earlier start, and takes it away once somebody can log in (ADR-008). It is a secret in a
+  file rather than a line in the log, because a log is readable by anybody who can
+  read logs.
 - Everything tagged G can be deleted to recover disk space; the server rebuilds it.
 
 ## Ownership and permissions

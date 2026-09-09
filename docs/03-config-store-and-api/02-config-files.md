@@ -286,8 +286,13 @@ that can be called to write, however convenient it would be.
 ## Tasks
 
 - [x] `raw` module: one `Deserialize` struct per file, every field optional,
-      `deny_unknown_fields` on each. `node.toml` and `server.toml` today; the
-      files below bring their own.
+      `deny_unknown_fields` on each. `node.toml`, `server.toml` and `users.toml`
+      today, and the files below bring their own.
+- [x] A file whose contents are entries an operator names, rather than settings
+      this build knows. `users.toml` is the first: it ships with no settings at
+      all, and its prose documents the shape of an entry
+      (`10-auth-tokens.md`). `blocking.toml`, `clients.toml` and the zone files
+      will be the same, so the default-file tests ask each file which kind it is.
 - [x] Domain types: one per file, every field present.
 - [x] A paragraph in the default file for every setting added here, with its
       range and its unit. Two tests enforce it: one asserts every setting has

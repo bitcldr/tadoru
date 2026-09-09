@@ -24,7 +24,7 @@ use config::{Command, CommandError, Payload};
 use serde::Serialize;
 
 use crate::problem::Problem;
-use crate::{ApiState, WRITE_TIMEOUT};
+use crate::{ApiState, WRITE_TIMEOUT, auth, setup as setup_token};
 
 /// Every route under `/api/v1`.
 pub fn router() -> Router<ApiState> {
@@ -38,6 +38,12 @@ pub fn router() -> Router<ApiState> {
         .route("/node", get(read_node).patch(patch_node).put(replace_node))
         .route("/revisions", get(revisions))
         .route("/revisions/{revision}/rollback", post(rollback))
+        .route("/users", get(read_users).patch(patch_users))
+        .route("/setup", post(setup))
+        .route("/session", post(log_in).delete(log_out))
+        .route("/tokens", get(list_tokens).post(create_token))
+        .route("/tokens/{token}", axum::routing::delete(revoke_token))
+        .route("/users/{user}/password", axum::routing::put(set_password))
 }
 
 /// What the paths are, for the test that asserts the schema covers them.
@@ -46,8 +52,14 @@ pub const PATHS: &[&str] = &[
     "/api/v1/openapi.json",
     "/api/v1/server",
     "/api/v1/node",
+    "/api/v1/users",
     "/api/v1/revisions",
     "/api/v1/revisions/{revision}/rollback",
+    "/api/v1/setup",
+    "/api/v1/session",
+    "/api/v1/tokens",
+    "/api/v1/tokens/{token}",
+    "/api/v1/users/{user}/password",
 ];
 
 /// Whether the server is answering, and what it is answering with.
@@ -162,7 +174,13 @@ async fn openapi() -> impl IntoResponse {
     path = "/api/v1/server",
     responses((status = 200, description = "The resolver settings that are running")),
 )]
-async fn read_server(State(state): State<ApiState>) -> axum::response::Response {
+async fn read_server(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+        return problem.into_response();
+    }
     // From the snapshot, so this answers what the server is using rather than what
     // is on disk. The two differ for the moment between a write and its
     // activation, which is exactly when somebody is watching.
@@ -179,12 +197,72 @@ async fn read_server(State(state): State<ApiState>) -> axum::response::Response 
     path = "/api/v1/node",
     responses((status = 200, description = "The node settings that are running")),
 )]
-async fn read_node(State(state): State<ApiState>) -> axum::response::Response {
+async fn read_node(State(state): State<ApiState>, headers: HeaderMap) -> axum::response::Response {
+    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+        return problem.into_response();
+    }
     let snapshot = state.live.snapshot();
     tagged(
         snapshot.revision,
         Json(config::raw::Node::from(&snapshot.node)),
     )
+}
+
+/// Who can use the management interface.
+#[utoipa::path(
+    get,
+    path = "/api/v1/users",
+    responses(
+        (status = 200, description = "The identities and roles that are running"),
+        (status = 401, body = Problem, description = "No credentials, or none this server knows"),
+        (status = 403, body = Problem, description = "A role that may not read this"),
+    ),
+)]
+async fn read_users(State(state): State<ApiState>, headers: HeaderMap) -> axum::response::Response {
+    // Identities and roles, and nothing that proves one: the verifiers are in
+    // `auth.sqlite` and no endpoint reads them out (ADR-012).
+    let caller = match auth::reader(&state, &headers, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    if let Err(problem) = caller.may_manage_users() {
+        return problem.into_response();
+    }
+    let snapshot = state.live.snapshot();
+    tagged(
+        snapshot.revision,
+        Json(config::raw::Users::from(&snapshot.users)),
+    )
+}
+
+/// Change who exists, or what they may do.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/users",
+    request_body = serde_json::Value,
+    responses(
+        (status = 200, description = "Applied, with the revision it became"),
+        (status = 401, body = Problem, description = "No credentials, or none this server knows"),
+        (status = 403, body = Problem, description = "A role that may not change who exists"),
+        (status = 422, body = Problem, description = "A name or a role the server cannot use"),
+    ),
+)]
+async fn patch_users(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    body: String,
+) -> axum::response::Response {
+    let caller = match auth::writer(&state, &headers, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    // Changing who exists is more than changing a setting, so it takes the role
+    // that says so. An operator can point this server somewhere else; only an
+    // administrator can decide who is allowed to.
+    if let Err(problem) = caller.may_manage_users() {
+        return problem.into_response();
+    }
+    patch_file(&state, &headers, config::users::FILE, &body, &caller).await
 }
 
 /// Change the settings this names, and leave the rest of the file alone.
@@ -205,7 +283,11 @@ async fn patch_server(
     headers: HeaderMap,
     body: String,
 ) -> axum::response::Response {
-    patch_file(&state, &headers, config::server::FILE, &body).await
+    let caller = match auth::writer(&state, &headers, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    patch_file(&state, &headers, config::server::FILE, &body, &caller).await
 }
 
 #[utoipa::path(
@@ -225,7 +307,11 @@ async fn patch_node(
     headers: HeaderMap,
     body: String,
 ) -> axum::response::Response {
-    patch_file(&state, &headers, config::node::FILE, &body).await
+    let caller = match auth::writer(&state, &headers, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    patch_file(&state, &headers, config::node::FILE, &body, &caller).await
 }
 
 /// Replace the whole file with the text in the body.
@@ -246,11 +332,15 @@ async fn replace_server(
     headers: HeaderMap,
     body: String,
 ) -> axum::response::Response {
+    let caller = match auth::writer(&state, &headers, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
     let payload = Payload::ReplaceFile {
         path: PathBuf::from(config::server::FILE),
         content: body,
     };
-    apply(&state, &headers, payload).await
+    apply(&state, &headers, payload, &caller).await
 }
 
 #[utoipa::path(
@@ -270,11 +360,743 @@ async fn replace_node(
     headers: HeaderMap,
     body: String,
 ) -> axum::response::Response {
+    let caller = match auth::writer(&state, &headers, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
     let payload = Payload::ReplaceFile {
         path: PathBuf::from(config::node::FILE),
         content: body,
     };
-    apply(&state, &headers, payload).await
+    apply(&state, &headers, payload, &caller).await
+}
+
+/// What a first boot is asked for: the token, and who the first administrator is.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+pub struct Setup {
+    /// The token from the file in the state root.
+    pub token: String,
+    /// The name the first administrator will have.
+    pub user: String,
+    pub password: String,
+}
+
+/// Who somebody is, after they proved it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Identity {
+    pub user: String,
+    pub role: String,
+    /// The value a page echoes in the `x-csrf-token` header, for a session. A
+    /// bearer token needs none, because a browser does not send one by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub csrf: Option<String>,
+}
+
+/// Create the first administrator, once, with the setup token (ADR-008).
+#[utoipa::path(
+    post,
+    path = "/api/v1/setup",
+    request_body = Setup,
+    responses(
+        (status = 200, body = Identity, description = "The first administrator now exists"),
+        (status = 401, body = Problem, description = "Not the setup token, or it is spent"),
+        (status = 422, body = Problem, description = "A name this server will not carry"),
+    ),
+)]
+async fn setup(
+    State(state): State<ApiState>,
+    Json(asked): Json<Setup>,
+) -> axum::response::Response {
+    let now = now_seconds();
+    let presented = ariadne_core::Secret::new(asked.token);
+    let Some(token) = ariadne_core::Presented::parse(presented.expose()) else {
+        return Problem::bad_request("that is not a setup token").into_response();
+    };
+    if let Err(problem) = state.attempts.allow(&token.id) {
+        return problem.into_response();
+    }
+
+    // The name is checked here, before anything is written, so a name this server
+    // will not carry does not spend the token.
+    let name = asked.user.trim().to_string();
+    if let Err(error) = config::Users::check_name(&name) {
+        return Problem::invalid(&error).into_response();
+    }
+    if asked.password.len() < PASSWORD_LENGTH {
+        return Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "weak-password",
+            "That password is too short",
+            format!("it has to be at least {PASSWORD_LENGTH} characters"),
+        )
+        .into_response();
+    }
+
+    // The token is checked **before** anything is written. Writing the identity
+    // first let anybody who reaches the socket send a token of their own invention
+    // and have the name they chose become an administrator: the request answered
+    // 401 and the role was already in `users.toml`. Found by review, and it was the
+    // worst defect in this file.
+    let spent_id = token.id.clone();
+    let checked = {
+        let auth = std::sync::Arc::clone(&state.auth);
+        let id = token.id.clone();
+        let secret = token.secret.clone();
+        tokio::task::spawn_blocking(move || {
+            Ok::<bool, state::StoreError>(auth.token(&id)?.is_some_and(|row| {
+                row.kind == state::TokenKind::Setup
+                    && row.usable_at(now)
+                    && ariadne_core::token_matches(&secret, &row.verifier)
+            }))
+        })
+        .await
+    };
+    match checked {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => {
+            state.attempts.failed(&spent_id);
+            return refuse_setup().into_response();
+        }
+        Ok(Err(error)) => {
+            return Problem::storage("The setup token could not be read", error).into_response();
+        }
+        Err(error) => {
+            return Problem::storage("The setup token could not be read", error).into_response();
+        }
+    }
+
+    // Now the identity, and then the credential. They live in two databases, so
+    // they cannot share a transaction. The identity goes first: a failure between
+    // them leaves an identity nobody can log in as and a token still unspent, so a
+    // retry finishes the job. The other order spends the token and leaves an
+    // installation nobody can get into.
+    let config = std::sync::Arc::clone(&state.config);
+    let owner = name.clone();
+    let written =
+        tokio::task::spawn_blocking(move || first_administrator(&config, &owner, now)).await;
+    match written {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => return Problem::from(&error).into_response(),
+        Err(error) => {
+            return Problem::storage("The first administrator could not be written", error)
+                .into_response();
+        }
+    }
+
+    // Hashing is deliberately slow, so it goes to a blocking thread, and it takes a
+    // permit first: argon2id asks for 19 MiB a time, and a caller who can start any
+    // number of them at once can take the machine's memory instead of guessing a
+    // password. Found by review.
+    let auth = std::sync::Arc::clone(&state.auth);
+    let secret = ariadne_core::Secret::new(asked.password);
+    let permit = state.hashing.clone().acquire_owned().await;
+    let redeemed = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        // The check above is repeated here, inside the step that spends the token,
+        // because another request can have spent it in between.
+        let Some(row) = auth.token(&token.id)? else {
+            return Ok(None);
+        };
+        if row.kind != state::TokenKind::Setup
+            || !row.usable_at(now)
+            || !ariadne_core::token_matches(&token.secret, &row.verifier)
+        {
+            return Ok(None);
+        }
+        let verifier = match ariadne_core::hash_password(&secret) {
+            Ok(verifier) => verifier,
+            Err(error) => return Err(Refusal::Hashing(error.to_string())),
+        };
+        Ok(auth
+            .redeem_setup_token(&row.id, &name, &verifier, now)?
+            .then_some(name))
+    })
+    .await;
+
+    match redeemed {
+        Ok(Ok(Some(name))) => {
+            // The file goes with the row, so the state root does not keep a secret
+            // that no longer works.
+            if let Err(error) = setup_token::forget(&state.config.roots().state.path, &state.auth) {
+                tracing::warn!(%error, "the setup token was redeemed and its file stayed");
+            }
+            tracing::info!(user = %name, "the first administrator was created");
+            Json(Identity {
+                user: name,
+                role: config::Role::Admin.label().to_string(),
+                csrf: None,
+            })
+            .into_response()
+        }
+        Ok(Ok(None)) => {
+            state.attempts.failed(&spent_id);
+            refuse_setup().into_response()
+        }
+        Ok(Err(refusal)) => refusal.into_problem().into_response(),
+        Err(error) => {
+            Problem::storage("The credential could not be written", error).into_response()
+        }
+    }
+}
+
+/// The shortest password this server accepts.
+///
+/// Twelve, and no rules about which characters. Length is what makes a password
+/// hard to guess, and a rule about punctuation mostly makes people write it down.
+pub const PASSWORD_LENGTH: usize = 12;
+
+/// Why the credential could not be written.
+#[derive(Debug)]
+enum Refusal {
+    Store(state::StoreError),
+    Hashing(String),
+}
+
+impl Refusal {
+    fn into_problem(self) -> Problem {
+        match self {
+            Self::Store(error) => Problem::storage("The credential could not be written", error),
+            Self::Hashing(problem) => Problem::storage("The password could not be hashed", problem),
+        }
+    }
+}
+
+impl From<state::StoreError> for Refusal {
+    fn from(error: state::StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+/// Put the first administrator in `users.toml`, through the write path.
+///
+/// A command like any other, because it is a configuration change (ADR-005). The
+/// file may not be there at all, and then this creates it with its documented
+/// prose and the one entry.
+fn first_administrator(
+    config: &config::ConfigManager,
+    name: &str,
+    now: i64,
+) -> Result<(), CommandError> {
+    let entry = format!(
+        "[user.{name:?}]\nrole = \"{}\"\n",
+        config::Role::Admin.label()
+    );
+    let path = PathBuf::from(config::users::FILE);
+
+    let (outcomes, ()) = config.apply_all(
+        |revision| {
+            let files = config.files_of(revision)?;
+            let payload = if files.contains_key(&path) {
+                Payload::Set {
+                    path: path.clone(),
+                    // Quoted, because a name may hold a dot and a key path is
+                    // parsed the way TOML parses one.
+                    setting: format!("user.{name:?}.role"),
+                    value: format!("{:?}", config::Role::Admin.label()),
+                }
+            } else {
+                Payload::CreateFile {
+                    path: path.clone(),
+                    content: format!("{}\n{entry}", config::ConfigFile::Users.default_text()),
+                }
+            };
+            Ok((
+                vec![Command {
+                    id: config::command_id_for_key("setup", name, &payload),
+                    origin: config::ChangeOrigin::Api {
+                        user: String::from("setup"),
+                    },
+                    revision: None,
+                    payload,
+                }],
+                (),
+            ))
+        },
+        now,
+    )?;
+
+    for outcome in outcomes {
+        if let config::CommandOutcome::Refused(_, problem) = outcome {
+            return Err(CommandError::Invalid(config::ConfigError::invalid(
+                std::path::Path::new(config::users::FILE),
+                "user",
+                problem,
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// What a login is asked for.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+pub struct Login {
+    pub user: String,
+    pub password: String,
+}
+
+/// Log in, and get a session cookie.
+#[utoipa::path(
+    post,
+    path = "/api/v1/session",
+    request_body = Login,
+    responses(
+        (status = 200, body = Identity, description = "Logged in, with the cookie set"),
+        (status = 401, body = Problem, description = "Those are not credentials this server knows"),
+        (status = 429, body = Problem, description = "Too many failed attempts"),
+    ),
+)]
+async fn log_in(
+    State(state): State<ApiState>,
+    Json(asked): Json<Login>,
+) -> axum::response::Response {
+    let now = now_seconds();
+    let name = asked.user.trim().to_string();
+    if let Err(problem) = state.attempts.allow(&name) {
+        return problem.into_response();
+    }
+
+    // Whether this name is in the running configuration at all. The verifier is
+    // read either way, so a name that does not exist costs the same time as a
+    // wrong password: answering faster for one of them says which half was wrong.
+    let role = state
+        .live
+        .snapshot()
+        .users
+        .get(&name)
+        .map(|user| user.role());
+
+    let auth = std::sync::Arc::clone(&state.auth);
+    let password = ariadne_core::Secret::new(asked.password);
+    let user = name.clone();
+    // A permit before the hash, because argon2id asks for 19 MiB each time and a
+    // caller can start as many logins as they like. Found by review.
+    let permit = state.hashing.clone().acquire_owned().await;
+    let checked = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let stored = auth.credential(&user)?;
+        // A name with no credential is hashed against a verifier of our own, so
+        // the answer takes as long as a real one. Without this, a name that does
+        // not exist answers at once and a probe learns which names do.
+        let verifier = stored
+            .map(|(verifier, _)| verifier)
+            .unwrap_or_else(|| ABSENT_VERIFIER.clone());
+        Ok::<bool, state::StoreError>(
+            ariadne_core::verify_password(&password, &verifier).unwrap_or(false),
+        )
+    })
+    .await;
+
+    let matched = match checked {
+        Ok(Ok(matched)) => matched,
+        Ok(Err(error)) => {
+            return Problem::storage("The credential could not be read", error).into_response();
+        }
+        Err(error) => {
+            return Problem::storage("The credential could not be read", error).into_response();
+        }
+    };
+
+    let Some(role) = role.filter(|_| matched) else {
+        state.attempts.failed(&name);
+        return Problem::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "Those are not credentials this server knows",
+            "the name or the password is wrong",
+        )
+        .into_response();
+    };
+    state.attempts.succeeded(&name);
+
+    let (presented, whole) = ariadne_core::Presented::generate();
+    let csrf = ariadne_core::Secret::generate(32);
+    let session = state::Session {
+        id: presented.id.clone(),
+        verifier: ariadne_core::hash_token(&presented.secret),
+        user: name.clone(),
+        csrf: csrf.expose().to_string(),
+        created_at: now,
+        expires_at: now.saturating_add(auth::SESSION_LIFETIME),
+    };
+    if let Err(error) = state.auth.put_session(&session) {
+        return Problem::storage("The session could not be started", error).into_response();
+    }
+    // Housekeeping, not enforcement: the read refuses an expired session, and this
+    // keeps the table from growing for ever.
+    let _ = state.auth.prune_sessions(now);
+
+    let cookie = format!(
+        "{}={}; Path=/api; HttpOnly; SameSite=Strict; Max-Age={}",
+        auth::COOKIE,
+        whole.expose(),
+        auth::SESSION_LIFETIME
+    );
+    (
+        [(header::SET_COOKIE, cookie)],
+        Json(Identity {
+            user: name,
+            role: role.label().to_string(),
+            csrf: Some(csrf.expose().to_string()),
+        }),
+    )
+        .into_response()
+}
+
+/// A verifier that no password matches.
+///
+/// Made at first use by hashing a secret nobody kept, rather than written down
+/// here. A hand-written one has to be a valid argon2id string, or the check against
+/// it fails at once, and a check that fails at once is the timing signal this
+/// exists to remove: a name that does not exist answered two thousand times faster,
+/// which tells anybody probing which names are real. Found by the test.
+static ABSENT_VERIFIER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    ariadne_core::hash_password(&ariadne_core::Secret::generate(32))
+        .unwrap_or_else(|_| String::from("$argon2id$"))
+});
+
+/// End this session.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/session",
+    responses(
+        (status = 204, description = "The session is over"),
+        (status = 401, body = Problem, description = "There was no session to end"),
+    ),
+)]
+async fn log_out(State(state): State<ApiState>, headers: HeaderMap) -> axum::response::Response {
+    // Not `writer`: ending your own session is not a configuration change, and a
+    // viewer who could not log out would be a viewer who cannot stop being logged
+    // in. It still needs the forgery token, because another site must not be able
+    // to log somebody out. Found by review.
+    let caller = match auth::self_service(&state, &headers, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    if caller.how != auth::How::Session {
+        return Problem::bad_request("this is for a session cookie, and you sent a token")
+            .into_response();
+    }
+
+    if let Some(id) = auth::session_id(&headers)
+        && let Err(error) = state.auth.forget_session(&id)
+    {
+        return Problem::storage("The session could not be ended", error).into_response();
+    }
+    // The cookie goes as well, or the browser keeps sending one that is dead.
+    (
+        StatusCode::NO_CONTENT,
+        [(
+            header::SET_COOKIE,
+            format!(
+                "{}=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0",
+                auth::COOKIE
+            ),
+        )],
+    )
+        .into_response()
+}
+
+/// What a password change is asked for.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+pub struct NewPassword {
+    pub password: String,
+    /// The password being replaced. Required when you are changing your own, and
+    /// ignored when an administrator is setting somebody else's.
+    pub current: Option<String>,
+}
+
+/// Set a password: your own, or anybody's if you are an administrator.
+///
+/// This is what makes a second user able to log in at all. Without it, only the
+/// name the setup token created has a credential, and every identity an
+/// administrator adds is a name nobody can use.
+#[utoipa::path(
+    put,
+    path = "/api/v1/users/{user}/password",
+    params(("user" = String, Path, description = "Whose password")),
+    request_body = NewPassword,
+    responses(
+        (status = 204, description = "The password is changed and that user's sessions are over"),
+        (status = 401, body = Problem, description = "No credentials, or the current password is wrong"),
+        (status = 403, body = Problem, description = "Somebody else's password, without the role for it"),
+        (status = 404, body = Problem, description = "Nobody of that name is in users.toml"),
+        (status = 422, body = Problem, description = "A password too short to be one"),
+    ),
+)]
+async fn set_password(
+    State(state): State<ApiState>,
+    Path(user): Path<String>,
+    headers: HeaderMap,
+    Json(asked): Json<NewPassword>,
+) -> axum::response::Response {
+    let caller = match auth::self_service(&state, &headers, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+
+    let own = user == caller.name;
+    if !own && !caller.role.may_manage_users() {
+        return Problem::forbidden(format!(
+            "{} is a {} and setting somebody else's password needs {}",
+            caller.name,
+            caller.role.label(),
+            config::Role::Admin.label()
+        ))
+        .into_response();
+    }
+    // Only somebody the running configuration names. A verifier for a name that
+    // does not exist is a credential waiting for that name to be created.
+    if state.live.snapshot().users.get(&user).is_none() {
+        return Problem::not_found(format!("{user} is not in users.toml")).into_response();
+    }
+    if asked.password.len() < PASSWORD_LENGTH {
+        return Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "weak-password",
+            "That password is too short",
+            format!("it has to be at least {PASSWORD_LENGTH} characters"),
+        )
+        .into_response();
+    }
+
+    let auth = std::sync::Arc::clone(&state.auth);
+    let secret = ariadne_core::Secret::new(asked.password);
+    let current = asked.current.map(ariadne_core::Secret::new);
+    let target = user.clone();
+    let now = now_seconds();
+    let permit = state.hashing.clone().acquire_owned().await;
+    let changed = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        // Changing your own password needs the one being replaced. Otherwise a
+        // borrowed session, or a token somebody left in a script, is enough to lock
+        // its owner out of their own account.
+        if own {
+            let stored = auth.credential(&target)?.map(|(verifier, _)| verifier);
+            let matches = match (&current, &stored) {
+                (Some(current), Some(verifier)) => {
+                    ariadne_core::verify_password(current, verifier).unwrap_or(false)
+                }
+                // No credential yet, so there is nothing to prove. That is the
+                // account an administrator has just created.
+                (_, None) => true,
+                (None, Some(_)) => false,
+            };
+            if !matches {
+                return Ok(false);
+            }
+        }
+
+        let verifier = match ariadne_core::hash_password(&secret) {
+            Ok(verifier) => verifier,
+            Err(error) => return Err(Refusal::Hashing(error.to_string())),
+        };
+        auth.put_credential(&target, &verifier, None, now)?;
+        // And the sessions opened with the old password end, because a password
+        // changed after a leak has to take them with it.
+        auth.forget_sessions_of(&target)?;
+        Ok(true)
+    })
+    .await;
+
+    match changed {
+        Ok(Ok(true)) => {
+            tracing::info!(by = %caller.name, user = %user, "a password was set");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Ok(false)) => {
+            state.attempts.failed(&caller.name);
+            Problem::new(
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated",
+                "That is not the password being replaced",
+                "changing your own password needs the current one",
+            )
+            .into_response()
+        }
+        Ok(Err(refusal)) => refusal.into_problem().into_response(),
+        Err(error) => Problem::storage("The password could not be changed", error).into_response(),
+    }
+}
+
+/// A token, as the list shows it. Never the token itself.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TokenRow {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub user: String,
+    pub created_at: i64,
+}
+
+/// What a new token is asked for.
+#[derive(Debug, Default, serde::Deserialize, utoipa::ToSchema)]
+pub struct NewToken {
+    /// What it is for, in your words. Shown in the list, so that revoking the
+    /// right one does not need a guess.
+    pub label: Option<String>,
+}
+
+/// A new token, shown once.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Created {
+    pub id: String,
+    /// The only copy that will ever exist. It is not stored and cannot be read
+    /// again.
+    pub token: String,
+}
+
+/// The tokens that act for you.
+#[utoipa::path(
+    get,
+    path = "/api/v1/tokens",
+    responses(
+        (status = 200, body = Vec<TokenRow>, description = "Your tokens, newest first"),
+        (status = 401, body = Problem, description = "No credentials, or none this server knows"),
+    ),
+)]
+async fn list_tokens(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    let caller = match auth::reader(&state, &headers, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+
+    match state.auth.tokens() {
+        Ok(tokens) => {
+            // Yours, unless you are an administrator. A token is a credential, so
+            // the list of somebody else's is not an operator's business.
+            let rows: Vec<TokenRow> = tokens
+                .into_iter()
+                .filter(|token| token.kind == state::TokenKind::Api)
+                .filter(|token| {
+                    caller.role.may_manage_users()
+                        || token.user.as_deref() == Some(caller.name.as_str())
+                })
+                .map(|token| TokenRow {
+                    id: token.id,
+                    label: token.label,
+                    user: token.user.unwrap_or_default(),
+                    created_at: token.created_at,
+                })
+                .collect();
+            Json(rows).into_response()
+        }
+        Err(error) => Problem::storage("The tokens could not be read", error).into_response(),
+    }
+}
+
+/// Make a token that acts for you.
+#[utoipa::path(
+    post,
+    path = "/api/v1/tokens",
+    request_body = NewToken,
+    responses(
+        (status = 200, body = Created, description = "The token, shown this once only"),
+        (status = 401, body = Problem, description = "No credentials, or none this server knows"),
+        (status = 403, body = Problem, description = "A role that may not change anything"),
+    ),
+)]
+async fn create_token(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    body: Option<Json<NewToken>>,
+) -> axum::response::Response {
+    // A token that acts as you can do no more than you can, so making one is
+    // self-service rather than a configuration change. A viewer's token reads.
+    let caller = match auth::self_service(&state, &headers, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    let label = body.and_then(|Json(asked)| asked.label);
+
+    // Hashed with SHA-256 rather than argon2id, and `verifier.rs` says why: this
+    // is 32 random bytes, so guessing it is not the threat, and a slow hash would
+    // cost every request that presents it.
+    let (presented, whole) = ariadne_core::Presented::generate();
+    let token = state::Token {
+        id: presented.id.clone(),
+        verifier: ariadne_core::hash_token(&presented.secret),
+        kind: state::TokenKind::Api,
+        label,
+        user: Some(caller.name.clone()),
+        created_at: now_seconds(),
+        // Deliberately none. A token that expires breaks an automation at a moment
+        // nobody chose, so rotation is an operator's decision (`10-auth-tokens.md`).
+        expires_at: None,
+        spent_at: None,
+    };
+    if let Err(error) = state.auth.put_token(&token) {
+        return Problem::storage("The token could not be written", error).into_response();
+    }
+
+    tracing::info!(user = %caller.name, id = %presented.id, "an API token was created");
+    Json(Created {
+        id: presented.id,
+        token: whole.expose().to_string(),
+    })
+    .into_response()
+}
+
+/// Revoke a token.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/tokens/{token}",
+    params(("token" = String, Path, description = "The token's identifier, not the token")),
+    responses(
+        (status = 204, description = "It is gone"),
+        (status = 401, body = Problem, description = "No credentials, or none this server knows"),
+        (status = 403, body = Problem, description = "Somebody else's token"),
+        (status = 404, body = Problem, description = "There is no such token"),
+    ),
+)]
+async fn revoke_token(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    // Self-service, with the ownership check below. Revoking your own token is not
+    // a configuration change, and somebody else's is refused whatever the role
+    // says, unless it is an administrator.
+    let caller = match auth::self_service(&state, &headers, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+
+    let token = match state.auth.token(&id) {
+        Ok(Some(token)) => token,
+        Ok(None) => return Problem::not_found("there is no such token").into_response(),
+        Err(error) => {
+            return Problem::storage("The token could not be read", error).into_response();
+        }
+    };
+    if token.kind != state::TokenKind::Api {
+        return Problem::not_found("there is no such token").into_response();
+    }
+    // Yours, or anybody's if you are an administrator.
+    if !caller.role.may_manage_users() && token.user.as_deref() != Some(caller.name.as_str()) {
+        return Problem::forbidden("that token is somebody else's").into_response();
+    }
+
+    match state.auth.forget_token(&id) {
+        Ok(_) => {
+            tracing::info!(user = %caller.name, %id, "an API token was revoked");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(error) => Problem::storage("The token could not be revoked", error).into_response(),
+    }
+}
+
+/// The one answer every failed redemption gives.
+fn refuse_setup() -> Problem {
+    Problem::new(
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated",
+        "This server does not know that token",
+        "the setup token is the one in the state root, it works once, and it lasts \
+         a day (ADR-008)",
+    )
 }
 
 /// One revision, as the history shows it.
@@ -304,7 +1126,10 @@ pub struct Revision {
     path = "/api/v1/revisions",
     responses((status = 200, body = Vec<Revision>, description = "What has been applied")),
 )]
-async fn revisions(State(state): State<ApiState>) -> axum::response::Response {
+async fn revisions(State(state): State<ApiState>, headers: HeaderMap) -> axum::response::Response {
+    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+        return problem.into_response();
+    }
     // On a blocking thread, because SQLite is synchronous and a transaction must
     // never span an `await` (`08-state-stores.md`).
     let config = std::sync::Arc::clone(&state.config);
@@ -361,7 +1186,31 @@ async fn rollback(
     Path(revision): Path<u64>,
     headers: HeaderMap,
 ) -> axum::response::Response {
-    apply(&state, &headers, Payload::Rollback { to: revision }).await
+    let caller = match auth::writer(&state, &headers, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+
+    // A rollback restores every file in that revision, `users.toml` included. So it
+    // takes the role for the strongest thing it can change, which is who exists.
+    //
+    // The first version of this compared the two revisions and asked for the
+    // stronger role only when they differed in who exists. Review was right that the
+    // comparison happens outside the write path's lock: an administrator changing
+    // `users.toml` between the comparison and the command turns an allowed rollback
+    // into one that changes users. An operator who wants a setting back applies the
+    // setting.
+    if let Err(problem) = caller.may_manage_users() {
+        return problem.into_response();
+    }
+
+    apply(
+        &state,
+        &headers,
+        Payload::Rollback { to: revision },
+        &caller,
+    )
+    .await
 }
 
 /// What a change answers with.
@@ -383,6 +1232,7 @@ async fn patch_file(
     headers: &HeaderMap,
     file: &str,
     body: &str,
+    caller: &auth::Caller,
 ) -> axum::response::Response {
     let asked: serde_json::Value = match serde_json::from_str(body) {
         Ok(value) => value,
@@ -421,7 +1271,7 @@ async fn patch_file(
     } else {
         Payload::Batch(members)
     };
-    apply(state, headers, payload).await
+    apply(state, headers, payload, caller).await
 }
 
 /// One JSON value as the TOML text a configuration file holds.
@@ -469,6 +1319,7 @@ async fn apply(
     state: &ApiState,
     headers: &HeaderMap,
     payload: Payload,
+    caller: &auth::Caller,
 ) -> axum::response::Response {
     let against = match revision_from(headers) {
         Ok(revision) => revision,
@@ -489,7 +1340,11 @@ async fn apply(
         Some(Ok(key)) if key.trim().is_empty() => {
             return Problem::bad_request("the idempotency key is empty").into_response();
         }
-        Some(Ok(key)) => config::command_id_for_key("api", key, &payload),
+        // The caller is part of the key, so two people using one key by chance are
+        // two commands rather than one answered for the other. Found by review.
+        Some(Ok(key)) => {
+            config::command_id_for_key("api", &format!("{}:{key}", caller.name), &payload)
+        }
         Some(Err(_)) => {
             return Problem::bad_request("the idempotency key is not text").into_response();
         }
@@ -498,12 +1353,11 @@ async fn apply(
 
     let command = Command {
         id: id.clone(),
-        // Who this was is `10-auth-tokens.md`'s to say. Until then the socket is
-        // the boundary: reaching it means being on this machine in the service
-        // group, and the audit row says so rather than naming somebody it cannot
-        // identify.
+        // Who asked, by name. The audit trail says which identity made a change,
+        // which is the whole point of having identities: a row saying "api" tells
+        // an operator nothing they did not know. Found by review.
         origin: config::ChangeOrigin::Api {
-            user: "api".to_string(),
+            user: caller.name.clone(),
         },
         revision: against,
         payload,
@@ -581,11 +1435,6 @@ async fn apply(
 /// An entity tag holding the revision, which is how HTTP spells "the version I
 /// read". A client that means to overwrite omits the header, which is the same
 /// choice the write path offers.
-// A `Problem` is a response body rather than an error carried up a stack: this
-// returns one, the caller writes it out, and nothing propagates. So the size the
-// lint is about is paid once on a request that is already refused, and boxing it
-// would add an allocation to buy nothing.
-#[allow(clippy::result_large_err)]
 fn revision_from(headers: &HeaderMap) -> Result<Option<u64>, Problem> {
     let Some(value) = headers.get(header::IF_MATCH) else {
         return Ok(None);
@@ -630,10 +1479,32 @@ fn now_seconds() -> i64 {
         read_node,
         patch_node,
         replace_node,
+        read_users,
+        patch_users,
         revisions,
         rollback,
+        setup,
+        log_in,
+        log_out,
+        list_tokens,
+        create_token,
+        revoke_token,
+        set_password,
     ),
-    components(schemas(Health, Revision, Applied, Problem)),
+    components(schemas(
+        Health,
+        Failure,
+        Revision,
+        Applied,
+        Problem,
+        Setup,
+        Identity,
+        Login,
+        TokenRow,
+        NewToken,
+        Created,
+        NewPassword,
+    )),
     info(
         title = "Ariadne",
         description = "The management API. Every change is a command and every read is what the server is running.",
@@ -654,8 +1525,17 @@ mod tests {
         Router,
         std::sync::Arc<config::ConfigManager>,
     ) {
-        let (dir, state, manager) = crate::testing::served();
+        let (dir, state, manager, _) = crate::testing::served();
         (dir, crate::router(state), manager)
+    }
+
+    /// A request that carries the test server's token.
+    ///
+    /// Every route but `/health`, `/openapi.json` and `/setup` needs credentials
+    /// (`10-auth-tokens.md`), so the default here is to have them. The tests that
+    /// are about not having them build their own request.
+    fn signed() -> axum::http::request::Builder {
+        Request::builder().header("authorization", format!("Bearer {}", crate::testing::TOKEN))
     }
 
     /// The status and the body of one request.
@@ -669,7 +1549,7 @@ mod tests {
     }
 
     fn patch(body: &str) -> Request<Body> {
-        Request::builder()
+        signed()
             .method("PATCH")
             .uri("/api/v1/server")
             .header("content-type", "application/json")
@@ -678,7 +1558,7 @@ mod tests {
     }
 
     fn get(path: &str) -> Request<Body> {
-        Request::builder().uri(path).body(Body::empty()).unwrap()
+        signed().uri(path).body(Body::empty()).unwrap()
     }
 
     /// Every route is in the schema. A route without an entry is a route nobody
@@ -766,7 +1646,7 @@ mod tests {
         call(&router, patch(r#"{"max_retries":4}"#)).await;
         let running = manager.generations().current().unwrap().unwrap();
 
-        let request = Request::builder()
+        let request = signed()
             .method("PATCH")
             .uri("/api/v1/server")
             .header("if-match", "\"1\"")
@@ -790,7 +1670,7 @@ mod tests {
     async fn a_repeated_idempotency_key_applies_once() {
         let (_dir, router, manager) = served();
         let keyed = || {
-            Request::builder()
+            signed()
                 .method("PATCH")
                 .uri("/api/v1/server")
                 .header("idempotency-key", "the-same-change")
@@ -817,7 +1697,7 @@ mod tests {
         let (_dir, router, manager) = served();
         call(&router, patch(r#"{"max_retries":7}"#)).await;
 
-        let request = Request::builder()
+        let request = signed()
             .method("POST")
             .uri("/api/v1/revisions/1/rollback")
             .body(Body::empty())
@@ -868,7 +1748,7 @@ mod tests {
         let (_dir, router, manager) = served();
         call(&router, patch(r#"{"max_retries":9}"#)).await;
 
-        let request = Request::builder()
+        let request = signed()
             .method("PUT")
             .uri("/api/v1/server")
             .header("content-type", "text/plain")
@@ -894,7 +1774,7 @@ mod tests {
     #[tokio::test]
     async fn a_put_of_text_that_is_not_a_config_file_is_refused() {
         let (_dir, router, manager) = served();
-        let request = Request::builder()
+        let request = signed()
             .method("PUT")
             .uri("/api/v1/server")
             .body(Body::from("this is not TOML at all"))
@@ -959,7 +1839,7 @@ mod tests {
     async fn with_if_match_a_retry_cannot_apply_twice() {
         let (_dir, router, manager) = served();
         let against = || {
-            Request::builder()
+            signed()
                 .method("PATCH")
                 .uri("/api/v1/server")
                 .header("if-match", "\"1\"")
@@ -982,7 +1862,7 @@ mod tests {
     async fn one_key_does_not_answer_for_another_change() {
         let (_dir, router, manager) = served();
         let keyed = |body: &str| {
-            Request::builder()
+            signed()
                 .method("PATCH")
                 .uri("/api/v1/server")
                 .header("idempotency-key", "reused")
@@ -1010,7 +1890,7 @@ mod tests {
     #[tokio::test]
     async fn an_empty_idempotency_key_is_refused() {
         let (_dir, router, manager) = served();
-        let request = Request::builder()
+        let request = signed()
             .method("PATCH")
             .uri("/api/v1/server")
             .header("idempotency-key", "   ")
@@ -1038,7 +1918,7 @@ mod tests {
         }
 
         // And the tag a read gives is a tag a change is accepted against.
-        let request = Request::builder()
+        let request = signed()
             .method("PATCH")
             .uri("/api/v1/server")
             .header("if-match", "\"1\"")
@@ -1113,7 +1993,7 @@ mod tests {
                 } else {
                     documented.contains(&method.to_string())
                 };
-                let request = Request::builder()
+                let request = signed()
                     .method(method)
                     .uri(path.replace("{revision}", "1"))
                     .body(Body::empty())
@@ -1136,7 +2016,7 @@ mod tests {
     async fn a_replay_of_a_refused_change_says_it_was_refused() {
         let (_dir, router, manager) = served();
         let keyed = || {
-            Request::builder()
+            signed()
                 .method("PATCH")
                 .uri("/api/v1/server")
                 .header("idempotency-key", "the-bad-one")
@@ -1177,6 +2057,933 @@ mod tests {
             Some(2),
             "one change became two revisions"
         );
+    }
+
+    /// Without credentials, nothing but liveness and the schema answers. A
+    /// management interface that answers a stranger is the failure this whole file
+    /// exists to prevent.
+    #[tokio::test]
+    async fn a_request_without_credentials_is_refused() {
+        let (_dir, router, manager) = served();
+        let bare = |method: &str, path: &str| {
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Body::from(r#"{"max_retries":4}"#))
+                .unwrap()
+        };
+
+        for (method, path) in [
+            ("GET", "/api/v1/server"),
+            ("GET", "/api/v1/node"),
+            ("GET", "/api/v1/users"),
+            ("GET", "/api/v1/revisions"),
+            ("GET", "/api/v1/tokens"),
+            ("PATCH", "/api/v1/server"),
+            ("PUT", "/api/v1/node"),
+            ("POST", "/api/v1/tokens"),
+            ("POST", "/api/v1/revisions/1/rollback"),
+            ("DELETE", "/api/v1/tokens/abc"),
+        ] {
+            let (status, body) = call(&router, bare(method, path)).await;
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "{method} {path} answered a stranger: {body}"
+            );
+        }
+
+        // Liveness and the schema are open, because a monitoring system has to be
+        // able to ask whether the server is up.
+        for path in ["/api/v1/health", "/api/v1/openapi.json"] {
+            let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+            assert_eq!(call(&router, request).await.0, StatusCode::OK, "{path}");
+        }
+        assert_eq!(manager.generations().current().unwrap(), Some(1));
+    }
+
+    /// A token that does not exist, or one for somebody who is no longer in
+    /// `users.toml`, is not a way in. The roles are configuration and the
+    /// verifiers are state, so this is where the two halves have to agree.
+    #[tokio::test]
+    async fn a_token_that_names_nobody_is_refused() {
+        let (_dir, router, _) = served();
+        let with = |token: &str| {
+            Request::builder()
+                .uri("/api/v1/server")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        assert_eq!(
+            call(&router, with("nosuch.0011223344")).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        // The right identifier and the wrong secret is refused as well, which is
+        // what the stored hash is for.
+        let (id, _) = crate::testing::TOKEN.split_once('.').unwrap();
+        assert_eq!(
+            call(&router, with(&format!("{id}.0011223344"))).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    /// A viewer reads and changes nothing, and the refusal is 403: the caller is
+    /// known and not allowed, which a 404 would hide.
+    #[tokio::test]
+    async fn a_viewer_cannot_change_a_setting() {
+        let (_dir, state, manager, _) = crate::testing::served_as(config::Role::Viewer);
+        let router = crate::router(state);
+
+        let (read, _) = call(&router, get("/api/v1/server")).await;
+        assert_eq!(read, StatusCode::OK, "a viewer reads");
+
+        let (status, body) = call(&router, patch(r#"{"max_retries":4}"#)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            problem["detail"].as_str().unwrap().contains("viewer"),
+            "{body}"
+        );
+        assert_eq!(manager.generations().current().unwrap(), Some(1));
+    }
+
+    /// An operator changes settings and not who exists. That is the whole
+    /// difference between the two roles.
+    #[tokio::test]
+    async fn an_operator_cannot_change_who_exists() {
+        let (_dir, state, manager, _) = crate::testing::served_as(config::Role::Operator);
+        let router = crate::router(state);
+
+        let (setting, body) = call(&router, patch(r#"{"max_retries":4}"#)).await;
+        assert_eq!(setting, StatusCode::OK, "{body}");
+
+        let request = signed()
+            .method("PATCH")
+            .uri("/api/v1/users")
+            .body(Body::from(r#"{"user.bob.role":"viewer"}"#))
+            .unwrap();
+        let (status, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        // And reading who exists is an administrator's business too: a role is a
+        // fact about somebody else.
+        assert_eq!(
+            call(&router, get("/api/v1/users")).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(manager.generations().current().unwrap(), Some(2));
+    }
+
+    /// An administrator adds somebody, and the file carries the identity and not
+    /// anything that proves one.
+    #[tokio::test]
+    async fn an_administrator_adds_somebody() {
+        let (_dir, router, manager) = served();
+        let request = signed()
+            .method("PATCH")
+            .uri("/api/v1/users")
+            .body(Body::from(r#"{"user.bob.role":"viewer"}"#))
+            .unwrap();
+        let (status, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (_, read) = call(&router, get("/api/v1/users")).await;
+        let users: serde_json::Value = serde_json::from_str(&read).unwrap();
+        assert_eq!(users["user"]["bob"]["role"], "viewer");
+
+        let revision = manager.generations().current().unwrap().unwrap();
+        let text = String::from_utf8_lossy(
+            &manager.files_of(revision).unwrap()[&PathBuf::from("users.toml")].0,
+        )
+        .into_owned();
+        assert!(text.contains("[user.bob]"), "{text}");
+        // Nothing in the file proves an identity (ADR-012).
+        for word in ["password", "argon2", "verifier", "$"] {
+            assert!(!text.contains(word), "{word} is in users.toml: {text}");
+        }
+    }
+
+    /// A role the server does not know is refused, so a typo cannot decide what
+    /// somebody may do.
+    #[tokio::test]
+    async fn a_role_that_does_not_exist_is_refused() {
+        let (_dir, router, manager) = served();
+        let request = signed()
+            .method("PATCH")
+            .uri("/api/v1/users")
+            .body(Body::from(r#"{"user.bob.role":"superuser"}"#))
+            .unwrap();
+        let (status, body) = call(&router, request).await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(problem["setting"], "user.bob.role");
+        assert_eq!(manager.generations().current().unwrap(), Some(1));
+    }
+
+    /// A token is shown once, works, and stops working when it is revoked.
+    #[tokio::test]
+    async fn a_token_is_shown_once_and_revoked_by_deletion() {
+        let (_dir, router, _) = served();
+
+        let request = signed()
+            .method("POST")
+            .uri("/api/v1/tokens")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"label":"a script"}"#))
+            .unwrap();
+        let (status, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let created: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let token = created["token"].as_str().expect("the token").to_string();
+        let id = created["id"].as_str().expect("the identifier").to_string();
+
+        // It works.
+        let with_new = || {
+            Request::builder()
+                .uri("/api/v1/server")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert_eq!(call(&router, with_new()).await.0, StatusCode::OK);
+
+        // The list carries the label and never the token.
+        let (_, listed) = call(&router, get("/api/v1/tokens")).await;
+        assert!(listed.contains("a script"), "{listed}");
+        assert!(
+            !listed.contains(&token),
+            "the list carried the token itself"
+        );
+
+        // And revoking it stops it at once.
+        let request = signed()
+            .method("DELETE")
+            .uri(format!("/api/v1/tokens/{id}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(call(&router, request).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(call(&router, with_new()).await.0, StatusCode::UNAUTHORIZED);
+    }
+
+    /// The setup token creates the first administrator, once. The second attempt
+    /// fails, the identity is in `users.toml`, the verifier is not, and the file in
+    /// the state root is gone.
+    #[tokio::test]
+    async fn the_setup_token_works_once() {
+        let (dir, state, manager, token) = crate::testing::fresh();
+        let auth = std::sync::Arc::clone(&state.auth);
+        let router = crate::router(state);
+
+        let redeem = |token: String| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/setup")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "token": token,
+                        "user": "alice",
+                        "password": "a long enough passphrase",
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        };
+
+        let (status, body) = call(&router, redeem(token.expose().to_string())).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let identity: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(identity["user"], "alice");
+        assert_eq!(identity["role"], "admin");
+
+        // Once. A spent token is gone rather than something to retry.
+        let (again, body) = call(&router, redeem(token.expose().to_string())).await;
+        assert_eq!(again, StatusCode::UNAUTHORIZED, "{body}");
+
+        // The identity is configuration and the verifier is state (ADR-012).
+        let revision = manager.generations().current().unwrap().unwrap();
+        let text = String::from_utf8_lossy(
+            &manager.files_of(revision).unwrap()[&PathBuf::from("users.toml")].0,
+        )
+        .into_owned();
+        assert!(text.contains("[user.alice]"), "{text}");
+        assert!(
+            !text.contains("argon2"),
+            "the verifier is in users.toml: {text}"
+        );
+        assert!(auth.credential("alice").unwrap().is_some());
+
+        // And the file in the state root goes with the token.
+        assert!(
+            !crate::setup::path(&dir.path().join("state")).exists(),
+            "the setup token file stayed"
+        );
+    }
+
+    /// A name this server will not carry is refused before the token is spent, so
+    /// a typo does not cost the installation its one token.
+    #[tokio::test]
+    async fn a_name_that_is_refused_does_not_spend_the_token() {
+        let (_dir, state, _manager, token) = crate::testing::fresh();
+        let router = crate::router(state);
+        let redeem = |user: &str, password: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/setup")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "token": token.expose(),
+                        "user": user,
+                        "password": password,
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        };
+
+        let (status, body) = call(&router, redeem("Alice", "a long enough passphrase")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.contains("lower case"), "{body}");
+
+        // A password too short to be one is refused for the same reason.
+        let (status, body) = call(&router, redeem("alice", "short")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+        // And the token still works.
+        let (status, body) = call(&router, redeem("alice", "a long enough passphrase")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// A login gives a cookie and a forgery token. The cookie reads, and it changes
+    /// something only when the forgery token comes with it.
+    #[tokio::test]
+    async fn a_cookie_needs_the_forgery_token_to_change_anything() {
+        let (_dir, state, manager, token) = crate::testing::fresh();
+        let router = crate::router(state);
+
+        let setup = Request::builder()
+            .method("POST")
+            .uri("/api/v1/setup")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "token": token.expose(),
+                    "user": "alice",
+                    "password": "a long enough passphrase",
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        assert_eq!(call(&router, setup).await.0, StatusCode::OK);
+
+        let login = Request::builder()
+            .method("POST")
+            .uri("/api/v1/session")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({"user": "alice", "password": "a long enough passphrase"})
+                    .to_string(),
+            ))
+            .unwrap();
+        let response = router.clone().oneshot(login).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response
+            .headers()
+            .get("set-cookie")
+            .expect("a session cookie")
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(cookie.contains("HttpOnly"), "{cookie}");
+        assert!(cookie.contains("SameSite=Strict"), "{cookie}");
+        let jar = cookie.split(';').next().unwrap().to_string();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let identity: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let csrf = identity["csrf"]
+            .as_str()
+            .expect("a forgery token")
+            .to_string();
+
+        // A read needs no forgery token: another site cannot see the answer.
+        let read = Request::builder()
+            .uri("/api/v1/server")
+            .header("cookie", &jar)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(call(&router, read).await.0, StatusCode::OK);
+
+        // A change without it is refused, because a browser sends a cookie whether
+        // or not the page meant to.
+        let change = |csrf: Option<&str>| {
+            let mut builder = Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/server")
+                .header("cookie", &jar)
+                .header("content-type", "application/json");
+            if let Some(csrf) = csrf {
+                builder = builder.header("x-csrf-token", csrf);
+            }
+            builder.body(Body::from(r#"{"max_retries":4}"#)).unwrap()
+        };
+
+        let (refused, body) = call(&router, change(None)).await;
+        assert_eq!(refused, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(manager.generations().current().unwrap(), Some(2));
+
+        let (allowed, body) = call(&router, change(Some(&csrf))).await;
+        assert_eq!(allowed, StatusCode::OK, "{body}");
+        assert_eq!(manager.generations().current().unwrap(), Some(3));
+
+        // Logging out ends it, and the cookie stops working at once.
+        let out = Request::builder()
+            .method("DELETE")
+            .uri("/api/v1/session")
+            .header("cookie", &jar)
+            .header("x-csrf-token", &csrf)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(call(&router, out).await.0, StatusCode::NO_CONTENT);
+        let read = Request::builder()
+            .uri("/api/v1/server")
+            .header("cookie", &jar)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(call(&router, read).await.0, StatusCode::UNAUTHORIZED);
+    }
+
+    /// A bearer token needs no forgery token, because a browser does not send one
+    /// by itself. That is the whole reason the two are treated differently.
+    #[tokio::test]
+    async fn a_bearer_token_needs_no_forgery_token() {
+        let (_dir, router, _) = served();
+        let (status, body) = call(&router, patch(r#"{"max_retries":4}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// A wrong password and a name that does not exist take about the same time,
+    /// and neither answer says which half was wrong. A faster answer for one of
+    /// them tells somebody probing which names are real.
+    #[tokio::test]
+    async fn a_wrong_password_costs_what_a_right_one_costs() {
+        let (_dir, state, _manager, token) = crate::testing::fresh();
+        let router = crate::router(state);
+        let setup = Request::builder()
+            .method("POST")
+            .uri("/api/v1/setup")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "token": token.expose(),
+                    "user": "alice",
+                    "password": "a long enough passphrase",
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        assert_eq!(call(&router, setup).await.0, StatusCode::OK);
+
+        let attempt = |user: &str, password: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"user": user, "password": password}).to_string(),
+                ))
+                .unwrap()
+        };
+        let timed = |request| async {
+            let at = std::time::Instant::now();
+            let (status, body) = call(&router, request).await;
+            (status, body, at.elapsed())
+        };
+
+        let (wrong, body, with_a_name) = timed(attempt("alice", "not the passphrase")).await;
+        assert_eq!(wrong, StatusCode::UNAUTHORIZED);
+        // It names both halves, which is the same as naming neither.
+        assert!(body.contains("name or the password"), "{body}");
+
+        let (unknown, other, without_one) = timed(attempt("nobody", "not the passphrase")).await;
+        assert_eq!(unknown, StatusCode::UNAUTHORIZED);
+        assert_eq!(body, other, "the two answers differ");
+
+        // A wide tolerance on purpose: this is about one costing nothing, not about
+        // the two being equal to the microsecond.
+        let ratio = with_a_name.as_secs_f64() / without_one.as_secs_f64().max(f64::EPSILON);
+        assert!(
+            (0.25..=4.0).contains(&ratio),
+            "a name that does not exist answered {ratio} times as fast"
+        );
+    }
+
+    /// A token nobody issued creates nothing. This is the defect review found: the
+    /// identity was written before the token was checked, so anybody who could
+    /// reach the socket could name themselves an administrator and be told 401.
+    #[tokio::test]
+    async fn a_token_nobody_issued_writes_nothing() {
+        let (_dir, state, manager, _token) = crate::testing::fresh();
+        let auth = std::sync::Arc::clone(&state.auth);
+        let router = crate::router(state);
+
+        let invented = Request::builder()
+            .method("POST")
+            .uri("/api/v1/setup")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "token": "abcdef.0011223344556677889900112233445566778899001122334455667788990011",
+                    "user": "intruder",
+                    "password": "a long enough passphrase",
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let (status, body) = call(&router, invented).await;
+
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(
+            manager.generations().current().unwrap(),
+            Some(1),
+            "an invented token became a revision"
+        );
+        let text =
+            String::from_utf8_lossy(&manager.files_of(1).unwrap()[&PathBuf::from("users.toml")].0)
+                .into_owned();
+        assert!(!text.contains("intruder"), "{text}");
+        assert!(auth.credential("intruder").unwrap().is_none());
+    }
+
+    /// A spent token cannot make a second administrator, under any name.
+    #[tokio::test]
+    async fn a_spent_token_cannot_make_a_second_administrator() {
+        let (_dir, state, manager, token) = crate::testing::fresh();
+        let router = crate::router(state);
+        let redeem = |user: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/setup")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "token": token.expose(),
+                        "user": user,
+                        "password": "a long enough passphrase",
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        };
+
+        assert_eq!(call(&router, redeem("alice")).await.0, StatusCode::OK);
+        let after_alice = manager.generations().current().unwrap().unwrap();
+
+        let (status, body) = call(&router, redeem("mallory")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(
+            manager.generations().current().unwrap(),
+            Some(after_alice),
+            "a spent token wrote another identity"
+        );
+        let text = String::from_utf8_lossy(
+            &manager.files_of(after_alice).unwrap()[&PathBuf::from("users.toml")].0,
+        )
+        .into_owned();
+        assert!(!text.contains("mallory"), "{text}");
+    }
+
+    /// An operator cannot roll back at all. A rollback restores every file,
+    /// `users.toml` among them, so it takes the role for the strongest thing it can
+    /// change. Comparing the two revisions instead would be a check outside the
+    /// write path's lock.
+    #[tokio::test]
+    async fn an_operator_cannot_roll_back() {
+        let (_dir, state, manager, _) = crate::testing::served_as(config::Role::Operator);
+        let router = crate::router(state);
+
+        let (status, body) = call(&router, patch(r#"{"max_retries":4}"#)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "an operator changes a setting: {body}"
+        );
+        let after = manager.generations().current().unwrap();
+
+        let back = Request::builder()
+            .method("POST")
+            .uri("/api/v1/revisions/1/rollback")
+            .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
+            .body(Body::empty())
+            .unwrap();
+        let (refused, body) = call(&router, back).await;
+        assert_eq!(refused, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("who exists"), "{body}");
+        assert_eq!(manager.generations().current().unwrap(), after);
+
+        // An administrator can.
+        let (_dir, state, manager, _) = crate::testing::served();
+        let router = crate::router(state);
+        call(&router, patch(r#"{"max_retries":4}"#)).await;
+        let back = signed()
+            .method("POST")
+            .uri("/api/v1/revisions/1/rollback")
+            .body(Body::empty())
+            .unwrap();
+        let (allowed, body) = call(&router, back).await;
+        assert_eq!(allowed, StatusCode::OK, "{body}");
+        assert_eq!(manager.generations().current().unwrap(), Some(3));
+    }
+
+    /// The last administrator cannot be demoted, because nothing could add one
+    /// back. A hand edit still can, which is the recovery path.
+    #[tokio::test]
+    async fn the_last_administrator_cannot_be_demoted() {
+        let (_dir, router, manager) = served();
+        let demote = |body: &str| {
+            signed()
+                .method("PATCH")
+                .uri("/api/v1/users")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        // The test's file names two administrators, so one can step down.
+        let (status, body) = call(&router, demote(r#"{"user.keeper.role":"viewer"}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let after = manager.generations().current().unwrap();
+
+        // The last one cannot, because nothing could add an administrator back.
+        let (status, body) = call(&router, demote(r#"{"user.tester.role":"operator"}"#)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.contains("who can change who exists"), "{body}");
+        assert_eq!(manager.generations().current().unwrap(), after);
+    }
+
+    /// A session cookie is refused when the secret is wrong, when the session has
+    /// ended, and when the forgery token is present and wrong.
+    #[tokio::test]
+    async fn a_session_is_refused_when_anything_about_it_is_wrong() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let auth = std::sync::Arc::clone(&state.auth);
+        let now = now_seconds();
+        let (presented, whole) = ariadne_core::Presented::generate();
+        auth.put_session(&state::Session {
+            id: presented.id.clone(),
+            verifier: ariadne_core::hash_token(&presented.secret),
+            user: String::from("tester"),
+            csrf: String::from("the-right-one"),
+            created_at: now,
+            expires_at: now + 60,
+        })
+        .unwrap();
+        let router = crate::router(state);
+
+        let with = |cookie: String, csrf: Option<&str>| {
+            let mut builder = Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/server")
+                .header("cookie", cookie)
+                .header("content-type", "application/json");
+            if let Some(csrf) = csrf {
+                builder = builder.header("x-csrf-token", csrf);
+            }
+            builder.body(Body::from(r#"{"max_retries":4}"#)).unwrap()
+        };
+        let good = format!("ariadne_session={}", whole.expose());
+
+        // The right cookie and a wrong forgery token.
+        let (status, body) = call(&router, with(good.clone(), Some("not-the-right-one"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        // The right identifier and a wrong secret.
+        let wrong = format!("ariadne_session={}.0011223344", presented.id);
+        let (status, body) = call(&router, with(wrong, Some("the-right-one"))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+        // The right cookie, the right forgery token, and the session is over.
+        auth.put_session(&state::Session {
+            id: presented.id.clone(),
+            verifier: ariadne_core::hash_token(&presented.secret),
+            user: String::from("tester"),
+            csrf: String::from("the-right-one"),
+            created_at: now - 120,
+            expires_at: now - 1,
+        })
+        .unwrap();
+        let (status, body) = call(&router, with(good, Some("the-right-one"))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    }
+
+    /// Somebody removed from `users.toml` loses their password and their tokens, so
+    /// the same name added again later does not come back with the old password
+    /// working.
+    #[tokio::test]
+    async fn removing_somebody_takes_away_what_proved_them() {
+        let (dir, state, manager, _) = crate::testing::served();
+        let auth = std::sync::Arc::clone(&state.auth);
+        let live = std::sync::Arc::clone(&state.live);
+        let router = crate::router(state);
+
+        // A second identity with a credential and a token of their own.
+        let (presented, whole) = ariadne_core::Presented::generate();
+        let request = signed()
+            .method("PATCH")
+            .uri("/api/v1/users")
+            .body(Body::from(r#"{"user.bob.role":"operator"}"#))
+            .unwrap();
+        assert_eq!(call(&router, request).await.0, StatusCode::OK);
+        auth.put_credential("bob", "verifier", None, 100).unwrap();
+        auth.put_token(&state::Token {
+            id: presented.id.clone(),
+            verifier: ariadne_core::hash_token(&presented.secret),
+            kind: state::TokenKind::Api,
+            label: None,
+            user: Some(String::from("bob")),
+            created_at: 100,
+            expires_at: None,
+            spent_at: None,
+        })
+        .unwrap();
+        let as_bob = || {
+            Request::builder()
+                .uri("/api/v1/server")
+                .header("authorization", format!("Bearer {}", whole.expose()))
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert_eq!(call(&router, as_bob()).await.0, StatusCode::OK);
+
+        // Now bob leaves, by hand, which is what a `users.toml` edit is.
+        let without_bob = "[user.keeper]\nrole = \"admin\"\n[user.tester]\nrole = \"admin\"\n";
+        std::fs::write(
+            dir.path().join("config").join(config::users::FILE),
+            without_bob,
+        )
+        .unwrap();
+        let files = manager
+            .files_in(&dir.path().join("config"))
+            .expect("the config root");
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("bob-leaves").unwrap(),
+                    origin: config::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: Payload::ReplaceFile {
+                        path: PathBuf::from(config::users::FILE),
+                        content: String::from_utf8_lossy(
+                            &files[&PathBuf::from(config::users::FILE)].0,
+                        )
+                        .into_owned(),
+                    },
+                },
+                300,
+            )
+            .unwrap();
+        assert!(live.snapshot().users.get("bob").is_none());
+
+        // The role is gone, so the token is refused already.
+        assert_eq!(call(&router, as_bob()).await.0, StatusCode::UNAUTHORIZED);
+
+        // And what proved bob goes with the identity, which is what stops the old
+        // password from working when the name is reused. This is the rule the commit
+        // hook calls after every change.
+        let forgotten = crate::setup::follow_identities(
+            &dir.path().join("state"),
+            &auth,
+            &live.snapshot().users,
+            400,
+        );
+        assert_eq!(forgotten, vec![String::from("bob")]);
+        assert!(auth.credential("bob").unwrap().is_none());
+        assert!(
+            auth.token(&presented.id).unwrap().is_none(),
+            "the token outlived the credential"
+        );
+    }
+
+    /// A second user can be given a password and then log in, which is what makes an
+    /// identity an account. Changing your own needs the one being replaced, and it
+    /// ends the sessions opened with it.
+    #[tokio::test]
+    async fn a_password_makes_an_identity_into_an_account() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let router = crate::router(state);
+
+        let add = signed()
+            .method("PATCH")
+            .uri("/api/v1/users")
+            .body(Body::from(r#"{"user.bob.role":"operator"}"#))
+            .unwrap();
+        assert_eq!(call(&router, add).await.0, StatusCode::OK);
+
+        // An administrator sets it, without knowing a current password there is not.
+        let set = |user: &str, body: serde_json::Value| {
+            signed()
+                .method("PUT")
+                .uri(format!("/api/v1/users/{user}/password"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let (status, body) = call(
+            &router,
+            set(
+                "bob",
+                serde_json::json!({"password": "bob's long passphrase"}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+        // And bob can log in with it.
+        let login = |password: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/session")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"user": "bob", "password": password}).to_string(),
+                ))
+                .unwrap()
+        };
+        assert_eq!(
+            call(&router, login("bob's long passphrase")).await.0,
+            StatusCode::OK
+        );
+
+        // Nobody who is not in `users.toml` gets one.
+        let (status, body) = call(
+            &router,
+            set(
+                "nobody",
+                serde_json::json!({"password": "a long enough passphrase"}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+        // And a password too short to be one is refused.
+        let (status, body) = call(
+            &router,
+            set("bob", serde_json::json!({"password": "short"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+
+    /// Changing your own password needs the one being replaced, so a borrowed
+    /// session cannot lock its owner out of their own account.
+    #[tokio::test]
+    async fn changing_your_own_password_needs_the_current_one() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let auth = std::sync::Arc::clone(&state.auth);
+        auth.put_credential(
+            "tester",
+            &ariadne_core::hash_password(&ariadne_core::Secret::new("the first passphrase"))
+                .unwrap(),
+            None,
+            100,
+        )
+        .unwrap();
+        let router = crate::router(state);
+
+        let change = |body: serde_json::Value| {
+            signed()
+                .method("PUT")
+                .uri("/api/v1/users/tester/password")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let (status, body) = call(
+            &router,
+            change(serde_json::json!({"password": "the second passphrase"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+        let (status, body) = call(
+            &router,
+            change(serde_json::json!({
+                "password": "the second passphrase",
+                "current": "not the first passphrase",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+        let (status, body) = call(
+            &router,
+            change(serde_json::json!({
+                "password": "the second passphrase",
+                "current": "the first passphrase",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+
+    /// A viewer logs out and manages their own tokens. Neither is a configuration
+    /// change, and a viewer who could not log out would be one who cannot stop
+    /// being logged in.
+    #[tokio::test]
+    async fn a_viewer_can_log_out_and_keep_their_own_tokens() {
+        let (_dir, state, _manager, _) = crate::testing::served_as(config::Role::Viewer);
+        let auth = std::sync::Arc::clone(&state.auth);
+
+        // A session for the viewer, which is what logging out ends.
+        let now = now_seconds();
+        let (presented, whole) = ariadne_core::Presented::generate();
+        auth.put_session(&state::Session {
+            id: presented.id.clone(),
+            verifier: ariadne_core::hash_token(&presented.secret),
+            user: String::from("tester"),
+            csrf: String::from("the-forgery-token"),
+            created_at: now,
+            expires_at: now + 600,
+        })
+        .unwrap();
+        let router = crate::router(state);
+
+        let out = Request::builder()
+            .method("DELETE")
+            .uri("/api/v1/session")
+            .header("cookie", format!("ariadne_session={}", whole.expose()))
+            .header("x-csrf-token", "the-forgery-token")
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = call(&router, out).await;
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "a viewer cannot log out: {body}"
+        );
+        assert!(auth.session(&presented.id).unwrap().is_none());
+
+        let make = signed()
+            .method("POST")
+            .uri("/api/v1/tokens")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"label":"a dashboard"}"#))
+            .unwrap();
+        let (status, body) = call(&router, make).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let created: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let id = created["id"].as_str().unwrap().to_string();
+
+        let revoke = signed()
+            .method("DELETE")
+            .uri(format!("/api/v1/tokens/{id}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(call(&router, revoke).await.0, StatusCode::NO_CONTENT);
     }
 
     /// A body that is not an object of settings is refused before anything is

@@ -13,8 +13,17 @@
 //!
 //! See `docs/03-config-store-and-api/09-http-api.md`.
 
+// A `Problem` is a response body, not an error carried up a stack: a function
+// returns one, its caller writes it out, and nothing propagates. So the size the
+// lint is about is paid once on a request that is already refused. Boxing it, or
+// splitting the fields RFC 9457 asks for into a second heap allocation, would buy
+// nothing and make the type that describes the wire format harder to read.
+#![allow(clippy::result_large_err)]
+
+pub mod auth;
 pub mod problem;
 pub mod routes;
+pub mod setup;
 
 use std::sync::Arc;
 
@@ -23,7 +32,7 @@ use config::{ConfigManager, Live};
 
 pub use problem::Problem;
 
-/// Everything a handler needs. Cheap to clone: two pointers.
+/// Everything a handler needs. Cheap to clone: four pointers.
 #[derive(Clone)]
 pub struct ApiState {
     /// The one writer. Handlers submit commands to it and never write anything
@@ -31,6 +40,18 @@ pub struct ApiState {
     pub config: Arc<ConfigManager>,
     /// What the server is running, which is what a read answers from.
     pub live: Arc<Live>,
+    /// What proves a caller: password verifiers, tokens and sessions
+    /// (`10-auth-tokens.md`). The roles are in the snapshot, because they are
+    /// configuration; only what proves an identity is here.
+    pub auth: Arc<state::AuthStore>,
+    /// Failed attempts, counted so that guessing a token is slow.
+    pub attempts: Arc<auth::Attempts>,
+    /// How many passwords may be hashed at once.
+    ///
+    /// argon2id asks for 19 MiB and about 100 milliseconds each time, on purpose.
+    /// Without a limit, a caller who can start any number of logins at once takes
+    /// the machine's memory rather than guessing a password. Found by review.
+    pub hashing: Arc<tokio::sync::Semaphore>,
     /// The query log's reader, when there is one. `None` means the log is off or
     /// could not be opened, and the endpoints that read it say so rather than
     /// failing as though the server were broken.
@@ -75,6 +96,13 @@ pub const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20
 /// any local user can call is a management interface with no authentication until
 /// `10-auth-tokens.md` arrives, and the group is what limits it meanwhile.
 pub const SOCKET_MODE: u32 = 0o660;
+
+/// How many passwords this server hashes at once.
+///
+/// Four. Each one takes 19 MiB and about 100 milliseconds, so four is 76 MiB and
+/// four cores at worst. A caller behind them waits rather than being refused: a
+/// login is not a request to drop.
+pub const HASHING_AT_ONCE: usize = 4;
 
 /// The socket's name inside the runtime directory.
 pub const SOCKET: &str = "api.sock";
@@ -215,29 +243,40 @@ fn inode(_path: &std::path::Path) -> Option<u64> {
     None
 }
 
-/// Refuse a TCP listener while nothing can authenticate a caller.
+/// Refuse a TCP listener while nothing encrypts it (ADR-018).
 ///
-/// The failure mode being avoided is a management API on a network address that
-/// somebody meant to put behind a proxy. A refusal at startup that names the
-/// setting is better than a warning nobody reads (`09-http-api.md`).
+/// Authentication exists (`10-auth-tokens.md`), and that made a network listener
+/// possible rather than safe. A bearer token on plain HTTP is a token any machine
+/// on the path can read and reuse, and a session cookie without `Secure` is one a
+/// browser sends over plain HTTP too. TLS arrives with the encrypted transports in
+/// phase 08, and until then this says so and names the setting to change.
 pub fn refuse_tcp_without_authentication(address: std::net::SocketAddr) -> String {
     format!(
-        "api_listen is {address}, and nothing can authenticate a caller yet: an \
-         address on the network would let anybody who reaches it change what this \
-         server resolves. Set api_listen to \"\" in node.toml. `10-auth-tokens.md` \
-         is what makes an address possible, and until then the API is on the socket \
-         in the runtime directory"
+        "api_listen is {address}, and nothing encrypts that listener yet: a token \
+         or a session cookie sent over plain HTTP is one any machine on the path \
+         can read and reuse. Set api_listen to \"\" in node.toml. ADR-018 keeps the \
+         management API on the socket in the runtime directory until the encrypted \
+         transports of phase 08 can give it TLS"
     )
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod testing {
+    use ariadne_core::Secret;
+
     use super::*;
 
-    /// A server with one adopted generation, and the state the API reads it
-    /// through. The directory is returned because dropping it deletes everything.
-    pub(crate) fn served() -> (tempfile::TempDir, ApiState, Arc<ConfigManager>) {
+    /// The token every test calls with. Not a secret: it exists for the length of
+    /// one temporary directory.
+    pub(crate) const TOKEN: &str =
+        "testtoken.00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    /// A server nobody can log into yet, with a setup token written.
+    ///
+    /// This is a first boot: `users.toml` names nobody and the store holds no
+    /// credential, which is the state ADR-008's token exists for.
+    pub(crate) fn fresh() -> (tempfile::TempDir, ApiState, Arc<ConfigManager>, Secret) {
         let dir = tempfile::tempdir().unwrap();
         let decided = |name: &str| config::Decided {
             path: dir.path().join(name),
@@ -258,12 +297,110 @@ pub(crate) mod testing {
         );
         manager.adopt(100).unwrap();
 
+        let store = Arc::new(state::AuthStore::open(&roots.state.path).unwrap());
+        // The real clock, because the handler under test reads the real clock and a
+        // token stamped in 1970 is a token that expired.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+            });
+        let crate::setup::Setup::Written(token) =
+            crate::setup::ensure(&roots.state.path, &store, &config::Users::default(), now)
+                .unwrap()
+        else {
+            panic!("a first boot needs a setup token");
+        };
+
         let state = ApiState {
             config: Arc::clone(&manager),
             live,
+            auth: store,
+            attempts: Arc::new(auth::Attempts::default()),
+            hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
             queries: None,
         };
-        (dir, state, manager)
+        (dir, state, manager, token)
+    }
+
+    /// A server with one adopted generation, an administrator, and a token that
+    /// acts as them. The directory is returned because dropping it deletes
+    /// everything.
+    pub(crate) fn served() -> (tempfile::TempDir, ApiState, Arc<ConfigManager>, String) {
+        served_as(config::Role::Admin)
+    }
+
+    /// The same, with a caller of the role given.
+    pub(crate) fn served_as(
+        role: config::Role,
+    ) -> (tempfile::TempDir, ApiState, Arc<ConfigManager>, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let decided = |name: &str| config::Decided {
+            path: dir.path().join(name),
+            source: config::Source::Flag,
+        };
+        let roots = config::Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).unwrap();
+
+        // An administrator in `users.toml` before the generation is adopted, so
+        // the running snapshot has somebody in it. The API reads roles from the
+        // snapshot and what proves them from the store, which is the split
+        // ADR-012 asks for.
+        // An administrator as well as the caller. A file that names somebody has to
+        // name somebody who can change who exists, and a test whose file is refused
+        // is a test about nothing.
+        std::fs::write(
+            roots.config.path.join(config::users::FILE),
+            format!(
+                "[user.keeper]\nrole = \"admin\"\n[user.tester]\nrole = \"{}\"\n",
+                role.label()
+            ),
+        )
+        .unwrap();
+
+        let live = Arc::new(Live::starting());
+        let manager = Arc::new(
+            ConfigManager::open(&roots)
+                .unwrap()
+                .with_live(Arc::clone(&live)),
+        );
+        manager.adopt(100).unwrap();
+
+        let store = state::AuthStore::open(&roots.state.path).unwrap();
+        // A known token, so a test can send one without being handed it. Its
+        // secret is written here and its hash is what the store keeps, which is
+        // the same path a real token takes.
+        let presented = ariadne_core::Presented::parse(TOKEN).expect("a token");
+        let whole = ariadne_core::Secret::new(TOKEN);
+        store
+            .put_credential("tester", "unused-here", None, 100)
+            .unwrap();
+        store
+            .put_token(&state::Token {
+                id: presented.id,
+                verifier: ariadne_core::hash_token(&presented.secret),
+                kind: state::TokenKind::Api,
+                label: Some(String::from("the test's own")),
+                user: Some(String::from("tester")),
+                created_at: 100,
+                expires_at: None,
+                spent_at: None,
+            })
+            .unwrap();
+
+        let state = ApiState {
+            config: Arc::clone(&manager),
+            live,
+            auth: Arc::new(store),
+            attempts: Arc::new(auth::Attempts::default()),
+            hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
+            queries: None,
+        };
+        (dir, state, manager, whole.expose().to_string())
     }
 }
 
@@ -276,7 +413,7 @@ mod tests {
     /// owner and the service group.
     #[tokio::test]
     async fn the_socket_is_served_at_0660() {
-        let (dir, state, _manager) = testing::served();
+        let (dir, state, _manager, _token) = testing::served();
         let runtime_dir = dir.path().join("run");
         let path = runtime_dir.join(SOCKET);
 
@@ -320,7 +457,7 @@ mod tests {
     /// on it. This is the check that the stale-socket cleanup cannot defeat.
     #[tokio::test]
     async fn a_socket_that_is_answering_is_not_taken_over() {
-        let (dir, state, _manager) = testing::served();
+        let (dir, state, _manager, _token) = testing::served();
         let runtime_dir = dir.path().join("run");
         let path = runtime_dir.join(SOCKET);
 
@@ -347,7 +484,7 @@ mod tests {
     /// next start takes it over rather than refusing until somebody deletes it.
     #[tokio::test]
     async fn a_socket_nobody_is_answering_on_is_taken_over() {
-        let (dir, state, _manager) = testing::served();
+        let (dir, state, _manager, _token) = testing::served();
         let runtime_dir = dir.path().join("run");
         let path = runtime_dir.join(SOCKET);
         // A real socket with nobody behind it, which is what a process that died
@@ -374,6 +511,7 @@ mod tests {
     fn the_tcp_refusal_names_the_setting() {
         let message = refuse_tcp_without_authentication("0.0.0.0:8053".parse().unwrap());
         assert!(message.contains("0.0.0.0:8053"), "{message}");
-        assert!(message.contains("10-auth-tokens.md"), "{message}");
+        assert!(message.contains("ADR-018"), "{message}");
+        assert!(message.contains("api_listen"), "{message}");
     }
 }
