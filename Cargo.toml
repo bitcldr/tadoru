@@ -62,7 +62,18 @@ argon2 = "0.6"
 subtle = "2"
 # State is SQLite (ADR-012). `bundled` compiles SQLite into the binary, so a
 # deployment needs no system library and every install runs one known version.
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
+# One archive per backup (`docs/03-config-store-and-api/14-backup-restore.md`).
+# `tar` writes the entries and `flate2` compresses the stream.
+tar = "0.4"
+flate2 = "1"
+# A checksum per file in the archive. Faster than SHA-256 over a multi-gigabyte
+# database, which is the size a backup reaches.
+blake3 = "1"
+# The secrets in an archive are encrypted, because an archive travels. RustCrypto,
+# which is what ADR-001 allows.
+chacha20poly1305 = "0.11"
+
 # Filesystem events, so an edit made with an editor is noticed. Events are
 # hints: what decides is the hash of what is on disk when we look
 # (`docs/03-config-store-and-api/05-file-watcher.md`).
