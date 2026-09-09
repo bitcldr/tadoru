@@ -392,13 +392,31 @@ pub(crate) mod testing {
             })
             .unwrap();
 
+        // A query log with two rows in it, so the range endpoint has something to
+        // answer. The writer is kept alive by the returned directory's lifetime
+        // through the store handle, and the rows are written before it is dropped.
+        let telemetry =
+            state::TelemetryStore::open(&roots.state.path, state::telemetry::Retention::default())
+                .expect("a query log");
+        for (at, name) in [(1_000, "one.example."), (2_000, "two.example.")] {
+            telemetry.log.record(state::QueryRow {
+                client: Some(std::net::IpAddr::from([192, 0, 2, 7])),
+                name: Some(name.to_string()),
+                answers: 1,
+                ..state::QueryRow::new(at, 1, 0, state::telemetry::Source::Forwarded)
+            });
+        }
+        // Dropping the writer flushes what it holds, which is what makes the rows
+        // readable inside a test rather than half a second later.
+        drop(telemetry.writer);
+
         let state = ApiState {
             config: Arc::clone(&manager),
             live,
             auth: Arc::new(store),
             attempts: Arc::new(auth::Attempts::default()),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
-            queries: None,
+            queries: Some(Arc::new(telemetry.store)),
         };
         (dir, state, manager, whole.expose().to_string())
     }

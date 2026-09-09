@@ -221,6 +221,13 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # store_names = true
 
+#: How long a query log row is kept, in days. The oldest go first, and the log
+#: also has a size it will not grow past, whichever limit is reached first.
+#:
+#: Between 1 and 3650 days.
+
+# retention_days = 30
+
 #: Whether the query log stores the address that asked. With this off, every
 #: query still produces a row, so the totals stay right and only the machine is
 #: removed.
@@ -400,7 +407,7 @@ mod tests {
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 4);
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            11
+            12
         );
     }
 

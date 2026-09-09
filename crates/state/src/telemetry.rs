@@ -18,7 +18,7 @@
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, params};
@@ -60,6 +60,45 @@ pub const PRUNE_EVERY: Duration = Duration::from_secs(60);
 pub struct Retention {
     pub max_age: Duration,
     pub max_bytes: u64,
+}
+
+/// The retention the writer is using, which a change can move.
+///
+/// Two atomics rather than a lock, for the same reason the cache's bounds are:
+/// the writer reads them once a pass and a change writes them from another
+/// thread, so there is nothing to serialize (`07-hot-reload.md`).
+#[derive(Debug)]
+pub struct Limits {
+    /// Both bounds behind one lock, so a pruning pass gets a pair that was
+    /// written together. Two atomics gave one pass an old age and a new size,
+    /// which is a configuration that never existed. Found by review.
+    ///
+    /// A lock is free here: it is read once a pass and written once a change, and
+    /// neither is the query path.
+    current: std::sync::Mutex<Retention>,
+}
+
+impl Limits {
+    fn new(retention: Retention) -> Self {
+        Self {
+            current: std::sync::Mutex::new(retention),
+        }
+    }
+
+    /// Use these from the next pass on.
+    pub fn set(&self, retention: Retention) {
+        *self.locked() = retention;
+    }
+
+    fn get(&self) -> Retention {
+        *self.locked()
+    }
+
+    fn locked(&self) -> std::sync::MutexGuard<'_, Retention> {
+        self.current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 impl Default for Retention {
@@ -221,9 +260,12 @@ const MIGRATIONS: &[Migration] = &[Migration {
 ///
 /// Opening it gives the writer thread and the handle the query path holds. The
 /// store itself is the reader.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct TelemetryStore {
     path: PathBuf,
+    /// What the writer prunes to. Shared, so a configuration change moves it
+    /// without a restart (`07-hot-reload.md`).
+    limits: Arc<Limits>,
 }
 
 /// What a caller needs to write rows, and what it needs to read them.
@@ -319,7 +361,15 @@ impl QueryLog {
 /// Found by review.
 #[derive(Debug, Default)]
 struct Dropped {
-    window: std::sync::Mutex<Window>,
+    /// How many rows were lost. The count is what says the answer is incomplete.
+    lost: AtomicU64,
+    /// The smallest and the largest moment among them, as milliseconds. Kept as
+    /// separate atomics because the three are only ever read together by the
+    /// writer, which then clears them: a reader that sees a count without its
+    /// interval yet writes an interval one millisecond wide, and the next pass
+    /// widens it.
+    first_at: AtomicI64,
+    last_at: AtomicI64,
 }
 
 /// How many rows were lost, and the interval they were about.
@@ -331,49 +381,70 @@ struct Window {
 }
 
 impl Dropped {
+    /// Count a lost row, without taking a lock.
+    ///
+    /// This runs on the query path, when the queue is full, which is exactly when
+    /// the server is under the most pressure. The first version took a mutex here.
+    /// Review was right that a lock on the hottest path in the server is a lock
+    /// every worker can end up waiting behind, however short it is held.
     fn record(&self, at: i64) {
-        let mut window = self.locked();
-        if window.lost == 0 {
-            window.first_at = at;
-            window.last_at = at;
-        } else {
-            // The smallest and the largest, not the first and the last to arrive.
-            // Rows reach here in whatever order the queue filled.
-            window.first_at = window.first_at.min(at);
-            window.last_at = window.last_at.max(at);
-        }
-        window.lost += 1;
+        // The count first, so a reader never sees an interval with no count. The
+        // other way round would report an interval that lost nothing.
+        self.lost.fetch_add(1, Ordering::Relaxed);
+        smallest(&self.first_at, at);
+        largest(&self.last_at, at);
     }
 
     /// What has been lost since this was last asked, or `None` when nothing has.
     fn take(&self) -> Option<Window> {
-        let mut window = self.locked();
-        if window.lost == 0 {
+        // The count last, so a row counted between these reads is counted again
+        // next time rather than lost from the record of what was lost.
+        let first_at = self.first_at.swap(0, Ordering::Relaxed);
+        let last_at = self.last_at.swap(0, Ordering::Relaxed);
+        let lost = self.lost.swap(0, Ordering::Relaxed);
+        if lost == 0 {
             return None;
         }
-        Some(std::mem::take(&mut *window))
+        Some(Window {
+            lost,
+            // A count with no interval is a row counted while this was reading. One
+            // millisecond wide is honest: the next pass widens it.
+            first_at: if first_at == 0 { last_at } else { first_at },
+            last_at: if last_at == 0 { first_at } else { last_at },
+        })
     }
 
     /// Put back what could not be written down, so the next pass tries again.
     fn put_back(&self, unwritten: Window) {
-        let mut window = self.locked();
-        if window.lost == 0 {
-            *window = unwritten;
-            return;
-        }
-        window.lost += unwritten.lost;
-        window.first_at = window.first_at.min(unwritten.first_at);
-        window.last_at = window.last_at.max(unwritten.last_at);
+        self.lost.fetch_add(unwritten.lost, Ordering::Relaxed);
+        smallest(&self.first_at, unwritten.first_at);
+        largest(&self.last_at, unwritten.last_at);
     }
 
     fn total(&self) -> u64 {
-        self.locked().lost
+        self.lost.load(Ordering::Relaxed)
     }
+}
 
-    fn locked(&self) -> std::sync::MutexGuard<'_, Window> {
-        self.window
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// Keep the smaller of what is there and this, treating zero as nothing yet.
+fn smallest(at: &AtomicI64, value: i64) {
+    let mut current = at.load(Ordering::Relaxed);
+    while current == 0 || value < current {
+        match at.compare_exchange_weak(current, value, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return,
+            Err(found) => current = found,
+        }
+    }
+}
+
+/// Keep the larger of what is there and this.
+fn largest(at: &AtomicI64, value: i64) {
+    let mut current = at.load(Ordering::Relaxed);
+    while value > current {
+        match at.compare_exchange_weak(current, value, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return,
+            Err(found) => current = found,
+        }
     }
 }
 
@@ -414,6 +485,8 @@ impl TelemetryStore {
         let written_to = path.clone();
         let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let told_to_stop = Arc::clone(&stopping);
+        let limits = Arc::new(Limits::new(retention));
+        let held_by_the_writer = Arc::clone(&limits);
 
         let thread = std::thread::Builder::new()
             .name("query-log".into())
@@ -422,7 +495,7 @@ impl TelemetryStore {
                     connection,
                     &waiting,
                     &counted,
-                    retention,
+                    &held_by_the_writer,
                     &written_to,
                     &told_to_stop,
                 );
@@ -431,7 +504,10 @@ impl TelemetryStore {
 
         Ok(Telemetry {
             log: QueryLog { rows, dropped },
-            store: Self { path },
+            store: Self {
+                path,
+                limits: Arc::clone(&limits),
+            },
             writer: Writer {
                 thread: Some(thread),
                 stopping,
@@ -441,6 +517,16 @@ impl TelemetryStore {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Keep rows to these bounds from the next pass on.
+    pub fn reload(&self, retention: Retention) {
+        self.limits.set(retention);
+    }
+
+    /// What the writer is pruning to now.
+    pub fn retention(&self) -> Retention {
+        self.limits.get()
     }
 
     /// A read-only connection, for a query that takes a while.
@@ -479,6 +565,12 @@ impl Reader {
     ///
     /// `client` of `None` asks about every client. The limit is the caller's, and
     /// it is what keeps one question from reading a month into memory.
+    ///
+    /// The order is by time and then by the row's own identifier, so two rows
+    /// written in one millisecond come back in a fixed order rather than in
+    /// whichever order the database chose. A caller walking backwards through a
+    /// long range moves `to` to one millisecond **before** the oldest row it has,
+    /// or it sees the rows sharing that millisecond twice. Found by review.
     pub fn between(
         &self,
         from: i64,
@@ -516,7 +608,7 @@ impl Reader {
                                 block_name, chain
                          FROM queries
                          WHERE client = ?1 AND at >= ?2 AND at <= ?3
-                         ORDER BY at DESC LIMIT ?4",
+                         ORDER BY at DESC, rowid DESC LIMIT ?4",
                     )
                     .map_err(|error| StoreError::failed("reading the query log", &error))?;
                 let found = statement
@@ -540,7 +632,7 @@ impl Reader {
                                 block_name, chain
                          FROM queries
                          WHERE at >= ?1 AND at <= ?2
-                         ORDER BY at DESC LIMIT ?3",
+                         ORDER BY at DESC, rowid DESC LIMIT ?3",
                     )
                     .map_err(|error| StoreError::failed("reading the query log", &error))?;
                 let found = statement
@@ -593,7 +685,7 @@ fn write_rows(
     connection: Connection,
     waiting: &std::sync::mpsc::Receiver<QueryRow>,
     dropped: &Arc<Dropped>,
-    retention: Retention,
+    retention: &Arc<Limits>,
     path: &Path,
     stopping: &Arc<std::sync::atomic::AtomicBool>,
 ) {
@@ -660,14 +752,20 @@ fn write_rows(
         // the limit needs several, and waiting a minute between them means never
         // catching up. Found by review.
         if last_prune.elapsed() >= PRUNE_EVERY || over_the_limit {
-            over_the_limit = prune(&connection, retention, path);
+            over_the_limit = prune(&connection, retention.get(), path);
             last_prune = Instant::now();
         }
 
         if stopping.load(Ordering::Relaxed) {
-            // Told to stop. What is on the queue now is written above; a sender
-            // that outlives this thread finds a closed queue and drops its rows,
-            // which is what the counter is for.
+            // Told to stop. Whatever is already on the queue is written first, in
+            // batches, until the queue is empty. The first version wrote one batch
+            // and left the rest: a queue holding a thousand rows lost seven hundred
+            // of them at every shutdown. Found by review.
+            //
+            // Only what is there now. A sender that keeps sending is not waited
+            // for, because a shutdown that waits for the query path is a shutdown
+            // that never finishes.
+            drain(&connection, waiting, dropped);
             return;
         }
 
@@ -678,6 +776,48 @@ fn write_rows(
         }
     }
 }
+
+/// Write what is on the queue now, and stop when it is empty.
+///
+/// For the shutdown path. A bounded number of passes, because a sender that keeps
+/// sending must not be able to hold the process open: past that, what is left is
+/// counted as dropped, which is what the counter is for.
+fn drain(
+    connection: &Connection,
+    waiting: &std::sync::mpsc::Receiver<QueryRow>,
+    dropped: &Arc<Dropped>,
+) {
+    for _ in 0..DRAIN_PASSES {
+        let mut batch = Vec::with_capacity(BATCH);
+        while batch.len() < BATCH {
+            match waiting.try_recv() {
+                Ok(row) => batch.push(row),
+                Err(_) => break,
+            }
+        }
+        if batch.is_empty() {
+            return;
+        }
+
+        let count = batch.len();
+        match write_batch(connection, &batch) {
+            Ok(()) => metrics::counter!(names::ROWS).increment(count as u64),
+            Err(error) => {
+                tracing::error!(%error, rows = count, "could not write query log rows at shutdown");
+                metrics::counter!(names::DROPPED).increment(count as u64);
+                for row in &batch {
+                    dropped.record(row.at);
+                }
+            }
+        }
+    }
+}
+
+/// How many batches a shutdown writes at most.
+///
+/// The queue holds `QUEUE_DEPTH` rows, so this is room for all of them and a few
+/// that arrive while it is being emptied.
+const DRAIN_PASSES: usize = QUEUE_DEPTH / BATCH + 4;
 
 /// One batch, in one transaction.
 fn write_batch(connection: &Connection, rows: &[QueryRow]) -> Result<(), StoreError> {
@@ -1197,7 +1337,10 @@ mod tests {
             path
         };
 
-        let store = TelemetryStore { path };
+        let store = TelemetryStore {
+            path,
+            limits: Arc::new(Limits::new(Retention::default())),
+        };
         let reader = store.reader().unwrap();
         assert_eq!(reader.count().unwrap(), 50, "rows in flight were lost");
     }
@@ -1321,5 +1464,79 @@ mod tests {
         assert!(names::ROWS.ends_with("_total"), "a counter says so");
         assert!(names::DROPPED.ends_with("_total"), "a counter says so");
         assert!(!names::BYTES.ends_with("_total"), "a gauge does not");
+    }
+
+    /// A shutdown writes everything on the queue, not one batch of it. A queue
+    /// holding more than a batch used to lose the rest.
+    #[test]
+    fn stopping_writes_the_whole_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+
+        // More than one batch, and fewer than the queue holds.
+        let rows = BATCH * 3;
+        for n in 0..rows {
+            telemetry.log.record(QueryRow::new(
+                1000 + i64::try_from(n).unwrap_or(0),
+                1,
+                0,
+                Source::Cache,
+            ));
+        }
+        drop(telemetry.writer);
+
+        let written = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .between(0, i64::MAX, None, rows * 2)
+            .unwrap();
+        assert_eq!(written.rows.len(), rows, "the shutdown lost rows");
+        assert_eq!(written.dropped_in_range, 0);
+    }
+
+    /// Two rows written in one millisecond come back in a fixed order, so a caller
+    /// paging through a range sees each of them once.
+    #[test]
+    fn rows_in_one_millisecond_have_an_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        for name in ["first", "second", "third"] {
+            telemetry.log.record(QueryRow {
+                name: Some(name.to_string()),
+                ..QueryRow::new(1000, 1, 0, Source::Cache)
+            });
+        }
+        drop(telemetry.writer);
+
+        let reader = telemetry.store.reader().unwrap();
+        let all = reader.between(0, i64::MAX, None, 10).unwrap().rows;
+        assert_eq!(all.len(), 3);
+
+        // The same question twice gives the same order, and a page of one is the
+        // first of that order.
+        let again = reader.between(0, i64::MAX, None, 10).unwrap().rows;
+        assert_eq!(
+            all.iter().map(|row| row.name.clone()).collect::<Vec<_>>(),
+            again.iter().map(|row| row.name.clone()).collect::<Vec<_>>()
+        );
+        let page = reader.between(0, i64::MAX, None, 1).unwrap().rows;
+        assert_eq!(page.first().and_then(|row| row.name.clone()), all[0].name);
+    }
+
+    /// A change to the retention takes effect without a restart, and a pass reads
+    /// both bounds as they were written together.
+    #[test]
+    fn the_retention_can_be_changed_while_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
+        assert_eq!(telemetry.store.retention(), Retention::default());
+
+        let tighter = Retention {
+            max_age: Duration::from_secs(60),
+            max_bytes: 1024,
+        };
+        telemetry.store.reload(tighter);
+        assert_eq!(telemetry.store.retention(), tighter);
     }
 }

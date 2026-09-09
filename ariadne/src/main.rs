@@ -20,6 +20,7 @@ use metrics::gauge;
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder};
 use pipeline::{DnsService, Forwarding, telemetry};
 use resolver::{Resolution, RetryPolicy, Upstream, UpstreamClient};
+use state::telemetry::Retention;
 
 /// The largest UDP answer we send. 1232 is the DNS Flag Day 2020 value.
 const MAX_UDP_PAYLOAD: u16 = 1232;
@@ -183,6 +184,20 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
 
+    // The query log. A database that will not open leaves the server answering and
+    // recording nothing, which `08-state-stores.md` asks for: losing the log is not
+    // worth losing DNS.
+    let telemetry = match state::TelemetryStore::open(&roots.state.path, Retention::default()) {
+        Ok(telemetry) => Some(telemetry),
+        Err(error) => {
+            tracing::error!(%error, "the query log could not be opened, so nothing is recorded");
+            None
+        }
+    };
+    let queries = telemetry
+        .as_ref()
+        .map(|telemetry| Arc::new(telemetry.store.clone()));
+
     // What the query path answers with, before any configuration is read. The
     // first commit below reloads both with what the running generation says, and
     // nothing serves until then.
@@ -190,7 +205,11 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         TtlLimits::default(),
         cache::Cache::DEFAULT_BYTES,
     ));
-    let service = DnsService::new().with_cache(Arc::clone(&cache));
+    let mut service = DnsService::new().with_cache(Arc::clone(&cache));
+    if let Some(telemetry) = &telemetry {
+        service = service.with_query_log(telemetry.log.clone());
+    }
+    let service = service;
 
     // Where the running configuration is published, what binds a listener before
     // a generation becomes current, and what starts serving it afterwards
@@ -204,6 +223,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         listeners: Arc::clone(&listeners),
         service: service.clone(),
         cache: Arc::clone(&cache),
+        queries: queries.clone(),
         auth: Arc::clone(&auth),
         state_root: roots.state.path.clone(),
         metrics: std::sync::OnceLock::new(),
@@ -373,10 +393,19 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         api::setup::Setup::NotNeeded => {}
     }
 
-    let outcome = runtime.block_on(run(&live, &manager, &auth, &roots.runtime.path, stopping));
+    let outcome = runtime.block_on(run(
+        &live,
+        &manager,
+        &auth,
+        queries.clone(),
+        &roots.runtime.path,
+        stopping,
+    ));
 
-    // Held until the runtime stops, because dropping it stops the watching.
+    // Held until the runtime stops, because dropping either stops what it owns:
+    // the watcher stops watching, and the writer flushes what it holds and ends.
     drop(watcher);
+    drop(telemetry);
     outcome
 }
 
@@ -428,11 +457,27 @@ fn build_forwarding(settings: &config::Server) -> Forwarding {
 /// What the pipeline runs, from what a generation says.
 fn build_settings(settings: &config::Server) -> pipeline::Settings {
     pipeline::Settings {
+        // Applied where the row is made, so what is not written cannot leak
+        // (`12-privacy-levels.md`).
+        store_names: settings.store_names(),
+        store_clients: settings.store_clients(),
         // Derived, not configured. The resolution is the long part and this is
         // the whole query, so the second must outlast the first.
         deadline: settings.resolution_deadline() + ANSWER_ALLOWANCE,
         failure_ttl: Ttl::new(settings.failure_ttl()).unwrap_or(Ttl::ZERO),
         forwarding: build_forwarding(settings),
+    }
+}
+
+/// How long the query log keeps a row, from what a generation says.
+///
+/// The size limit is the store's own. An operator who cares about the disk sets the
+/// days, and a server that fills a disk with a query log is one nobody asked for
+/// (`11-query-log.md`).
+fn retention(settings: &config::Server) -> Retention {
+    Retention {
+        max_age: Duration::from_secs(u64::from(settings.retention_days()) * 24 * 60 * 60),
+        ..Retention::default()
     }
 }
 
@@ -463,6 +508,8 @@ struct Reload {
     auth: Arc<state::AuthStore>,
     /// Where the setup token lives, for the same rule.
     state_root: PathBuf,
+    /// The query log, for the retention a generation asks for.
+    queries: Option<Arc<state::TelemetryStore>>,
     /// Where `/metrics` was installed, if it was.
     ///
     /// The exporter installs a process-wide recorder that can be installed once,
@@ -506,6 +553,12 @@ impl Reload {
             .reload(snapshot.revision, build_settings(settings));
         let (limits, bytes) = cache_policy(settings);
         self.cache.reload(limits, bytes);
+
+        // How long the log keeps a row, from the next pruning pass on
+        // (`11-query-log.md`).
+        if let Some(queries) = &self.queries {
+            queries.reload(retention(settings));
+        }
 
         self.listeners.commit(snapshot, &self.service);
 
@@ -563,6 +616,7 @@ async fn run(
     live: &Arc<config::Live>,
     manager: &Arc<config::ConfigManager>,
     auth: &Arc<state::AuthStore>,
+    queries: Option<Arc<state::TelemetryStore>>,
     runtime_dir: &std::path::Path,
     mut stopping: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -597,7 +651,7 @@ async fn run(
         auth: Arc::clone(auth),
         attempts: Arc::new(api::auth::Attempts::default()),
         hashing: Arc::new(tokio::sync::Semaphore::new(api::HASHING_AT_ONCE)),
-        queries: None,
+        queries,
     };
     let socket_dir = runtime_dir.to_path_buf();
     let serving_api = tokio::spawn(async move { api::serve(&socket_dir, api).await });
@@ -670,6 +724,7 @@ mod tests {
             cache,
             auth: Arc::new(state::AuthStore::open(dir.path()).unwrap()),
             state_root: dir.path().to_path_buf(),
+            queries: None,
             metrics: std::sync::OnceLock::new(),
         };
 

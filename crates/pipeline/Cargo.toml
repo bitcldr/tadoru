@@ -9,6 +9,9 @@ description = "Answers one DNS query, whatever transport it arrived on. Knows no
 [dependencies]
 dns-proto.workspace = true
 cache.workspace = true
+# The query log's sender, which never blocks and never touches the database on
+# this thread (`docs/03-config-store-and-api/11-query-log.md`).
+state.workspace = true
 resolver.workspace = true
 ariadne-core.workspace = true
 tokio = { workspace = true, features = ["time", "sync"] }
@@ -17,6 +20,7 @@ metrics.workspace = true
 arc-swap.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
