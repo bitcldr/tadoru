@@ -34,17 +34,17 @@ persistence hacks.
       `/health`. Today a bad file stops a **start**, which is the right answer
       before anything is running and not this criterion, which is about a
       server already serving.
-- [x] All settings readable and writable via `/api/v1` with a published OpenAPI
+- [x] All settings readable and writable via `/api` with a published OpenAPI
       schema. Met 2026-09-09 for the files that exist, which are `node.toml` and
       `server.toml`. The endpoints for `blocking`, `clients`, `zones` and `users`
       arrive with the files, in phases 04 and 05.
 - [x] Query log answers "everything client X asked between two timestamps" from
       SQLite. Met 2026-09-09: every answered query becomes a row, and
-      `/api/v1/queries` takes a range, a client and a limit.
+      `/api/queries` takes a range, a client and a limit.
 - [x] First-boot setup token flow works in both a terminal and Docker. Met
       2026-09-09. A first boot with nobody in `users.toml` writes the token to a
       mode-0600 file, and prints it only from a terminal. One call to
-      `/api/v1/setup` makes the first administrator and spends it.
+      `/api/setup` makes the first administrator and spends it.
 - [x] `ariadne backup` and `ariadne restore` round-trip a full configuration. Met
       2026-09-09. Back up a configured server, wipe both roots, and restore. The
       configuration, the credentials and the audit history come back, and the server
@@ -130,14 +130,14 @@ reasoning and the open tasks.
    to get right.
 8. **State stores.** `control`, `auth`, `leases` and `telemetry`, one SQLite database
    per concern, with their own durability and their own writers.
-9. **The HTTP API.** `/api/v1` on a socket in the runtime directory, with an OpenAPI
+9. **The HTTP API.** `/api` on a socket in the runtime directory, with an OpenAPI
    document generated from the handlers. Reads answer from the published snapshot and
    every change is a command.
 10. **Authentication.** A one-time setup token makes the first administrator, then
     API tokens and session cookies. Identities are in `users.toml` and what proves
     them is in `auth.sqlite`, and a name that leaves the file loses both.
 11. **The query log.** Every answered query becomes a row, written in batches from a
-    bounded queue that never waits. `/api/v1/queries` reads a range back.
+    bounded queue that never waits. `/api/queries` reads a range back.
 12. **Privacy levels.** What an operator turns off is never written, at the point the
     row is made and again before the disk. What is already written is cleared on
     request, and that is written down.

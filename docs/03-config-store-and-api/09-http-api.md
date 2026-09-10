@@ -2,7 +2,7 @@
 
 ## What
 
-A REST interface at `/api/v1` for reading and changing everything the server
+A REST interface at `/api` for reading and changing everything the server
 does, with a published OpenAPI schema. Resources are grouped the way the
 configuration is grouped, not flattened into one settings blob. It listens on a
 Unix domain socket, and on a TCP address once the encrypted transports of phase 08 can
@@ -32,24 +32,43 @@ not understand, and the parts it did not understand are the ones that get lost.
 
 So the resources follow the files:
 
-| Path                          | Holds                                     |
-| ----------------------------- | ----------------------------------------- |
-| `/api/v1/server`              | Resolver, forwarders, cache policy        |
-| `/api/v1/node`                | Listen addresses, interfaces, services    |
-| `/api/v1/blocking`            | Blocklist sources and rules               |
-| `/api/v1/clients`             | Client identities, groups, policies       |
-| `/api/v1/zones`               | Zones, and `/zones/{id}/records`          |
-| `/api/v1/users`               | Identities and roles, never credentials   |
-| `/api/v1/setup`               | The one-time token (`10-auth-tokens.md`)  |
-| `/api/v1/session`             | Log in, log out                           |
-| `/api/v1/tokens`              | API tokens, made once and shown once      |
-| `/api/v1/users/{u}/password`  | A password for an identity                 |
-| `/api/v1/revisions`           | The generation history and rollback       |
-| `/api/v1/queries`             | The query log (`11-query-log.md`)         |
-| `/api/v1/queries/redact`      | Clear a column (`12-privacy-levels.md`)   |
-| `/api/v1/stats/hourly`        | Hour by hour (`13-stats.md`)              |
-| `/api/v1/stats/top`           | The busiest names or clients              |
-| `/api/v1/health`              | Liveness, the running revision, failures  |
+| Path                      | Holds                                    |
+| ------------------------- | ---------------------------------------- |
+| `/api/server`             | Resolver, forwarders, cache policy       |
+| `/api/node`               | Listen addresses, interfaces, services   |
+| `/api/blocking`           | Blocklist sources and rules              |
+| `/api/clients`            | Client identities, groups, policies      |
+| `/api/zones`              | Zones, and `/zones/{id}/records`         |
+| `/api/users`              | Identities and roles, never credentials  |
+| `/api/setup`              | The one-time token (`10-auth-tokens.md`) |
+| `/api/session`            | Log in, log out                          |
+| `/api/tokens`             | API tokens, made once and shown once     |
+| `/api/users/{u}/password` | A password for an identity               |
+| `/api/revisions`          | The generation history and rollback      |
+| `/api/queries`            | The query log (`11-query-log.md`)        |
+| `/api/queries/redact`     | Clear a column (`12-privacy-levels.md`)  |
+| `/api/stats/hourly`       | Hour by hour (`13-stats.md`)             |
+| `/api/stats/top`          | The busiest names or clients             |
+| `/api/health`             | Liveness, the running revision, failures |
+
+### The path carries no version
+
+`/api/server`, not `/api/v1/server`. A version in the path pays for one thing:
+serving two shapes of the interface at once. That is what lets an old client keep
+working while a new client arrives. This server does not promise that, and the
+path is where such a promise gets read into an interface that never made it.
+Pi-hole version 6 made the same choice (ADR-020).
+
+The version moves into the schema document instead. `info.version` is the
+contract's own number. It goes up on a change that breaks a client, and it is one
+digit today. A client that has to know what it is talking to reads that field
+rather than a path segment.
+
+The cost is stated rather than discovered. A breaking change breaks every script
+written against the old shape, at the moment of the upgrade, and the release notes
+are what carries that. One binary **can** serve two prefixes, so this is a choice
+about what to promise rather than a limit of the design. Reversing it means an ADR
+that says what changed about the promise.
 
 ### A change carries the revision it was made against
 
@@ -72,7 +91,7 @@ command path offers, spelled the way HTTP spells it.
 `PUT` and `PATCH` change a resource that exists. A zone has to be made and
 unmade, and phase 04's local records are a file that did not exist before.
 
-So `POST` to a collection creates (`POST /api/v1/zones`), `DELETE` removes, and
+So `POST` to a collection creates (`POST /api/zones`), `DELETE` removes, and
 both become the payloads `04-command-write-path.md` carries. Review found the
 first version had neither, and that phase 04 would have needed them immediately.
 
@@ -219,7 +238,7 @@ cancel the work.
 The answer carries the command's identifier, which is what makes the uncertainty
 resolvable. A client that sent a key sends the change again with it and gets the
 outcome. A client that sent none cannot do that: a retry derives a new
-identifier once the revision moves. It reads `/api/v1/revisions` instead and looks
+identifier once the revision moves. It reads `/api/revisions` instead and looks
 for the identifier it was given, which every row carries. The generic 503 from the timeout layer said none of
 this. The first version of this paragraph then told every client to retry with a
 key it did not have. Both found by review.
@@ -227,7 +246,7 @@ key it did not have. Both found by review.
 ### The schema is generated from the handlers
 
 `utoipa` derives the OpenAPI document from the types the handlers use, and the
-document is served at `/api/v1/openapi.json`. A test asserts it is generated,
+document is served at `/api/openapi.json`. A test asserts it is generated,
 parses, and covers every route: a route without a schema entry is a route nobody
 outside can discover.
 
@@ -274,7 +293,7 @@ history must not delay a configuration change.
 - [x] `/revisions` with the history, and `POST /revisions/{n}/rollback`.
 - [x] `/health`: liveness, the running revision, and the last failure.
 - [x] Problem documents (RFC 9457) carrying the setting and the line.
-- [x] `utoipa` schema at `/api/v1/openapi.json`.
+- [x] `utoipa` schema at `/api/openapi.json`.
 - [ ] `X-Forwarded-For` honoured only from configured proxy addresses. It needs
       the TCP listener, and ADR-018 holds that until the encrypted transports of
       phase 08 can give it TLS. Nothing reaches the socket through a proxy.
