@@ -353,3 +353,32 @@ the API was written to prevent.
   rollback is another revision, which reads correctly rather than as an
   oscillating pointer. ADR-013's other decisions stand: staged, fsynced, one
   pointer flip forward, published afterwards.
+
+## ADR-020: The API path carries no version
+
+Decided 2026-09-10, at the maintainer's call, after the API of phase 03 shipped
+under `/api/v1`.
+
+- **Context:** The first version of the management API mounted every route under
+  `/api/v1`. A version in the path pays for one thing: serving two shapes of the
+  interface at once. That is what lets a client written against the old shape keep
+  working while a client written against the new shape arrives. Nothing in this
+  project intends to do that. A common blocker, which is the closest comparable tool,
+  serves its REST interface at `/api` with no version segment.
+- **Decision:** Routes are mounted under `/api`. The interface is not promised to
+  be compatible across releases of the binary. A change that breaks a client is a
+  release and a line in the release notes, not a second prefix served beside the
+  first. The version moves into the schema document. `info.version` at
+  `/api/openapi.json` is the contract's own number, set explicitly rather than
+  taken from the crate version. It goes up on a change that breaks a client.
+- **Consequences:** Shorter paths, and the number a client checks is a number that
+  moves for a reason. A breaking change breaks every script written against the old
+  shape at the moment of the upgrade. The session cookie's `Path=/api` now matches
+  the mount exactly rather than a prefix of it.
+- **What this is not:** it is not a claim that one binary cannot serve two
+  prefixes. It can. Review was right that the first draft of this entry argued
+  that, and wrong about the same thing in the feature file. This is a choice about
+  what to promise. Two things are worth reversing it for. One is a client this
+  project does not ship and cannot update. The other is the rolling upgrade of
+  phase 12, where two nodes of one cluster run two releases and something talks to
+  both. Reversing it means a new ADR that says which one happened.

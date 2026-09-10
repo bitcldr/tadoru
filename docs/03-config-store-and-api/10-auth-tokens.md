@@ -169,7 +169,7 @@ nothing but the clock.
 ### An identity becomes an account when it has a password
 
 An administrator adds a name to `users.toml` and then sets a password for it with
-`PUT /api/v1/users/{user}/password`. Without that second step the name has a role
+`PUT /api/users/{user}/password`. Without that second step the name has a role
 and nothing that proves it, so nobody can use it. Changing your own password takes
 the one being replaced, always, so a borrowed session cannot lock its owner out of
 their own account. An administrator setting somebody else's does not, because they

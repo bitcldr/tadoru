@@ -134,7 +134,7 @@ read-only connection.
 
 ### The endpoints answer a range, not a page
 
-`GET /api/v1/stats/hourly?from=&to=` and `/stats/top?kind=domains&from=&to=`.
+`GET /api/stats/hourly?from=&to=` and `/stats/top?kind=domains&from=&to=`.
 A dashboard asks for a window and draws it; there is no cursor, because the
 answer to a window is bounded by the window.
 
