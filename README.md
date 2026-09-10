@@ -248,14 +248,19 @@ the service group. It is not on a port. An interface that can change what a netw
 resolves has no business being reachable from that network. ADR-018 holds a network
 address back until the encrypted transports of phase 08 can give it TLS.
 
-Every path below is under `/api/v1`. Two of them answer without credentials, because a
+Every path below is under `/api`. Two of them answer without credentials, because a
 monitoring system has to be able to ask whether the server is up:
 
 ```bash
 S=./data/run/api.sock
-curl -s --unix-socket $S http://localhost/api/v1/health
-curl -s --unix-socket $S http://localhost/api/v1/openapi.json
+curl -s --unix-socket $S http://localhost/api/health
+curl -s --unix-socket $S http://localhost/api/openapi.json
 ```
+
+The path carries no version, and the interface is not promised to stay compatible
+across releases (ADR-020). A client that has to know what it is talking to reads
+`info.version` in the schema document. That number goes up on a change that breaks a
+client, and it is `1` today.
 
 ### Getting in the first time
 
@@ -267,7 +272,7 @@ TOKEN=$(cat ./data/state/setup-token)
 curl -s -X POST --unix-socket $S \
   -H 'content-type: application/json' \
   -d "{\"token\":\"$TOKEN\",\"user\":\"alice\",\"password\":\"a long enough passphrase\"}" \
-  http://localhost/api/v1/setup
+  http://localhost/api/setup
 ```
 
 That writes the identity into `users.toml` as a revision, and the verifier into
@@ -285,7 +290,7 @@ cookie plus a forgery token.
 BODY=$(curl -s -D headers.txt -X POST --unix-socket $S \
   -H 'content-type: application/json' \
   -d '{"user":"alice","password":"a long enough passphrase"}' \
-  http://localhost/api/v1/session)
+  http://localhost/api/session)
 CSRF=$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrf"])')
 JAR=$(grep -i '^set-cookie:' headers.txt | sed 's/^[Ss]et-[Cc]ookie: //' | cut -d';' -f1)
 
@@ -293,7 +298,7 @@ JAR=$(grep -i '^set-cookie:' headers.txt | sed 's/^[Ss]et-[Cc]ookie: //' | cut -
 curl -s -X POST --unix-socket $S \
   -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
   -H 'content-type: application/json' -d '{"label":"a dashboard"}' \
-  http://localhost/api/v1/tokens
+  http://localhost/api/tokens
 ```
 
 A change made with a cookie must echo the session's forgery token in the
@@ -341,16 +346,16 @@ the moment somebody is watching.
 A="authorization: Bearer $TOK"
 
 # What is running, with the revision as an entity tag.
-curl -s -D - --unix-socket $S -H "$A" http://localhost/api/v1/server
+curl -s -D - --unix-socket $S -H "$A" http://localhost/api/server
 
 # Change one setting. PATCH edits the lines it names and keeps your comments.
 curl -s -X PATCH --unix-socket $S -H "$A" \
   -H 'content-type: application/json' -d '{"max_retries":4}' \
-  http://localhost/api/v1/server
+  http://localhost/api/server
 
 # Replace the whole file. PUT takes the file's text, not JSON.
 curl -s -X PUT --unix-socket $S -H "$A" \
-  --data-binary @server.toml http://localhost/api/v1/server
+  --data-binary @server.toml http://localhost/api/server
 ```
 
 `PATCH` takes an object of settings and keeps the comments and the layout you wrote.
@@ -385,15 +390,15 @@ what was answered, how long this server took, and where the answer came from.
 
 ```bash
 # The last hundred rows, newest first.
-curl -s --unix-socket $S -H "$A" "http://localhost/api/v1/queries?limit=100"
+curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?limit=100"
 
 # One client, between two moments, in milliseconds since the Unix epoch.
 curl -s --unix-socket $S -H "$A" \
-  "http://localhost/api/v1/queries?client=192.0.2.10&from=1788900000000&to=1788999999999"
+  "http://localhost/api/queries?client=192.0.2.10&from=1788900000000&to=1788999999999"
 
 # Hour by hour, and the busiest names.
-curl -s --unix-socket $S -H "$A" http://localhost/api/v1/stats/hourly
-curl -s --unix-socket $S -H "$A" "http://localhost/api/v1/stats/top?kind=domains&limit=20"
+curl -s --unix-socket $S -H "$A" http://localhost/api/stats/hourly
+curl -s --unix-socket $S -H "$A" "http://localhost/api/stats/top?kind=domains&limit=20"
 ```
 
 The answer says how many rows were dropped inside the range, so an incomplete answer
@@ -413,7 +418,7 @@ those as well:
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
   -H 'content-type: application/json' -d '{"column":"name","purge":true}' \
-  http://localhost/api/v1/queries/redact
+  http://localhost/api/queries/redact
 ```
 
 `purge` drops the aggregates built from that column too. The clearing is written down

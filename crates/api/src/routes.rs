@@ -26,7 +26,7 @@ use serde::Serialize;
 use crate::problem::Problem;
 use crate::{ApiState, WRITE_TIMEOUT, auth, setup as setup_token};
 
-/// Every route under `/api/v1`.
+/// Every route under `/api`.
 pub fn router() -> Router<ApiState> {
     Router::new()
         .route("/health", get(health))
@@ -52,22 +52,22 @@ pub fn router() -> Router<ApiState> {
 
 /// What the paths are, for the test that asserts the schema covers them.
 pub const PATHS: &[&str] = &[
-    "/api/v1/health",
-    "/api/v1/openapi.json",
-    "/api/v1/server",
-    "/api/v1/node",
-    "/api/v1/users",
-    "/api/v1/revisions",
-    "/api/v1/revisions/{revision}/rollback",
-    "/api/v1/setup",
-    "/api/v1/session",
-    "/api/v1/tokens",
-    "/api/v1/tokens/{token}",
-    "/api/v1/users/{user}/password",
-    "/api/v1/queries",
-    "/api/v1/queries/redact",
-    "/api/v1/stats/hourly",
-    "/api/v1/stats/top",
+    "/api/health",
+    "/api/openapi.json",
+    "/api/server",
+    "/api/node",
+    "/api/users",
+    "/api/revisions",
+    "/api/revisions/{revision}/rollback",
+    "/api/setup",
+    "/api/session",
+    "/api/tokens",
+    "/api/tokens/{token}",
+    "/api/users/{user}/password",
+    "/api/queries",
+    "/api/queries/redact",
+    "/api/stats/hourly",
+    "/api/stats/top",
 ];
 
 /// Whether the server is answering, and what it is answering with.
@@ -102,7 +102,7 @@ pub struct Failure {
 /// Liveness, and what is running.
 #[utoipa::path(
     get,
-    path = "/api/v1/health",
+    path = "/api/health",
     responses((status = 200, body = Health, description = "The server is answering")),
 )]
 async fn health(State(state): State<ApiState>) -> axum::response::Response {
@@ -162,7 +162,7 @@ fn tagged(revision: u64, body: impl IntoResponse) -> axum::response::Response {
 /// The OpenAPI document for this API.
 #[utoipa::path(
     get,
-    path = "/api/v1/openapi.json",
+    path = "/api/openapi.json",
     responses((status = 200, description = "The OpenAPI document")),
 )]
 async fn openapi() -> impl IntoResponse {
@@ -179,7 +179,7 @@ async fn openapi() -> impl IntoResponse {
 /// How this server resolves.
 #[utoipa::path(
     get,
-    path = "/api/v1/server",
+    path = "/api/server",
     responses((status = 200, description = "The resolver settings that are running")),
 )]
 async fn read_server(
@@ -202,7 +202,7 @@ async fn read_server(
 /// What this machine does.
 #[utoipa::path(
     get,
-    path = "/api/v1/node",
+    path = "/api/node",
     responses((status = 200, description = "The node settings that are running")),
 )]
 async fn read_node(State(state): State<ApiState>, headers: HeaderMap) -> axum::response::Response {
@@ -219,7 +219,7 @@ async fn read_node(State(state): State<ApiState>, headers: HeaderMap) -> axum::r
 /// Who can use the management interface.
 #[utoipa::path(
     get,
-    path = "/api/v1/users",
+    path = "/api/users",
     responses(
         (status = 200, description = "The identities and roles that are running"),
         (status = 401, body = Problem, description = "No credentials, or none this server knows"),
@@ -246,7 +246,7 @@ async fn read_users(State(state): State<ApiState>, headers: HeaderMap) -> axum::
 /// Change who exists, or what they may do.
 #[utoipa::path(
     patch,
-    path = "/api/v1/users",
+    path = "/api/users",
     request_body = serde_json::Value,
     responses(
         (status = 200, description = "Applied, with the revision it became"),
@@ -284,7 +284,7 @@ async fn patch_users(
 /// Change the settings this names, and leave the rest of the file alone.
 #[utoipa::path(
     patch,
-    path = "/api/v1/server",
+    path = "/api/server",
     request_body = serde_json::Value,
     responses(
         (status = 200, description = "Applied, with the revision it became"),
@@ -360,7 +360,7 @@ async fn still_carried(
     if columns.is_empty() {
         return Vec::new();
     }
-    let clear_with = String::from("POST /api/v1/queries/redact");
+    let clear_with = String::from("POST /api/queries/redact");
     let Some(store) = state.queries.clone() else {
         return columns
             .into_iter()
@@ -411,7 +411,7 @@ async fn still_carried(
 
 #[utoipa::path(
     patch,
-    path = "/api/v1/node",
+    path = "/api/node",
     request_body = serde_json::Value,
     responses(
         (status = 200, description = "Applied, with the revision it became"),
@@ -444,7 +444,7 @@ async fn patch_node(
 /// Replace the whole file with the text in the body.
 #[utoipa::path(
     put,
-    path = "/api/v1/server",
+    path = "/api/server",
     request_body = String,
     responses(
         (status = 200, description = "Applied, with the revision it became"),
@@ -472,7 +472,7 @@ async fn replace_server(
 
 #[utoipa::path(
     put,
-    path = "/api/v1/node",
+    path = "/api/node",
     request_body = String,
     responses(
         (status = 200, description = "Applied, with the revision it became"),
@@ -522,7 +522,7 @@ pub struct Identity {
 /// Create the first administrator, once, with the setup token (ADR-008).
 #[utoipa::path(
     post,
-    path = "/api/v1/setup",
+    path = "/api/setup",
     request_body = Setup,
     responses(
         (status = 200, body = Identity, description = "The first administrator now exists"),
@@ -766,7 +766,7 @@ pub struct Login {
 /// Log in, and get a session cookie.
 #[utoipa::path(
     post,
-    path = "/api/v1/session",
+    path = "/api/session",
     request_body = Login,
     responses(
         (status = 200, body = Identity, description = "Logged in, with the cookie set"),
@@ -888,7 +888,7 @@ static ABSENT_VERIFIER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|
 /// End this session.
 #[utoipa::path(
     delete,
-    path = "/api/v1/session",
+    path = "/api/session",
     responses(
         (status = 204, description = "The session is over"),
         (status = 401, body = Problem, description = "There was no session to end"),
@@ -983,7 +983,7 @@ pub const MAX_QUERY_ROWS: usize = 1000;
 /// What was asked, and answered, between two moments.
 #[utoipa::path(
     get,
-    path = "/api/v1/queries",
+    path = "/api/queries",
     params(Range),
     responses(
         (status = 200, body = Queries, description = "The rows, newest first"),
@@ -1092,7 +1092,7 @@ pub struct Redacted {
 /// redactions, because clearing a column is a thing somebody did.
 #[utoipa::path(
     post,
-    path = "/api/v1/queries/redact",
+    path = "/api/queries/redact",
     request_body = Redact,
     responses(
         (status = 200, body = Redacted, description = "The column is clear"),
@@ -1150,7 +1150,7 @@ async fn redact(
                 "The column may still be being cleared",
                 format!(
                     "the query log's writer has held this for {} seconds. Read \
-                     /api/v1/queries to see whether the column is clear",
+                     /api/queries to see whether the column is clear",
                     WRITE_TIMEOUT.as_secs()
                 ),
             )
@@ -1237,7 +1237,7 @@ pub const MAX_RANKED: usize = 1000;
 /// year be answered after the rows were pruned (`13-stats.md`).
 #[utoipa::path(
     get,
-    path = "/api/v1/stats/hourly",
+    path = "/api/stats/hourly",
     params(Hours),
     responses(
         (status = 200, body = Vec<Hour>, description = "The hours, oldest first"),
@@ -1288,7 +1288,7 @@ async fn hourly(
 /// The busiest names or clients across a range.
 #[utoipa::path(
     get,
-    path = "/api/v1/stats/top",
+    path = "/api/stats/top",
     params(TopOf),
     responses(
         (status = 200, body = Vec<Rank>, description = "The busiest first"),
@@ -1377,7 +1377,7 @@ pub struct NewPassword {
 /// administrator adds is a name nobody can use.
 #[utoipa::path(
     put,
-    path = "/api/v1/users/{user}/password",
+    path = "/api/users/{user}/password",
     params(("user" = String, Path, description = "Whose password")),
     request_body = NewPassword,
     responses(
@@ -1537,7 +1537,7 @@ pub struct Created {
 /// The tokens that act for you.
 #[utoipa::path(
     get,
-    path = "/api/v1/tokens",
+    path = "/api/tokens",
     responses(
         (status = 200, body = Vec<TokenRow>, description = "Your tokens, newest first"),
         (status = 401, body = Problem, description = "No credentials, or none this server knows"),
@@ -1579,7 +1579,7 @@ async fn list_tokens(
 /// Make a token that acts for you.
 #[utoipa::path(
     post,
-    path = "/api/v1/tokens",
+    path = "/api/tokens",
     request_body = NewToken,
     responses(
         (status = 200, body = Created, description = "The token, shown this once only"),
@@ -1631,7 +1631,7 @@ async fn create_token(
 /// Revoke a token.
 #[utoipa::path(
     delete,
-    path = "/api/v1/tokens/{token}",
+    path = "/api/tokens/{token}",
     params(("token" = String, Path, description = "The token's identifier, not the token")),
     responses(
         (status = 204, description = "It is gone"),
@@ -1738,7 +1738,7 @@ pub struct Revision {
 /// The generation history, newest first.
 #[utoipa::path(
     get,
-    path = "/api/v1/revisions",
+    path = "/api/revisions",
     responses((status = 200, body = Vec<Revision>, description = "What has been applied")),
 )]
 async fn revisions(State(state): State<ApiState>, headers: HeaderMap) -> axum::response::Response {
@@ -1787,7 +1787,7 @@ async fn revisions(State(state): State<ApiState>, headers: HeaderMap) -> axum::r
 /// Put an older revision's content back, as a new revision.
 #[utoipa::path(
     post,
-    path = "/api/v1/revisions/{revision}/rollback",
+    path = "/api/revisions/{revision}/rollback",
     params(("revision" = u64, Path, description = "The revision whose content to restore")),
     responses(
         (status = 200, description = "Applied, with the new revision it became"),
@@ -2060,7 +2060,7 @@ async fn apply_and_say(
                     "the write path has held this for {} seconds, so this change \
                      is neither applied nor refused yet. It is command {name}. \
                      Send it again with the same Idempotency-Key to get its \
-                     outcome, or read /api/v1/revisions and look for that \
+                     outcome, or read /api/revisions and look for that \
                      identifier",
                     WRITE_TIMEOUT.as_secs(),
                     name = id_for_answer,
@@ -2187,10 +2187,21 @@ fn now_seconds() -> i64 {
     )),
     info(
         title = "Ariadne",
+        version = CONTRACT_VERSION,
         description = "The management API. Every change is a command and every read is what the server is running.",
     )
 )]
 pub struct ApiDoc;
+
+/// The number a client checks to know what shape it is talking to.
+///
+/// The path carries no version (ADR-020), so this field is the whole
+/// discriminator. It goes up on a change that breaks a client, and never for a
+/// release that does not. The crate version cannot do this job: it moves for every
+/// release and it does not move during development, so a client watching it learns
+/// both too much and nothing. Review was right that the first version of ADR-020
+/// promised a discriminator the default did not give.
+pub const CONTRACT_VERSION: &str = "1";
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -2215,7 +2226,7 @@ mod tests {
     /// none. This is the same wait a dashboard would see.
     async fn wait_for_rows(router: &Router, want: usize) {
         for _ in 0..40 {
-            let (_, body) = call(router, get("/api/v1/queries")).await;
+            let (_, body) = call(router, get("/api/queries")).await;
             let answered: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
             if answered["rows"]
                 .as_array()
@@ -2250,7 +2261,7 @@ mod tests {
     fn patch(body: &str) -> Request<Body> {
         signed()
             .method("PATCH")
-            .uri("/api/v1/server")
+            .uri("/api/server")
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap()
@@ -2266,7 +2277,7 @@ mod tests {
     #[tokio::test]
     async fn every_route_is_in_the_schema() {
         let (_dir, router, _) = served();
-        let (status, body) = call(&router, get("/api/v1/openapi.json")).await;
+        let (status, body) = call(&router, get("/api/openapi.json")).await;
         assert_eq!(status, StatusCode::OK);
 
         let document: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -2286,11 +2297,56 @@ mod tests {
         );
     }
 
+    /// The mount is `/api`, and the old versioned prefix is gone rather than
+    /// answering both ways. A move that leaves the old paths working leaves two
+    /// interfaces, which is the thing ADR-020 decided against.
+    #[tokio::test]
+    async fn the_mount_is_api_and_nothing_else() {
+        let (_dir, router, _) = served();
+
+        assert_eq!(call(&router, get("/api/health")).await.0, StatusCode::OK);
+        for gone in [
+            "/api/v1/health",
+            "/api/health/",
+            "/apiary/health",
+            "/health",
+        ] {
+            assert_eq!(
+                call(&router, get(gone)).await.0,
+                StatusCode::NOT_FOUND,
+                "{gone} still answers"
+            );
+        }
+
+        // A known path with the wrong method is 405, not 404. A client that gets 404
+        // there looks for a path that is right in front of it.
+        let posted = signed()
+            .method("POST")
+            .uri("/api/health")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            call(&router, posted).await.0,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+    }
+
+    /// The schema carries the contract version, because the path no longer carries
+    /// one (ADR-020). A client with no discriminator anywhere cannot tell what it is
+    /// talking to.
+    #[tokio::test]
+    async fn the_schema_says_which_contract_it_is() {
+        let (_dir, router, _) = served();
+        let (_, body) = call(&router, get("/api/openapi.json")).await;
+        let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(document["info"]["version"], CONTRACT_VERSION);
+    }
+
     /// A read answers from the snapshot, which is what the server is running.
     #[tokio::test]
     async fn a_read_answers_what_is_running() {
         let (_dir, router, _) = served();
-        let (status, body) = call(&router, get("/api/v1/health")).await;
+        let (status, body) = call(&router, get("/api/health")).await;
         assert_eq!(status, StatusCode::OK);
 
         let health: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -2347,7 +2403,7 @@ mod tests {
 
         let request = signed()
             .method("PATCH")
-            .uri("/api/v1/server")
+            .uri("/api/server")
             .header("if-match", "\"1\"")
             .body(Body::from(r#"{"max_retries":5}"#))
             .unwrap();
@@ -2371,7 +2427,7 @@ mod tests {
         let keyed = || {
             signed()
                 .method("PATCH")
-                .uri("/api/v1/server")
+                .uri("/api/server")
                 .header("idempotency-key", "the-same-change")
                 .body(Body::from(r#"{"latency_alpha":42}"#))
                 .unwrap()
@@ -2398,7 +2454,7 @@ mod tests {
 
         let request = signed()
             .method("POST")
-            .uri("/api/v1/revisions/1/rollback")
+            .uri("/api/revisions/1/rollback")
             .body(Body::empty())
             .unwrap();
         let (status, body) = call(&router, request).await;
@@ -2420,7 +2476,7 @@ mod tests {
         call(&router, patch(r#"{"max_retries":3}"#)).await;
         call(&router, patch(r#"{"max_retries":900}"#)).await;
 
-        let (status, body) = call(&router, get("/api/v1/revisions")).await;
+        let (status, body) = call(&router, get("/api/revisions")).await;
         assert_eq!(status, StatusCode::OK);
         let history: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
 
@@ -2449,7 +2505,7 @@ mod tests {
 
         let request = signed()
             .method("PUT")
-            .uri("/api/v1/server")
+            .uri("/api/server")
             .header("content-type", "text/plain")
             .body(Body::from("latency_alpha = 30\n"))
             .unwrap();
@@ -2475,7 +2531,7 @@ mod tests {
         let (_dir, router, manager) = served();
         let request = signed()
             .method("PUT")
-            .uri("/api/v1/server")
+            .uri("/api/server")
             .body(Body::from("this is not TOML at all"))
             .unwrap();
         let (status, body) = call(&router, request).await;
@@ -2540,7 +2596,7 @@ mod tests {
         let against = || {
             signed()
                 .method("PATCH")
-                .uri("/api/v1/server")
+                .uri("/api/server")
                 .header("if-match", "\"1\"")
                 .body(Body::from(r#"{"max_retries":4}"#))
                 .unwrap()
@@ -2563,7 +2619,7 @@ mod tests {
         let keyed = |body: &str| {
             signed()
                 .method("PATCH")
-                .uri("/api/v1/server")
+                .uri("/api/server")
                 .header("idempotency-key", "reused")
                 .body(Body::from(body.to_string()))
                 .unwrap()
@@ -2591,7 +2647,7 @@ mod tests {
         let (_dir, router, manager) = served();
         let request = signed()
             .method("PATCH")
-            .uri("/api/v1/server")
+            .uri("/api/server")
             .header("idempotency-key", "   ")
             .body(Body::from(r#"{"max_retries":4}"#))
             .unwrap();
@@ -2607,7 +2663,7 @@ mod tests {
     #[tokio::test]
     async fn a_read_carries_the_revision_as_an_entity_tag() {
         let (_dir, router, _) = served();
-        for path in ["/api/v1/server", "/api/v1/node", "/api/v1/health"] {
+        for path in ["/api/server", "/api/node", "/api/health"] {
             let response = router.clone().oneshot(get(path)).await.unwrap();
             assert_eq!(
                 response.headers().get("etag").unwrap(),
@@ -2619,7 +2675,7 @@ mod tests {
         // And the tag a read gives is a tag a change is accepted against.
         let request = signed()
             .method("PATCH")
-            .uri("/api/v1/server")
+            .uri("/api/server")
             .header("if-match", "\"1\"")
             .body(Body::from(r#"{"max_retries":4}"#))
             .unwrap();
@@ -2634,12 +2690,12 @@ mod tests {
         let (_dir, router, _) = served();
         call(&router, patch(r#"{"max_retries":6}"#)).await;
 
-        let (status, body) = call(&router, get("/api/v1/server")).await;
+        let (status, body) = call(&router, get("/api/server")).await;
         assert_eq!(status, StatusCode::OK);
         let settings: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(settings["max_retries"], 6, "{body}");
 
-        let (_, health) = call(&router, get("/api/v1/health")).await;
+        let (_, health) = call(&router, get("/api/health")).await;
         let health: serde_json::Value = serde_json::from_str(&health).unwrap();
         assert_eq!(health["revision"], 2);
     }
@@ -2649,12 +2705,12 @@ mod tests {
     #[tokio::test]
     async fn health_reports_the_last_refusal() {
         let (_dir, router, _) = served();
-        let (_, before) = call(&router, get("/api/v1/health")).await;
+        let (_, before) = call(&router, get("/api/health")).await;
         assert!(!before.contains("last_failure"), "{before}");
 
         call(&router, patch(r#"{"max_retries":900}"#)).await;
 
-        let (_, after) = call(&router, get("/api/v1/health")).await;
+        let (_, after) = call(&router, get("/api/health")).await;
         let health: serde_json::Value = serde_json::from_str(&after).unwrap();
         assert!(
             health["last_failure"]["problem"]
@@ -2672,7 +2728,7 @@ mod tests {
     #[tokio::test]
     async fn the_schema_and_the_router_agree_about_methods() {
         let (_dir, router, _) = served();
-        let (_, body) = call(&router, get("/api/v1/openapi.json")).await;
+        let (_, body) = call(&router, get("/api/openapi.json")).await;
         let document: serde_json::Value = serde_json::from_str(&body).unwrap();
 
         for path in PATHS {
@@ -2717,7 +2773,7 @@ mod tests {
         let keyed = || {
             signed()
                 .method("PATCH")
-                .uri("/api/v1/server")
+                .uri("/api/server")
                 .header("idempotency-key", "the-bad-one")
                 .body(Body::from(r#"{"max_retries":900}"#))
                 .unwrap()
@@ -2773,16 +2829,16 @@ mod tests {
         };
 
         for (method, path) in [
-            ("GET", "/api/v1/server"),
-            ("GET", "/api/v1/node"),
-            ("GET", "/api/v1/users"),
-            ("GET", "/api/v1/revisions"),
-            ("GET", "/api/v1/tokens"),
-            ("PATCH", "/api/v1/server"),
-            ("PUT", "/api/v1/node"),
-            ("POST", "/api/v1/tokens"),
-            ("POST", "/api/v1/revisions/1/rollback"),
-            ("DELETE", "/api/v1/tokens/abc"),
+            ("GET", "/api/server"),
+            ("GET", "/api/node"),
+            ("GET", "/api/users"),
+            ("GET", "/api/revisions"),
+            ("GET", "/api/tokens"),
+            ("PATCH", "/api/server"),
+            ("PUT", "/api/node"),
+            ("POST", "/api/tokens"),
+            ("POST", "/api/revisions/1/rollback"),
+            ("DELETE", "/api/tokens/abc"),
         ] {
             let (status, body) = call(&router, bare(method, path)).await;
             assert_eq!(
@@ -2794,7 +2850,7 @@ mod tests {
 
         // Liveness and the schema are open, because a monitoring system has to be
         // able to ask whether the server is up.
-        for path in ["/api/v1/health", "/api/v1/openapi.json"] {
+        for path in ["/api/health", "/api/openapi.json"] {
             let request = Request::builder().uri(path).body(Body::empty()).unwrap();
             assert_eq!(call(&router, request).await.0, StatusCode::OK, "{path}");
         }
@@ -2809,7 +2865,7 @@ mod tests {
         let (_dir, router, _) = served();
         let with = |token: &str| {
             Request::builder()
-                .uri("/api/v1/server")
+                .uri("/api/server")
                 .header("authorization", format!("Bearer {token}"))
                 .body(Body::empty())
                 .unwrap()
@@ -2835,7 +2891,7 @@ mod tests {
         let (_dir, state, manager, _) = crate::testing::served_as(config::Role::Viewer);
         let router = crate::router(state);
 
-        let (read, _) = call(&router, get("/api/v1/server")).await;
+        let (read, _) = call(&router, get("/api/server")).await;
         assert_eq!(read, StatusCode::OK, "a viewer reads");
 
         let (status, body) = call(&router, patch(r#"{"max_retries":4}"#)).await;
@@ -2860,7 +2916,7 @@ mod tests {
 
         let request = signed()
             .method("PATCH")
-            .uri("/api/v1/users")
+            .uri("/api/users")
             .body(Body::from(r#"{"user.bob.role":"viewer"}"#))
             .unwrap();
         let (status, body) = call(&router, request).await;
@@ -2869,7 +2925,7 @@ mod tests {
         // And reading who exists is an administrator's business too: a role is a
         // fact about somebody else.
         assert_eq!(
-            call(&router, get("/api/v1/users")).await.0,
+            call(&router, get("/api/users")).await.0,
             StatusCode::FORBIDDEN
         );
         assert_eq!(manager.generations().current().unwrap(), Some(2));
@@ -2882,13 +2938,13 @@ mod tests {
         let (_dir, router, manager) = served();
         let request = signed()
             .method("PATCH")
-            .uri("/api/v1/users")
+            .uri("/api/users")
             .body(Body::from(r#"{"user.bob.role":"viewer"}"#))
             .unwrap();
         let (status, body) = call(&router, request).await;
         assert_eq!(status, StatusCode::OK, "{body}");
 
-        let (_, read) = call(&router, get("/api/v1/users")).await;
+        let (_, read) = call(&router, get("/api/users")).await;
         let users: serde_json::Value = serde_json::from_str(&read).unwrap();
         assert_eq!(users["user"]["bob"]["role"], "viewer");
 
@@ -2911,7 +2967,7 @@ mod tests {
         let (_dir, router, manager) = served();
         let request = signed()
             .method("PATCH")
-            .uri("/api/v1/users")
+            .uri("/api/users")
             .body(Body::from(r#"{"user.bob.role":"superuser"}"#))
             .unwrap();
         let (status, body) = call(&router, request).await;
@@ -2929,7 +2985,7 @@ mod tests {
 
         let request = signed()
             .method("POST")
-            .uri("/api/v1/tokens")
+            .uri("/api/tokens")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"label":"a script"}"#))
             .unwrap();
@@ -2942,7 +2998,7 @@ mod tests {
         // It works.
         let with_new = || {
             Request::builder()
-                .uri("/api/v1/server")
+                .uri("/api/server")
                 .header("authorization", format!("Bearer {token}"))
                 .body(Body::empty())
                 .unwrap()
@@ -2950,7 +3006,7 @@ mod tests {
         assert_eq!(call(&router, with_new()).await.0, StatusCode::OK);
 
         // The list carries the label and never the token.
-        let (_, listed) = call(&router, get("/api/v1/tokens")).await;
+        let (_, listed) = call(&router, get("/api/tokens")).await;
         assert!(listed.contains("a script"), "{listed}");
         assert!(
             !listed.contains(&token),
@@ -2960,7 +3016,7 @@ mod tests {
         // And revoking it stops it at once.
         let request = signed()
             .method("DELETE")
-            .uri(format!("/api/v1/tokens/{id}"))
+            .uri(format!("/api/tokens/{id}"))
             .body(Body::empty())
             .unwrap();
         assert_eq!(call(&router, request).await.0, StatusCode::NO_CONTENT);
@@ -2979,7 +3035,7 @@ mod tests {
         let redeem = |token: String| {
             Request::builder()
                 .method("POST")
-                .uri("/api/v1/setup")
+                .uri("/api/setup")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     serde_json::json!({
@@ -3031,7 +3087,7 @@ mod tests {
         let redeem = |user: &str, password: &str| {
             Request::builder()
                 .method("POST")
-                .uri("/api/v1/setup")
+                .uri("/api/setup")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     serde_json::json!({
@@ -3066,7 +3122,7 @@ mod tests {
 
         let setup = Request::builder()
             .method("POST")
-            .uri("/api/v1/setup")
+            .uri("/api/setup")
             .header("content-type", "application/json")
             .body(Body::from(
                 serde_json::json!({
@@ -3081,7 +3137,7 @@ mod tests {
 
         let login = Request::builder()
             .method("POST")
-            .uri("/api/v1/session")
+            .uri("/api/session")
             .header("content-type", "application/json")
             .body(Body::from(
                 serde_json::json!({"user": "alice", "password": "a long enough passphrase"})
@@ -3111,7 +3167,7 @@ mod tests {
 
         // A read needs no forgery token: another site cannot see the answer.
         let read = Request::builder()
-            .uri("/api/v1/server")
+            .uri("/api/server")
             .header("cookie", &jar)
             .body(Body::empty())
             .unwrap();
@@ -3122,7 +3178,7 @@ mod tests {
         let change = |csrf: Option<&str>| {
             let mut builder = Request::builder()
                 .method("PATCH")
-                .uri("/api/v1/server")
+                .uri("/api/server")
                 .header("cookie", &jar)
                 .header("content-type", "application/json");
             if let Some(csrf) = csrf {
@@ -3142,14 +3198,14 @@ mod tests {
         // Logging out ends it, and the cookie stops working at once.
         let out = Request::builder()
             .method("DELETE")
-            .uri("/api/v1/session")
+            .uri("/api/session")
             .header("cookie", &jar)
             .header("x-csrf-token", &csrf)
             .body(Body::empty())
             .unwrap();
         assert_eq!(call(&router, out).await.0, StatusCode::NO_CONTENT);
         let read = Request::builder()
-            .uri("/api/v1/server")
+            .uri("/api/server")
             .header("cookie", &jar)
             .body(Body::empty())
             .unwrap();
@@ -3174,7 +3230,7 @@ mod tests {
         let router = crate::router(state);
         let setup = Request::builder()
             .method("POST")
-            .uri("/api/v1/setup")
+            .uri("/api/setup")
             .header("content-type", "application/json")
             .body(Body::from(
                 serde_json::json!({
@@ -3190,7 +3246,7 @@ mod tests {
         let attempt = |user: &str, password: &str| {
             Request::builder()
                 .method("POST")
-                .uri("/api/v1/session")
+                .uri("/api/session")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     serde_json::json!({"user": user, "password": password}).to_string(),
@@ -3232,7 +3288,7 @@ mod tests {
 
         let invented = Request::builder()
             .method("POST")
-            .uri("/api/v1/setup")
+            .uri("/api/setup")
             .header("content-type", "application/json")
             .body(Body::from(
                 serde_json::json!({
@@ -3266,7 +3322,7 @@ mod tests {
         let redeem = |user: &str| {
             Request::builder()
                 .method("POST")
-                .uri("/api/v1/setup")
+                .uri("/api/setup")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     serde_json::json!({
@@ -3315,7 +3371,7 @@ mod tests {
 
         let back = Request::builder()
             .method("POST")
-            .uri("/api/v1/revisions/1/rollback")
+            .uri("/api/revisions/1/rollback")
             .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
             .body(Body::empty())
             .unwrap();
@@ -3330,7 +3386,7 @@ mod tests {
         call(&router, patch(r#"{"max_retries":4}"#)).await;
         let back = signed()
             .method("POST")
-            .uri("/api/v1/revisions/1/rollback")
+            .uri("/api/revisions/1/rollback")
             .body(Body::empty())
             .unwrap();
         let (allowed, body) = call(&router, back).await;
@@ -3346,7 +3402,7 @@ mod tests {
         let demote = |body: &str| {
             signed()
                 .method("PATCH")
-                .uri("/api/v1/users")
+                .uri("/api/users")
                 .body(Body::from(body.to_string()))
                 .unwrap()
         };
@@ -3385,7 +3441,7 @@ mod tests {
         let with = |cookie: String, csrf: Option<&str>| {
             let mut builder = Request::builder()
                 .method("PATCH")
-                .uri("/api/v1/server")
+                .uri("/api/server")
                 .header("cookie", cookie)
                 .header("content-type", "application/json");
             if let Some(csrf) = csrf {
@@ -3432,7 +3488,7 @@ mod tests {
         let (presented, whole) = ariadne_core::Presented::generate();
         let request = signed()
             .method("PATCH")
-            .uri("/api/v1/users")
+            .uri("/api/users")
             .body(Body::from(r#"{"user.bob.role":"operator"}"#))
             .unwrap();
         assert_eq!(call(&router, request).await.0, StatusCode::OK);
@@ -3450,7 +3506,7 @@ mod tests {
         .unwrap();
         let as_bob = || {
             Request::builder()
-                .uri("/api/v1/server")
+                .uri("/api/server")
                 .header("authorization", format!("Bearer {}", whole.expose()))
                 .body(Body::empty())
                 .unwrap()
@@ -3516,7 +3572,7 @@ mod tests {
 
         let add = signed()
             .method("PATCH")
-            .uri("/api/v1/users")
+            .uri("/api/users")
             .body(Body::from(r#"{"user.bob.role":"operator"}"#))
             .unwrap();
         assert_eq!(call(&router, add).await.0, StatusCode::OK);
@@ -3525,7 +3581,7 @@ mod tests {
         let set = |user: &str, body: serde_json::Value| {
             signed()
                 .method("PUT")
-                .uri(format!("/api/v1/users/{user}/password"))
+                .uri(format!("/api/users/{user}/password"))
                 .header("content-type", "application/json")
                 .body(Body::from(body.to_string()))
                 .unwrap()
@@ -3544,7 +3600,7 @@ mod tests {
         let login = |password: &str| {
             Request::builder()
                 .method("POST")
-                .uri("/api/v1/session")
+                .uri("/api/session")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     serde_json::json!({"user": "bob", "password": password}).to_string(),
@@ -3595,7 +3651,7 @@ mod tests {
         let change = |body: serde_json::Value| {
             signed()
                 .method("PUT")
-                .uri("/api/v1/users/tester/password")
+                .uri("/api/users/tester/password")
                 .header("content-type", "application/json")
                 .body(Body::from(body.to_string()))
                 .unwrap()
@@ -3653,7 +3709,7 @@ mod tests {
 
         let out = Request::builder()
             .method("DELETE")
-            .uri("/api/v1/session")
+            .uri("/api/session")
             .header("cookie", format!("ariadne_session={}", whole.expose()))
             .header("x-csrf-token", "the-forgery-token")
             .body(Body::empty())
@@ -3668,7 +3724,7 @@ mod tests {
 
         let make = signed()
             .method("POST")
-            .uri("/api/v1/tokens")
+            .uri("/api/tokens")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"label":"a dashboard"}"#))
             .unwrap();
@@ -3679,7 +3735,7 @@ mod tests {
 
         let revoke = signed()
             .method("DELETE")
-            .uri(format!("/api/v1/tokens/{id}"))
+            .uri(format!("/api/tokens/{id}"))
             .body(Body::empty())
             .unwrap();
         assert_eq!(call(&router, revoke).await.0, StatusCode::NO_CONTENT);
@@ -3691,7 +3747,7 @@ mod tests {
     async fn the_query_log_answers_a_range() {
         let (_dir, router, _) = served();
 
-        let (status, body) = call(&router, get("/api/v1/queries")).await;
+        let (status, body) = call(&router, get("/api/queries")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
         let rows = answered["rows"].as_array().expect("rows");
@@ -3703,17 +3759,17 @@ mod tests {
         assert_eq!(answered["dropped_in_range"], 0);
 
         // A range that holds one of them.
-        let (_, body) = call(&router, get("/api/v1/queries?from=1500&to=2500")).await;
+        let (_, body) = call(&router, get("/api/queries?from=1500&to=2500")).await;
         let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(answered["rows"].as_array().unwrap().len(), 1, "{body}");
 
         // A client that asked nothing.
-        let (_, body) = call(&router, get("/api/v1/queries?client=198.51.100.9")).await;
+        let (_, body) = call(&router, get("/api/queries?client=198.51.100.9")).await;
         let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert!(answered["rows"].as_array().unwrap().is_empty(), "{body}");
 
         // And a limit.
-        let (_, body) = call(&router, get("/api/v1/queries?limit=1")).await;
+        let (_, body) = call(&router, get("/api/queries?limit=1")).await;
         let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(answered["rows"].as_array().unwrap().len(), 1, "{body}");
     }
@@ -3724,10 +3780,10 @@ mod tests {
     async fn a_range_that_cannot_be_read_is_refused() {
         let (_dir, router, _) = served();
 
-        let (status, body) = call(&router, get("/api/v1/queries?from=2000&to=1000")).await;
+        let (status, body) = call(&router, get("/api/queries?from=2000&to=1000")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 
-        let (status, body) = call(&router, get("/api/v1/queries?client=not-an-address")).await;
+        let (status, body) = call(&router, get("/api/queries?client=not-an-address")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     }
 
@@ -3737,13 +3793,10 @@ mod tests {
         let (_dir, state, _manager, _) = crate::testing::served_as(config::Role::Viewer);
         let router = crate::router(state);
 
-        assert_eq!(
-            call(&router, get("/api/v1/queries")).await.0,
-            StatusCode::OK
-        );
+        assert_eq!(call(&router, get("/api/queries")).await.0, StatusCode::OK);
 
         let bare = Request::builder()
-            .uri("/api/v1/queries")
+            .uri("/api/queries")
             .body(Body::empty())
             .unwrap();
         assert_eq!(call(&router, bare).await.0, StatusCode::UNAUTHORIZED);
@@ -3757,7 +3810,7 @@ mod tests {
         state.queries = None;
         let router = crate::router(state);
 
-        let (status, body) = call(&router, get("/api/v1/queries")).await;
+        let (status, body) = call(&router, get("/api/queries")).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     }
 
@@ -3804,7 +3857,7 @@ mod tests {
         let ask = |body: &str| {
             signed()
                 .method("POST")
-                .uri("/api/v1/queries/redact")
+                .uri("/api/queries/redact")
                 .header("content-type", "application/json")
                 .body(Body::from(body.to_string()))
                 .unwrap()
@@ -3819,7 +3872,7 @@ mod tests {
 
         // The rows are still there, without the name, and the client is untouched:
         // the two are separate decisions.
-        let (_, body) = call(&router, get("/api/v1/queries")).await;
+        let (_, body) = call(&router, get("/api/queries")).await;
         let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
         let rows = answered["rows"].as_array().expect("rows");
         assert_eq!(rows.len(), 2, "{body}");
@@ -3842,7 +3895,7 @@ mod tests {
 
         let request = signed()
             .method("POST")
-            .uri("/api/v1/queries/redact")
+            .uri("/api/queries/redact")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"column":"client"}"#))
             .unwrap();
@@ -3852,7 +3905,7 @@ mod tests {
         assert_eq!(done["column"], "client");
         assert_eq!(done["rows"], 2);
 
-        let (_, body) = call(&router, get("/api/v1/queries")).await;
+        let (_, body) = call(&router, get("/api/queries")).await;
         let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
         let rows = answered["rows"].as_array().expect("rows");
         assert_eq!(rows.len(), 2);
@@ -3873,7 +3926,7 @@ mod tests {
 
         call(&router, patch(r#"{"store_names":false}"#)).await;
 
-        let (_, body) = call(&router, get("/api/v1/queries")).await;
+        let (_, body) = call(&router, get("/api/queries")).await;
         let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
         let rows = answered["rows"].as_array().expect("rows");
         assert_eq!(rows.len(), 2, "{body}");
@@ -3894,7 +3947,7 @@ mod tests {
 
         let request = signed()
             .method("POST")
-            .uri("/api/v1/queries/redact")
+            .uri("/api/queries/redact")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"column":"qtype"}"#))
             .unwrap();
@@ -3907,7 +3960,7 @@ mod tests {
         let router = crate::router(state);
         let request = signed()
             .method("POST")
-            .uri("/api/v1/queries/redact")
+            .uri("/api/queries/redact")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"column":"name"}"#))
             .unwrap();
@@ -3935,7 +3988,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let (status, body) = call(&router, get("/api/v1/stats/hourly")).await;
+        let (status, body) = call(&router, get("/api/stats/hourly")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let hours: serde_json::Value = serde_json::from_str(&body).unwrap();
         let hours = hours.as_array().expect("hours");
@@ -3943,7 +3996,7 @@ mod tests {
         assert_eq!(hours[0]["queries"], 2);
         assert_eq!(hours[0]["blocked"], 0);
 
-        let (status, body) = call(&router, get("/api/v1/stats/top?kind=domains")).await;
+        let (status, body) = call(&router, get("/api/stats/top?kind=domains")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let ranked: serde_json::Value = serde_json::from_str(&body).unwrap();
         let ranked = ranked.as_array().expect("a list");
@@ -3956,9 +4009,9 @@ mod tests {
             2
         );
 
-        let (status, body) = call(&router, get("/api/v1/stats/top?kind=nothing")).await;
+        let (status, body) = call(&router, get("/api/stats/top?kind=nothing")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        let (status, body) = call(&router, get("/api/v1/stats/hourly?from=2000&to=1000")).await;
+        let (status, body) = call(&router, get("/api/stats/hourly?from=2000&to=1000")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         drop(writer);
     }
@@ -3969,7 +4022,7 @@ mod tests {
     async fn the_stats_need_credentials_and_a_log() {
         let (_dir, state, _manager, _) = crate::testing::served_as(config::Role::Viewer);
         let router = crate::router(state);
-        for path in ["/api/v1/stats/hourly", "/api/v1/stats/top"] {
+        for path in ["/api/stats/hourly", "/api/stats/top"] {
             assert_eq!(call(&router, get(path)).await.0, StatusCode::OK, "{path}");
             let bare = Request::builder().uri(path).body(Body::empty()).unwrap();
             assert_eq!(
@@ -3983,7 +4036,7 @@ mod tests {
         state.queries = None;
         let router = crate::router(state);
         assert_eq!(
-            call(&router, get("/api/v1/stats/hourly")).await.0,
+            call(&router, get("/api/stats/hourly")).await.0,
             StatusCode::SERVICE_UNAVAILABLE
         );
     }

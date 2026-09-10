@@ -70,10 +70,10 @@ pub struct ApiState {
     pub query_log: Option<state::QueryLog>,
 }
 
-/// The whole API, mounted under `/api/v1`.
+/// The whole API, mounted under `/api`.
 pub fn router(state: ApiState) -> Router {
     Router::new()
-        .nest("/api/v1", routes::router())
+        .nest("/api", routes::router())
         .with_state(state)
         .layer(tower_http::limit::RequestBodyLimitLayer::new(MAX_BODY))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
@@ -540,9 +540,7 @@ mod tests {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
         stream
-            .write_all(
-                b"GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-            )
+            .write_all(b"GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
             .await
             .unwrap();
         let mut answer = String::new();

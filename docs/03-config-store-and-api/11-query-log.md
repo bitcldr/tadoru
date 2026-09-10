@@ -201,7 +201,7 @@ it arrives. The number is here because it is the one that decides the default.
       "which upstream is failing" meanwhile.
 - [x] The blocking columns, empty until phase 04, including the matched name
       and the alias chain that phase needs.
-- [x] `GET /api/v1/queries` with a time range, a client filter and paging. A
+- [x] `GET /api/queries` with a time range, a client filter and paging. A
       thousand rows at most in one answer. A month of a busy server is millions of
       rows, and a caller must not be able to ask for all of them at once.
 - [x] `retention_days` in `server.toml`, read by the writer from an atomic so a
