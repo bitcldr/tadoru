@@ -2,10 +2,11 @@
 
 ## What
 
-Four SQLite databases, one per concern: `control` for revisions and the command
-log, `auth` for credential verifiers and tokens, `leases` for DHCP, and
-`telemetry` for the query log and its aggregates. Each has its own concrete
-type, its own schema and migrations, and its own durability setting.
+Three SQLite databases, one per concern: `control` for revisions and the command
+log, `auth` for the accounts, and `telemetry` for the query log and its aggregates.
+Each has its own concrete type, its own schema and migrations, and its own durability
+setting. A fourth, `leases` for DHCP, arrives with the engine that writes it in phase
+13.
 
 ## Why
 
@@ -23,27 +24,26 @@ with it means sharing its write lock, its corruption, and its vacuum.
 No RFC. ADR-012 puts state in SQLite, and `00-project/05-storage-layout.md` says
 which databases exist.
 
-### The four, and what each holds
+### The stores, and what each holds
 
-| Database    | Holds                                                | Loss costs         |
-| ----------- | ---------------------------------------------------- | ------------------ |
-| `control`   | Revisions, the command log, audit metadata           | The audit history  |
-| `auth`      | Credential verifiers, API tokens, second factors     | A credential change|
-| `leases`    | DHCP offers, leases, declines, the registration outbox| A double-allocated address |
-| `telemetry` | The query log, and the aggregates `13-stats.md` adds  | Some rows of a log |
+| Database             | Holds                                                  | Loss costs                 |
+| -------------------- | ------------------------------------------------------ | -------------------------- |
+| `control`            | Revisions, the command log, audit metadata             | The audit history          |
+| `auth`               | The accounts: names, roles, verifiers, tokens, sessions | A credential change        |
+| `telemetry`          | The query log, and the aggregates `13-stats.md` adds    | Some rows of a log         |
+| `leases` (phase 13)  | DHCP offers, leases, declines, the registration outbox | A double-allocated address |
 
 The last column is the argument for the durability settings below. These are not
-four copies of one decision.
+copies of one decision.
 
 ### Durability, per database
 
-All four run in write-ahead logging mode: readers do not block the writer, which
+All of them run in write-ahead logging mode: readers do not block the writer, which
 matters most for `telemetry`, where a dashboard query must not stall ingestion.
 
-`leases` and `auth` use `synchronous=FULL`. Losing the last write to `leases`
-means two machines are told to use one address, and losing the last write to
-`auth` means a credential change that appeared to work did not. Both are worth a
-flush.
+`auth` uses `synchronous=FULL`, because losing the last write to it means a credential
+change that appeared to work did not. `leases` uses it for the same kind of reason when
+phase 13 brings it: losing the last write there tells two machines to use one address.
 
 `control` uses `FULL` as well. It allocates revision numbers, and a lost
 allocation means a generation directory nothing knows about.
@@ -77,12 +77,12 @@ an older binary against a newer schema silently misreads columns.
 
 ### No universal storage trait
 
-Four concrete types: `ControlStore`, `AuthStore`, `LeaseStore`,
-`TelemetryStore`. ADR-006 asks for a second implementation before a trait, and
-there is none: these four have nothing in common but the word "store".
+Three concrete types: `ControlStore`, `AuthStore` and `TelemetryStore`, with
+`LeaseStore` to come in phase 13. ADR-006 asks for a second implementation before a
+trait, and there is none: these have nothing in common but the word "store".
 
-A shared `Store` trait would have to be the union of four unrelated APIs, and
-its methods would be wrong for at least three of them.
+A shared `Store` trait would have to be the union of unrelated APIs, and its methods
+would be wrong for most of them.
 
 ## Design
 
@@ -191,7 +191,7 @@ architecture: a SQLite transaction never spans an `await`.
 How it gets off the async runtime differs by database, and review was right that
 one answer does not fit both.
 
-`control`, `auth` and `leases` are called rarely, from handlers that are already
+`control` and `auth` are called rarely, from handlers that are already
 waiting on something. Each call goes through `tokio::task::spawn_blocking`,
 which costs a task hand-off on an operation that happens seldom.
 
@@ -210,20 +210,21 @@ not worth losing DNS.
 
 ## What is built
 
-All four stores, their schemas and their durability. `ControlStore` came first
+Three stores, their schemas and their durability. `ControlStore` came first
 because `04-command-write-path.md` cannot be written without it.
 
-`AuthStore` holds credentials, tokens and sessions, and `10-auth-tokens.md`
+`AuthStore` holds the accounts, their tokens and their sessions, and
+`10-auth-tokens.md`
 decides what the values mean: which algorithm writes a verifier, how a setup token
-is minted and spent, what a session is worth. The sessions table arrived with that
-file, in migration 2, together with a label on a token. An operator deciding which
-token to revoke reads the label. Without it the list is identifiers and dates. Both
-went into a second migration rather than into the first, because a shipped
-migration is never edited. `TelemetryStore` is whole, because the query
+is minted and spent, what a session is worth. Its schema is one migration holding the
+accounts, the tokens, the sessions and the account history. Three migrations walked to
+that shape while this phase was being written, and collapsing them is safe because
+nothing shipped. A database from one of those builds is refused at the door, and the
+message says to delete the file. `TelemetryStore` is whole, because the query
 log is the store whose shape decides its cost: the bounded queue, the writer
 thread, the batching and the retention are here, and `11-query-log.md` is what
-calls `record` and what redacts before it does. `LeaseStore` is the schema alone,
-because phase 13 builds the engine that fills it.
+calls `record` and what redacts before it does. `LeaseStore` is not here at all: phase 13
+brings the schema with the engine that fills it.
 
 There is one thing about the state root worth naming here, and it arrived with
 `06-config-cli.md`: `owner.sqlite`, whose only content is a lock. One process
@@ -249,9 +250,19 @@ seeing the other.
 - [x] The opening and migrating machinery is private to the crate. It hands out
       a `rusqlite::Connection`, and a caller holding one is a way past every
       store, including deleting the rows a revision number comes from.
-- [x] `AuthStore`: credentials, tokens, sessions and their lifetimes. What the
+- [x] `AuthStore`: the accounts, their tokens, their sessions and the lifetimes of
+      each. An account is one row, keyed by an immutable identifier. A name is
+      mutable, and a mutable key binds an old credential to a new person (ADR-021).
+      What the
       values mean is `10-auth-tokens.md`.
-- [x] `LeaseStore`: the schema only, including the DNS outbox. Phase 13 fills it.
+- [ ] `LeaseStore`: the schema, including the DNS outbox (phase 13, `13-dhcp/`). This
+      phase wrote the schema first, with nothing to write to it. Review asked for it to
+      wait, and that is right: a table no code uses is a shape somebody has to guess,
+      and the guess is checked only when the engine arrives. That phase has one thing to
+      handle: a development state root can hold a `leases.sqlite` at version 1 of the
+      schema this phase removed, so version 1 of the new one has to recognise it rather
+      than take its tables for its own. `AuthStore::open` shows the shape of that
+      check.
 - [x] `TelemetryStore`: the schema, the bounded queue, the batching writer, the
       retention and the range query. What calls it is `11-query-log.md`.
 - [x] A second read-only connection for `telemetry`, opened read-only so a
@@ -313,8 +324,9 @@ would mean knowing what was thrown away.
 - **A newer schema refuses to start**, naming both versions.
 - **Revision allocation is unique under contention.** Allocate from several
   threads and assert no number repeats and none is skipped.
-- **A busy telemetry database does not block a lease write.** Hold a long read
-  on one and write to the other.
+- **A busy telemetry database does not block a write to another store.** Hold a long
+  read on one and write to the other. The DHCP half of this arrives with `leases` in
+  phase 13.
 - **A broken telemetry file does not stop the server.** Truncate it to garbage
   and assert the server starts with the log disabled.
 - **`auth` is 0600**, on Linux, skipped elsewhere with a reason.

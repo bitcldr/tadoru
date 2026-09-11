@@ -36,15 +36,16 @@ persistence hacks.
       server already serving.
 - [x] All settings readable and writable via `/api` with a published OpenAPI
       schema. Met 2026-09-09 for the files that exist, which are `node.toml` and
-      `server.toml`. The endpoints for `blocking`, `clients`, `zones` and `users`
-      arrive with the files, in phases 04 and 05.
+      `server.toml`. The endpoints for `blocking`, `clients` and `zones` arrive with
+      the files, in phases 04 and 05. The accounts have their own endpoints and no
+      file at all (ADR-021).
 - [x] Query log answers "everything client X asked between two timestamps" from
       SQLite. Met 2026-09-09: every answered query becomes a row, and
       `/api/queries` takes a range, a client and a limit.
 - [x] First-boot setup token flow works in both a terminal and Docker. Met
-      2026-09-09. A first boot with nobody in `users.toml` writes the token to a
-      mode-0600 file, and prints it only from a terminal. One call to
-      `/api/setup` makes the first administrator and spends it.
+      2026-09-09. A first boot with no account writes the token to a mode-0600 file,
+      and prints it only from a terminal. One call to `/api/setup` makes the first
+      administrator and spends it.
 - [x] `ariadne backup` and `ariadne restore` round-trip a full configuration. Met
       2026-09-09. Back up a configured server, wipe both roots, and restore. The
       configuration, the credentials and the audit history come back, and the server
@@ -56,7 +57,7 @@ persistence hacks.
    `--data-dir`, first-boot default file generation, permissions.
    Implements `docs/00-project/05-storage-layout.md`.
 2. `02-config-files.md` - the file set (`node.toml`, `server.toml`, `blocking.toml`,
-   `clients.toml`, `dhcp.toml`, `users.toml`, `zones/`), parse with serde into raw
+   `clients.toml`, `dhcp.toml`, `zones/`), parse with serde into raw
    types, validate into domain types with private fields, `toml_edit` for programmatic
    edits that preserve comments. Validation is `validate(raw, file)` rather than
    `TryFrom`, so the error can name the file; the feature file says why.
@@ -74,20 +75,20 @@ persistence hacks.
 7. `07-hot-reload.md` - snapshot builder, `arc_swap` publish, `watch` notification,
    listener reconciliation. Binding happens before the generation is published, so
    there is no rollback to get right.
-8. `08-state-stores.md` - SQLite setup: `control`, `auth`, `leases`, `telemetry`;
-   WAL mode, per-database durability settings, schema migrations, concrete
-   `ControlStore` / `AuthStore` / `LeaseStore` / `TelemetryStore` types (no universal
-   storage trait).
+8. `08-state-stores.md` - SQLite setup: `control`, `auth`, `telemetry`; WAL mode,
+   per-database durability settings, schema migrations, concrete `ControlStore` /
+   `AuthStore` / `TelemetryStore` types (no universal storage trait). `leases` and its
+   store wait for the DHCP engine in phase 13.
 9. `09-http-api.md` - axum, grouped REST resources (not one flat settings call),
    utoipa OpenAPI, Unix domain socket option, reverse-proxy real-IP handling.
    Built on the socket alone: a TCP address is refused until `10-auth-tokens.md`
    can authenticate a caller, so the real-IP handling waits for it too.
-10. `10-auth-tokens.md` - setup token flow (ADR-008), admin user, non-expiring API
-    tokens, argon2 password hashing. Identities in `users.toml`, verifiers in
-    `auth.sqlite` - never both in one place. Built with sessions and a forgery
-    token for the browser half. The management API stays on its socket until TLS
-    arrives (ADR-018), so the per-address rate limit and the proxy header wait
-    with it.
+10. `10-auth-tokens.md` - setup token flow (ADR-008), the first administrator,
+    non-expiring API tokens, argon2 password hashing. The whole account is one row in
+    `auth.sqlite` (ADR-021), which is a change: the first version put the name and the
+    role in a `users.toml`. Built with sessions and a forgery token for the browser
+    half. The management API stays on its socket until TLS arrives (ADR-018), so the
+    per-address rate limit and the proxy header wait with it.
 11. `11-query-log.md` - `telemetry.sqlite` schema: per-query timestamp, client,
     question, response code, latency, cache disposition, DNSSEC status, and the
     blocking decision (which group, list, and rule). Batched writes, bounded
@@ -111,7 +112,7 @@ reasoning and the open tasks.
 1. **Storage roots.** `bootstrap.toml`, `--data-dir`, the three roots, and the
    commented default files a first boot writes. Nothing in the bootstrap file can
    move the directory it is looked for in.
-2. **Config files.** `node.toml`, `server.toml` and `users.toml`, parsed into raw
+2. **Config files.** `node.toml` and `server.toml`, parsed into raw
    types and validated into domain types whose fields are private. Every setting has
    prose above it in the default file, and a test compares the two.
 3. **Generations.** A change stages a whole file set, fsyncs it, and flips one
@@ -128,14 +129,16 @@ reasoning and the open tasks.
 7. **Hot reload.** Preflight, commit, publish, in that order and under one lock. A
    listener is bound before the generation becomes current, so there is no rollback
    to get right.
-8. **State stores.** `control`, `auth`, `leases` and `telemetry`, one SQLite database
-   per concern, with their own durability and their own writers.
+8. **State stores.** `control`, `auth` and `telemetry`, one SQLite database per
+   concern, with their own durability and their own writers. `leases` arrives with
+   phase 13.
 9. **The HTTP API.** `/api` on a socket in the runtime directory, with an OpenAPI
    document generated from the handlers. Reads answer from the published snapshot and
    every change is a command.
 10. **Authentication.** A one-time setup token makes the first administrator, then
-    API tokens and session cookies. Identities are in `users.toml` and what proves
-    them is in `auth.sqlite`, and a name that leaves the file loses both.
+    API tokens and session cookies. The whole account is one row in `auth.sqlite`,
+    keyed by an immutable identifier. Removing one takes its verifier, its tokens and
+    its sessions with it (ADR-021).
 11. **The query log.** Every answered query becomes a row, written in batches from a
     bounded queue that never waits. `/api/queries` reads a range back.
 12. **Privacy levels.** What an operator turns off is never written, at the point the
@@ -169,7 +172,7 @@ queued rows went with it. Found by review.
 
 - The config manager is the **single writer** of every config file. API, CLI,
   watcher, and cluster paths all funnel through it.
-- Secrets never live in TOML (ADR-012). `users.toml` holds identities and roles only.
+- Secrets never live in TOML (ADR-012), and neither do the accounts (ADR-021).
 - Blocklist *content* is state, not config; only source URLs are configured.
 - The `node.toml` / `server.toml` split makes the cluster replication boundary a file
   boundary, ready for phase 12.

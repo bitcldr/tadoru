@@ -3,9 +3,9 @@
 ## What
 
 Who can call the API, and how they prove it. A one-time setup token printed at
-first boot creates the first administrator; after that there are user accounts
-with hashed passwords, and non-expiring API tokens for programs. Identities live
-in `users.toml`; everything that proves an identity lives in `auth.sqlite`.
+first boot creates the first administrator. After that there are accounts with hashed
+passwords, and non-expiring API tokens for programs. An account is one row in
+`auth.sqlite`: the name, the role, and what proves the identity.
 
 ## Why
 
@@ -21,22 +21,67 @@ somebody with access to the host can see it.
 
 ## Spec
 
-No RFC. ADR-008 decides the setup token flow; ADR-012 decides the split between
-identities and verifiers.
+No RFC. ADR-008 decides the setup token flow. ADR-021 decides that an account is
+one object in one store, and ADR-012 rule 5 still decides that no secret is ever
+configuration.
 
-### Identities and verifiers are never in one place
+### An account is one object, in one store
 
-`users.toml` holds who exists, what they are called, and what they can do. It
-is configuration: replicated, in the generation history, and readable by anybody
-who can read the config directory.
+`auth.sqlite` holds the whole of it: the name somebody logs in with, the role, the
+display name, the password verifier, the API tokens and the sessions. It is state: a file
+this node owns, at mode 0600. An archive carries it encrypted where the operator gives a
+passphrase, and in the clear where they do not, because a backup nobody can take is a
+backup nobody has: what it holds is verifiers and hashes rather than keys, and
+`14-backup-restore.md` says so in one place. The accounts inside it are the same on every
+node of a cluster (ADR-023), and the section below says how.
 
-`auth.sqlite` holds password verifiers, token hashes, session records and,
-later, second-factor seeds. It is state: node-local, mode 0600, and never in a
-backup that leaves the host unencrypted.
+The first version of this phase split it. `users.toml` held the name and the role,
+because ADR-012 rule 1 listed identities as configuration, and `auth.sqlite` held
+the rest. The rule that keeps verifiers out of a text file is right. It does not
+follow that the identity belongs on the other side of it.
 
-The split is what lets `users.toml` be a normal config file. A file holding
-password hashes cannot be, and every rule in this phase about editing,
-auditing and replicating configuration would need an exception for it.
+What the split cost is worth writing down, because it is why this changed:
+
+- Nothing can change both halves in one transaction. A create was two writes in two
+  durability domains. A delete depended on a later pass. A password change had to
+  check the name twice and undo its own write on the second check.
+- The join key was the name, and a name is mutable. A rename disconnected a
+  credential. A name that came back inherited the old one.
+- A restore of one half moved authority: the archive's names and roles beside the
+  machine's credentials.
+- A rollback restored `users.toml`, which restored an old role or an old verifier
+  without the role for either.
+- A hand edit names an administrator with no credential. The setup token flow then
+  has to tell that apart from a demoted administrator.
+
+An account is keyed by an immutable identifier that is never reused. The tokens and
+the sessions hang off that identifier rather than off the name. That is what makes a
+rename keep them, and a reused name inherit nothing (ADR-021).
+
+### One cluster has one set of accounts
+
+The file is one node's own. What is in it is the cluster's, apart from the sessions
+(ADR-023). One person has one name, one role, one password and one set of API tokens on
+every node. A finer rule was in an earlier draft of the layout, and it said the opposite
+by accident. It tagged `auth.sqlite` as a database that never replicates, and that
+leaves one person with different powers on two nodes of one cluster.
+
+What that ownership costs, which is the whole of what this phase has to know:
+
+- Sessions never replicate. A failover asks for the password again. An API token does
+  not care which node answers, because a token is cluster-scoped.
+- A node serves no management request until it holds the cluster's accounts. DNS and
+  DHCP service is unaffected, because neither of them reads an account.
+- A node in a cluster mints and redeems no setup token of its own. A joining node holds
+  no accounts, so without that rule the token a start writes hands somebody an
+  administrator the cluster never made.
+- `ariadne accounts` writes one node's database, so in a cluster it is a way back into a
+  node rather than a way to change the cluster. The way to change the cluster's accounts
+  is the management API.
+
+How any of that happens is phase 12's, in `12-clustering/08-auth-replication.md`: what a
+joining node receives, how later changes travel, and what a restore onto a member does.
+Writing the protocol here would fix the details of machinery nobody has built.
 
 ### A change is recorded under the name that made it
 
@@ -45,19 +90,22 @@ idempotency key. A row saying "api" tells an operator nothing they did not
 know. Two people who chance on one key are two commands, rather than one answered
 for the other. Found by review.
 
-### A rollback needs the role for the strongest thing it can change
+### A rollback needs no more than the role that writes
 
-A rollback restores every file in a revision, `users.toml` included. An operator can
-therefore roll back to a revision that made them an administrator. That is the role
-check on `/users` gone around rather than passed. So a rollback needs the role that
-changes who exists.
+A rollback restores the configuration files of an older revision. Every one of those
+is a file an operator can change one setting at a time. So a rollback reaches no state
+an operator cannot write.
 
-The first version compared the target revision with the running one. It asked for
-the stronger role only for a pair that differed. Review was right that the comparison
-happens outside the write path's lock. An administrator changing `users.toml` between
-the comparison and the command turns an allowed rollback into one that changes
-users.
-An operator who wants a setting back applies the setting. Both found by review.
+It used to need the role that changes who exists, because `users.toml` was one of the
+files it restored: rolling back was a way to restore an old role or an old verifier
+without the role for either. Two attempts to guard that were both wrong. The first
+compared the target revision with the running one, outside the write path's lock. A
+change in between then turned an allowed rollback into one that changed who exists.
+The second asked every rollback for the stronger role, which costs an operator the
+ordinary use of the feature.
+
+Accounts left the configuration in ADR-021, and that whole class of escalation went
+with them.
 
 ### The setup token
 
@@ -81,6 +129,41 @@ docker exec ariadne cat /data/state/setup-token
 Presenting the token once creates the first administrator with a password the
 caller chooses. The token is spent and the file is deleted in the same
 transaction. A spent token is not an error to be retried; it is gone.
+
+Once means once even against two requests at the same moment. The store does that,
+in one transaction: the check that nobody can administer yet, the spend, the account,
+the password and the audit row. The loser finds the token spent and an administrator
+who can log in, and it makes nothing.
+
+Two API-level guards for this came first, and both were wrong. One read the token,
+found it unspent, and wrote an identity, so two requests each wrote one and only one
+of them redeemed. The other refused a setup whenever any name held the administrator
+role, which is also the state of a server whose last administrator was demoted. That
+is the state a fresh token exists for, so the guard made the recovery token useless.
+The two states differ in one thing: whether an administrator has a **credential**. One
+transaction is what makes that question safe to ask, because the winner's credential
+is written before the loser reads it. All found by review.
+
+### The setup token is two halves, and it says how they settle
+
+The secret is in a file and what proves it is a row, and nothing can write both in one
+transaction. That boundary stays, because the point of the file is that it is readable
+by a person with the host and by nothing else. What a split boundary owes is its
+recovery rules, and these are they (ADR-022):
+
+- A file with no row cannot be redeemed, so it is replaced.
+- A row with no file is a secret nobody has, so both go and a new pair is written.
+- A file that does not match its row proves nothing, so both go.
+- A file readable by more than its owner is a secret anybody on the machine can read,
+  so both go.
+- A token is written only while nobody who can administer can log in, and it is taken
+  away as soon as somebody can. A start settles all of this before it serves, and a
+  change to an account settles it again.
+
+A file whose mode somebody widened is replaced, token and row together. The first
+version narrowed the mode back to 0600 and kept the secret, which treats a
+disclosure as though it can be taken back. Nothing can un-read a file. A new token
+costs one row and one write. Found by review.
 
 An earlier draft of this file had the token printed to the log and argued that
 `docker logs` was "the same audience". It is not: the file is readable by root
@@ -158,6 +241,14 @@ A token is `<id>.<secret>`. The identifier is public, it is what finds the row, 
 it is what the log records. Without it, every request has to hash the presented
 value against every row in the table.
 
+The identifier has a longest length, and it is refused past it. An identifier this
+server issues is twelve characters. A presented one reaches the map of failed
+attempts before anything authenticated the caller. That map is bounded by how many
+entries it holds rather than by how long each key is. So an identifier of any length
+is memory somebody else chooses the size of. The bound is 64 rather than 12, because
+a longer one is still not a token this server knows, and the shape can grow. Found by
+review.
+
 ### A name that does not exist costs what a name that does costs
 
 A login for a name with no credential is hashed against a verifier of this server's
@@ -166,59 +257,116 @@ name that does not exist answers at once, and the test measured that answer
 arriving two thousand times faster. A probe then learns which names are real from
 nothing but the clock.
 
-### An identity becomes an account when it has a password
+### An account becomes usable when it has a password
 
-An administrator adds a name to `users.toml` and then sets a password for it with
-`PUT /api/users/{user}/password`. Without that second step the name has a role
-and nothing that proves it, so nobody can use it. Changing your own password takes
-the one being replaced, always, so a borrowed session cannot lock its owner out of
-their own account. An administrator setting somebody else's does not, because they
-are not proving that they are that person. Guessing the current password is counted
-like any other failed attempt.
+An administrator makes an account with `POST /api/accounts` and then sets a password
+for it with `PUT /api/accounts/{id}/password`, by the account's identifier. Without that second step the
+account has a role and nothing that proves it, so nobody can use it. Changing your own
+password takes the one being replaced, always, so a borrowed session cannot lock its
+owner out of their own account. An administrator setting somebody else's does not,
+because they are not proving that they are that person. Guessing the current password
+is counted like any other failed attempt.
 
 An earlier version treated "no credential yet" as nothing to prove, to let a new
-user set their own first password. Review found the hole. A request in flight while
+account set its own first password. Review found the hole. A request in flight while
 the name was removed wrote a credential for a name that had left. Reusing that name
 then handed the account to whoever made the request. A first password is an
 administrator's to set.
 
-A password change ends that user's sessions. Somebody changing a password because it
-leaked means the sessions opened with it as well.
+A password change ends that account's sessions. Somebody changing a password because
+it leaked means the sessions opened with it as well.
 
-### Credentials follow identities
+### Removing an account takes what proved it, in one transaction
 
-A name removed from `users.toml` loses its role at once, because a role comes from
-the running generation. What it kept was its password, its tokens and its
-sessions. The same name added again months later came back with the old password
-working.
-The commit that publishes a generation now takes away what proves a name the
-generation does not carry. Found by review. The same step writes a setup token for a server
-nobody can administer any more. So demoting the last one who
-can log in needs no restart to recover from.
+The row carries the verifier, and the tokens and the sessions reference it, so one
+delete takes all of them. Nothing runs later to finish the job.
 
-This happens only for a file that exists. The empty set from a **missing**
-`users.toml` is a first boot. Treating it as a decision destroys every password on
-the machine because a file went missing.
+That is the part ADR-021 changed. The identity was a line in `users.toml` and the
+credential was a row in `auth.sqlite`. A name that left the file lost its role at once
+and kept its password. So the commit that published a generation ran a pass that took
+away what proved a name the generation no longer carried. The pass logged its failures
+and moved on, which left exactly the case it existed to prevent: the same name added
+again came back with the old password working.
 
-### A file that names somebody names an administrator
+The identifier closes the other half of it. A name that comes back is a new account
+with a new identifier. A credential written for the old identifier cannot match the new
+one. That holds even where something failed to delete.
 
-Nothing can add a user, change a role or set a password without an administrator. So
-a `users.toml` naming people and no administrator is a server nobody can manage. The
-validation refuses it, which also stops the last administrator from being demoted by
-one ordinary request. A hand edit is the way back, which is the same recovery path
-every other configuration mistake has.
+### The history covers every credential, not only the password
 
-The decision about the setup token asks the same question from the other side: a
-token is written unless some administrator in `users.toml` has a credential. Asking
-only whether any credential exists left a server whose last administrator was
-demoted with no way back in. Both found by review.
+A create, a rename, a role, a display name, a password, a delete, a token somebody made
+and a token somebody revoked. A token is a credential, so a history that records a
+password change and not a token is a history that answers half the question: an operator
+asking how somebody still has access needs to see the token as well. Each row is written
+in the transaction that makes the change it describes, and it carries who asked. Found by
+review, which was right that a partial history is worse than either a whole one or none.
 
-### Roles come from the configuration, verifiers from the store
+### What the account history does not carry
 
-A request resolves to a name through `auth.sqlite` and to a role through the
-running snapshot. So an identity removed from `users.toml` has no role, and a token
-that still exists for it is not a way in. The two halves are deliberately in
-different places (ADR-012), and this is where they meet.
+It records what happened, not what was tried. A refused change leaves no row, so a
+run of attempts to demote the last administrator is in the log and not in the history.
+The configuration audit records a refused command, because a command has an identifier
+and an outcome; an account change has neither until it happens.
+
+It records the field that changed and the value it changed to, not the value before.
+`GET /api/accounts` is the state, and the history is the sequence of changes to it.
+The full before-and-after of every field is `05-audit-log.md` in phase 14.
+
+### Somebody who can administer has to exist
+
+Nothing can make an account, change a role or set somebody else's password without an
+administrator. So the last administrator who can log in is not demoted or removed,
+over the API or from the command line. The refusal names them.
+
+The decision about the setup token asks the same question from the other side: a token
+is written unless an account with the role has a password. Asking only whether any
+credential exists left a server whose last administrator was demoted with no way back
+in. Found by review.
+
+The way back has changed. There is no `users.toml` to hand-edit. It is
+`ariadne accounts` with the server stopped, or the setup token that a start writes
+for a server nobody can administer.
+
+### Each operation has its own outcome
+
+A change, a removal and a password each answer with their own list of what happened. One
+shared list made every caller handle what cannot happen to it: a removal answering about
+a name being taken, a password change answering about the last administrator. An arm for
+an unreachable state is an arm somebody has to guess at, and ADR-011 asks for invalid
+states to be unrepresentable instead. Found by review.
+
+### One account change is one transaction
+
+A change to an account carries its own check and its own audit row, in the transaction
+that makes it. Review found three defects that all come from doing any of that outside
+one:
+
+- The last-administrator check reads the accounts. Two requests that each read it
+  outside a transaction both see the other administrator, and both act.
+- A `PATCH` that sets several fields one at a time leaves the change half applied when
+  a later field is refused: the role changed and the answer said 409 about the name.
+- An audit row written after its change is a row that can go missing while the change
+  stays.
+
+A password change is the same shape. The verifier, the sessions it ends, and the audit
+row are one transaction. The write happens only while the row still holds the verifier
+the caller checked against. Otherwise a caller who spent a tenth of a second hashing
+overwrites a reset that landed in the meantime.
+
+A login is fenced the same way. It writes its session only while the account's verifier
+is the one it checked. A password reset deletes the sessions, and without the fence a
+login then writes one made with the password that reset replaced.
+
+### The role and the verifier are one read
+
+A request resolves to an account through the token or the cookie, and that row
+carries the role. One read, one row, so a request cannot see a role from one place
+and a credential from another.
+
+That was two reads before ADR-021: the name from `auth.sqlite` and the role from the
+published configuration. Two reads give the same answer in the ordinary case. They
+give a different one wherever the two sources disagree, and that is why this is one
+row now.
 
 ### Hashing is limited on purpose, and so is how much of it runs at once
 
@@ -248,8 +396,15 @@ way to learn a token one byte at a time.
 ### Sessions for the browser, tokens for programs
 
 A browser gets a session cookie: `HttpOnly`, `SameSite=Strict`, `Secure` when
-the connection is TLS. A program sends `Authorization: Bearer`. Both resolve to
-a user before any handler runs.
+the connection is TLS. A program sends `Authorization: Bearer`. Both resolve to an
+account in the first lines of every handler, before it reads anything else.
+
+"Before the handler" is not quite the whole truth, and the difference is worth writing
+down. The web framework parses the path, the query and the body before it calls the
+handler at all, so a request with a body this server cannot read is refused for that
+before anybody asks who sent it. Nothing is disclosed by the order: the routes are in a
+schema document anybody can read. Found by review, which was right that the sentence
+claimed more than the code does.
 
 The distinction matters because the browser case needs cross-site request
 forgery protection and the program case does not: a cookie is sent by the
@@ -257,24 +412,63 @@ browser automatically, and a bearer token is not.
 
 ## Tasks
 
-- [x] `users.toml`: identities and roles, and nothing that proves an identity.
-- [x] `auth.sqlite` schema: password verifiers, tokens, sessions.
+- [x] `auth.sqlite` schema: the accounts, with the name, the role, the verifier, the
+      tokens and the sessions in one place, keyed by an immutable identifier
+      (ADR-021). `users.toml` was the first version of this and it is gone.
+- [x] `ariadne accounts list|add|role|password|remove`, for the recovery path and for
+      a first account without the API. It takes the state root, so the server is
+      stopped.
+- [x] The schema starts at version 1, holding the accounts as they are. This project
+      has no release, so there is nothing to migrate from. A state root written by a
+      prerelease build records a later version, and this build refuses to open it and
+      names both. Deleting `auth.sqlite` is the way on, and a start with no account
+      writes a setup token. Two rounds of review took this apart: the import that
+      raised the roles out of `users.toml` first, then the three migrations that walked
+      from a `credentials` table to this one and that no state root anybody keeps has
+      to run.
 - [x] Setup token at first boot: a mode-0600 file in the state root, printed
       only when standard output is a terminal.
-- [x] Redeeming it creates the first administrator, spends the token and
-      deletes the file, in one transaction. The identity is a command and the
-      credential is a store write, so the two cannot share a transaction. The
-      identity goes first: a failure between them leaves an unspent token and a
-      retry finishes the job.
+- [x] Redeeming it makes the first administrator, spends the token and deletes the
+      file. The account and the spend are one transaction, because an account is one
+      row (ADR-021). The first version had no way to do that: the identity was a
+      configuration command and the credential was a store write.
 - [x] Expire the token after 24 hours.
+- [x] Replace a token whose file was readable by more than its owner, rather than
+      narrowing the mode and keeping the secret.
+- [x] One token makes one administrator, checked inside the redeeming transaction:
+      an account with the role and a password is what refuses a second redemption, so
+      a token written for a demoted administrator still works. Two API-level guards
+      for this are gone, one of which broke the recovery path.
+- [x] Refuse a token identifier longer than one this server issues. It is a key in
+      the map of failed attempts before the caller is known.
+- [x] Count a key longer than any credential this server accepts under one shared
+      bucket, so that map is bounded by key length as well as by count.
 - [x] argon2id with stored parameters, tuned to about 100 milliseconds.
 - [x] API tokens: created once, shown once, stored hashed, revoked by deletion.
-- [x] A password for an identity an administrator added, and a change of your own
+- [x] A password for an account an administrator added, and a change of your own
       that takes the password being replaced.
-- [x] Whatever proves a name is taken away as the name leaves `users.toml`.
+- [x] Removing an account takes its verifier, its tokens and its sessions with it, in
+      one transaction rather than through a later pass.
+- [x] A rename keeps the tokens and the sessions, and a name that comes back inherits
+      nothing.
+- [x] A token made and a token revoked are in that history too, with who asked, written
+      in the transaction that makes them. Found by review.
+- [x] No `totp_seed` column until phase 14 builds two-factor login. A column nothing
+      reads or writes is a shape that phase has to guess right with no caller to check
+      it against. Found by review.
+- [x] The accounts' own history: who changed what, at `GET /api/accounts/history`. A
+      role change used to be a revision, and this is what replaces that audit. The row
+      carries the actor's name as well as the identifier. A reader then has no row to
+      join, and the row it points at can be gone.
+- [x] One transaction per account change: the check, every field, the sessions a
+      password change ends, and the audit rows.
+- [x] A password is written only while the verifier is the one the caller checked, and
+      a session starts only while it is still that verifier.
 - [x] A limit on how many passwords are hashed at once.
 - [x] Constant-time comparison for tokens and for password verification.
-- [x] The three roles, checked in one place before any handler runs.
+- [x] The three roles, checked in one place, in the first lines of every handler. The
+      framework parses a request before it calls one, so a malformed body is refused
+      before the check rather than after it.
 - [x] Session cookies with `HttpOnly` and `SameSite=Strict`. `Secure` waits for
       TLS, which arrives with the transports in phase 08. On a socket, or on
       plain HTTP, that flag stops the cookie from being sent at all.
@@ -283,6 +477,12 @@ browser automatically, and a bearer token is not.
       only listener is a socket, and a socket has no address. The per-address form
       arrives with the TCP listener (`09-http-api.md`).
 - [x] A `Secret` type that redacts itself in `Debug` and `Display`.
+- [ ] A node that joins a cluster takes an authentication snapshot before its
+      management API answers, and later account changes arrive as ordered secret
+      commands (phase 12, `12-clustering/08-auth-replication.md`).
+- [ ] A node in a cluster writes no setup token and redeems none until that snapshot
+      lands (phase 12, the same file). Phase 03 has one node and no membership to ask,
+      so the rule is written down here and built there.
 
 ## Testing
 
@@ -299,8 +499,8 @@ browser automatically, and a bearer token is not.
   from before is taken away with its row.
 - **A name the server will not carry does not spend the token.** Nor does a
   password too short to be one.
-- **A password verifier is not in `users.toml`.** The test reads the file the
-  generation holds and looks for it.
+- **No account is in the configuration.** The test asserts the generation carries no
+  account file, and that no read answers with a verifier.
 - **A wrong password takes the same time as a name that does not exist**, within
   a factor of four, which is wide enough not to be flaky and narrow enough to
   catch the one that answers at once.
@@ -312,25 +512,38 @@ browser automatically, and a bearer token is not.
   `Option` and inside a `Vec`, and assert the value is not in the output.
 - **A cookie request without the forgery token is refused**, and a bearer
   request without one is not.
-- **Nothing but liveness and the schema answers without credentials**, across
-  every route and method.
+- **Nothing but liveness, the schema, the setup token and the login answers without
+  credentials**, across every route and method.
 - **A token nobody issued writes nothing.** This is the test for the worst defect
   review found: the identity used to be written before the token was checked.
 - **A spent token cannot make a second administrator**, under any name.
-- **An operator cannot roll back to a revision with a different `users.toml`**, and
-  can roll back to one that holds the same.
-- **The last administrator cannot be demoted**, and one of two can step down.
+- **An operator can roll back and a viewer cannot.** A revision carries no account,
+  so a rollback reaches no state an operator cannot write.
+- **The last administrator who can log in cannot be demoted or removed**, and one of
+  two can step down.
 - **A session is refused** for a wrong secret, for a session that has ended, and for
   a forgery token that is present and wrong.
-- **A name that leaves `users.toml` loses its password and its tokens.**
-- **A second user can be given a password and log in**, and a change of your own
-  needs the current one.
+- **Removing an account takes away what proved it**, and a name that comes back
+  inherits none of it: not the identifier, not the password, not the tokens.
+- **A rename keeps the caller's own token working**, which is the property the
+  identifier exists for.
+- **An account an administrator added can be given a password and log in**, and a
+  change of your own needs the current one.
+- **The last administrator who can log in survives two callers at once.** The check
+  sits inside the transaction that changes them.
+- **A refused change changes nothing**, not the role, not the display name, and not the
+  history.
+- **A password is not written over a newer one**, and a login cannot start a session
+  with a password that was replaced while it hashed.
 - **A viewer can log out and manage their own tokens.**
 
 ## References
 
-- ADR-008 (setup token flow) and ADR-012 (identities in config, verifiers in
-  state) in `00-project/02-decisions.md`.
+- ADR-008 (setup token flow), ADR-012 rule 5 (no secret is configuration), ADR-021 (an
+  account is one object in one store) and ADR-023 (accounts are cluster state, sessions
+  are not) in `00-project/02-decisions.md`.
+- `12-clustering/00-phase.md` - the phase that builds the replication these rules
+  describe.
 - `09-http-api.md` - what these protect.
 - `08-state-stores.md` - where the verifiers live.
 - [argon2](https://docs.rs/argon2/) - the password hash.

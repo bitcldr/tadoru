@@ -360,9 +360,9 @@ impl Generations {
     /// An existing revision, checked against what it was recorded as holding,
     /// ready to be activated.
     ///
-    /// This is how recovery activates something. `stage` refuses a revision
-    /// that already exists, so without this the answer from `newest_intact`
-    /// could be found and never used. Found by review.
+    /// This is how a command left staged by the last run is finished. `stage` refuses
+    /// a revision that already exists, so without this what was staged could be
+    /// recorded and never activated. Found by review.
     pub fn reopen(&self, generation: &ConfigGeneration) -> Result<Staged, ConfigError> {
         self.check(generation)?;
         Ok(Staged {
@@ -451,73 +451,6 @@ impl Generations {
         Ok(revision)
     }
 
-    /// Walk back from `from` along the recorded parents to the first
-    /// generation whose files are all intact.
-    ///
-    /// The parents and not the numbers. A revision that was staged and never
-    /// activated has a number and was never anybody's configuration, so
-    /// choosing it because it sorts below the damaged one would apply work that
-    /// was abandoned. The chain says what this server actually ran. The parent
-    /// is read from the recorded manifest rather than from the directory, so
-    /// damage to the files does not damage the chain. Found by review.
-    ///
-    /// `None` means nothing in the chain verifies, and the caller starts on the
-    /// compiled-in defaults and says so loudly: a DNS server that refuses to
-    /// answer because its configuration history is damaged has turned a
-    /// recoverable problem into an outage.
-    pub fn newest_intact(&self, from: u64, manifests: &ManifestsFor) -> Option<ConfigGeneration> {
-        // No step count. A parent must be strictly below its child, which is
-        // checked below, so the walk runs out of numbers and ends. The first
-        // version bounded it by the number of directories on disk, which is a
-        // different quantity: a chain of four whose middle two directories are
-        // gone is a chain this must still walk to the end. Found by review.
-        let mut revision = Some(from);
-
-        while let Some(current) = revision {
-            let Some(generation) = manifests(current) else {
-                tracing::warn!(revision = current, "nothing was recorded for this revision");
-                return None;
-            };
-            // The record must be about the revision it was asked for. Otherwise
-            // the directory checked and the generation returned are two
-            // different things, and `reopen` would go on to open the other one.
-            // Found by review.
-            if generation.revision != current {
-                tracing::warn!(
-                    asked = current,
-                    found = generation.revision,
-                    "a recorded generation is about a different revision"
-                );
-                return None;
-            }
-            match self.check(&generation) {
-                Ok(()) => return Some(generation),
-                Err(error) => {
-                    tracing::warn!(
-                        revision = current,
-                        %error,
-                        "a generation does not match what was recorded for it"
-                    );
-                    // A parent goes backwards. One that points forward is a
-                    // damaged record, and following it would walk into a newer
-                    // generation that this chain never ran through.
-                    revision = match generation.parent_revision {
-                        Some(parent) if parent >= current => {
-                            tracing::warn!(
-                                revision = current,
-                                parent,
-                                "a recorded parent does not go backwards"
-                            );
-                            return None;
-                        }
-                        other => other,
-                    };
-                }
-            }
-        }
-        None
-    }
-
     /// Read a generation back from disk and check every file against it.
     pub fn verify(&self, generation: &ConfigGeneration) -> Result<(), ConfigError> {
         self.check(generation)
@@ -525,10 +458,10 @@ impl Generations {
 
     /// Everything that has to be true before a generation on disk is usable.
     ///
-    /// One function, so recovery and `reopen` cannot disagree about what
-    /// "intact" means. The first version had `newest_intact` calling the file
-    /// check alone, which accepted an empty manifest and a missing directory,
-    /// and then `reopen` refused what recovery had chosen. Found by review.
+    /// One function, so a start, a command and `reopen` cannot disagree about what
+    /// "intact" means. An earlier version checked the files alone in one place, which
+    /// accepted an empty manifest and a missing directory, and refused them in
+    /// another. Found by review.
     fn check(&self, generation: &ConfigGeneration) -> Result<(), ConfigError> {
         let directory = self.directory(generation.revision);
         usable_directory(&directory)?;
@@ -621,14 +554,6 @@ impl Generations {
         Ok(())
     }
 }
-
-/// How a caller looks up what a revision was recorded as holding.
-///
-/// The manifest lives beside the command that made the generation, in
-/// `control.sqlite` (`08-state-stores.md`). Until that exists, whoever holds
-/// the manifests passes a closure, which also keeps this module from deciding
-/// where they are stored.
-pub type ManifestsFor<'a> = dyn Fn(u64) -> Option<ConfigGeneration> + 'a;
 
 /// A generation directory this store is willing to read.
 ///
@@ -732,6 +657,28 @@ fn verify(directory: &Path, generation: &ConfigGeneration) -> Result<(), ConfigE
                 &path,
                 "generation",
                 "does not match the hash the generation recorded",
+            ));
+        }
+    }
+
+    // And nothing the manifest does not name. Checking only the entries said nothing
+    // about a file somebody added, while what the server loads is the whole directory:
+    // a file that means nothing to this build and something to the next one could
+    // become configuration without any command adopting it. A generation is the whole
+    // file set, so an extra file makes it a set nobody recorded. Found by review.
+    let recorded: std::collections::BTreeSet<&Path> = generation
+        .manifest
+        .iter()
+        .map(|entry| entry.path.as_path())
+        .collect();
+    // The same walk the loader uses, so what this checks and what the server reads are
+    // the same set of files.
+    for path in crate::command::read_set(directory)?.keys() {
+        if !recorded.contains(path.as_path()) {
+            return Err(ConfigError::invalid(
+                &directory.join(path),
+                "generation",
+                "is in the generation and not in what was recorded for it",
             ));
         }
     }
@@ -1042,48 +989,6 @@ mod tests {
         assert!(text.contains("0 bytes"), "{text}");
     }
 
-    /// A damaged newest generation is walked past, not started on.
-    #[test]
-    fn a_damaged_generation_walks_back_to_the_newest_intact_one() {
-        let (_dir, store) = store();
-        let recorded = make(&store, 4);
-        let manifests = |revision: u64| {
-            recorded
-                .iter()
-                .find(|generation| generation.revision == revision)
-                .cloned()
-        };
-
-        // Break the two newest.
-        for revision in [3, 4] {
-            std::fs::write(store.directory(revision).join("node.toml"), "damaged").unwrap();
-        }
-
-        let found = store.newest_intact(4, &manifests).expect("2 is intact");
-        assert_eq!(found.revision, 2);
-    }
-
-    /// Nothing intact is reported rather than refused. The caller falls back to
-    /// the compiled-in defaults, because a server that will not answer over a
-    /// damaged history has made a recoverable problem an outage.
-    #[test]
-    fn nothing_intact_is_reported_rather_than_refused() {
-        let (_dir, store) = store();
-        let recorded = make(&store, 2);
-        let manifests = |revision: u64| {
-            recorded
-                .iter()
-                .find(|generation| generation.revision == revision)
-                .cloned()
-        };
-
-        for revision in [1, 2] {
-            std::fs::write(store.directory(revision).join("node.toml"), "damaged").unwrap();
-        }
-
-        assert!(store.newest_intact(2, &manifests).is_none());
-    }
-
     /// A revision is written once. Writing over one would change what an older
     /// generation is, which is the one thing the numbering promises it cannot.
     #[test]
@@ -1389,63 +1294,18 @@ mod tests {
         assert_eq!(b.current().unwrap(), None, "b's pointer moved");
     }
 
-    /// Recovery follows the recorded parents, not the numbers.
-    ///
-    /// Revision 2 here was staged and abandoned: it has a number and it was
-    /// never anybody's configuration. Walking by number would pick it when 3 is
-    /// damaged, which would apply work that was thrown away.
+    /// A recorded generation can be activated again. `stage` refuses a revision that
+    /// already exists, so without `reopen` a command left staged by the last run could
+    /// never be finished.
     #[test]
-    fn recovery_does_not_choose_a_generation_that_was_never_activated() {
-        let (_dir, store) = store();
-        let first = make(&store, 1);
-
-        let abandoned = store
-            .stage(2, Some(1), &files("abandoned"), Vec::new())
-            .unwrap();
-        let abandoned = abandoned.generation().clone();
-
-        // 3 is the real successor of 1, which is what the parent says.
-        let third = store
-            .stage(3, Some(1), &files("three"), Vec::new())
-            .unwrap();
-        let third_generation = third.generation().clone();
-        store.activate(third).unwrap();
-
-        std::fs::write(store.directory(3).join("node.toml"), "damaged").unwrap();
-
-        let recorded = [first[0].clone(), abandoned, third_generation];
-        let manifests = |revision: u64| {
-            recorded
-                .iter()
-                .find(|generation| generation.revision == revision)
-                .cloned()
-        };
-
-        let found = store.newest_intact(3, &manifests).expect("1 is intact");
-        assert_eq!(
-            found.revision, 1,
-            "recovery chose a generation that never ran"
-        );
-    }
-
-    /// What recovery finds, it can activate. `stage` refuses a revision that
-    /// already exists, so without `reopen` the answer could be found and never
-    /// used.
-    #[test]
-    fn what_recovery_finds_can_be_activated() {
+    fn a_recorded_generation_can_be_activated_again() {
         let (_dir, store) = store();
         let recorded = make(&store, 3);
-        std::fs::write(store.directory(3).join("node.toml"), "damaged").unwrap();
+        store.activate(store.reopen(&recorded[2]).unwrap()).unwrap();
+        assert_eq!(store.current().unwrap(), Some(3));
 
-        let manifests = |revision: u64| {
-            recorded
-                .iter()
-                .find(|generation| generation.revision == revision)
-                .cloned()
-        };
-        let found = store.newest_intact(3, &manifests).expect("2 is intact");
-
-        let staged = store.reopen(&found).unwrap();
+        // And an older one, which is what a rollback reads.
+        let staged = store.reopen(&recorded[1]).unwrap();
         assert_eq!(store.activate(staged).unwrap(), 2);
         assert_eq!(store.current().unwrap(), Some(2));
     }
@@ -1521,57 +1381,6 @@ mod tests {
 
         let nested = std::fs::metadata(store.directory(1).join("zones/example.test")).unwrap();
         assert_eq!(nested.permissions().mode() & 0o777, crate::DIRECTORY_MODE);
-    }
-
-    /// A record looked up for one revision must be about that revision. If it
-    /// is not, the directory that was checked and the generation that comes
-    /// back are two different things, and `reopen` would open the other one.
-    #[test]
-    fn a_record_about_a_different_revision_is_refused() {
-        let (_dir, store) = store();
-
-        // Both revisions hold identical content, so revision 1's record
-        // verifies perfectly against revision 2's directory. Without the
-        // identity guard this walks away with revision 1 after checking
-        // revision 2, and `reopen` then opens revision 1. Damaging revision 2
-        // instead would fail the file check first and prove nothing.
-        let staged = store.stage(1, None, &files("same"), Vec::new()).unwrap();
-        let first = staged.generation().clone();
-        store.activate(staged).unwrap();
-        let staged = store.stage(2, Some(1), &files("same"), Vec::new()).unwrap();
-        store.activate(staged).unwrap();
-
-        let lying = |_revision: u64| Some(first.clone());
-        assert!(
-            store.newest_intact(2, &lying).is_none(),
-            "it accepted a record about another revision"
-        );
-    }
-
-    /// A parent goes backwards. One that points forward is a damaged record,
-    /// and following it walks into a generation this chain never ran through.
-    #[test]
-    fn a_parent_that_points_forward_is_refused() {
-        let (_dir, store) = store();
-        let mut recorded = make(&store, 3);
-
-        // 2 is damaged and its record points **forward** at 3, which is intact.
-        // Without the guard the walk goes to 3 and returns it, which is a
-        // generation this chain never came through. Pointing it at itself would
-        // be caught by anything that stops repeating, so it proves less.
-        std::fs::write(store.directory(2).join("node.toml"), "damaged").unwrap();
-        recorded[1].parent_revision = Some(3);
-
-        let manifests = |revision: u64| {
-            recorded
-                .iter()
-                .find(|generation| generation.revision == revision)
-                .cloned()
-        };
-        assert!(
-            store.newest_intact(2, &manifests).is_none(),
-            "it followed a parent that points forward"
-        );
     }
 
     /// An empty manifest describes nothing, so verifying it would pass without

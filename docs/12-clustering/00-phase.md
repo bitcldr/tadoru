@@ -8,6 +8,8 @@ caches, fast purge propagation.
 ## Exit criteria
 
 - Initialize cluster on node A, join node B; cluster-scope settings converge.
+- Node B answers no management request until it holds A's accounts. An API token made
+  on A then works on B, and a browser session from A does not.
 - API write on B transparently proxies to primary A and both nodes reflect it.
 - Promote B to primary while A is down; A rejoins as secondary cleanly.
 - A blocklist change purges relevant cache entries on all nodes within seconds
@@ -29,13 +31,33 @@ caches, fast purge propagation.
    (ADR-004).
 5. `05-failover.md` - manual promote first, then optional automatic failover with
    fencing rules; split-brain analysis.
-6. `06-cluster-scope-settings.md` - the final cluster/node partition, which is a file
-   partition (see `docs/00-project/05-storage-layout.md`); DHCP explicitly reported
-   non-HA (review finding).
+6. `06-cluster-scope-settings.md` - the final cluster/node partition. For the config
+   files it is a file partition (see `docs/00-project/05-storage-layout.md`).
+   `auth.sqlite` is the one file that carries both scopes (ADR-023). DHCP explicitly
+   reported non-HA (review finding).
 7. `07-restore-fencing.md` - restoring a backup onto a cluster node requires a new
    cluster epoch so a restored stale node cannot resume as primary (review finding).
+   The archive's accounts are stale for the same reason, so the node joins again and
+   takes the cluster's snapshot (ADR-023).
+8. `08-auth-replication.md` - how the accounts reach a node, which ADR-023 leaves to this
+   phase. The snapshot a joining node takes before its management API answers, and the
+   position in the ordered stream that snapshot was taken at, so a change committed
+   between the snapshot and the node's first command is not lost. The ordered secret
+   commands that carry later changes, in their own channel because a secret never goes
+   into the config root (ADR-012 rule 5). A join in one direction only: the cluster's
+   accounts replace the joining node's, and the join says what it discards first. A
+   removal that deletes that account's sessions on the node applying it, so one delete
+   ends every session everywhere without a session ever leaving the node that issued it.
+   Sessions stay node-local. A node in a cluster writes no setup token and redeems none
+   until it is synchronized.
 
 ## Key design notes
+
+- **Two channels carry cluster state, not one** (ADR-023). Config generations carry the
+  files a node writes into its config root. Secret commands carry the accounts and the
+  zone signing keys, because a secret never goes into that root (ADR-012 rule 5). So a
+  node is current on one channel and behind on the other. The management API waits for
+  the accounts rather than for the configuration alone.
 
 - Everything here rides the generation and command machinery built in phase 03; if
   that design is right, this phase is plumbing, not surgery.

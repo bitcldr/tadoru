@@ -5,8 +5,8 @@
 Every change to the configuration becomes a numbered, durable generation: a
 directory holding the whole file set, written and flushed before anything points
 at it, activated by moving one pointer. The running server reads the generation
-the pointer names. Going back to a previous configuration is moving the pointer
-back.
+the pointer names. Going back to an older configuration is a new generation holding
+that older content, so the numbers only ever go up (ADR-019).
 
 ## Why
 
@@ -164,7 +164,22 @@ recovered may be about to activate one. What it costs is that the revision
 number is spent, and since numbers come from the command's transaction rather
 than from counting directories, that is a number nothing will ask for again.
 
-### The generation is the truth; the config root is a copy of it
+### One marker says what is running, and the rest is derived
+
+`generations/current` is the marker. It is one pointer, moved by one rename, and what it
+names is what the server runs.
+
+`control.sqlite` is not a second marker. It holds the audit and the ledger that makes a
+command identifier answer twice the same way, and both of those are derived: a row that
+says `staged` is a row whose command reached the pointer or did not, and recovery reads
+the pointer to find out which. That is the reason for the write order in
+`04-command-write-path.md`. It is also why a command past the flip is never written down
+as failed. One aggregate, one marker, everything else reconciled from it (ADR-022).
+
+The config root is derived too, in the other direction, which the next section is
+about.
+
+### The generation is the truth; the config root is an editable checkout of it
 
 Two directories hold the same files, and the plan has to say which one decides.
 Review found it did not, and that the API, the watcher, first boot and the
@@ -174,6 +189,11 @@ The answer is: the **active generation** is what the server runs. `CONFIG_ROOT`
 is a projection of it, kept in step so that a person has something to read and
 edit, and so that `01-storage-roots.md`'s promise about editable text files is
 true.
+
+"Editable checkout" is the honest name for that, and it is a different promise from
+"the files are the source of truth". What a person keeps is an editor and a file. What
+they give up is the file deciding on its own: an edit becomes a command, and the command
+is what makes it real (ADR-022).
 
 Which gives one rule per direction:
 
@@ -309,20 +329,42 @@ watches.
 
 ### Starting up
 
-Read the pointer. Verify the generation it names against its manifest. If it is
-missing or damaged, walk back the parent chain to the newest one that verifies,
-activate that, and say loudly what happened.
+Read the pointer. Verify the generation it names against its recorded manifest, files,
+hashes and all, and serve that generation. A generation that does not match its record
+stops the start, and the message names the file, the difference, and the way out.
 
-The **parent chain**, not the numbers. A revision that was staged and abandoned
-has a number and was never anybody's configuration, so choosing it because it
-sorts below the damaged one would apply work that was thrown away. Review found
-that: the first version walked the numbers downwards. The parent is read from
-the recorded manifest, so damage to the files does not damage the chain, and the
-walk is bounded because a damaged record could otherwise describe a loop.
+One marker decides what is current (ADR-022 rule 1). Two drafts before this one broke
+that, in opposite directions. The first read the pointer and trusted the files, so silent
+damage was served as configuration. The second walked back to the newest generation that
+verified and served that one. The pointer then named one revision while the server ran
+another. The write path, a backup and the audit each had to choose which answer was
+true, and a command built on the damaged head copied it forward under a manifest of its
+own. Both found by review.
 
-If none verifies, the server starts on compiled-in defaults and says so. A DNS
-server that will not answer because its configuration history is damaged has
-turned a recoverable problem into an outage.
+So the state to be in is stopped, and the ways out are these:
+
+- `ariadne config rollback <revision>` runs an older revision's content again, as a new
+  revision. Its content comes from a generation that verifies, so it does not read the
+  damaged one. It works with the server stopped, which is the point (`06-config-cli.md`).
+- `ariadne restore <archive>` puts back a whole state root (`14-backup-restore.md`).
+- Moving the state root aside starts fresh, with the configuration files in the config
+  root as the first generation.
+
+Verification is the whole file set, not the files the manifest lists. A file nobody
+recorded stops the start too: the loader reads the directory, so an unrecorded file is
+configuration no command adopted. Found by review.
+
+A pointer that is gone with generations still on disk is damage as well, and it is not a
+first boot. Writing the defaults and adopting them leaves the history that is still there
+with nothing pointing into it. So a start refuses and names the newest generation it
+found. Found by review.
+
+An earlier draft started on compiled-in defaults when nothing verified. The reason given
+was that damaged history must not become an outage. That trade is wrong here. Defaults are not this
+operator's configuration: their zones, their forwarders and their blocking are all in the
+generations that failed. A server answering from defaults looks healthy and answers for
+none of what somebody set up, until a person notices. A refusal is one message, in the
+place the operator started the server.
 
 ## Design
 
@@ -377,8 +419,8 @@ counter this section rules out, and it would be a decision made by the module
 that has the least reason to make it.
 
 The manifest a revision was recorded with lives beside the command, in the same
-database, so `newest_intact` takes a lookup closure rather than reading a
-manifest from the generation's own directory.
+database, so what verifies a generation reads the record and not a manifest inside the
+directory it describes.
 
 The first version of this paragraph said a manifest inside the directory it
 describes cannot say the directory is damaged. That is wrong, and review said
@@ -451,14 +493,32 @@ about the manifest changed.
       been written and checked, and the only thing a crash before that leaves is
       a staging name. A checked generation that was never activated stays, which
       is the same state as a stage nobody activated.
-- [x] Walk back the parent chain to the newest generation that verifies, and
-      make it activatable. `newest_intact` walks, `reopen` turns what it found
-      into something `activate` takes.
-- [ ] Startup uses that walk, and falls back to compiled-in defaults with a loud
-      message when nothing verifies. The pieces are here and nothing calls them:
-      what reads a generation at startup is the hot reload in
-      `07-hot-reload.md`, and the fallback is a decision about what the server
-      does, not about what this store offers.
+- [x] `reopen` turns a recorded generation into something `activate` takes, which is how
+      a command left staged by the last run is finished.
+- [ ] Walking back the parent chain to the newest generation that verifies. Built once
+      and removed: serving an ancestor while the pointer named the damaged head gave
+      "what is current" two answers (see "Starting up"). It comes back only with a
+      reason that outweighs that, and a rollback covers the same recovery in one
+      command. Found by review.
+- [x] Startup verifies the generation the pointer names against its record, and a
+      mismatch stops the start. `ConfigManager::verified_current` answers that question,
+      and the same check refuses a command whose base is that generation. Before this a
+      start took the pointer's word. Found by review.
+- [x] A command is refused while the generation it builds on does not match its record.
+      A rollback is not, because its content comes from a generation that verifies. The
+      first write after the damage used to copy it forward under a manifest of its own,
+      which makes the corruption part of the history. The same check stops a start from
+      writing a damaged generation into the config root, where the next pass offers it
+      back as an edit. Found by review.
+- [x] A pointer that is gone with generations still on disk stops the start, rather than
+      being treated as a first boot. Found by review.
+- [ ] Pruning keeps the newest revisions by number, not the parent chain of the active
+      generation. Staged directories that were never activated can therefore crowd out
+      the ancestors the fallback above walks to. Keep the chain as well as the count.
+      Found by review.
+- [x] Verification refuses a file the manifest does not name, as well as checking every
+      file it does. The loader reads the whole directory, so an unrecorded file was
+      configuration no command adopted. Found by review.
 
 ## Testing
 
@@ -484,13 +544,13 @@ about the manifest changed.
   one, then assert it survives the pruning. Staged and activated are different
   states, so this is reachable without writing the pointer by hand: a rollback
   cannot produce it, because a rollback moves the number forward.
-- **A missing pointer is a first boot**, and a pointer naming a directory that
-  is not there walks back the chain.
+- **A missing pointer is a first boot only when there is nothing else**, and a pointer
+  naming a directory that is not there stops the start.
 - **The config root follows the generation.** Activate, and assert the files on
   disk match the generation. Interrupt the projection, restart, and assert the
   reconcile finishes it. Waits for `05-file-watcher.md`.
-- **All of it damaged** is reported as nothing intact, so the caller starts on
-  defaults and says so rather than refusing.
+- **A generation that does not match its record stops the start**, and the message
+  names the file and the rollback that puts it right.
 - The atomic pointer write, tested by a reader in another thread that must only
   ever see one of the two values.
 

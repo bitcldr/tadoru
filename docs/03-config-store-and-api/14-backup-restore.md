@@ -33,7 +33,7 @@ takes to implement.
 | Zone masters and their journals | The zone data, and the updates not yet folded |
 | `control.sqlite`                | Revisions and the audit history               |
 | `auth.sqlite`                   | Credentials, so a restore does not lock you out. Encrypted where a passphrase is given |
-| `leases.sqlite`                 | So a restored server does not re-allocate addresses |
+| `leases.sqlite` (phase 13)      | So a restored server does not re-allocate addresses |
 | Secrets, encrypted              | Zone signing keys, the node key, ACME material |
 | The manifest                    | Checksums, the revision, the version          |
 
@@ -44,11 +44,13 @@ needs.
 
 ### The order, and why
 
-1. **Quiesce** the config, zone journal, control, auth and lease writers. Each
-   stops taking new work and finishes what it has.
+1. **Hold the state root still.** `ariadne backup` takes its owner lock, so the server
+   is not running and there is no writer to quiesce ("The quiesce is the state root's own
+   lock" below). A backup while the server runs waits for the socket in
+   `09-http-api.md`.
 2. **Copy** the active generation and the zone masters and journals.
-3. **Back up** `control`, `auth` and `leases` through SQLite's online backup
-   interface, not by copying the file.
+3. **Back up** `control` and `auth` through SQLite's online backup interface, not by
+   copying the file.
 4. **Copy** the secrets, encrypted into the archive.
 5. **Write** the manifest: a checksum per file, the revision, and the version
    that wrote it.
@@ -60,6 +62,29 @@ to be, which with write-ahead logging is a database missing its recent writes.
 
 The quiesce in step 1 is short and it is not a lock on DNS. Queries keep being
 answered throughout: nothing in the answer path writes any of this.
+
+### What a restore must not touch, and what it must not follow
+
+Three rules, and each one is a defect review found:
+
+- `bootstrap.toml` stays. No archive carries it, and the sweep that replaces a directory
+  with the archive's version of it deleted the file that tells the next start where every
+  root is. The mark this restore wrote stays for the same reason.
+- A link inside a root is skipped rather than followed, going in and coming out. Asking
+  whether a path is a directory follows a link, so a symlinked directory was descended
+  into: the backup copied whatever it pointed at, and the sweep deleted files outside
+  both roots on the way past.
+- A restore builds every directory of a path itself, one component at a time, and
+  refuses where a component is a link. Making all the parents in one call follows any
+  link already there. A link planted in the state root then sent a restored file outside
+  both roots, and the temporary file beside it as well. The temporary name is created
+  rather than opened, for the same reason.
+- The archive is written mode 0600. Without a passphrase it holds password verifiers in
+  the clear, and the process umask is not a promise about who reads it.
+- An archive takes its own name only once it is whole. The bytes go to a name beside it,
+  and a flush and a rename follow. Writing in place truncates the archive that was
+  there, so a backup that failed halfway replaced yesterday's good one with a partial
+  file.
 
 ### A manifest is a file somebody can write
 
@@ -88,13 +113,22 @@ which is stated plainly rather than discovered at restore time.
 ### Restore stages, validates, then activates
 
 Unpack into a staging directory under the state root. Check every checksum. Then check that the staged files are ones this
-server can **run** on. The configuration files go through the same reader the write
-path uses. Each database is opened, which runs its migrations and refuses a schema
+server can **run** on. The configuration files in the generations it carries go through
+the same reader the write path uses. Each database is opened, which runs its migrations and refuses a schema
 from a newer build. Intact is not the same as usable: an archive that passes its
 checksums and holds a configuration this build cannot read replaces a working
 installation with one that will not start. Found by review.
 Check the version: a backup from a newer server is refused, for the reason a
 newer schema is refused in `08-state-stores.md`.
+
+A restore says what it will replace **and** what it will delete before it does either.
+The sweep removes what the archive does not carry from the directories it owns, and the
+first version of the preview said nothing about those: an operator saw the replacements
+and not the deletions. Found by review.
+
+A restore writes with the modes the storage layout asks for rather than with the umask of
+whoever ran it. A secret and a database are owner-only, everything else is 0640, a
+directory it makes is 0750, and a directory of secrets is 0700. Found by review.
 
 The sealed credentials database is the exception, and it has to be. `auth.sqlite`
 encrypted with a passphrase, restored without one, stays ciphertext on disk and the
@@ -106,13 +140,27 @@ A configuration file is always checked, sealed or not. A backup this server writ
 never encrypts one. So a sealed configuration file means a damaged or a crafted
 archive. Reading its ciphertext fails to parse, and that refusal is the one we want.
 
+The query log is different again. It is in an archive only because the operator asked
+for it, and a database this build cannot read does not stop a start: the server answers
+and records nothing (`08-state-stores.md`). So an unreadable one is reported and the
+restore goes on. Refusing there is stricter than the server is with its own file.
+
+An earlier version of this section refused an archive written before ADR-021. That
+archive carried a `users.toml`, and the next start read its roles onto this machine's
+credentials. Nothing reads that file now. No build that wrote one can be restored
+either, because its `auth.sqlite` records a schema version this build refuses. Review
+was right that the machinery for a release that never happened cost more than it was
+worth.
+
 Only then move it into place, as a new generation with the restored content, so
 the restore is itself a revision in the history rather than an event outside it.
 
 A restore never merges. It replaces: a file the archive does not carry is removed
-from the directories the archive owns, which are the config root and the generation
-store. `owner.sqlite` is left alone, because it is the lock the restore is holding,
-and so is anything the server rebuilds for itself.
+from the directories the archive owns, which are the generation store and any secret
+directory the archive carries and could open. The config root is not one of them, because
+the restore writes it from the generation instead. `owner.sqlite` is left alone, because
+it is the lock the restore is holding, and so is anything the server rebuilds for
+itself.
 
 Each file is copied to a name beside its target, flushed, and renamed on, so a
 reader never sees half a file. A database's write-ahead log and shared-memory file
@@ -129,6 +177,37 @@ worth stating rather than implying.
 The whole restore is not one atomic step, and it cannot be: a directory of files and
 several databases are several durability domains. A restore that fails halfway leaves
 a mixture and says so, and running the same archive again finishes the job.
+
+Saying so is not enough on its own, because the mixture starts. Configuration from the
+archive beside credentials from the installation that was here is a server that comes
+up and looks like it works. So the restore writes `restore-unfinished` in the state
+root before it replaces anything, and removes it after the revision is recorded. A
+start that finds that file refuses, and the message says to run the same archive again.
+The file names the archive, for the person who finds it. Found by review, which was
+right that documenting a hazard is not the same as stopping it.
+
+Three rules keep the mark honest, and review found the need for each:
+
+- The mark records which archive left it, as a hash of the whole manifest. A restore
+  of a **different** archive is refused while it is there. Finishing one restore with
+  another archive leaves the files of the second beside whatever the first left, and
+  clears the mark that said so. The first version named the archive by revision and
+  creation time, which two archives of one revision share inside the same second.
+  Found by review.
+- `ariadne backup` refuses while the mark is there. An archive of a mixture carries
+  the mixture, leaves the warning behind, and starts wherever it is restored.
+- `ariadne backup` refuses while the generation the pointer names does not match its
+  record. A restore puts that pointer back and then records itself as a revision built
+  on the generation it names, so an archive of a damaged head cannot be adopted where it
+  lands: the restore replaces the files, fails to record itself, and leaves the mark. A
+  rollback makes a head that verifies and costs one command. Found by review.
+- A removal is flushed before the mark is cleared. A removal that is not durable can
+  come back after a power loss, and clearing the mark is durable. That pair leaves a
+  mixture nothing warns about.
+
+A path that cannot be read counts as a mark. The answer decides whether a server
+serves part of one installation and part of another, so an unreadable answer is not a
+"no".
 
 It says exactly what it is about to replace before it does, and `--yes` is what
 turns the saying into the doing.
@@ -225,8 +304,8 @@ Review was right that the layout and the first version of this file disagreed.
 - [x] Copy the active generation and the configuration files. Zone masters and
       journals arrive with the zone engine in phase 09. The walk that copies a
       directory takes them without a change once they exist.
-- [x] SQLite online backup for `control`, `auth` and `leases`, and for `telemetry`
-      when it is asked for.
+- [x] SQLite online backup for `control` and `auth`. `telemetry` goes in on request,
+      and `leases` joins the list with the engine that writes it in phase 13.
 - [x] Encrypt the secrets with a passphrase, argon2id and XChaCha20-Poly1305. A
       state root with secrets and no passphrase is refused rather than written in
       the clear. There are no secrets until phase 07, and the path is built and
@@ -237,6 +316,12 @@ Review was right that the layout and the first version of this file disagreed.
 - [x] A restore becomes a new revision in the history, by adopting the restored
       configuration files.
 - [x] Say what will be replaced, and require `--yes`.
+- [x] Mark the state root while a restore is replacing files, and refuse a start
+      that finds the mark. A mixture of two installations starts and looks like a
+      working server, so saying it can happen is not enough.
+- [x] The mark names its archive, so a different one cannot finish the restore and
+      clear it. A backup is refused while it is there, and the removals a restore
+      makes are flushed before it is cleared.
 - [ ] Refuse to restore onto a cluster node without a new epoch. There is no
       cluster and no epoch until phase 12. The rule belongs here once there is
       something to enforce it against.
@@ -272,8 +357,23 @@ Review was right that the layout and the first version of this file disagreed.
   last of them.
 - **A ciphertext moved to another name does not open.**
 - **A restore removes what the archive does not carry**, in the directories it owns.
+- **A restore leaves `bootstrap.toml` alone**, and leaves a file outside the roots alone
+  when a link inside a root points at it.
+- **The archive is readable by its owner and by nobody else.**
 - **A restored database leaves no old write-ahead log behind.**
 - **A restored secret is readable by its owner and by nobody else.**
+- **A finished restore leaves no mark**, and a dry run leaves none either. A mark
+  left behind is a server that will not start.
+- **The mark is not in the archive**, because it describes this machine's unfinished
+  restore and not the installation being carried.
+- **A different archive cannot clear the mark**, and the refusal says to finish the
+  first restore.
+- **A backup is refused while the mark is there**, rather than archiving a mixture.
+- **An archive with no configuration in it is refused before anything is replaced.**
+  There would be nothing to adopt afterwards, and the mark would stay: a state root
+  nothing can start.
+- **A backup is refused while the running generation does not match its record**, and
+  the message names the rollback that puts it right.
 - **A prerelease suffix is not a version.** `0.2.0-alpha` and `0.2.0` are the same
   release to the check that refuses a newer archive.
 

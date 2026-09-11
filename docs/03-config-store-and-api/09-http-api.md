@@ -30,26 +30,28 @@ One endpoint returning every setting is easy to write and bad to use: a client
 that wants to change one thing sends back everything, including the parts it did
 not understand, and the parts it did not understand are the ones that get lost.
 
-So the resources follow the files:
+So the resources follow the files, with one exception: the accounts follow no file,
+because an account is not configuration (ADR-021).
 
-| Path                      | Holds                                    |
-| ------------------------- | ---------------------------------------- |
-| `/api/server`             | Resolver, forwarders, cache policy       |
-| `/api/node`               | Listen addresses, interfaces, services   |
-| `/api/blocking`           | Blocklist sources and rules              |
-| `/api/clients`            | Client identities, groups, policies      |
-| `/api/zones`              | Zones, and `/zones/{id}/records`         |
-| `/api/users`              | Identities and roles, never credentials  |
-| `/api/setup`              | The one-time token (`10-auth-tokens.md`) |
-| `/api/session`            | Log in, log out                          |
-| `/api/tokens`             | API tokens, made once and shown once     |
-| `/api/users/{u}/password` | A password for an identity               |
-| `/api/revisions`          | The generation history and rollback      |
-| `/api/queries`            | The query log (`11-query-log.md`)        |
-| `/api/queries/redact`     | Clear a column (`12-privacy-levels.md`)  |
-| `/api/stats/hourly`       | Hour by hour (`13-stats.md`)             |
-| `/api/stats/top`          | The busiest names or clients             |
-| `/api/health`             | Liveness, the running revision, failures |
+
+| Path                         | Holds                                    |
+| ---------------------------- | ---------------------------------------- |
+| `/api/server`                | Resolver, forwarders, cache policy       |
+| `/api/node`                  | Listen addresses, interfaces, services   |
+| `/api/blocking`              | Blocklist sources and rules              |
+| `/api/clients`               | Client identities, groups, policies      |
+| `/api/zones`                 | Zones, and `/zones/{id}/records`         |
+| `/api/accounts`              | The accounts (ADR-021), never a verifier |
+| `/api/setup`                 | The one-time token (`10-auth-tokens.md`) |
+| `/api/session`               | Log in, log out                          |
+| `/api/tokens`                | API tokens, made once and shown once     |
+| `/api/accounts/{id}/password` | A password for an account               |
+| `/api/revisions`             | The generation history and rollback      |
+| `/api/queries`               | The query log (`11-query-log.md`)        |
+| `/api/queries/redact`        | Clear a column (`12-privacy-levels.md`)  |
+| `/api/stats/hourly`          | Hour by hour (`13-stats.md`)             |
+| `/api/stats/top`             | The busiest names or clients             |
+| `/api/health`                | Liveness, the running revision, failures |
 
 ### The path carries no version
 
@@ -186,9 +188,11 @@ with: review pointed out that a `&ControlStore` carries every write method on it
 and the rule then rests on everybody choosing not to call them.
 
 The permission check is `10-auth-tokens.md`'s, and it is one function for a read
-and one for a change. Two routes are open: `/health`, because a monitoring system
-has to be able to ask whether the server is up, and `/openapi.json`, because it is
-documentation. Everything else answers 401 without credentials. The
+and one for a change. Four routes are open. `/health`, because a monitoring system has to
+be able to ask whether the server is up. `/openapi.json`, because it is documentation.
+`/setup`, which is how the first administrator comes to exist, and it carries its own
+one-time secret. `/session`, which is where credentials are presented. Everything else
+answers 401 without credentials, and the schema document marks these four. The
 permission check waits for `10-auth-tokens.md`. Until then the socket's mode is
 what limits the caller.
 
@@ -243,12 +247,29 @@ for the identifier it was given, which every row carries. The generic 503 from t
 this. The first version of this paragraph then told every client to retry with a
 key it did not have. Both found by review.
 
+### An account is named by its identifier, not by its name
+
+`PATCH`, `DELETE` and the password route take the account's identifier. A name moves. A
+rename, plus a name that comes back, sends a request written against the old name to
+whoever holds it now. A client that read the list and then acted on a row therefore acts
+on a different account. The identifier never moves and is never reused (ADR-021). `GET
+/api/accounts` answers with both, so a person works by name and a program works by
+identifier. Found by review.
+
 ### The schema is generated from the handlers
 
 `utoipa` derives the OpenAPI document from the types the handlers use, and the
 document is served at `/api/openapi.json`. A test asserts it is generated,
 parses, and covers every route: a route without a schema entry is a route nobody
 outside can discover.
+
+The document also says how to authenticate, which a derived document does not say by
+itself. Both ways in are named: the bearer token and the session cookie, with the routes
+that need neither marked as such. Every change names the `x-csrf-token` header, and a
+configuration change names `If-Match` and `Idempotency-Key` as well. A read that carries
+an entity tag says so. Every problem response says it is `application/problem+json`.
+Without all of that the document describes an API that looks unauthenticated, and a
+generated client makes calls that cannot work. Found by review.
 
 ### Health carries the last refusal
 
@@ -279,7 +300,7 @@ history must not delay a configuration change.
 - [x] Optional TCP listener, refused. Authentication was the first reason and TLS is
       the one that stands: a token on plain HTTP is a token any machine on the path
       can reuse (ADR-018).
-- [ ] The resource groups above, `GET` for each. `server`, `node`, `users`,
+- [ ] The resource groups above, `GET` for each. `server`, `node`, `accounts`,
       `revisions`, `queries` and `health` are served, with `setup`, `session` and
       `tokens` from `10-auth-tokens.md`. `blocking`, `clients` and `zones` need the
       files phases 04 and 05 add, and `stats` is `13-stats.md`.
@@ -293,7 +314,9 @@ history must not delay a configuration change.
 - [x] `/revisions` with the history, and `POST /revisions/{n}/rollback`.
 - [x] `/health`: liveness, the running revision, and the last failure.
 - [x] Problem documents (RFC 9457) carrying the setting and the line.
-- [x] `utoipa` schema at `/api/openapi.json`.
+- [x] `utoipa` schema at `/api/openapi.json`, naming both ways to authenticate, the
+      forgery, revision and idempotency headers, the entity tag on a read, and
+      `application/problem+json` on every failure.
 - [ ] `X-Forwarded-For` honoured only from configured proxy addresses. It needs
       the TCP listener, and ADR-018 holds that until the encrypted transports of
       phase 08 can give it TLS. Nothing reaches the socket through a proxy.

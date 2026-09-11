@@ -17,8 +17,8 @@ sign-on.
 
 1. `01-rbac.md` - users, groups, section permissions (view/modify/delete), and
    per-object permissions (user X can modify zone Y) - a finding of the audit of the reference server.
-   Identities and role assignments live in `users.toml` (configuration, replicated);
-   nothing secret goes there.
+   An account is one row in `auth.sqlite`: the name, the role, and what proves the
+   identity (ADR-021). Groups and per-object permissions join it there.
 2. `02-sessions-and-tokens.md` - session management API, token listing and revocation,
    token verifiers hashed at rest. All of it in `auth.sqlite`, never in a config file
    (ADR-012).
@@ -37,4 +37,10 @@ sign-on.
 
 - Authorization decisions attach to commands, so the audit log and RBAC share one
   enforcement point.
-- Cluster-scope: users, groups, permissions replicate; sessions are node-local.
+- Cluster scope follows ADR-023. Accounts, roles, verifiers, API tokens and TOTP seeds
+  are the same on every node. Sessions are node-local, so a failover asks for the
+  password again. The groups and the per-object permissions this phase adds are
+  cluster-scoped for the reason a role is: one person cannot hold different powers on
+  two nodes of one cluster. `auth.sqlite` stays a node-local file, and phase 12 carries
+  its content as a snapshot at join and ordered secret commands after that
+  (`12-clustering/08-auth-replication.md`).

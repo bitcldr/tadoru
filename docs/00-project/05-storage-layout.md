@@ -1,7 +1,7 @@
 # Storage Layout
 
 Where every piece of data lives, who owns it, and whether it replicates. Implements
-ADR-012, ADR-013, ADR-014.
+ADR-012, ADR-013, ADR-014, ADR-022, ADR-023.
 
 ## Two roots
 
@@ -15,63 +15,112 @@ ADR-012, ADR-013, ADR-014.
 is what the Docker image uses (one volume, two subdirectories). macOS development
 defaults to `./data/config` and `./data/state` in the working directory.
 
-## Tags
+## What the data is
 
-- **R** - logically cluster-replicated (travels as part of a config generation).
-- **L** - node-local (never replicated; each node has its own).
-- **G** - generated or downloaded (rebuildable; safe to delete).
-- **S** - secret (mode 0600, owner-only; never in a backup that leaves the host
-  unencrypted).
+Content first, before any path. An operator asking "does a backup carry this, and does
+another node have it" is asking about content, and one piece of content can sit in a file
+with something else that answers differently.
+
+| Content                               | Scope                                  | In a backup                                |
+| ------------------------------------- | -------------------------------------- | ------------------------------------------ |
+| Accounts and API tokens               | Cluster, once there is one             | Yes, encrypted where there is a passphrase |
+| Sessions                              | Node                                   | They travel, and a restore ends them       |
+| The setup token                       | Node                                   | No                                         |
+| Revisions, the command log, the audit | Node                                   | Yes                                        |
+| The active generation                 | Node's copy of what the cluster shares | Yes                                        |
+| The projection record                 | Node, derived from the generation      | No. The restore's own revision writes it   |
+| Zone data and its journal             | Cluster                                | Yes                                        |
+| Signed zone output                    | Node, derived from the keys here       | No                                         |
+| Secondary zone data                   | Node, from the primary                 | No, and phase 10 revisits that             |
+| Compiled blocklists                   | Node, from the source URL              | No                                         |
+| The cache snapshot                    | Node, derived                          | No                                         |
+| Telemetry                             | Node                                   | On request                                 |
+| Zone signing keys                     | Cluster, by secret command             | Yes, encrypted                             |
+| ACME material and the node key        | Node                                   | Yes, encrypted                             |
+| DHCP leases (phase 13)                | Node                                   | Yes, once they exist                       |
+
+Scope is about the content, not about the file: every path in both trees is a local file
+on the machine you are looking at. **Cluster** means the nodes of a cluster converge on
+it. **Node** means it belongs to this machine. **Derived** means the server makes it again
+from something else here, which is why a backup can leave it out.
+
+"Once there is one" is the honest answer for the accounts. There is no cluster yet, so
+today they are one machine's, and the rules that make them the cluster's are written down
+before the phase that builds them (ADR-023).
+
+There were five tag letters here before this table, one per file, and a letter cannot
+answer a question whose answer is "partly". `auth.sqlite` holds accounts every node shares
+and sessions that belong to one node, and `C,S` said none of that. Found by review.
+
+## What carries cluster-scoped content
+
+| Content                                | Carrier                                                      |
+| -------------------------------------- | ------------------------------------------------------------ |
+| The configuration every node shares    | ordered config generations (ADR-013)                         |
+| Accounts, roles, verifiers, API tokens | one snapshot at join, then ordered secret commands (ADR-023) |
+| Zone signing keys                      | ordered secret commands (ADR-012 rule 5)                     |
+| Zone data and its journal              | the ordered command stream (ADR-007)                         |
+
+Two carriers rather than one, and ADR-012 rule 5 is the reason. A config generation is
+text that a node writes into its config root. A secret never goes there. So the table
+above says what converges, and this one says what moves it.
 
 ## Config root
 
-```text
-CONFIG_ROOT/
-  bootstrap.toml                    L    paths and startup-only settings
-  node.toml                         L    listen addresses, interfaces, service enablement
-  server.toml                       R    resolver, forwarders, cache policy
-  blocking.toml                     R    blocklist source URLs, blocking defaults, rules
-  clients.toml                      R    client identities, groups, selectors, group policies
-  dhcp.toml                         R    scopes, reservations, options - never leases
-  users.toml                        R    user identities and roles only - never credentials
-  zones/<zone-id>/zone.toml         R    zone type, ACLs, update policy, DNSSEC policy
-  zones/<zone-id>/records.zone      R    unsigned primary zone data (RFC 1035 master file)
-```
+Where each piece of it lives, one row per file.
+
+| File                           | Holds                                                | Same on every node |
+| ------------------------------ | ---------------------------------------------------- | ------------------ |
+| `bootstrap.toml`               | Paths and startup-only settings                      | No                 |
+| `node.toml`                    | Listen addresses, interfaces, which services run     | No                 |
+| `server.toml`                  | Resolver, forwarders, cache policy                   | Yes                |
+| `blocking.toml`                | Blocklist source URLs, blocking defaults, rules      | Yes                |
+| `clients.toml`                 | Client identities, groups, selectors, group policies | Yes                |
+| `dhcp.toml`                    | Scopes, reservations, options, and never leases      | Yes                |
+| `zones/<zone-id>/zone.toml`    | Zone type, ACLs, update policy, DNSSEC policy        | Yes                |
+| `zones/<zone-id>/records.zone` | Unsigned primary zone data (RFC 1035 master file)    | Yes                |
 
 Rules:
 
 - `bootstrap.toml` is root-owned and read-only to the service account. It answers
   only "where is everything and how do I start", so a broken API or database can
   never stop the server from booting far enough to be fixed.
-- The split between `node.toml` (L) and `server.toml` (R) makes the replication
-  boundary a file boundary. No per-key "is this replicated?" annotations.
+- The split between `node.toml` and `server.toml` makes the replication boundary a file
+  boundary. No per-key "is this replicated?" annotations. That holds for the
+  configuration, and `auth.sqlite` is the one file whose content is split (ADR-023).
 - Every file may be absent. On first boot the server writes each one with commented
   defaults. An **existing but damaged** file is never replaced by defaults - that
   would silently destroy a user's configuration. It fails loudly instead.
+- Deleting a config file loses nothing: the generation holds it, and the next pass over
+  the config root judges the deletion as an edit (`03-config-store-and-api/03-generations.md`).
 - Programmatic edits (API, CLI) use `toml_edit` so comments and formatting survive.
 
 ## State root
 
-```text
-STATE_ROOT/
-  owner.sqlite                      L    the lock that says which process owns this root
-  control.sqlite                    L    revisions, command log, audit metadata
-  auth.sqlite                       L,S  credential verifiers, API tokens, TOTP seeds, sessions
-  setup-token                       L,S  the one-time token that makes the first administrator (ADR-008)
-  leases.sqlite                     L    DHCP offers, leases, declines, DNS registration outbox
-  telemetry.sqlite                  L,G  query log and stats aggregates
-  generations/<revision>/           L    staged config generations (ADR-013)
-  generations/current               L    pointer to the active generation
-  projected.toml                    L    hash per file of what was last written into CONFIG_ROOT
-  zones/<zone-id>/updates.jnl       R    durable dynamic-update transactions
-  zones/<zone-id>/signed.zone       L,G  DNSSEC-signed output
-  zones/<zone-id>/secondary.zone    L,G  data received by zone transfer
-  blocklists/<source-id>.bin        L,G  downloaded and compiled blocklist content
-  cache/cache-v1.bin                L,G  disposable cache snapshot
-  secrets/dnssec/<zone-id>/         R,S  zone signing keys (replicated by secret commands only)
-  pki/acme/                         L,S  ACME account key, certificates, private keys
-  cluster/node-key.pem              L,S  node identity
-```
+Where each piece of it lives. **If it goes** is what deleting the file costs, and
+**Secret** means mode 0600, owner-only, and never in a backup that leaves the host
+unencrypted.
+
+| Path                             | Holds                                                             | Same on every node                          | If it goes                                                    | Secret |
+| -------------------------------- | ----------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------- | ------ |
+| `owner.sqlite`                   | The lock that says which process owns this root                   | No                                          | Nothing. It holds no data                                     | No     |
+| `control.sqlite`                 | Revisions, the command log, audit metadata                        | No                                          | The history goes, and a restore is the way back               | No     |
+| `auth.sqlite`                    | The accounts: name, role, verifier, API tokens, and the sessions  | The accounts, not the sessions              | Nobody can log in, and a start writes a setup token           | Yes    |
+| `setup-token`                    | The one-time token that makes the first administrator (ADR-008)   | No                                          | A start writes another while nobody can log in                | Yes    |
+| `restore-unfinished`             | The mark a restore leaves while it replaces files                 | No                                          | A half-restored root starts, so leave this one alone          | No     |
+| `leases.sqlite`                  | DHCP offers, leases, declines, DNS registration outbox (phase 13) | No                                          | The server can hand out an address a client already has       | No     |
+| `telemetry.sqlite`               | The query log and the statistics                                  | No                                          | The log and the statistics go, and nothing else               | No     |
+| `generations/<revision>/`        | One staged configuration generation (ADR-013)                     | The shared files in it, not this node's own | That revision cannot be served or rolled back to              | No     |
+| `generations/current`            | Which generation is active                                        | No                                          | A start refuses: the marker is gone (ADR-022 rule 1)          | No     |
+| `projected.toml`                 | A hash per file of what was last written into the config root     | No                                          | A start refuses unless the config root matches the generation | No     |
+| `zones/<zone-id>/updates.jnl`    | Durable dynamic-update transactions                               | Yes                                         | The updates since the last checkpoint go                      | No     |
+| `zones/<zone-id>/signed.zone`    | DNSSEC-signed output                                              | No                                          | The server signs the zone again from the keys here            | No     |
+| `zones/<zone-id>/secondary.zone` | Data received by zone transfer                                    | No                                          | It comes back from the primary, and not before                | No     |
+| `blocklists/<source-id>.bin`     | Compiled blocklist content                                        | No                                          | It is fetched and compiled again from the source URL          | No     |
+| `cache/cache-v1.bin`             | A cache snapshot                                                  | No                                          | Nothing. The cache fills again                                | No     |
+| `secrets/dnssec/<zone-id>/`      | Zone signing keys                                                 | Yes                                         | The zone cannot be signed, and the parent's DS record changes | Yes    |
+| `pki/acme/`                      | ACME account key, certificates, private keys                      | No                                          | New certificates are ordered                                  | Yes    |
+| `cluster/node-key.pem`           | This node's identity                                              | No                                          | The node joins the cluster again as a new member              | Yes    |
 
 Rules:
 
@@ -81,8 +130,7 @@ Rules:
   SQLite write transaction held open for the life of the process, so the operating
   system releases it however the process ends. It is here rather than in the
   runtime directory because the state root is what it guards, and `--data-dir`
-  moves this and leaves the runtime directory alone. It holds no data and is not
-  worth backing up.
+  moves this and leaves the runtime directory alone.
 - The lock is only as good as the filesystem's locking, so the state root belongs
   on local storage. A network filesystem can break both this and SQLite's own
   locking, and the databases here are not safe on one either.
@@ -94,16 +142,48 @@ Rules:
   since a lost query log row is harmless.
 - Blocklist content is state, not config. Config holds only the source URLs. A list
   with millions of domains has no business in a file a human edits.
-- `auth.sqlite` is marked `S` and it is not a file of keys: what it holds is password
-  verifiers and token hashes. A backup carries it either way: a backup nobody can
-  take is a backup nobody has. It is encrypted where the operator gives a passphrase
+- `auth.sqlite` holds the whole account: the name, the role, and what proves the
+  identity (ADR-021). The name and the role used to be in a `users.toml` in the config
+  root, and that split one object across two consistency boundaries. There is no
+  account file now, and no account is hand-editable.
+- It is marked secret and it is not a file of keys: what it holds is password
+  verifiers and token hashes. A backup carries it either way, because a backup nobody
+  can take is a backup nobody has. It is encrypted where the operator gives a passphrase
   (`03-config-store-and-api/14-backup-restore.md`).
+- A restore without the passphrase therefore leaves the accounts that are already on
+  the machine. That is coherent rather than a mixture: an account is one object, so
+  the machine keeps all of every account it had, and the archive's accounts stay in
+  the archive. Before ADR-021 the same restore put the archive's names and roles
+  beside the machine's credentials, which is how an old password reached a restored
+  identity.
+- The accounts in `auth.sqlite` are the cluster's and the file is this node's (ADR-023).
+  One person has one name, one role and one password on every node. A node serves no
+  management request until it holds them, and phase 12 says how they arrive.
+- The sessions in the same database are this node's own. A session is a cookie one node
+  issued, so a failover asks for the password again. They are in this database because
+  removing an account has to take them in the same transaction (ADR-021), and a restore
+  ends the ones an archive carried.
+- A node in a cluster writes no `setup-token`, and redeems none, until it holds the
+  cluster's accounts. A joining node holds none, so without that rule it writes a token.
+  Whoever reads that token is an administrator the cluster never made. A node cut off
+  from its cluster keeps refusing. The way into that node is `ariadne accounts` with
+  the server stopped.
 - `setup-token` exists only while nobody can log in. If `auth.sqlite` holds no credential, a start writes
   it at mode 0600. A start keeps a usable one from an
   earlier start, and takes it away once somebody can log in (ADR-008). It is a secret in a
   file rather than a line in the log, because a log is readable by anybody who can
-  read logs.
-- Everything tagged G can be deleted to recover disk space; the server rebuilds it.
+  read logs. A start that finds the file readable by more than its owner replaces the
+  token. Nothing can un-read a file that was open to everybody.
+- `restore-unfinished` exists only while a restore is replacing files. A restore spans
+  a directory and several databases, so it cannot be one atomic step, and a failure
+  halfway leaves part of one installation beside part of another. A start refuses while
+  this file is there, and running the same archive again finishes the job
+  (`03-config-store-and-api/14-backup-restore.md`).
+- The "if it goes" column is why two categories that used to share one tag are apart
+  now. A cache snapshot costs nothing. A blocklist costs a download from a host that has
+  to answer, and secondary zone data costs a transfer from a primary that has to be
+  reachable. The old tag said "safe to delete" about all three, which was true of one
+  (ADR-022).
 
 ## Ownership and permissions
 
@@ -112,7 +192,7 @@ Rules:
 | `CONFIG_ROOT/bootstrap.toml`          | root            | 0644 (read-only to service) |
 | `CONFIG_ROOT/` and other config files | service account | 0640, directory 0750        |
 | `STATE_ROOT/`                         | service account | directory 0750              |
-| Anything tagged S                     | service account | 0600, directory 0700        |
+| Anything the tables mark secret       | service account | 0600, directory 0700        |
 
 The service account needs write access to the config directory (API and CLI writes
 land there) but not to `bootstrap.toml`.
@@ -130,22 +210,41 @@ One writer per file, always:
 | `auth.sqlite`      | the auth manager                                                          |
 | `control.sqlite`   | the command applier                                                       |
 
+In a cluster the primary decides an account change, and each node's auth manager
+applies the command that carries it (ADR-023). One writer per file still holds: the
+node's own auth manager is the only thing that writes that node's `auth.sqlite`.
+
 ## Backup and restore
 
 A backup is a manifest, not a recursive copy (review finding):
 
 1. Briefly quiesce the config, zone journal, control, auth, and lease writers.
-2. Copy the active config generation and the zone masters plus journals.
+2. Copy the generation store and the pointer, plus the zone masters and journals.
 3. Use SQLite's online backup API for `control`, `auth`, and `leases`.
 4. Copy secrets (encrypted at rest in the archive).
 5. Emit checksums and the revision number into a manifest.
 
-Excluded by default (rebuildable): cache snapshot, compiled blocklists, signed zone
-output, secondary zone data, telemetry. Telemetry can be included on request.
+An archive is the state root and nothing else. The config root is a checkout of the
+generation (ADR-013), so a restore writes it from the generation it put back rather than
+from a copy of somebody else's checkout. Carrying both let an unadopted hand edit ride
+along and then be adopted (ADR-022, and `03-config-store-and-api/14-backup-restore.md`).
+
+Excluded by default: cache snapshot, compiled blocklists, signed zone output,
+secondary zone data, telemetry. Telemetry can be included on request.
+
+Two of those are excluded on a promise that has to hold. A compiled blocklist comes back
+from its source URL, and secondary zone data from its primary. A restore onto a machine
+whose primary is gone therefore restores a zone this server cannot answer for until the
+primary is back. Phase 10 decides whether the archive carries the secondary data for
+that reason, and this is the note that asks the question (ADR-022).
 
 Restore unpacks into a staging directory, validates everything against the manifest,
 then activates. Restoring onto a cluster node additionally requires a new cluster
 epoch (fencing) so a restored stale node cannot act as primary.
+
+The archive's accounts are stale authority for the same reason. A restored node joins
+again and takes the cluster's authentication snapshot, so the accounts in the archive
+do not travel back into the cluster (ADR-023).
 
 ## Failure modes to design against
 

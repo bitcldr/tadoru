@@ -2,7 +2,7 @@
 
 ## What
 
-`ariadne config edit|apply|show|validate`: a way to change the configuration
+`ariadne config edit|apply|show|validate|rollback`: a way to change the configuration
 from a shell that goes through the same write path as everything else. `edit`
 opens your editor on a copy, validates what you save, and submits it as a
 command.
@@ -29,17 +29,32 @@ something better for the people who want it.
 
 No RFC. ADR-014 asks for a conflict-free path for hand editing, and this is it.
 
-### The four subcommands
+### The subcommands
 
-| Command    | Does                                                                |
-| ---------- | ------------------------------------------------------------------- |
-| `edit`     | Open `$EDITOR` on a copy, validate on save, submit as a command      |
-| `apply`    | Submit a file from a path or from standard input                     |
-| `show`     | Print the running configuration, whole or one setting                |
-| `validate` | Check a file and say what is wrong, changing nothing                 |
+| Command    | Does                                                            |
+| ---------- | --------------------------------------------------------------- |
+| `edit`     | Open `$EDITOR` on a copy, validate on save, submit as a command |
+| `apply`    | Submit a file from a path or from standard input                |
+| `show`     | Print the running configuration, whole or one setting           |
+| `validate` | Check a file and say what is wrong, changing nothing            |
+| `rollback` | Run an older revision's content again, as a new revision        |
 
 `validate` changes nothing and needs no lock, which makes it the one to use in a
-pipeline before a deployment.
+pipeline before a deployment. `rollback` is the recovery one: a start refuses a generation
+that no longer matches its record, so the API is not there to roll back with
+(`03-generations.md`).
+
+### `ariadne accounts` is beside them, and not one of them
+
+An account is not configuration (ADR-021). It has no file to validate, no generation
+to show, and no revision to apply. `ariadne accounts list|add|role|password|remove`
+writes to `auth.sqlite` through the same owner lock these four take. So it needs the
+server stopped in the same way.
+
+It exists for two moments. One is a first account on a machine where the API is not
+reachable yet. The other is a server nobody can log into, where this is the way back
+in. That used to be a hand edit of `users.toml`, and there is no such file now. The everyday way to change
+an account is the API, which works while the server runs.
 
 ### `edit` in order
 
@@ -68,10 +83,11 @@ promises a conflict-free session it cannot deliver: two writers holding two
 different locks are two writers.
 
 So there is one writer of the state root at a time, and a claim says which
-process it is. With a server running, the command line asks the server to make
-the change over the socket, and the server's own lock orders it against the
-watcher and the API. Without a server, this process claims the state root and
-runs a manager of its own.
+process it is. Without a server, this process claims the state root and runs a manager of
+its own, which is what works today. With a server running, the plan is that the command
+line asks the server to make the change over its socket, and the server's own lock orders
+it against the watcher and the API. That half waits for `09-http-api.md`, and "What was
+built" below says what a change refuses in the meantime.
 
 The claim lives with the process, not in a file that outlives it. A killed editor
 therefore leaves nothing to detect and break: the socket is unlinked when the
@@ -184,6 +200,16 @@ of its own.
 - [x] Keep the temporary file when a submission fails, and say where it is.
 - [ ] Talk to a running server over the Unix socket (needs `09-http-api.md`).
 - [x] `--json` on `show` and `validate`, for scripts.
+- [x] `ariadne accounts list|add|role|password|remove`, under the same owner lock. A
+      password comes from a file rather than from an argument, because an argument is
+      in the process list and in the shell's history.
+- [x] The command line refuses to demote or remove the last administrator who can
+      log in, the same as the API. There is no file to repair that from.
+- [x] `rollback <revision>`, which runs an older revision's content again as a new
+      revision. This is the way out of a generation that no longer matches its record: a
+      start refuses one of those (`03-generations.md`), so the API is not there to do it
+      with. The content comes from the older generation, which is checked against its own
+      record first. Found by review.
 
 ## Testing
 

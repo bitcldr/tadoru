@@ -358,7 +358,7 @@ const MIGRATIONS: &[Migration] = &[
             column_name TEXT    NOT NULL,
             -- How many rows changed.
             rows        INTEGER NOT NULL,
-            -- Who asked. A name from `users.toml`, or the command line.
+            -- Who asked: an account name, or the command line.
             who         TEXT    NOT NULL
         ) STRICT;
     ",
