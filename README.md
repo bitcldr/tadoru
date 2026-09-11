@@ -54,14 +54,23 @@ cd ariadne
 cargo build --release
 ```
 
-The binary lands in `target/release/ariadne`.
+The binary lands in `target/release/ariadne`. The examples below call it `ariadne`. From
+a checkout that is `./target/release/ariadne`, or put it on your path once:
+
+```bash
+export PATH="$PWD/target/release:$PATH"
+```
 
 ## Run
 
 ```bash
 # Write the configuration files, then serve on what they say.
-cargo run -- --data-dir ./data
+cargo run -- --data-dir ./data --runtime-dir ./data/run
 ```
+
+`--runtime-dir` is separate because a socket does not belong in a data volume, and
+`--data-dir` leaves it alone. Naming it keeps every path in this file under `./data`,
+whatever platform you are on: without it, Linux puts the socket in `/run/ariadne`.
 
 The first run writes the configuration files, adopts them as revision 1, and serves.
 Every setting is there, commented out at its default, with prose above it saying what
@@ -91,9 +100,9 @@ You can edit a file, and the watcher turns your edit into a revision. You can ca
 API, and it writes the file for you. Both go through one write path, and both appear in
 the audit trail.
 
-Most changes take effect with no restart: the forwarders, the timeouts, the cache size,
-the time-to-live bounds, the query log settings, the listen addresses, and the user
-list. Three changes need a restart, and the log names the one you made: moving the metrics
+Most changes take effect with no restart: the forwarders, the timeouts, the cache
+size, the time-to-live bounds, the query log settings, and the listen addresses. Three
+changes need a restart, and the log names the one you made: moving the metrics
 endpoint, turning it off, and changing `udp_workers` for an address that is already
 served.
 
@@ -175,34 +184,53 @@ receiving a small share, so an upstream that recovers is noticed.
 must not exceed `maximum_ttl`. A floor above a ceiling is two rules that cannot both
 hold, so the server refuses the pair rather than choosing one.
 
-### `users.toml`: who can use the management API
+### Accounts: who can use the management API
 
-This file holds identities and roles. Nothing in it proves an identity: password
-verifiers and token hashes live in `auth.sqlite`, which stays on the machine and which
-nothing reads but this server.
+An account is not configuration, so there is no account file. The whole of one lives
+in `auth.sqlite`: the name, the role, the password verifier, the API tokens and the
+sessions. They have one lifecycle, so they live in one place (ADR-021).
 
-```toml
-[user.alice]
-role = "admin"
-display = "Alice"
-```
-
-A name is lower case letters, digits, and `-` `_` `.` so that one person cannot become
-two accounts. A role is required, because there is no safe value to assume. There are
-three roles and there will not be a fourth:
+There are three roles and there will not be a fourth:
 
 | Role       | Can do                                                        |
 | ---------- | ------------------------------------------------------------- |
-| `admin`    | Anything, including the user list, rollback, and setting passwords |
-| `operator` | Changes settings, reads the configuration, the query log and the statistics, and clears the query log |
+| `admin`    | Anything, including the accounts and setting somebody else's password |
+| `operator` | Changes settings, rolls back, reads the configuration, the query log and the statistics, and clears the query log |
 | `viewer`   | Reads the configuration, the query log and the statistics          |
 
-Only an administrator reads the user list, so "reads" for an operator and a viewer does
-not include who exists.
+Only an administrator reads the account list, so "reads" for an operator and a viewer
+does not include who exists.
 
-A file that names people must name at least one administrator. Without one, nothing
-can add a user, change a role or set a password, and only a hand edit brings that
-back.
+A name is lower case letters, digits, and `-` `_` `.` so that one person cannot become
+two accounts. An account can exist with no password, which is what an administrator adding
+somebody leaves behind. That person cannot set the first one themselves, because nothing
+can authenticate as an account with no password: an administrator sets it, and after that
+a change of your own takes the password being replaced.
+
+The last administrator who can log in is not demoted or removed. There is no file to
+repair that from. The way back is `ariadne accounts` with the server stopped, or the
+setup token a start writes for a server nobody can administer.
+
+Change an account over the API while the server runs. With the server stopped, use the
+command line:
+
+```bash
+# Who has an account.
+ariadne accounts list
+
+# Make one. The password comes from a file, not an argument.
+ariadne accounts add alice --role admin --password-file ./passphrase
+
+# Change a role, set a password, remove an account.
+ariadne accounts role alice operator
+ariadne accounts password alice --password-file ./passphrase
+ariadne accounts remove alice
+```
+
+A state root from an earlier build does not open. This project has no release, so such
+a root is a development one: its `auth.sqlite` records a schema version this build
+refuses, and deleting that file is the way on. A start with no account writes a setup
+token, which is how the accounts are made again.
 
 ### What a bad value does
 
@@ -219,11 +247,35 @@ configuration keeps serving, and the refusal goes in the audit trail. The watche
 repeats the refusal every half minute until you fix the file. A bad hand edit never
 takes DNS down.
 
+### What a damaged state root does
+
+The server serves the generation its pointer names, and it checks that generation against
+what was recorded for it first. Three things stop the start: a file that changed behind the
+server's back, a file nobody recorded, and a pointer that is gone. The message names the
+file and the way out. It does not fall back to an older revision. That leaves the pointer
+naming one revision and the server running another, and then nothing says which is
+current.
+
+There are three ways out, and the message names them: roll back to a revision that
+verifies, restore from a backup, or move the state root aside and start fresh.
+
+```bash
+# Which revisions are on disk. The pointer names the one that was being served.
+ls ./data/state/generations
+
+# Run revision 4's content again, as a new revision. Needs the server stopped.
+ariadne config rollback 4
+```
+
+The rollback reads revision 4 and checks it against its own record, so it never reads the
+damaged one. With a server running, `GET /revisions` says what each revision did and who
+asked for it.
+
 ### From the command line
 
-`validate` and `show` never take a lock, so they work while the server runs. `apply`
-and `edit` take the state root's own lock, so they need the server stopped. Use the
-API to change the configuration while the server runs.
+`validate` and `show` never take a lock, so they work while the server runs. `apply`,
+`edit` and `rollback` take the state root's own lock, so they need the server stopped. Use
+the API to change the configuration while the server runs.
 
 ```bash
 # Check a file and change nothing. No lock, so this works any time.
@@ -239,6 +291,9 @@ cat server.toml | ariadne config apply - --as-file server.toml
 
 # Open a file in $EDITOR, check what you save, and submit it. Needs the server stopped.
 ariadne config edit server.toml
+
+# Run an older revision's content again, as a new revision. Needs the server stopped.
+ariadne config rollback 4
 ```
 
 ## The management API
@@ -275,8 +330,9 @@ curl -s -X POST --unix-socket $S \
   http://localhost/api/setup
 ```
 
-That writes the identity into `users.toml` as a revision, and the verifier into
-`auth.sqlite`. The token file is then deleted. A password is at least twelve
+That makes the account in `auth.sqlite`, in one transaction with spending the token.
+The token file is then deleted. It is not a configuration change, so it produces no
+revision (ADR-021). A password is at least twelve
 characters, and there are no rules about which characters: length is what makes a
 password hard to guess.
 
@@ -294,12 +350,15 @@ BODY=$(curl -s -D headers.txt -X POST --unix-socket $S \
 CSRF=$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrf"])')
 JAR=$(grep -i '^set-cookie:' headers.txt | sed 's/^[Ss]et-[Cc]ookie: //' | cut -d';' -f1)
 
-# A token for a script. It is shown once and stored as a hash.
-curl -s -X POST --unix-socket $S \
+# A token for a script. It is shown once and stored as a hash, so keep it now.
+TOK=$(curl -s -X POST --unix-socket $S \
   -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
   -H 'content-type: application/json' -d '{"label":"a dashboard"}' \
-  http://localhost/api/tokens
+  http://localhost/api/tokens \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 ```
+
+Every example after this one sends that token, as `-H "authorization: Bearer $TOK"`.
 
 A change made with a cookie must echo the session's forgery token in the
 `x-csrf-token` header. A browser sends a cookie whether or not the page meant to. So a cookie on its own
@@ -320,14 +379,17 @@ no forgery token, because a browser does not send one by itself.
 | `PUT /server`                           | operator    | Replace the whole file with the text in the body |
 | `GET /node`                             | any role    | What this machine does                           |
 | `PATCH /node`, `PUT /node`              | operator    | The same two ways of changing it                 |
-| `GET /users`                            | admin       | Identities and roles, never credentials          |
-| `PATCH /users`                          | admin       | Add somebody, or change what they can do         |
-| `PUT /users/{user}/password`            | own, or admin | Set a password. Your own takes the one being replaced |
+| `GET /accounts`                         | admin       | The accounts: the identifier, the name, the role. Never a verifier |
+| `POST /accounts`                        | admin       | Make an account, with no password yet            |
+| `PATCH /accounts/{id}`                  | admin       | Change a role, a display name, or the name itself |
+| `DELETE /accounts/{id}`                 | admin       | Remove an account, its tokens and its sessions   |
+| `GET /accounts/history`                 | admin       | What was done to the accounts, and by whom       |
+| `PUT /accounts/{id}/password`           | own, or admin | Set a password. Your own takes the one being replaced |
 | `GET /tokens`                           | any role    | Your tokens, or everybody's for an administrator |
 | `POST /tokens`                          | any role    | Make a token that acts as you, shown once        |
 | `DELETE /tokens/{token}`                | own, or admin | Revoke one. The row is deleted                 |
 | `GET /revisions`                        | any role    | The history: what was applied, what was refused, and who asked |
-| `POST /revisions/{revision}/rollback`   | admin       | Put an older revision's content back, as a new revision |
+| `POST /revisions/{revision}/rollback`   | operator    | Put an older revision's content back, as a new revision |
 | `GET /queries`                          | any role    | The query log, by time range, client and limit   |
 | `POST /queries/redact`                  | operator    | Clear a column in the rows already written       |
 | `GET /stats/hourly`                     | any role    | Hour by hour: queries, blocked, cached, failed, and the latency at the middle and the tail |
@@ -366,12 +428,12 @@ names every default never receives an improved default from an upgrade.
 ### Four conventions for a configuration change
 
 These four govern the configuration endpoints: `PATCH` and `PUT` of `/server` and
-`/node`, `PATCH /users`, and the rollback. A token, a password, a session, and a
+`/node`, and the rollback. An account, a token, a password, a session, and a
 redaction are their own operations, and they do not use `If-Match` or an idempotency
 key.
 
-- **`If-Match` carries the revision you read.** A read of `/server`, `/node` or
-  `/users` answers with that revision in an `ETag` header. A change written against a
+- **`If-Match` carries the revision you read.** A read of `/server` or `/node`
+  answers with that revision in an `ETag` header. A change written against a
   revision that moved on gets 409 and the current revision. A client that means to
   overwrite omits the header.
 - **`Idempotency-Key` makes a retry safe.** The key is hashed with the change, so one
@@ -426,10 +488,15 @@ in the query log's own record: when, which column, how many rows, and who asked.
 
 ## Backup and restore
 
-One archive holds the generation store, the configuration files, the databases, the
-secrets, and a manifest with a checksum for every file. A database goes
-through SQLite's own backup interface rather than a file copy. A copy of a live
-database is missing whatever is in its write-ahead log.
+One archive holds the state root: the generation store, the databases, the secrets, and a
+manifest with a checksum for every file. A database goes through SQLite's own backup
+interface rather than a file copy. A copy of a live database is missing whatever is in its
+write-ahead log.
+
+The configuration files you edit are not in it, and that is deliberate. The generation is
+what the server runs. The config root is a copy of it you can edit, so a restore writes
+that copy from the generation it put back. An archive carrying both restores an edit
+nobody adopted, and then adopts it.
 
 A passphrase encrypts the secrets. Give one, and the signing keys, the node key and
 the credentials database travel encrypted. Leave it out, and a state root holding
@@ -445,20 +512,28 @@ Both commands need the server stopped, because they take the state root's own lo
 ariadne backup --data-dir ./data --output ariadne-backup.tar.gz \
   --passphrase-file ./passphrase
 
-# Say what a restore will replace, and write nothing.
-ariadne restore ariadne-backup.tar.gz --data-dir ./data
+# Say what a restore will replace and what it will delete, and write nothing.
+# The same passphrase as the real one, or the two see different files.
+ariadne restore ariadne-backup.tar.gz --data-dir ./data \
+  --passphrase-file ./passphrase
 
 # Do it.
 ariadne restore ariadne-backup.tar.gz --data-dir ./data \
   --passphrase-file ./passphrase --yes
 ```
 
-A restore stages the archive and checks every checksum. It reads the configuration
-files with the server's own reader, and it opens the control database and the
-credentials database. So a configuration or a schema this build cannot read is refused
-before anything is replaced. Then it replaces, and the restored configuration becomes
-a revision of its own. Without the passphrase it restores the configuration, leaves
-the sealed secrets alone on disk, and says how many stayed in the archive.
+A restore stages the archive and checks every checksum. It reads the configuration inside
+the archive's generations with the server's own reader, and it opens the control database
+and the credentials database. So a configuration or a schema this build cannot read is
+refused before anything is replaced. It says what it will replace **and** what it will
+delete before it writes anything, and `--yes` is what makes it write. Then the restored
+configuration becomes a revision of its own, which is also what writes your config root.
+Without the passphrase it restores everything else, leaves the sealed secrets alone on
+disk, and says how many stayed in the archive.
+
+A restore ends the sessions the archive carried. A session is a cookie one server issued,
+and the machine you restore onto never issued it. The accounts stay, because carrying them
+is what the archive is for.
 
 The query log is left out unless `--include-telemetry` asks for it. It is the one an
 operator sometimes wants and never needs.

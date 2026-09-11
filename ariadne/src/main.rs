@@ -3,6 +3,7 @@
 //! This binary stays thin. It reads the bootstrap configuration in phase 03,
 //! wires the crates together, and runs. See `docs/00-project/01-architecture.md`.
 
+mod accounts;
 mod cli;
 mod listeners;
 
@@ -83,6 +84,15 @@ enum Command {
         #[command(subcommand)]
         what: cli::ConfigCommand,
     },
+    /// Read and change who has an account, from a shell.
+    ///
+    /// An account is not configuration (ADR-021), so these are their own commands
+    /// rather than settings in a file. They need the server stopped, and the API is
+    /// the way to change an account while it runs.
+    Accounts {
+        #[command(subcommand)]
+        what: accounts::AccountCommand,
+    },
     /// Write one archive holding what a rebuilt server needs.
     Backup {
         #[arg(long, value_name = "PATH")]
@@ -156,6 +166,20 @@ fn main() -> std::process::ExitCode {
         return cli::run(what, &roots);
     }
 
+    // The accounts, which are a store operation rather than a configuration change
+    // (ADR-021).
+    if let Some(Command::Accounts { what }) = args.command.clone() {
+        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
+            Ok(bootstrap) => bootstrap,
+            Err(error) => {
+                eprintln!("ariadne accounts: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let roots = Roots::resolve(&args.roots(), &bootstrap);
+        return accounts::run(what, &roots, unix_time());
+    }
+
     // A backup or a restore, which are the other two things this binary does
     // besides serving and reading the configuration (`14-backup-restore.md`).
     if let Some(command) = args.command.clone()
@@ -184,7 +208,7 @@ fn main() -> std::process::ExitCode {
 /// The backup and restore commands, as the archive module takes them.
 fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
     match command {
-        Command::Config { .. } => None,
+        Command::Config { .. } | Command::Accounts { .. } => None,
         Command::Backup {
             output,
             include_telemetry,
@@ -231,6 +255,21 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // while the server was stopped reaches the reconcile as a deletion rather
     // than being written back before anything sees it.
     config::make_roots(&roots)?;
+
+    // A restore that started and did not finish leaves a mixture: configuration
+    // from the archive beside credentials from the installation that was here, or
+    // the other way round. That mixture starts and looks like a working server,
+    // which is worse than not starting. Running the same archive again finishes the
+    // job (`14-backup-restore.md`). Found by review.
+    if state::backup::unfinished(&roots.state.path) {
+        return Err(format!(
+            "a restore of this state root started and did not finish, so what is here \
+             is part one installation and part another. Run the same archive again to \
+             finish it. The mark is {}",
+            state::backup::unfinished_path(&roots.state.path).display()
+        )
+        .into());
+    }
 
     // One process owns the state root. Two would each allocate revisions and
     // stage generations without seeing the other, and the command line finds out
@@ -289,8 +328,6 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         service: service.clone(),
         cache: Arc::clone(&cache),
         queries: queries.clone(),
-        auth: Arc::clone(&auth),
-        state_root: roots.state.path.clone(),
         metrics: std::sync::OnceLock::new(),
     });
 
@@ -314,6 +351,22 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // Only when there is no configuration yet. Afterwards the generation is
     // what the configuration is, and a missing file is somebody's deletion.
     if manager.generations().current()?.is_none() {
+        // No pointer with generations on disk is damage, not a first boot. Treating it
+        // as one writes the defaults and adopts them as a new revision, which leaves
+        // the history that is still there with nothing pointing into it. The pointer is
+        // the one authoritative marker (ADR-022 rule 1), so losing it is a restore or a
+        // deliberate fresh start and not something to guess past. Found by review.
+        let staged = manager.generations().revisions();
+        if let Some(newest) = staged.last() {
+            return Err(format!(
+                "{} names no active revision, and this state root holds generations up \
+                 to revision {newest}. A pointer that is gone is damage rather than a \
+                 first boot, so nothing here is adopted. Restore from a backup, or move \
+                 the state root aside to start fresh",
+                roots.state.path.join("generations/current").display(),
+            )
+            .into());
+        }
         let prepared = config::write_missing_defaults(&roots)?;
         if prepared.was_first_boot() {
             tracing::info!(
@@ -387,8 +440,16 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // the ordinary start, where nothing changed: the generation that is already
     // current has to be bound, served, and published, in that order, by the same
     // three steps a command goes through.
-    let Some(revision) = manager.generations().current()? else {
-        return Err("there is no configuration to run: nothing was adopted".into());
+    // Checked against the record, not only pointed at. A generation that does not
+    // match what was recorded for it stops the start, and the error says so: serving an
+    // older one instead left the pointer naming one revision while the server ran
+    // another (`03-generations.md`).
+    let Some(revision) = manager.verified_current()? else {
+        return Err(
+            "this state root has adopted no configuration, so there is nothing to \
+             serve. Restore from a backup, or move the state root aside to start fresh"
+                .into(),
+        );
     };
     if live.revision() != revision {
         let snapshot = manager.snapshot_of(revision)?;
@@ -438,12 +499,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // nobody who can log in (ADR-008). Written to a file at mode 0600 and printed
     // only when this is a terminal: a secret on standard output lives in
     // `journalctl` and in `docker logs` for as long as those are kept.
-    match api::setup::ensure(
-        &roots.state.path,
-        &auth,
-        &live.snapshot().users,
-        unix_time(),
-    )? {
+    match api::setup::ensure(&roots.state.path, &auth, unix_time())? {
         api::setup::Setup::Written(token) => {
             let file = api::setup::path(&roots.state.path);
             tracing::warn!(
@@ -602,12 +658,6 @@ struct Reload {
     listeners: Arc<listeners::Listeners>,
     service: DnsService,
     cache: Arc<cache::Cache>,
-    /// What proves a caller. Held here because credentials follow identities: a
-    /// name that leaves `users.toml` must not keep a password that comes back to
-    /// life when the name is reused (`10-auth-tokens.md`).
-    auth: Arc<state::AuthStore>,
-    /// Where the setup token lives, for the same rule.
-    state_root: PathBuf,
     /// The query log, for the retention a generation asks for.
     queries: Option<Arc<state::TelemetryStore>>,
     /// Where `/metrics` was installed, if it was.
@@ -693,10 +743,10 @@ impl Reload {
             _ => {}
         }
 
-        // What proves an identity follows the identity, and a server left with no
-        // administrator who can log in gets a setup token without waiting for a
-        // restart (`10-auth-tokens.md`).
-        api::setup::follow_identities(&self.state_root, &self.auth, &snapshot.users, unix_time());
+        // Nothing about the accounts here. A configuration change cannot touch one
+        // since ADR-021, so the setup token is settled at a start and after an account
+        // change, and not on a path that has nothing to do with either. Found by
+        // review.
 
         gauge!(telemetry::RUNNING_REVISION).set(revision_as_f64(snapshot.revision));
 
@@ -874,13 +924,11 @@ mod tests {
         let cache = Arc::new(cache::Cache::new(TtlLimits::default(), 1 << 20));
         let (listeners, _stopping) =
             listeners::Listeners::new(MAX_UDP_PAYLOAD, runtime.handle().clone());
-        let dir = tempfile::tempdir().unwrap();
+        let _dir = tempfile::tempdir().unwrap();
         let reload = Reload {
             listeners,
             service: DnsService::new().with_cache(Arc::clone(&cache)),
             cache,
-            auth: Arc::new(state::AuthStore::open(dir.path()).unwrap()),
-            state_root: dir.path().to_path_buf(),
             queries: None,
             metrics: std::sync::OnceLock::new(),
         };
@@ -903,7 +951,6 @@ mod tests {
                 free()
             )),
             config::Server::default(),
-            config::Users::default(),
         );
         let refusal = reload
             .bind_for(&asked)
@@ -918,7 +965,6 @@ mod tests {
             3,
             node(&format!("listen = [\"{}\"]\napi_listen = \"\"\n", free())),
             config::Server::default(),
-            config::Users::default(),
         );
         reload
             .bind_for(&allowed)

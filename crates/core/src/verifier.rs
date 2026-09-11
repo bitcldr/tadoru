@@ -73,6 +73,18 @@ pub fn verify_password(password: &Secret, verifier: &str) -> Result<bool, Verifi
     }
 }
 
+/// Whether a stored verifier is one a password can be checked against.
+///
+/// The shape only, with no password to check: it parses the stored string and says
+/// whether `verify_password` could use it. What needs this is the question "can anybody
+/// who can administer log in", which decides whether a setup token is written and whether
+/// the last administrator can step down (`03-config-store-and-api/10-auth-tokens.md`). A
+/// row holding a verifier nobody can present answers "yes" to that question by existing,
+/// and the answer is wrong: nobody can log in with it. Found by review.
+pub fn verifier_is_usable(verifier: &str) -> bool {
+    PasswordHash::new(verifier).is_ok()
+}
+
 /// A token, as the string that is stored for it.
 ///
 /// SHA-256 in hexadecimal. No salt, and that is not an oversight: a salt defends
@@ -110,12 +122,27 @@ pub struct Presented {
 }
 
 impl Presented {
+    /// How many bytes of randomness the identifier carries.
+    const ID_BYTES: usize = 6;
+
+    /// The longest identifier this reads.
+    ///
+    /// An identifier this server issued is `ID_BYTES` in hexadecimal, so twelve
+    /// characters. The bound is generous rather than exact, because a longer one is
+    /// still not a token this server knows and the shape may grow.
+    ///
+    /// It is here because the identifier reaches a map of failed attempts before
+    /// anything has authenticated the caller. That map is bounded by how many
+    /// entries it holds and not by how long each key is, so an identifier of any
+    /// length is memory somebody else chooses the size of. Found by review.
+    pub const ID_LONGEST: usize = 64;
+
     /// The two halves of a presented token, or `None` when it is not one.
     ///
     /// Split at the **first** dot, so a secret containing one is still read whole.
     pub fn parse(presented: &str) -> Option<Self> {
         let (id, secret) = presented.split_once('.')?;
-        if id.is_empty() || secret.is_empty() {
+        if id.is_empty() || secret.is_empty() || id.len() > Self::ID_LONGEST {
             return None;
         }
         Some(Self {
@@ -126,7 +153,7 @@ impl Presented {
 
     /// A new token: an identifier, a secret, and the text to hand over once.
     pub fn generate() -> (Self, Secret) {
-        let id = Secret::generate(6);
+        let id = Secret::generate(Self::ID_BYTES);
         let secret = Secret::generate(32);
         let whole = Secret::new(format!("{}.{}", id.expose(), secret.expose()));
         (
@@ -208,5 +235,28 @@ mod tests {
                 "{text:?} was read as a token"
             );
         }
+    }
+
+    /// An identifier longer than one this server issues is refused before it
+    /// becomes a key in anything. The identifier reaches the map of failed attempts
+    /// before the caller is known, so its length is the caller's choice of how much
+    /// memory to spend. The secret's length is not bounded here, because it is
+    /// hashed and dropped rather than kept.
+    #[test]
+    fn an_identifier_longer_than_one_we_issue_is_refused() {
+        let long = "a".repeat(Presented::ID_LONGEST + 1);
+        assert!(
+            Presented::parse(&format!("{long}.secret")).is_none(),
+            "an identifier of {} characters was read as a token",
+            long.len()
+        );
+
+        // And the bound is not so tight that a token this server made fails it.
+        let (made, whole) = Presented::generate();
+        assert!(made.id.len() <= Presented::ID_LONGEST);
+        assert!(Presented::parse(whole.expose()).is_some());
+
+        let edge = "b".repeat(Presented::ID_LONGEST);
+        assert!(Presented::parse(&format!("{edge}.secret")).is_some());
     }
 }

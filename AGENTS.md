@@ -9,8 +9,9 @@ for what to build and how.** Read before coding:
    (which crate may depend on which; violations are design bugs).
 3. `docs/00-project/02-decisions.md` — ADR log. Do not contradict an ADR without
    appending a new one that supersedes it.
-4. `docs/00-project/05-storage-layout.md` — where every file and database lives,
-   what is cluster-replicated vs node-local vs generated vs secret.
+4. `docs/00-project/05-storage-layout.md` — where every file and database lives, and
+   per file: whether the cluster converges on its content, what deleting it costs, and
+   whether it is secret.
 5. `docs/00-project/06-rust-style.md` — naming conventions, type and error style,
    test rules. Read before adding a method to an existing type.
 6. `docs/NN-*/00-phase.md` of the current phase — goal, exit criteria, and the
@@ -99,9 +100,16 @@ Notes learned the hard way:
 - Every config mutation goes through the command write path (ADR-005) and commits as
   a durable generation (ADR-013); the config manager is the sole writer of config
   files. API handlers never write files or databases directly.
-- Config is TOML text files (source of truth, hand-editable); state and telemetry are
-  SQLite; secrets are never in config (ADR-012). Blocklist content, signed zones, and
-  cache snapshots are generated state, not config.
+- A store's boundary is what has to commit, restore, replicate and change identity
+  together (ADR-022). Configuration is TOML text you can edit, and the active
+  generation is what the server runs, so the config root is an editable checkout of it
+  rather than the source of truth (ADR-013). Accounts are not configuration (ADR-021).
+  Secrets are never in configuration (ADR-012). Blocklist content, signed zones and
+  cache snapshots are generated state.
+- Whose file it is and whether the content replicates are two questions. `auth.sqlite`
+  is one node's file, and its accounts are the same on every node. Secret commands carry
+  them, rather than config generations. Its sessions stay on the node that issued them
+  (ADR-023). The storage layout has a column for it, per file.
 - Workspace lints: `unsafe_code` and `clippy::unwrap_used` are denied. Do not
   weaken them.
 - Every crate says what it is. Each `Cargo.toml` carries a `description`: one or

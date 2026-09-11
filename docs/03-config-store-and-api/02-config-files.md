@@ -37,7 +37,6 @@ No RFC. These rules come from `00-project/05-storage-layout.md` and ADR-012.
 | `blocking.toml`                 | shared| Blocklist source URLs, defaults, rules            |
 | `clients.toml`                  | shared| Client identities, groups, selectors, policies    |
 | `dhcp.toml`                     | shared| Scopes, reservations, options. Never leases.      |
-| `users.toml`                    | shared| User identities and roles. Never credentials.     |
 | `zones/<zone-id>/zone.toml`     | shared| Zone type, access lists, update and DNSSEC policy |
 | `zones/<zone-id>/records.zone`  | shared| Unsigned primary zone data, RFC 1035 master file  |
 
@@ -48,9 +47,12 @@ which file it is in, which is a question anybody can answer by looking.
 ### What must not be in a file
 
 Secrets. ADR-012 puts credential verifiers, tokens and keys in `auth.sqlite` and
-in the state root, never in TOML. `users.toml` holds who exists and what they
-can do; what proves they are who they say lives elsewhere. That is why the two
-can be in one phase without one leaking into the other.
+in the state root, never in TOML.
+
+Accounts are not here either, and that is a change. `users.toml` used to hold who
+exists and what each of them is allowed to do. An account is one object with one
+lifecycle, so the whole of it lives in `auth.sqlite` (ADR-021). No part of who has an
+account is a file somebody edits.
 
 Blocklist **content** is state, not configuration. A list of a million domains
 has no business in a file a person edits; the file holds the URL it came from.
@@ -286,13 +288,12 @@ that can be called to write, however convenient it would be.
 ## Tasks
 
 - [x] `raw` module: one `Deserialize` struct per file, every field optional,
-      `deny_unknown_fields` on each. `node.toml`, `server.toml` and `users.toml`
-      today, and the files below bring their own.
-- [x] A file whose contents are entries an operator names, rather than settings
-      this build knows. `users.toml` is the first: it ships with no settings at
-      all, and its prose documents the shape of an entry
-      (`10-auth-tokens.md`). `blocking.toml`, `clients.toml` and the zone files
-      will be the same, so the default-file tests ask each file which kind it is.
+      `deny_unknown_fields` on each. `node.toml` and `server.toml` today, and the
+      files below bring their own.
+- [x] A file whose contents are entries an operator names, rather than settings this
+      build knows. `users.toml` was the first, and it is gone (ADR-021).
+      `blocking.toml`, `clients.toml` and the zone files are the next, so the
+      default-file tests still ask each file which kind it is.
 - [x] Domain types: one per file, every field present.
 - [x] A paragraph in the default file for every setting added here, with its
       range and its unit. Two tests enforce it: one asserts every setting has
@@ -318,8 +319,8 @@ that can be called to write, however convenient it would be.
 - [x] The server runs on these files. `ARIADNE_UPSTREAMS` and the listen
       argument are gone, and the four constants phase 02 left behind take their
       value from `server.toml`.
-- [ ] `blocking.toml`, `clients.toml`, `dhcp.toml`, `users.toml`: the shapes
-      only, since the phases that use them are 04 and later.
+- [ ] `blocking.toml`, `clients.toml`, `dhcp.toml`: the shapes only, since the
+      phases that use them are 04 and later.
 - [ ] `zones/<id>/zone.toml`: the shape only, for phase 09.
 - [ ] Read with `toml`, edit with `toml_edit`, and no function in this crate
       that writes a file. Reading is done; the editing half waits for

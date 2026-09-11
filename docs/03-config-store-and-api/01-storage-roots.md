@@ -286,7 +286,7 @@ setting that exists in the code and is documented nowhere.
       commented at its default, folding section markers, and a stated range and
       unit for every value.
 - [x] First boot writes every missing config file. `node.toml`, `server.toml` and
-      `users.toml` today, and the rest arrive with the phases that read them.
+      today, and the rest arrive with the phases that read them.
       Split into `make_roots` and `write_missing_defaults`, because the two
       happen at different moments: the directories before anything else, and
       the files only after the reconcile has had its say. Otherwise a config
