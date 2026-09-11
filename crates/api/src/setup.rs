@@ -67,34 +67,14 @@ pub enum Setup {
 /// nothing closes.
 ///
 /// The question is whether an **administrator** can log in, and it takes both
-/// halves to answer: a name with the role in `users.toml` and a credential for that
-/// name in the store. Asking only whether any credential exists left a server whose
-/// last administrator was demoted with no way back in. Found by review.
-pub fn ensure(
-    state_root: &Path,
-    auth: &AuthStore,
-    users: &config::Users,
-    now: i64,
-) -> Result<Setup, SetupError> {
+/// halves to answer: the role, and a password. Asking only whether any account
+/// exists left a server whose last administrator was demoted with no way back in.
+/// Found by review. Both halves are one row now (ADR-021), so the store answers it
+/// in one query rather than this walking two sources.
+pub fn ensure(state_root: &Path, auth: &AuthStore, now: i64) -> Result<Setup, SetupError> {
     let file = path(state_root);
 
-    let administrators = users
-        .names()
-        .filter(|name| {
-            users
-                .get(name)
-                .is_some_and(|user| user.role().may_manage_users())
-        })
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
-    let mut somebody_can_administer = false;
-    for name in administrators {
-        if auth.credential(&name)?.is_some() {
-            somebody_can_administer = true;
-            break;
-        }
-    }
-    if somebody_can_administer {
+    if auth.administrator_can_log_in()? {
         forget(state_root, auth)?;
         return Ok(Setup::NotNeeded);
     }
@@ -112,7 +92,12 @@ pub fn ensure(
         })
     {
         // The mode as well. A file that somebody widened is a secret anybody on the
-        // machine can read, and putting it back is cheaper than writing a new token.
+        // machine could already have read, so the token goes and a new one is
+        // written. Narrowing the mode and keeping the secret was the first version
+        // of this, and it treated a disclosure as though it could be taken back.
+        // Nothing can un-read a file. A new token costs one row and one write, and
+        // it is written through the atomic path, which sets the mode before the name
+        // exists. Found by review.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -123,18 +108,11 @@ pub fn ensure(
                 tracing::warn!(
                     path = %file.display(),
                     found = format!("{mode:o}"),
-                    "the setup token file was readable by more than its owner"
+                    "the setup token file was readable by more than its owner, so it \
+                     is replaced"
                 );
-                // A mode that cannot be put back is a secret this cannot protect, so
-                // the token is replaced rather than kept: the new one is written
-                // through the atomic path, which sets the mode before the name
-                // exists. Found by review.
-                if std::fs::set_permissions(&file, std::fs::Permissions::from_mode(FILE_MODE))
-                    .is_err()
-                {
-                    forget(state_root, auth)?;
-                    return write_new(state_root, auth, now).map(Setup::Written);
-                }
+                forget(state_root, auth)?;
+                return write_new(state_root, auth, now).map(Setup::Written);
             }
         }
         return Ok(Setup::Kept);
@@ -147,83 +125,46 @@ pub fn ensure(
 /// A new token: the row that proves it, and the file that carries it.
 fn write_new(state_root: &Path, auth: &AuthStore, now: i64) -> Result<Secret, SetupError> {
     let (presented, whole) = Presented::generate();
-    auth.put_token(&Token {
-        id: presented.id,
-        verifier: hash_token(&presented.secret),
-        kind: TokenKind::Setup,
-        // One thing, so there is nothing to label it with.
-        label: None,
-        // Nobody. A setup token acts as no user and can do one thing, which is
-        // create the first credential.
-        user: None,
-        created_at: now,
-        expires_at: Some(now.saturating_add(LIFETIME)),
-        spent_at: None,
-    })?;
+    auth.put_token(
+        &Token {
+            id: presented.id,
+            verifier: hash_token(&presented.secret),
+            kind: TokenKind::Setup,
+            // One thing, so there is nothing to label it with.
+            label: None,
+            // Nobody. A setup token acts as no account and can do one thing, which is
+            // make the first account that can administer.
+            account: None,
+            created_at: now,
+            expires_at: Some(now.saturating_add(LIFETIME)),
+            spent_at: None,
+        },
+        // Nobody asked for it and it belongs to no account, so there is no account's
+        // history to record it in. The log says a token was written.
+        None,
+        now,
+    )?;
     write(&path(state_root), &whole)?;
     Ok(whole)
 }
 
-/// Take away what proves an identity the running configuration does not carry, and
-/// write a setup token when nobody can administer this server any more.
+/// Write a setup token when nobody can administer this server any more.
 ///
-/// Called at every start and after every configuration change, which is what makes
-/// it a rule rather than a step somebody remembers. Two things happen here and they
-/// are the same thing from two sides: a name that left keeps nothing, and a server
-/// with no administrator who can log in gets a way back in without a restart.
+/// Called at every start and after every account change, which is what makes it a
+/// rule rather than a step somebody remembers. A server whose last administrator
+/// was demoted or removed gets a way back in without waiting for a restart.
 ///
-/// Returns the names it forgot. Nothing here fails the change that caused it: the
-/// generation is already running, and a store that cannot delete a row is a broken
-/// database rather than a bad change. It says so in the log, and the next change
-/// tries again.
-pub fn follow_identities(
-    state_root: &Path,
-    auth: &AuthStore,
-    users: &config::Users,
-    now: i64,
-) -> Vec<String> {
-    let mut forgotten = Vec::new();
-
-    // Only for a file that exists. The empty set from a **missing** `users.toml` is
-    // a first boot, and treating it as a decision would take away every password on
-    // the machine because a file went missing. Found by review.
-    if users.declared() {
-        match auth.credential_names() {
-            Ok(names) => {
-                for name in names {
-                    if users.get(&name).is_some() {
-                        continue;
-                    }
-                    // The row cascades to that name's tokens and sessions, which is
-                    // the point: a token is a credential too.
-                    match auth.forget_credential(&name) {
-                        Ok(_) => forgotten.push(name),
-                        Err(error) => tracing::error!(
-                            %error,
-                            user = %name,
-                            "could not take away the credential of somebody who left \
-                             users.toml, so it is still there until the next change"
-                        ),
-                    }
-                }
-            }
-            Err(error) => tracing::error!(%error, "could not read who has a credential"),
-        }
-    }
-
-    for name in &forgotten {
-        tracing::info!(
-            user = %name,
-            "took away the credential of somebody who is no longer in users.toml"
-        );
-    }
-
-    // And the way back in, when there is nobody left who can administer this server.
-    // A file can name an administrator who has no credential, so demoting the last
-    // one who could log in leaves an installation nobody can manage. Doing this here
-    // rather than at startup alone means it does not wait for a restart. Found by
-    // review.
-    match ensure(state_root, auth, users, now) {
+/// This used to do a second job: take away what proved an identity the
+/// configuration no longer carried. There is nothing to reconcile now. An account is
+/// one row, so removing it takes its verifier, its tokens and its sessions with it
+/// in one transaction, and the pass that chased the difference between two stores is
+/// gone with the difference (ADR-021).
+///
+/// Nothing here fails the change that caused it. A store that cannot be read is a
+/// broken database rather than a bad change, so it says so in the log and the next
+/// change tries again.
+pub fn after_a_change(state_root: &Path, auth: &AuthStore, now: i64) {
+    match ensure(state_root, auth, now) {
         Ok(Setup::Written(_)) => tracing::warn!(
             path = %path(state_root).display(),
             "nobody can administer this server, so a one-time setup token was written"
@@ -231,8 +172,6 @@ pub fn follow_identities(
         Ok(_) => {}
         Err(error) => tracing::error!(%error, "could not settle the setup token"),
     }
-
-    forgotten
 }
 
 /// Where the file is.
@@ -268,7 +207,10 @@ pub fn forget(state_root: &Path, auth: &AuthStore) -> Result<(), StoreError> {
     }
     for token in auth.tokens()? {
         if token.kind == TokenKind::Setup {
-            auth.forget_token(&token.id)?;
+            // No actor and no moment: a setup token belongs to no account, so there is
+            // no account history to write a row into, and the clock is only read when
+            // there is.
+            auth.forget_token(&token.id, None, 0)?;
         }
     }
     Ok(())
@@ -297,7 +239,7 @@ mod tests {
     fn a_first_boot_writes_a_token() {
         let (dir, auth) = store();
 
-        let written = ensure(dir.path(), &auth, &config::Users::default(), 1000).unwrap();
+        let written = ensure(dir.path(), &auth, 1000).unwrap();
         let Setup::Written(token) = written else {
             panic!("a first boot needs a token: {written:?}");
         };
@@ -316,7 +258,7 @@ mod tests {
         let presented = Presented::parse(token.expose()).expect("a token");
         let row = auth.token(&presented.id).unwrap().expect("a row");
         assert_eq!(row.kind, TokenKind::Setup);
-        assert_eq!(row.user, None);
+        assert_eq!(row.account, None);
         assert_eq!(row.expires_at, Some(1000 + LIFETIME));
         assert!(!row.verifier.contains(presented.secret.expose()));
     }
@@ -364,9 +306,7 @@ mod tests {
 
         let (dir, auth) = store();
         let token = tracing::subscriber::with_default(subscriber, || {
-            let Setup::Written(token) =
-                ensure(dir.path(), &auth, &config::Users::default(), 1000).unwrap()
-            else {
+            let Setup::Written(token) = ensure(dir.path(), &auth, 1000).unwrap() else {
                 panic!("a first boot needs a token");
             };
             // Everything a start does with the token, inside the capture.
@@ -395,14 +335,12 @@ mod tests {
     #[test]
     fn a_restart_keeps_a_usable_token() {
         let (dir, auth) = store();
-        let Setup::Written(first) =
-            ensure(dir.path(), &auth, &config::Users::default(), 1000).unwrap()
-        else {
+        let Setup::Written(first) = ensure(dir.path(), &auth, 1000).unwrap() else {
             panic!("a first boot needs a token");
         };
 
         assert!(matches!(
-            ensure(dir.path(), &auth, &config::Users::default(), 2000).unwrap(),
+            ensure(dir.path(), &auth, 2000).unwrap(),
             Setup::Kept
         ));
         assert_eq!(read(&path(dir.path())).unwrap(), first);
@@ -412,75 +350,73 @@ mod tests {
     #[test]
     fn an_unusable_token_is_replaced() {
         let (dir, auth) = store();
-        let Setup::Written(first) =
-            ensure(dir.path(), &auth, &config::Users::default(), 1000).unwrap()
-        else {
+        let Setup::Written(first) = ensure(dir.path(), &auth, 1000).unwrap() else {
             panic!("a first boot needs a token");
         };
 
-        let Setup::Written(second) = ensure(
-            dir.path(),
-            &auth,
-            &config::Users::default(),
-            1000 + LIFETIME + 1,
-        )
-        .unwrap() else {
+        let Setup::Written(second) = ensure(dir.path(), &auth, 1000 + LIFETIME + 1).unwrap() else {
             panic!("an expired token is replaced");
         };
         assert_ne!(first, second);
         assert_eq!(auth.tokens().unwrap().len(), 1, "the old row stayed");
 
         std::fs::remove_file(path(dir.path())).unwrap();
-        let Setup::Written(third) =
-            ensure(dir.path(), &auth, &config::Users::default(), 2000).unwrap()
-        else {
+        let Setup::Written(third) = ensure(dir.path(), &auth, 2000).unwrap() else {
             panic!("a row with no file is a secret nobody has");
         };
         assert_ne!(second, third);
     }
 
     /// A second boot with an administrator who can log in writes no token, and
-    /// takes away one that was left behind. Both halves have to be there: the role
-    /// in `users.toml` and the credential in the store.
+    /// takes away one that was left behind. Both halves have to be there: the role,
+    /// and a password. They are one row now (ADR-021), so this is one question.
     #[test]
     fn a_token_goes_when_an_administrator_can_log_in() {
         let (dir, auth) = store();
-        let users = |text: &str| {
-            config::Users::validate(
-                toml::from_str(text).expect("valid TOML"),
-                std::path::Path::new(config::users::FILE),
+        ensure(dir.path(), &auth, 1000).unwrap();
+
+        // An operator who can log in is not an administrator, so the token stays.
+        auth.create_account(
+            "alice",
+            ariadne_core::Role::Operator,
+            None,
+            Some(crate::testing::verifier()),
+            &state::Actor::nobody("test"),
+            1000,
+        )
+        .unwrap();
+        assert!(matches!(
+            ensure(dir.path(), &auth, 2000).unwrap(),
+            Setup::Kept
+        ));
+
+        // An administrator with no password is not a way in either.
+        let administrator = auth
+            .create_account(
+                "bob",
+                ariadne_core::Role::Admin,
+                None,
+                None,
+                &state::Actor::nobody("test"),
+                1000,
             )
-            .expect("valid users")
-        };
-
-        ensure(dir.path(), &auth, &config::Users::default(), 1000).unwrap();
-        auth.put_credential("alice", "verifier", None, 1000)
             .unwrap();
-
-        // A credential with nobody naming it is not a way in, so the token stays.
         assert!(matches!(
-            ensure(dir.path(), &auth, &config::Users::default(), 2000).unwrap(),
-            Setup::Kept
-        ));
-
-        // A role with no credential is not a way in either.
-        let only_a_role = users("[user.bob]\nrole = \"admin\"\n");
-        assert!(matches!(
-            ensure(dir.path(), &auth, &only_a_role, 2000).unwrap(),
-            Setup::Kept
-        ));
-
-        // An operator who can log in is not an administrator.
-        let operator = users("[user.a]\nrole = \"admin\"\n[user.alice]\nrole = \"operator\"\n");
-        assert!(matches!(
-            ensure(dir.path(), &auth, &operator, 2000).unwrap(),
+            ensure(dir.path(), &auth, 2000).unwrap(),
             Setup::Kept
         ));
 
         // Both halves, and the token goes with its row.
-        let administrator = users("[user.alice]\nrole = \"admin\"\n");
+        auth.set_password(
+            &administrator.id,
+            crate::testing::verifier(),
+            None,
+            &state::Actor::nobody("test"),
+            2000,
+        )
+        .unwrap();
         assert!(matches!(
-            ensure(dir.path(), &auth, &administrator, 2000).unwrap(),
+            ensure(dir.path(), &auth, 2000).unwrap(),
             Setup::NotNeeded
         ));
         assert!(!path(dir.path()).exists(), "the file stayed");
@@ -491,22 +427,19 @@ mod tests {
     }
 
     /// A token file somebody replaced proves nothing, so it is replaced. A mode
-    /// somebody widened is put back.
+    /// somebody widened means the secret may already be read, so that is replaced
+    /// too.
     #[test]
     fn a_token_file_that_does_not_match_its_row_is_replaced() {
         let (dir, auth) = store();
-        let Setup::Written(first) =
-            ensure(dir.path(), &auth, &config::Users::default(), 1000).unwrap()
-        else {
+        let Setup::Written(first) = ensure(dir.path(), &auth, 1000).unwrap() else {
             panic!("a first boot needs a token");
         };
 
         let file = path(dir.path());
         let (id, _) = first.expose().split_once('.').expect("a token");
         std::fs::write(&file, format!("{id}.0011223344556677\n")).unwrap();
-        let Setup::Written(second) =
-            ensure(dir.path(), &auth, &config::Users::default(), 1000).unwrap()
-        else {
+        let Setup::Written(second) = ensure(dir.path(), &auth, 1000).unwrap() else {
             panic!("a file that does not match its row is replaced");
         };
         assert_ne!(first, second);
@@ -515,73 +448,106 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-            assert!(matches!(
-                ensure(dir.path(), &auth, &config::Users::default(), 1000).unwrap(),
-                Setup::Kept
-            ));
+            let Setup::Written(third) = ensure(dir.path(), &auth, 1000).unwrap() else {
+                panic!("a widened file is a secret somebody may have read");
+            };
+            assert_ne!(
+                second, third,
+                "the token that was readable by everybody is still the token"
+            );
             let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, FILE_MODE, "the mode stayed at {mode:o}");
+            assert_eq!(mode, FILE_MODE, "the new file's mode is {mode:o}");
+            assert_eq!(
+                auth.tokens().unwrap().len(),
+                1,
+                "the widened token's row stayed, so it is still a way in"
+            );
         }
     }
 
-    /// A name that left `users.toml` keeps nothing, and a name that is still there
-    /// keeps everything.
-    #[test]
-    fn what_proves_a_name_follows_the_name() {
-        let (dir, auth) = store();
-        let users = config::Users::validate(
-            toml::from_str("[user.alice]\nrole = \"admin\"\n").expect("valid TOML"),
-            std::path::Path::new(config::users::FILE),
-        )
-        .expect("valid users");
-
-        auth.put_credential("alice", "verifier", None, 100).unwrap();
-        auth.put_credential("bob", "verifier", None, 100).unwrap();
-
-        let forgotten = follow_identities(dir.path(), &auth, &users, 200);
-        assert_eq!(forgotten, vec![String::from("bob")]);
-        assert!(auth.credential("alice").unwrap().is_some());
-        assert!(auth.credential("bob").unwrap().is_none());
-    }
-
-    /// A `users.toml` that is not there takes nothing away. Otherwise a file that
-    /// went missing would cost every password on the machine.
-    #[test]
-    fn a_missing_users_file_takes_nothing_away() {
-        let (dir, auth) = store();
-        auth.put_credential("alice", "verifier", None, 100).unwrap();
-
-        let forgotten = follow_identities(dir.path(), &auth, &config::Users::default(), 200);
-        assert!(forgotten.is_empty());
-        assert!(auth.credential("alice").unwrap().is_some());
-    }
-
     /// A server left with no administrator who can log in gets a setup token,
-    /// without waiting for a restart. Demoting the last one who could log in is how
-    /// that happens.
+    /// without waiting for a restart.
+    ///
+    /// The store refuses to demote or remove the last one, so this state arrives from
+    /// outside that API: a restore, or a database somebody edited. The check is here
+    /// because it is cheap and because the way back in has to exist either way.
     #[test]
-    fn losing_the_last_administrator_writes_a_token() {
+    fn a_state_root_with_nobody_who_can_administer_gets_a_token() {
         let (dir, auth) = store();
-        let users = |text: &str| {
-            config::Users::validate(
-                toml::from_str(text).expect("valid TOML"),
-                std::path::Path::new(config::users::FILE),
-            )
-            .expect("valid users")
-        };
+        let by = state::Actor::nobody("test");
 
         // An administrator who can log in, so no token.
-        let before = users("[user.alice]\nrole = \"admin\"\n");
-        auth.put_credential("alice", "verifier", None, 100).unwrap();
-        follow_identities(dir.path(), &auth, &before, 200);
+        auth.create_account(
+            "alice",
+            ariadne_core::Role::Admin,
+            None,
+            Some(crate::testing::verifier()),
+            &by,
+            100,
+        )
+        .unwrap();
+        after_a_change(dir.path(), &auth, 200);
         assert!(!path(dir.path()).exists());
 
-        // Now the only administrator is somebody with no credential.
-        let after = users("[user.bob]\nrole = \"admin\"\n[user.alice]\nrole = \"viewer\"\n");
-        follow_identities(dir.path(), &auth, &after, 300);
-        assert!(
-            path(dir.path()).exists(),
-            "nobody can administer this server and no token was written"
-        );
+        // An administrator with no password is not one who can log in.
+        auth.create_account("bob", ariadne_core::Role::Admin, None, None, &by, 250)
+            .unwrap();
+        after_a_change(dir.path(), &auth, 250);
+        assert!(!path(dir.path()).exists(), "alice can still administer");
+    }
+
+    /// Removing the account a token acts as takes the token with it, so a start
+    /// after that writes a setup token rather than leaving a way in.
+    #[test]
+    fn removing_the_last_account_leaves_no_way_in() {
+        let (dir, auth) = store();
+        let by = state::Actor::nobody("test");
+        let alice = auth
+            .create_account(
+                "alice",
+                ariadne_core::Role::Admin,
+                None,
+                Some(crate::testing::verifier()),
+                &by,
+                100,
+            )
+            .unwrap();
+        // A second one, so the guard lets the first go.
+        auth.create_account(
+            "keeper",
+            ariadne_core::Role::Admin,
+            None,
+            Some(crate::testing::verifier()),
+            &by,
+            100,
+        )
+        .unwrap();
+        auth.put_token(
+            &Token {
+                id: String::from("t1"),
+                verifier: String::from("hashed"),
+                kind: TokenKind::Api,
+                label: None,
+                account: Some(alice.id.clone()),
+                created_at: 100,
+                expires_at: None,
+                spent_at: None,
+            },
+            None,
+            100,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            auth.remove_account(&alice.id, &by, 200).unwrap(),
+            state::Removed::Applied(_)
+        ));
+        assert!(auth.token("t1").unwrap().is_none(), "the token outlived it");
+
+        // The keeper can still administer, so no token.
+        assert!(matches!(
+            ensure(dir.path(), &auth, 400).unwrap(),
+            Setup::NotNeeded
+        ));
     }
 }

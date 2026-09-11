@@ -1,12 +1,18 @@
-//! `auth.sqlite`: what proves somebody is who they say they are.
+//! `auth.sqlite`: the accounts, and what proves one.
 //!
-//! Secrets are never configuration (ADR-012). `users.toml` says who exists and
-//! what they can do; this says what proves it. The two are in one phase without
-//! one leaking into the other because they are in different files with different
-//! modes, and this one is 0600.
+//! The whole account lives here: the name, the role, the password verifier, the
+//! tokens and the sessions (ADR-021). Those parts have one lifecycle, so a create,
+//! a rename, a delete, a backup and a restore treat them together. An earlier
+//! design kept the name and the role in `users.toml` and the rest here, and that
+//! split one object across two consistency boundaries: nothing could change both
+//! in one transaction, a rename disconnected a credential, and a restore of one
+//! half moved authority between installations.
 //!
-//! One writer, which is the auth manager. `synchronous=FULL`, because a lost
-//! write here is a credential change that appeared to work and did not.
+//! Secrets are still never configuration (ADR-012). What changed is which side the
+//! identity is on, not whether a verifier may sit in a file somebody edits.
+//!
+//! One writer. `synchronous=FULL`, because a lost write here is an account change
+//! that appeared to work and did not.
 //!
 //! This file is the schema and the reading and writing of it.
 //! `10-auth-tokens.md` owns what the values mean: how a password becomes a
@@ -17,6 +23,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use ariadne_core::Role;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::StoreError;
@@ -24,6 +31,43 @@ use crate::open::{Durability, Migration, open};
 
 /// The file name inside the state root.
 pub const FILE: &str = "auth.sqlite";
+
+// There is no `totp_seed` column here. Phase 14 builds two-factor login
+// (`14-authn-authz/00-phase.md`), and a column nothing reads or writes is a shape that
+// phase has to guess right without a single caller to check it against. It arrives with
+// the code that uses it. Found by review.
+
+/// How many bytes of randomness an account identifier carries.
+///
+/// Eight, in hexadecimal, so sixteen characters. It is not a secret: it names a row
+/// and it is in a log line. What it must be is unique and never reused, and eight
+/// random bytes are that for as many accounts as a homelab will ever have.
+const ACCOUNT_ID_BYTES: usize = 8;
+
+/// How many identifiers to try before giving up.
+///
+/// One is enough at this scale. The loop exists so that a collision is a retry rather
+/// than a wrong answer.
+const IDENTIFIER_TRIES: usize = 8;
+
+/// Whether this failure is the accounts table's own primary key.
+fn taken_identifier(error: &rusqlite::Error) -> bool {
+    let text = error.to_string();
+    text.contains("UNIQUE") && text.contains("accounts.id")
+}
+
+/// Whether this failure is the name another account already has.
+///
+/// A name collision is the caller's mistake and not a broken database, so it is a
+/// refusal rather than a failure. Reported as a failure, it reached the API as a 500
+/// and sent an operator looking for the wrong problem. Found by review.
+fn taken_name(error: &rusqlite::Error) -> bool {
+    let text = error.to_string();
+    text.contains("UNIQUE") && text.contains("accounts.name")
+}
+
+/// What a caller is told about a name another account has.
+const TAKEN_NAME: &str = "another account already has that name";
 
 /// The longest name, verifier or identifier this store accepts.
 ///
@@ -38,31 +82,52 @@ pub const FILE: &str = "auth.sqlite";
 pub const MAX_TEXT: usize = 1024;
 
 /// Every migration, in order. Append only; never edit one that has shipped.
-const MIGRATIONS: &[Migration] = &[
-    Migration {
-        version: 1,
-        statements: "
-        -- What proves a person is who they say they are. One row per user named
-        -- in `users.toml`; the row here holds no roles and no display name,
-        -- because those are configuration and this is not.
-        CREATE TABLE credentials (
-            user        TEXT    PRIMARY KEY,
+///
+/// Nothing shipped yet, so version 1 is the schema as it stands. Three prerelease
+/// migrations used to walk from a `credentials` table to this one, and every state root
+/// that ran them was a development root. Keeping them meant keeping the shape of a
+/// table nobody has, and a reader had to read three versions to learn one. Found by
+/// review. From the first release on, this list only grows.
+///
+/// A state root written by one of those builds records version 3, and this build
+/// refuses to open it, naming both versions. Deleting `auth.sqlite` is the way on:
+/// a start with no account writes a setup token (ADR-008).
+const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    statements: "
+        -- The whole account in one place: who somebody is, what they may do, and
+        -- what proves it (ADR-021). The role used to live in a `users.toml`, and that
+        -- split one object across two consistency boundaries: a rename disconnected
+        -- a credential, a delete waited for a later pass to finish it, and a
+        -- restore of one half moved authority between installations.
+        CREATE TABLE accounts (
+            -- Immutable, and never reused. The name cannot be the key: a name can
+            -- be renamed and a name can come back, and either one binds an old
+            -- credential to a different person. Found by review.
+            id          TEXT    PRIMARY KEY,
+            -- What somebody types to log in. Unique, and the rule for what it may
+            -- hold is in `ariadne_core::account`.
+            name        TEXT    NOT NULL UNIQUE,
+            -- Read back into a type, so a role this build does not know is a
+            -- refusal rather than a guess at the least privileged.
+            role        TEXT    NOT NULL,
+            display     TEXT,
+            -- Null until the account has a password. An account without one exists
+            -- and cannot log in, which is what an administrator adding somebody
+            -- leaves behind until that person sets one.
+            --
             -- The verifier, not the password. `10-auth-tokens.md` says which
             -- algorithm writes it, and the string carries its own parameters so
             -- that changing them does not need a migration.
-            verifier    TEXT    NOT NULL,
-            -- A shared secret for a time-based one-time password, when the user
-            -- has one. Its own column rather than a second table, because it
-            -- belongs to exactly one user and is read with the verifier.
-            totp_seed   TEXT,
+            verifier    TEXT,
             created_at  INTEGER NOT NULL,
             updated_at  INTEGER NOT NULL
         ) STRICT;
 
-        -- Tokens that stand in for a credential: the one-time setup token
-        -- (ADR-008) and the API tokens that follow it. The token itself is not
-        -- here, only what proves one: a caller presenting a token is checked
-        -- against `verifier`, the same way a password is.
+        -- Tokens that stand in for a password: the one-time setup token (ADR-008)
+        -- and the API tokens that follow it. The token itself is not here, only what
+        -- proves one: a caller presenting a token is checked against `verifier`, the
+        -- same way a password is.
         CREATE TABLE tokens (
             id          TEXT    PRIMARY KEY,
             verifier    TEXT    NOT NULL,
@@ -70,15 +135,21 @@ const MIGRATIONS: &[Migration] = &[
             -- rest. Read back into a type, so a label this build does not know
             -- is a refusal rather than a default.
             kind        TEXT    NOT NULL,
-            -- Who it acts as. Null for the setup token, which acts as nobody
-            -- and can only create the first credential.
-            user        TEXT,
+            -- What it is for, in the operator's words. Somebody deciding which token
+            -- to revoke reads this. Without it the list is a column of identifiers
+            -- and a date. Null for the setup token, which is for one thing.
+            label       TEXT,
+            -- Who it acts as, by identifier rather than by name: a rename keeps the
+            -- token working, and a name that comes back inherits nothing. Null for
+            -- the setup token, which acts as nobody and can only create the first
+            -- account that can administer.
+            account     TEXT,
             created_at  INTEGER NOT NULL,
             -- When it stops working, or null for a token that does not expire.
             -- An API token that never expires is a deliberate choice
             -- (`10-auth-tokens.md`), and a setup token always has one.
             expires_at  INTEGER,
-            -- When it was used up. A setup token is spent once; an API token is
+            -- When it was used up. A setup token is spent once. An API token is
             -- never spent, and this stays null for it.
             spent_at    INTEGER,
             -- What each kind is. A setup token acts as nobody and always expires,
@@ -93,35 +164,29 @@ const MIGRATIONS: &[Migration] = &[
             -- version. What it must not do is quietly accept a **known** kind that
             -- breaks the rules above.
             CHECK (
-                (kind = 'setup' AND user IS NULL AND expires_at IS NOT NULL)
-                OR (kind = 'api' AND user IS NOT NULL)
+                (kind = 'setup' AND account IS NULL AND expires_at IS NOT NULL)
+                OR (kind = 'api' AND account IS NOT NULL)
                 OR kind NOT IN ('setup', 'api')
             ),
-            -- A token cannot name a user who does not exist, and it goes when
-            -- the user does. Without this a token written after a user was
-            -- forgotten would come back to life when that name was reused.
-            -- Found by review.
-            FOREIGN KEY (user) REFERENCES credentials (user) ON DELETE CASCADE
+            -- A token cannot name an account that does not exist, and it goes when
+            -- the account does. Without this a token written while an account was
+            -- being removed outlives it. Found by review.
+            FOREIGN KEY (account) REFERENCES accounts (id) ON DELETE CASCADE
         ) STRICT;
 
-        CREATE INDEX tokens_by_user ON tokens (user);
-    ",
-    },
-    Migration {
-        version: 2,
-        statements: "
+        CREATE INDEX tokens_by_owner ON tokens (account);
+
         -- A logged-in browser. A program sends a token on every request and needs
-        -- none of this; a browser sends a cookie, and a cookie is sent by the
-        -- browser whether or not the page meant to send it. So a session carries
-        -- a second value that only a page which read it can send back, which is
-        -- what stops another site from making a request in this user's name
-        -- (`10-auth-tokens.md`).
+        -- none of this. A browser sends a cookie, and a cookie is sent whether or not
+        -- the page meant to send it. So a session carries a second value that only a
+        -- page which read it can send back, which is what stops another site from
+        -- making a request in this account's name (`10-auth-tokens.md`).
         CREATE TABLE sessions (
             -- Public. It is in the cookie and it is what finds the row.
             id          TEXT    PRIMARY KEY,
             -- What the rest of the cookie is checked against. Never the cookie.
             verifier    TEXT    NOT NULL,
-            user        TEXT    NOT NULL,
+            account     TEXT    NOT NULL,
             -- The value a page echoes in a header. Compared in constant time, the
             -- same as any other secret.
             csrf        TEXT    NOT NULL,
@@ -130,24 +195,51 @@ const MIGRATIONS: &[Migration] = &[
             -- not consent to stay logged in for a month.
             expires_at  INTEGER NOT NULL,
 
-            -- A session cannot name a user who does not exist, and it goes when
-            -- the credential does. So changing a password is not enough to end
-            -- other sessions, and deleting the account is.
-            FOREIGN KEY (user) REFERENCES credentials (user) ON DELETE CASCADE
+            -- A session cannot name an account that does not exist, and it goes when
+            -- the account does. So changing a password is not enough to end other
+            -- sessions, and removing the account is. A session is node-local, so this
+            -- delete happens on each node as it applies the command that carries the
+            -- removal (ADR-023).
+            FOREIGN KEY (account) REFERENCES accounts (id) ON DELETE CASCADE
         ) STRICT;
 
-        CREATE INDEX sessions_by_user ON sessions (user);
+        CREATE INDEX sessions_by_owner ON sessions (account);
         CREATE INDEX sessions_by_expiry ON sessions (expires_at);
 
-        -- What a token is for, in the operator's words. Somebody deciding which
-        -- token to revoke reads this; without it the list is a column of
-        -- identifiers and a date. Added rather than written into the table above,
-        -- because that migration has shipped and a shipped migration is never
-        -- edited. Null for the setup token, which is for one thing.
-        ALTER TABLE tokens ADD COLUMN label TEXT;
+        -- What was done to an account, and by whom. The role used to be
+        -- configuration, so a role change was a revision in the generation history
+        -- and the audit came free. An account is not configuration now, so the
+        -- record lives with the object it describes (ADR-021), the same way the
+        -- query log records its own redactions.
+        --
+        -- Append only. Nothing deletes from this table, and a deleted account leaves
+        -- its history behind: what happened is what happened, and a row that
+        -- disappears with the account cannot answer who removed that account.
+        CREATE TABLE account_changes (
+            at          INTEGER NOT NULL,
+            -- The account that made the change, by identifier, or a word for the
+            -- ones nobody is logged in for: `setup` for the first account, `cli` for
+            -- the command line.
+            actor       TEXT    NOT NULL,
+            -- The name that actor had at the time. The identifier is what does not
+            -- move, and this is what a person reading the history recognises.
+            actor_name  TEXT    NOT NULL,
+            -- What was done: `create`, `rename`, `role`, `display`, `password`,
+            -- `delete`. Text rather than a type, because this table is read by a
+            -- person and appended to by one place.
+            action      TEXT    NOT NULL,
+            -- Which account it was done to, by identifier.
+            account     TEXT    NOT NULL,
+            -- The name at the time, so a reader does not have to join a row that may
+            -- be gone.
+            name        TEXT    NOT NULL,
+            -- What changed, in a few words. No secret ever goes here.
+            detail      TEXT
+        ) STRICT;
+
+        CREATE INDEX account_changes_by_time ON account_changes (at);
     ",
-    },
-];
+}];
 
 /// What a token is for.
 ///
@@ -189,8 +281,9 @@ pub struct Token {
     pub kind: TokenKind,
     /// What it is for, in the words of whoever made it.
     pub label: Option<String>,
-    /// Who it acts as, or `None` for the setup token, which acts as nobody.
-    pub user: Option<String>,
+    /// Which account it acts as, by identifier, or `None` for the setup token,
+    /// which acts as nobody.
+    pub account: Option<String>,
     pub created_at: i64,
     pub expires_at: Option<i64>,
     pub spent_at: Option<i64>,
@@ -216,7 +309,8 @@ impl Token {
 pub struct Session {
     pub id: String,
     pub verifier: String,
-    pub user: String,
+    /// Which account it belongs to, by identifier.
+    pub account: String,
     pub csrf: String,
     pub created_at: i64,
     pub expires_at: i64,
@@ -229,7 +323,142 @@ impl Session {
     }
 }
 
-/// What proves an identity: verifiers, tokens and second factors.
+/// One account, whole.
+///
+/// The identity and what proves it in one row, because they have one lifecycle
+/// (ADR-021). `verifier` is `None` for an account that exists and cannot log in,
+/// which is what an administrator adding somebody leaves behind until that person
+/// sets a password.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    /// Immutable, and never reused. Tokens and sessions hang off this rather than
+    /// off the name, so a rename keeps them and a name that comes back does not
+    /// inherit them.
+    pub id: String,
+    pub name: String,
+    pub role: Role,
+    pub display: Option<String>,
+    /// What a presented password is checked against, or `None` for an account with
+    /// no password yet.
+    pub verifier: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl Account {
+    /// Whether this account can be logged into at all.
+    ///
+    /// A verifier has to be there **and** be one a password can be checked against. A
+    /// row holding a damaged verifier used to answer yes, so the last administrator who
+    /// could really log in was allowed to step down and no setup token was written: a
+    /// server nobody could administer and nothing said so. Found by review.
+    pub fn can_log_in(&self) -> bool {
+        self.verifier
+            .as_deref()
+            .is_some_and(ariadne_core::verifier_is_usable)
+    }
+}
+
+/// What to change about an account. Anything left out is left alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Change {
+    pub name: Option<String>,
+    pub role: Option<Role>,
+    /// `Some(None)` clears the display name, and `None` leaves it alone.
+    pub display: Option<Option<String>>,
+}
+
+/// Who is making a change, for the audit row.
+///
+/// The name as well as the identifier. The identifier is what does not move, and the
+/// name is what a person reading the history recognises, so the row carries both
+/// rather than making a reader join a row that may be gone. Found by review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Actor {
+    pub id: String,
+    pub name: String,
+}
+
+impl Actor {
+    /// The actor for a change nobody is logged in for.
+    pub fn nobody(what: &str) -> Self {
+        Self {
+            id: what.to_string(),
+            name: what.to_string(),
+        }
+    }
+}
+
+/// What `change_account` did.
+///
+/// One outcome type per operation, rather than one shared list of everything that can
+/// go wrong with an account. A shared list makes every caller handle what cannot happen
+/// to it: a removal had to answer about a name being taken, and a password change about
+/// the last administrator. A caller that has to write an arm for an unreachable state
+/// writes a guess there (ADR-011: make invalid states unrepresentable). Found by review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Changed {
+    /// It happened, and this is the account after the change.
+    Applied(Account),
+    /// There is no such account.
+    Missing,
+    /// It is the last account that can administer and log in, so its role stays.
+    LastAdministrator,
+    /// The new name belongs to somebody else.
+    NameTaken,
+}
+
+/// What `remove_account` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Removed {
+    /// It is gone, and this is the account that was removed.
+    Applied(Account),
+    /// There is no such account.
+    Missing,
+    /// It is the last account that can administer and log in, so it stays.
+    LastAdministrator,
+}
+
+/// What `set_password` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Replaced {
+    /// The verifier is the new one, and that account's sessions are over.
+    Applied,
+    /// There is no such account.
+    Missing,
+    /// The verifier is not the one the caller checked against, so somebody else
+    /// changed the password first.
+    Moved,
+}
+
+/// Something that was done to an account.
+///
+/// The audit of the accounts, which used to come free from the generation history
+/// when a role was configuration (ADR-021).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountChange {
+    pub at: i64,
+    /// Who did it: an account identifier, or `setup` or `cli`.
+    pub actor: String,
+    /// The name that actor had at the time, for a reader.
+    pub actor_name: String,
+    /// `create`, `rename`, `role`, `display`, `password` or `delete`.
+    pub action: String,
+    /// Which account it was done to.
+    pub account: String,
+    /// The name at the time, so a reader does not have to join a row that may be
+    /// gone.
+    pub name: String,
+    pub detail: Option<String>,
+}
+
+impl AccountChange {
+    /// The actors for the changes nobody is logged in for.
+    pub const SETUP: &'static str = "setup";
+    pub const CLI: &'static str = "cli";
+}
+
+/// The accounts, and what proves one: verifiers, tokens, sessions.
 #[derive(Debug)]
 pub struct AuthStore {
     connection: Mutex<Connection>,
@@ -246,6 +475,33 @@ impl AuthStore {
         connection
             .pragma_update(None, "foreign_keys", true)
             .map_err(|error| StoreError::unopenable(&path, &error))?;
+        // A version number is not enough on its own here. This build's version 1 is the
+        // accounts, and a prerelease build's version 1 was a `credentials` table, so the
+        // migration runner sees nothing to do and every later call fails with "no such
+        // table". Asking the database what it holds is the check that catches all of
+        // those states at the door. Every table, not only the accounts: a database with
+        // the accounts and no sessions opens and then fails at the first login. Found by
+        // review, twice.
+        for table in ["accounts", "tokens", "sessions", "account_changes"] {
+            let found: Option<String> = connection
+                .query_row(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    params![table],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| StoreError::unopenable(&path, &error))?;
+            if found.is_none() {
+                return Err(StoreError::unopenable(
+                    &path,
+                    &format!(
+                        "this database has no {table} table, so a build this one cannot \
+                         read wrote it. There is no release to migrate from: delete the \
+                         file, and a start with no account writes a one-time setup token"
+                    ),
+                ));
+            }
+        }
         Ok(Self {
             connection: Mutex::new(connection),
             path,
@@ -256,87 +512,452 @@ impl AuthStore {
         &self.path
     }
 
-    /// Store or replace what proves this user.
+    /// Make an account, with its audit row, in one transaction.
     ///
-    /// Replacing is what a password change is, and it is one statement so that a
-    /// change cannot leave a user with no verifier for a moment.
-    pub fn put_credential(
+    /// The identifier is generated here rather than taken from the caller. It is what
+    /// tokens and sessions hang off, so a caller that could choose it could hand a new
+    /// account the tokens of an old one.
+    ///
+    /// `verifier` is `None` for an account that cannot log in yet, which is what an
+    /// administrator adding somebody leaves behind until that person sets a password.
+    ///
+    /// One call rather than a create and then a write for each field. Every mutation
+    /// this store exposes keeps its invariants and writes its own history, because two
+    /// ways to change an account are two ways to leave one half changed. Found by
+    /// review.
+    pub fn create_account(
         &self,
-        user: &str,
-        verifier: &str,
-        totp_seed: Option<&str>,
+        name: &str,
+        role: Role,
+        display: Option<&str>,
+        verifier: Option<&str>,
+        by: &Actor,
         now: i64,
-    ) -> Result<(), StoreError> {
-        short_enough("user", user)?;
-        short_enough("verifier", verifier)?;
-        if let Some(seed) = totp_seed {
-            short_enough("totp_seed", seed)?;
+    ) -> Result<Account, StoreError> {
+        allowed_name(name)?;
+        if let Some(display) = display {
+            allowed_display(display)?;
+        }
+        if let Some(verifier) = verifier {
+            short_enough("verifier", verifier)?;
         }
 
-        let connection = self.locked();
-        connection
-            .execute(
-                "INSERT INTO credentials (user, verifier, totp_seed, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?4)
-                 ON CONFLICT(user) DO UPDATE SET
-                     verifier = excluded.verifier,
-                     totp_seed = excluded.totp_seed,
-                     updated_at = excluded.updated_at",
-                params![user, verifier, totp_seed, now],
-            )
-            .map_err(|error| StoreError::failed("writing a credential", &error))?;
-        Ok(())
+        let mut connection = self.locked();
+        // Retried on an identifier that is taken, so a collision is not reported as a
+        // name that is taken. Two random identifiers colliding does not happen at this
+        // scale, and answering the wrong question when it does is the kind of defect
+        // nobody finds. Found by review.
+        for _ in 0..IDENTIFIER_TRIES {
+            let account = Account {
+                id: ariadne_core::Secret::generate(ACCOUNT_ID_BYTES)
+                    .expose()
+                    .to_string(),
+                name: name.to_string(),
+                role,
+                display: display.map(ToString::to_string),
+                verifier: verifier.map(ToString::to_string),
+                created_at: now,
+                updated_at: now,
+            };
+            let transaction = connection
+                .transaction()
+                .map_err(|error| StoreError::failed("making an account", &error))?;
+            match transaction.execute(
+                "INSERT INTO accounts
+                     (id, name, role, display, verifier, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                params![
+                    account.id,
+                    account.name,
+                    account.role.label(),
+                    account.display,
+                    account.verifier,
+                    now
+                ],
+            ) {
+                Ok(_) => {}
+                Err(error) if taken_identifier(&error) => continue,
+                Err(error) if taken_name(&error) => return Err(StoreError::refused(&TAKEN_NAME)),
+                Err(error) => return Err(StoreError::failed("making an account", &error)),
+            }
+            write_change(
+                &transaction,
+                &AccountChange {
+                    at: now,
+                    actor: by.id.clone(),
+                    actor_name: by.name.clone(),
+                    action: String::from("create"),
+                    account: account.id.clone(),
+                    name: account.name.clone(),
+                    detail: Some(role.label().to_string()),
+                },
+            )?;
+            transaction
+                .commit()
+                .map_err(|error| StoreError::failed("making an account", &error))?;
+            return Ok(account);
+        }
+        Err(StoreError::failed(
+            "making an account",
+            &"every identifier this tried was already taken, which means the random \
+              source is broken",
+        ))
     }
 
-    /// What proves this user, and their second factor when they have one.
-    pub fn credential(&self, user: &str) -> Result<Option<(String, Option<String>)>, StoreError> {
+    /// One account, by identifier.
+    pub fn account(&self, id: &str) -> Result<Option<Account>, StoreError> {
         let connection = self.locked();
         connection
             .query_row(
-                "SELECT verifier, totp_seed FROM credentials WHERE user = ?1",
-                params![user],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                "SELECT id, name, role, display, verifier, created_at, updated_at
+                 FROM accounts WHERE id = ?1",
+                params![id],
+                read_account,
             )
             .optional()
-            .map_err(|error| StoreError::failed("reading a credential", &error))
+            .map_err(|error| StoreError::failed("reading an account", &error))?
+            .transpose()
     }
 
-    /// Forget a user's credential, which is what removing a user means here.
-    ///
-    /// Their tokens go with it. A token that acts as a user who no longer has a
-    /// credential would be a way in that no password change closes.
-    pub fn forget_credential(&self, user: &str) -> Result<bool, StoreError> {
+    /// One account, by the name somebody types to log in.
+    pub fn account_named(&self, name: &str) -> Result<Option<Account>, StoreError> {
         let connection = self.locked();
-        // One statement, because the tokens go with the row: the reference in
-        // `tokens` cascades. Deleting them here as well would work and would hide
-        // whether the cascade does, which is the thing a test should be able to
-        // see. Found by review.
-        let removed = connection
-            .execute("DELETE FROM credentials WHERE user = ?1", params![user])
-            .map_err(|error| StoreError::failed("forgetting a credential", &error))?;
-        Ok(removed > 0)
+        connection
+            .query_row(
+                "SELECT id, name, role, display, verifier, created_at, updated_at
+                 FROM accounts WHERE name = ?1",
+                params![name],
+                read_account,
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading an account", &error))?
+            .transpose()
+    }
+
+    /// Every account, by name.
+    pub fn accounts(&self) -> Result<Vec<Account>, StoreError> {
+        let connection = self.locked();
+        let mut statement = connection
+            .prepare(
+                "SELECT id, name, role, display, verifier, created_at, updated_at
+                 FROM accounts ORDER BY name",
+            )
+            .map_err(|error| StoreError::failed("listing the accounts", &error))?;
+        let rows = statement
+            .query_map([], read_account)
+            .map_err(|error| StoreError::failed("listing the accounts", &error))?;
+
+        let mut accounts = Vec::new();
+        for row in rows {
+            accounts
+                .push(row.map_err(|error| StoreError::failed("listing the accounts", &error))??);
+        }
+        Ok(accounts)
+    }
+
+    /// What was done to the accounts, newest first.
+    pub fn account_changes(&self, limit: usize) -> Result<Vec<AccountChange>, StoreError> {
+        let connection = self.locked();
+        let mut statement = connection
+            .prepare(
+                "SELECT at, actor, actor_name, action, account, name, detail
+                 FROM account_changes ORDER BY at DESC, rowid DESC LIMIT ?1",
+            )
+            .map_err(|error| StoreError::failed("reading the account history", &error))?;
+        let rows = statement
+            .query_map(params![limit as i64], |row| {
+                Ok(AccountChange {
+                    at: row.get(0)?,
+                    actor: row.get(1)?,
+                    actor_name: row.get(2)?,
+                    action: row.get(3)?,
+                    account: row.get(4)?,
+                    name: row.get(5)?,
+                    detail: row.get(6)?,
+                })
+            })
+            .map_err(|error| StoreError::failed("reading the account history", &error))?;
+
+        let mut changes = Vec::new();
+        for row in rows {
+            changes.push(
+                row.map_err(|error| StoreError::failed("reading the account history", &error))?,
+            );
+        }
+        Ok(changes)
+    }
+
+    /// Change an account: the name, the role, the display name, or any of them.
+    ///
+    /// One transaction for the check, every field, and the audit rows. Three reasons,
+    /// all found by review:
+    ///
+    /// - The last-administrator check reads the accounts. Done outside a transaction,
+    ///   two requests each see the other administrator and both demote.
+    /// - A field at a time leaves a `PATCH` half applied when a later field is
+    ///   refused: the role changed and the answer said 409 about the name.
+    /// - An audit row written after its change is a row that can go missing while the
+    ///   change stays.
+    pub fn change_account(
+        &self,
+        id: &str,
+        asked: &Change,
+        by: &Actor,
+        now: i64,
+    ) -> Result<Changed, StoreError> {
+        if let Some(name) = &asked.name {
+            allowed_name(name)?;
+        }
+        if let Some(Some(display)) = &asked.display {
+            allowed_display(display)?;
+        }
+
+        let mut connection = self.locked();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| StoreError::failed("changing an account", &error))?;
+
+        let Some(account) = one_account(&transaction, id)? else {
+            return Ok(Changed::Missing);
+        };
+
+        // Demoting the last administrator who can log in leaves a server nobody can
+        // administer, and the way back is a setup token rather than a file to edit
+        // (ADR-021).
+        if let Some(role) = asked.role
+            && account.role.may_manage_accounts()
+            && account.can_log_in()
+            && !role.may_manage_accounts()
+            && !others_can_administer(&transaction, id)?
+        {
+            return Ok(Changed::LastAdministrator);
+        }
+
+        let mut audit = Vec::new();
+        if let Some(role) = asked.role
+            && role != account.role
+        {
+            transaction
+                .execute(
+                    "UPDATE accounts SET role = ?2, updated_at = ?3 WHERE id = ?1",
+                    params![id, role.label(), now],
+                )
+                .map_err(|error| StoreError::failed("changing a role", &error))?;
+            audit.push(("role", Some(role.label().to_string())));
+        }
+        if let Some(display) = &asked.display {
+            transaction
+                .execute(
+                    "UPDATE accounts SET display = ?2, updated_at = ?3 WHERE id = ?1",
+                    params![id, display, now],
+                )
+                .map_err(|error| StoreError::failed("changing a display name", &error))?;
+            audit.push(("display", display.clone()));
+        }
+        if let Some(name) = &asked.name
+            && name != &account.name
+        {
+            match transaction.execute(
+                "UPDATE accounts SET name = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, name, now],
+            ) {
+                Ok(_) => {}
+                Err(error) if error.to_string().contains("UNIQUE") => {
+                    return Ok(Changed::NameTaken);
+                }
+                Err(error) => return Err(StoreError::failed("renaming an account", &error)),
+            }
+            audit.push(("rename", Some(name.clone())));
+        }
+
+        for (action, detail) in &audit {
+            write_change(
+                &transaction,
+                &AccountChange {
+                    at: now,
+                    actor: by.id.clone(),
+                    actor_name: by.name.clone(),
+                    action: (*action).to_string(),
+                    account: account.id.clone(),
+                    name: account.name.clone(),
+                    detail: detail.clone(),
+                },
+            )?;
+        }
+
+        let after = one_account(&transaction, id)?;
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("changing an account", &error))?;
+        match after {
+            Some(account) => Ok(Changed::Applied(account)),
+            None => Ok(Changed::Missing),
+        }
+    }
+
+    /// Remove an account, with the same guard and the same audit, in one transaction.
+    pub fn remove_account(&self, id: &str, by: &Actor, now: i64) -> Result<Removed, StoreError> {
+        let mut connection = self.locked();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| StoreError::failed("removing an account", &error))?;
+
+        let Some(account) = one_account(&transaction, id)? else {
+            return Ok(Removed::Missing);
+        };
+        // An administrator with no password cannot administer anything, so removing
+        // one takes nothing away and the guard does not hold them. The guard used to
+        // ask only about the role, and the refusal then said the account "has a
+        // password" about an account that has none. Found by review.
+        if account.role.may_manage_accounts()
+            && account.can_log_in()
+            && !others_can_administer(&transaction, id)?
+        {
+            return Ok(Removed::LastAdministrator);
+        }
+
+        transaction
+            .execute("DELETE FROM accounts WHERE id = ?1", params![id])
+            .map_err(|error| StoreError::failed("removing an account", &error))?;
+        write_change(
+            &transaction,
+            &AccountChange {
+                at: now,
+                actor: by.id.clone(),
+                actor_name: by.name.clone(),
+                action: String::from("delete"),
+                account: account.id.clone(),
+                name: account.name.clone(),
+                detail: None,
+            },
+        )?;
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("removing an account", &error))?;
+        Ok(Removed::Applied(account))
+    }
+
+    /// Set a password, end that account's sessions, and record it, in one
+    /// transaction.
+    ///
+    /// `expected` is the verifier the caller checked the current password against.
+    /// The write happens only while that is still the verifier on the row, so a
+    /// change made while the caller was hashing is not overwritten by a decision
+    /// taken before it. Found by review.
+    pub fn set_password(
+        &self,
+        id: &str,
+        verifier: &str,
+        expected: Option<&str>,
+        by: &Actor,
+        now: i64,
+    ) -> Result<Replaced, StoreError> {
+        short_enough("verifier", verifier)?;
+
+        let mut connection = self.locked();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| StoreError::failed("setting a password", &error))?;
+
+        let Some(account) = one_account(&transaction, id)? else {
+            return Ok(Replaced::Missing);
+        };
+        if let Some(expected) = expected
+            && account.verifier.as_deref() != Some(expected)
+        {
+            return Ok(Replaced::Moved);
+        }
+
+        transaction
+            .execute(
+                "UPDATE accounts SET verifier = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, verifier, now],
+            )
+            .map_err(|error| StoreError::failed("writing a verifier", &error))?;
+        // The sessions opened with the old password go with it, in the same
+        // transaction: a password changed after a leak has to take them.
+        transaction
+            .execute("DELETE FROM sessions WHERE account = ?1", params![id])
+            .map_err(|error| StoreError::failed("ending an account's sessions", &error))?;
+        write_change(
+            &transaction,
+            &AccountChange {
+                at: now,
+                actor: by.id.clone(),
+                actor_name: by.name.clone(),
+                action: String::from("password"),
+                account: account.id.clone(),
+                name: account.name.clone(),
+                detail: None,
+            },
+        )?;
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("setting a password", &error))?;
+        Ok(Replaced::Applied)
+    }
+
+    /// Start a session, but only while the account's verifier is the one the login
+    /// checked.
+    ///
+    /// A login hashes a password and then writes a session, and a password reset can
+    /// land in between. Without this the reset deletes the sessions and the login
+    /// then writes one made with the password the reset replaced. Found by review.
+    pub fn start_session(&self, session: &Session, expected: &str) -> Result<bool, StoreError> {
+        short_enough("session", &session.id)?;
+        short_enough("verifier", &session.verifier)?;
+        short_enough("account", &session.account)?;
+        short_enough("csrf", &session.csrf)?;
+
+        let connection = self.locked();
+        let started = connection
+            .execute(
+                "INSERT INTO sessions (id, verifier, account, csrf, created_at, expires_at)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6
+                 FROM accounts WHERE id = ?3 AND verifier = ?7",
+                params![
+                    session.id,
+                    session.verifier,
+                    session.account,
+                    session.csrf,
+                    session.created_at,
+                    session.expires_at,
+                    expected,
+                ],
+            )
+            .map_err(|error| StoreError::failed("starting a session", &error))?;
+        Ok(started > 0)
     }
 
     /// Store a token. The identifier is the caller's, and it is what a presented
     /// token names.
-    pub fn put_token(&self, token: &Token) -> Result<(), StoreError> {
+    ///
+    /// `by` is who asked, for a token that acts as an account: the write and the history
+    /// row are one transaction, the same as every other change to an account. A token is
+    /// a credential, so a history that records a password change and not a token somebody
+    /// made is a history that answers half the question. `None` is the setup token, which
+    /// belongs to no account and has nothing to record against one. Found by review.
+    pub fn put_token(&self, token: &Token, by: Option<&Actor>, now: i64) -> Result<(), StoreError> {
         short_enough("token", &token.id)?;
         short_enough("verifier", &token.verifier)?;
-        if let Some(user) = &token.user {
-            short_enough("user", user)?;
+        if let Some(account) = &token.account {
+            short_enough("account", account)?;
         }
 
-        let connection = self.locked();
-        connection
+        let mut connection = self.locked();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| StoreError::failed("writing a token", &error))?;
+        transaction
             .execute(
                 "INSERT INTO tokens
-                     (id, verifier, kind, user, created_at, expires_at, spent_at, label)
+                     (id, verifier, kind, account, created_at, expires_at, spent_at, label)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     token.id,
                     token.verifier,
                     token.kind.label(),
-                    token.user,
+                    token.account,
                     token.created_at,
                     token.expires_at,
                     token.spent_at,
@@ -344,16 +965,40 @@ impl AuthStore {
                 ],
             )
             .map_err(|error| StoreError::failed("writing a token", &error))?;
+        if let (Some(account), Some(by)) = (&token.account, by)
+            && let Some(held) = one_account(&transaction, account)?
+        {
+            write_change(
+                &transaction,
+                &AccountChange {
+                    at: now,
+                    actor: by.id.clone(),
+                    actor_name: by.name.clone(),
+                    action: String::from("token"),
+                    account: held.id,
+                    name: held.name,
+                    detail: Some(token.label.clone().unwrap_or_else(|| token.id.clone())),
+                },
+            )?;
+        }
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("writing a token", &error))?;
         Ok(())
     }
 
-    /// Spend a setup token and write the first credential, or neither.
+    /// Spend a setup token and make the first account that can administer, or
+    /// neither.
     ///
     /// One transaction, because the two halves are one act. Spending first and
-    /// stopping leaves an installation nobody can log into; writing the
-    /// credential first and stopping leaves a token somebody else can present.
-    /// Found by review: the two calls were the caller's to order, and there is no
-    /// order that is safe.
+    /// stopping leaves an installation nobody can log into; writing the account
+    /// first and stopping leaves a token somebody else can present. Found by
+    /// review: the two calls were the caller's to order, and there is no order
+    /// that is safe.
+    ///
+    /// One transaction is now the whole of it. The earlier design wrote the
+    /// identity through the configuration write path and the verifier here, in two
+    /// durability domains, so this could only ever be half the act (ADR-021).
     ///
     /// The kind and the expiry are checked here as well, so a caller cannot spend
     /// an API token as though it were the setup token (ADR-008).
@@ -363,22 +1008,54 @@ impl AuthStore {
     /// which is `10-auth-tokens.md`'s and not this crate's. This store cannot
     /// enforce it, and saying so is better than implying otherwise.
     ///
-    /// `false` means the token was not usable: it does not exist, it is not a
-    /// setup token, it is spent, or it has expired.
+    /// `None` means the token was not usable: it does not exist, it is not a setup
+    /// token, it is spent, or it has expired.
     pub fn redeem_setup_token(
         &self,
         id: &str,
-        user: &str,
+        name: &str,
         verifier: &str,
         now: i64,
-    ) -> Result<bool, StoreError> {
-        short_enough("user", user)?;
+    ) -> Result<Option<Account>, StoreError> {
+        allowed_name(name)?;
         short_enough("verifier", verifier)?;
+
+        let account = Account {
+            id: ariadne_core::Secret::generate(ACCOUNT_ID_BYTES)
+                .expose()
+                .to_string(),
+            name: name.to_string(),
+            role: Role::Admin,
+            display: None,
+            verifier: Some(verifier.to_string()),
+            created_at: now,
+            updated_at: now,
+        };
 
         let mut connection = self.locked();
         let transaction = connection
             .transaction()
             .map_err(|error| StoreError::failed("redeeming a setup token", &error))?;
+
+        // Nobody who can administer may exist yet, checked **inside** the
+        // transaction. A token is only written when nobody can (ADR-008), and one
+        // that was written before somebody appeared must not still work. Here rather
+        // than in the caller because here it cannot race: two requests holding one
+        // token are serialised by this transaction, and the second one reads the
+        // first one's account. The API used to hold a lock of its own for that, and
+        // it does not need one now (ADR-021).
+        let taken: i64 = transaction
+            .query_row(
+                "SELECT EXISTS (
+                     SELECT 1 FROM accounts WHERE verifier IS NOT NULL AND role = ?1
+                 )",
+                params![Role::Admin.label()],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
+        if taken == 1 {
+            return Ok(None);
+        }
 
         let spent = transaction
             .execute(
@@ -391,33 +1068,61 @@ impl AuthStore {
             )
             .map_err(|error| StoreError::failed("spending a setup token", &error))?;
         if spent == 0 {
-            return Ok(false);
+            return Ok(None);
         }
 
-        // A plain insert, not an upsert. This writes the **first** credential, so
-        // a name that already exists is a mistake rather than a password change:
-        // the setup token would otherwise be a way to take over an account that
-        // is already there. The failure rolls the whole thing back, so the token
-        // stays unspent and can be presented again. Found by review.
+        // A plain insert, not an upsert. This makes the **first** account, so a name
+        // that already exists is a mistake rather than a password change: the setup
+        // token would otherwise be a way to take over an account that is already
+        // there. The failure rolls the whole thing back, so the token stays unspent
+        // and can be presented again. Found by review.
         transaction
             .execute(
-                "INSERT INTO credentials (user, verifier, totp_seed, created_at, updated_at)
-                 VALUES (?1, ?2, NULL, ?3, ?3)",
-                params![user, verifier, now],
+                "INSERT INTO accounts
+                     (id, name, role, display, verifier, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?5)",
+                params![
+                    account.id,
+                    account.name,
+                    account.role.label(),
+                    verifier,
+                    now
+                ],
             )
-            .map_err(|error| StoreError::failed("writing the first credential", &error))?;
+            .map_err(|error| {
+                if taken_name(&error) {
+                    StoreError::refused(&TAKEN_NAME)
+                } else {
+                    StoreError::failed("making the first account", &error)
+                }
+            })?;
+
+        // Its history starts here, in the same transaction. The actor is the token
+        // rather than a person: nobody was logged in to do this.
+        write_change(
+            &transaction,
+            &AccountChange {
+                at: now,
+                actor: String::from(AccountChange::SETUP),
+                actor_name: String::from(AccountChange::SETUP),
+                action: String::from("create"),
+                account: account.id.clone(),
+                name: account.name.clone(),
+                detail: Some(account.role.label().to_string()),
+            },
+        )?;
 
         transaction
             .commit()
             .map_err(|error| StoreError::failed("redeeming a setup token", &error))?;
-        Ok(true)
+        Ok(Some(account))
     }
 
     pub fn token(&self, id: &str) -> Result<Option<Token>, StoreError> {
         let connection = self.locked();
         connection
             .query_row(
-                "SELECT id, verifier, kind, user, created_at, expires_at, spent_at, label
+                "SELECT id, verifier, kind, account, created_at, expires_at, spent_at, label
                  FROM tokens WHERE id = ?1",
                 params![id],
                 read_token,
@@ -427,28 +1132,12 @@ impl AuthStore {
             .transpose()
     }
 
-    /// Mark a token used up, and say whether this call was the one that did it.
-    ///
-    /// `false` means it was already spent. The check and the write are one
-    /// statement, so two callers presenting one setup token cannot both be told
-    /// they spent it (ADR-008).
-    pub fn spend_token(&self, id: &str, now: i64) -> Result<bool, StoreError> {
-        let connection = self.locked();
-        let spent = connection
-            .execute(
-                "UPDATE tokens SET spent_at = ?2 WHERE id = ?1 AND spent_at IS NULL",
-                params![id, now],
-            )
-            .map_err(|error| StoreError::failed("spending a token", &error))?;
-        Ok(spent > 0)
-    }
-
     /// Every token, newest first, for whoever lists them.
     pub fn tokens(&self) -> Result<Vec<Token>, StoreError> {
         let connection = self.locked();
         let mut statement = connection
             .prepare(
-                "SELECT id, verifier, kind, user, created_at, expires_at, spent_at, label
+                "SELECT id, verifier, kind, account, created_at, expires_at, spent_at, label
                  FROM tokens ORDER BY created_at DESC, id",
             )
             .map_err(|error| StoreError::failed("listing tokens", &error))?;
@@ -463,51 +1152,62 @@ impl AuthStore {
         Ok(tokens)
     }
 
-    /// Whether anybody at all can log in.
+    /// Whether anybody who can change who exists can log in.
     ///
-    /// The question the setup token flow asks (ADR-008): a state root with no
-    /// credential has nobody, so a first boot writes a token and a second boot
-    /// does not.
-    pub fn any_credential(&self) -> Result<bool, StoreError> {
+    /// The question the setup token flow asks (ADR-008), and both halves of it in
+    /// one query, because they are one row now. An account with the role and no
+    /// verifier is a server nobody can administer, which is exactly when a token is
+    /// written. Asking only whether a verifier exists somewhere left a server whose
+    /// last administrator was demoted with no way back in. Found by review.
+    pub fn administrator_can_log_in(&self) -> Result<bool, StoreError> {
         let connection = self.locked();
-        connection
-            .query_row("SELECT EXISTS (SELECT 1 FROM credentials)", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .map(|found| found == 1)
-            .map_err(|error| StoreError::failed("looking for a credential", &error))
-    }
-
-    /// Every name that has a credential.
-    ///
-    /// For the rule that credentials follow identities: a name that is no longer in
-    /// `users.toml` must not keep a password that comes back to life when the name
-    /// is reused (`10-auth-tokens.md`).
-    pub fn credential_names(&self) -> Result<Vec<String>, StoreError> {
-        let connection = self.locked();
+        let administrators: Vec<&str> = Role::ALL
+            .iter()
+            .filter(|role| role.may_manage_accounts())
+            .map(|role| role.label())
+            .collect();
+        let placeholders = administrators
+            .iter()
+            .enumerate()
+            .map(|(n, _)| format!("?{}", n + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        // The verifiers themselves, because "not null" is not "a password can be checked
+        // against it". A damaged one used to answer this question yes, which is how a
+        // server nobody could log into ended up with no setup token. Found by review.
         let mut statement = connection
-            .prepare("SELECT user FROM credentials ORDER BY user")
-            .map_err(|error| StoreError::failed("listing credentials", &error))?;
+            .prepare(&format!(
+                "SELECT verifier FROM accounts
+                 WHERE verifier IS NOT NULL AND role IN ({placeholders})"
+            ))
+            .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
         let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|error| StoreError::failed("listing credentials", &error))?;
-
-        let mut names = Vec::new();
+            .query_map(rusqlite::params_from_iter(administrators), |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
         for row in rows {
-            names.push(row.map_err(|error| StoreError::failed("listing credentials", &error))?);
+            let verifier =
+                row.map_err(|error| StoreError::failed("looking for an administrator", &error))?;
+            if ariadne_core::verifier_is_usable(&verifier) {
+                return Ok(true);
+            }
         }
-        Ok(names)
+        Ok(false)
     }
 
-    /// End every session this user has, and say how many went.
+    /// End every session in this database, and say how many went.
     ///
-    /// What a password change does. Somebody changing a password because it leaked
-    /// means the sessions opened with it as well.
-    pub fn forget_sessions_of(&self, user: &str) -> Result<usize, StoreError> {
+    /// What a restore does. A session is node-local (ADR-023): a cookie one server
+    /// issued to one browser, which the machine restoring an archive never issued. The
+    /// accounts stay, because carrying them is what the archive is for. Found by review.
+    pub fn forget_every_session(&self) -> Result<usize, StoreError> {
         let connection = self.locked();
         connection
-            .execute("DELETE FROM sessions WHERE user = ?1", params![user])
-            .map_err(|error| StoreError::failed("ending a user's sessions", &error))
+            .execute("DELETE FROM sessions", [])
+            .map_err(|error| {
+                StoreError::failed("ending the sessions in a restored database", &error)
+            })
     }
 
     /// Revoke a token. `false` means there was no such token.
@@ -515,43 +1215,47 @@ impl AuthStore {
     /// Deleting the row rather than marking it, because a revoked token that is
     /// still in the table is a token somebody can un-revoke, and there is nothing
     /// to keep: what it did is in the audit log, which is a different database.
-    pub fn forget_token(&self, id: &str) -> Result<bool, StoreError> {
-        let connection = self.locked();
-        let removed = connection
+    /// `by` is who asked, and a token that acts as an account records the revocation in
+    /// that account's history, in the transaction that removes it. `None` is the setup
+    /// token, which belongs to nobody.
+    pub fn forget_token(&self, id: &str, by: Option<&Actor>, now: i64) -> Result<bool, StoreError> {
+        let mut connection = self.locked();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| StoreError::failed("revoking a token", &error))?;
+        let owner: Option<String> = transaction
+            .query_row(
+                "SELECT account FROM tokens WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading a token", &error))?
+            .flatten();
+        let removed = transaction
             .execute("DELETE FROM tokens WHERE id = ?1", params![id])
             .map_err(|error| StoreError::failed("revoking a token", &error))?;
+        if removed > 0
+            && let (Some(account), Some(by)) = (owner, by)
+            && let Some(held) = one_account(&transaction, &account)?
+        {
+            write_change(
+                &transaction,
+                &AccountChange {
+                    at: now,
+                    actor: by.id.clone(),
+                    actor_name: by.name.clone(),
+                    action: String::from("revoke-token"),
+                    account: held.id,
+                    name: held.name,
+                    detail: Some(id.to_string()),
+                },
+            )?;
+        }
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("revoking a token", &error))?;
         Ok(removed > 0)
-    }
-
-    /// Start a session, or replace one with the same identifier.
-    pub fn put_session(&self, session: &Session) -> Result<(), StoreError> {
-        short_enough("session", &session.id)?;
-        short_enough("verifier", &session.verifier)?;
-        short_enough("user", &session.user)?;
-        short_enough("csrf", &session.csrf)?;
-
-        let connection = self.locked();
-        connection
-            .execute(
-                "INSERT INTO sessions (id, verifier, user, csrf, created_at, expires_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT (id) DO UPDATE SET
-                     verifier = excluded.verifier,
-                     user = excluded.user,
-                     csrf = excluded.csrf,
-                     created_at = excluded.created_at,
-                     expires_at = excluded.expires_at",
-                params![
-                    session.id,
-                    session.verifier,
-                    session.user,
-                    session.csrf,
-                    session.created_at,
-                    session.expires_at,
-                ],
-            )
-            .map_err(|error| StoreError::failed("starting a session", &error))?;
-        Ok(())
     }
 
     /// One session, whatever its state. The caller decides about expiry, because
@@ -560,14 +1264,14 @@ impl AuthStore {
         let connection = self.locked();
         connection
             .query_row(
-                "SELECT id, verifier, user, csrf, created_at, expires_at
+                "SELECT id, verifier, account, csrf, created_at, expires_at
                  FROM sessions WHERE id = ?1",
                 params![id],
                 |row| {
                     Ok(Session {
                         id: row.get(0)?,
                         verifier: row.get(1)?,
-                        user: row.get(2)?,
+                        account: row.get(2)?,
                         csrf: row.get(3)?,
                         created_at: row.get(4)?,
                         expires_at: row.get(5)?,
@@ -611,6 +1315,113 @@ impl AuthStore {
 
 /// One row as a token, or a refusal when the row says something this build does
 /// not know.
+/// One account, read inside a transaction.
+fn one_account(
+    transaction: &rusqlite::Transaction<'_>,
+    id: &str,
+) -> Result<Option<Account>, StoreError> {
+    transaction
+        .query_row(
+            "SELECT id, name, role, display, verifier, created_at, updated_at
+             FROM accounts WHERE id = ?1",
+            params![id],
+            read_account,
+        )
+        .optional()
+        .map_err(|error| StoreError::failed("reading an account", &error))?
+        .transpose()
+}
+
+/// Whether any account other than this one can administer and log in.
+///
+/// Inside the transaction that is about to change this account, which is the only
+/// place the answer holds: two requests that each read it outside one both see the
+/// other administrator and both act. Found by review.
+fn others_can_administer(
+    transaction: &rusqlite::Transaction<'_>,
+    besides: &str,
+) -> Result<bool, StoreError> {
+    // The verifiers, read out and checked here rather than counted in SQL. "Not null" is
+    // not the same as "a password can be checked against it", and only this side can tell
+    // the difference. There are a handful of administrators on a homelab server, so the
+    // cost of reading them is nothing. Found by review.
+    let mut statement = transaction
+        .prepare("SELECT verifier FROM accounts WHERE id <> ?1 AND role = ?2")
+        .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
+    let rows = statement
+        .query_map(params![besides, Role::Admin.label()], |row| {
+            row.get::<_, Option<String>>(0)
+        })
+        .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
+    for row in rows {
+        let verifier =
+            row.map_err(|error| StoreError::failed("looking for an administrator", &error))?;
+        if verifier
+            .as_deref()
+            .is_some_and(ariadne_core::verifier_is_usable)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// One audit row, inside the transaction that made the change it describes.
+fn write_change(
+    transaction: &rusqlite::Transaction<'_>,
+    change: &AccountChange,
+) -> Result<(), StoreError> {
+    short_enough("actor", &change.actor)?;
+    short_enough("actor_name", &change.actor_name)?;
+    short_enough("name", &change.name)?;
+    if let Some(detail) = &change.detail {
+        short_enough("detail", detail)?;
+    }
+    transaction
+        .execute(
+            "INSERT INTO account_changes
+                 (at, actor, actor_name, action, account, name, detail)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                change.at,
+                change.actor,
+                change.actor_name,
+                change.action,
+                change.account,
+                change.name,
+                change.detail,
+            ],
+        )
+        .map_err(|error| StoreError::failed("recording an account change", &error))?;
+    Ok(())
+}
+
+/// One account row, with a role this build does not know refused rather than
+/// guessed at.
+fn read_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Account, StoreError>> {
+    let id: String = row.get(0)?;
+    let label: String = row.get(2)?;
+    let Some(role) = Role::from_label(&label) else {
+        // The same rule as refusing a newer schema, one row at a time. A row naming
+        // a role with powers this build cannot enforce is not read as the least
+        // privileged one: that either locks somebody out or lets them in.
+        return Ok(Err(StoreError::unreadable(
+            "accounts",
+            id,
+            format!("a role this build does not know: {label}"),
+        )));
+    };
+    Ok(Ok(Account {
+        id,
+        name: row.get(1)?,
+        role,
+        display: row.get(3)?,
+        verifier: row.get(4)?,
+        created_at: row.get(5)?,
+        updated_at: row.get(6)?,
+    }))
+}
+
 fn read_token(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Token, StoreError>> {
     let id: String = row.get(0)?;
     let kind_label: String = row.get(2)?;
@@ -629,7 +1440,7 @@ fn read_token(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Token, StoreEr
         verifier: row.get(1)?,
         kind,
         label: row.get(7)?,
-        user: row.get(3)?,
+        account: row.get(3)?,
         created_at: row.get(4)?,
         expires_at: row.get(5)?,
         spent_at: row.get(6)?,
@@ -645,7 +1456,7 @@ fn short_enough(field: &'static str, text: &str) -> Result<(), StoreError> {
         return Ok(());
     }
     Err(StoreError::unreadable(
-        "credentials",
+        "accounts",
         field,
         format!(
             "{} bytes, and the most this store accepts is {MAX_TEXT}",
@@ -654,9 +1465,24 @@ fn short_enough(field: &'static str, text: &str) -> Result<(), StoreError> {
     ))
 }
 
+/// Whether this store will carry that name.
+///
+/// The rule is `ariadne_core::check_name`, and it is checked here as well as by the
+/// caller. The API, the command line and later the cluster all write accounts, so a
+/// rule kept only in a handler is a rule the next caller does not have. It bounds the
+/// length too, well under `MAX_TEXT`. Found by review.
+fn allowed_name(name: &str) -> Result<(), StoreError> {
+    ariadne_core::check_name(name).map_err(|error| StoreError::refused(&error))
+}
+
+/// Whether this store will carry that display name.
+fn allowed_display(display: &str) -> Result<(), StoreError> {
+    ariadne_core::check_display(display).map_err(|error| StoreError::refused(&error))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn store() -> (tempfile::TempDir, AuthStore) {
@@ -665,96 +1491,373 @@ mod tests {
         (dir, store)
     }
 
-    #[test]
-    fn a_credential_is_written_and_read_back() {
-        let (_dir, store) = store();
+    /// An account that can log in: the role, and something that proves it.
+    ///
+    /// An operator rather than an administrator, so a test that removes or demotes it is
+    /// not a test about the last administrator. The ones that are about that make their
+    /// own administrators.
+    fn account(store: &AuthStore, name: &str) -> Account {
+        made(store, name, Role::Operator, Some(verifier()))
+    }
+
+    /// A verifier a password can be checked against, made once for this test binary.
+    ///
+    /// A made-up string will not do any more: `can_log_in` asks whether a password can be
+    /// checked against the stored value, so a verifier nothing can parse is an account
+    /// nobody can log into (`10-auth-tokens.md`). Hashing costs about a tenth of a second,
+    /// so it happens once here rather than per test.
+    pub(crate) fn verifier() -> &'static str {
+        static REAL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            ariadne_core::hash_password(&ariadne_core::Secret::new("a long enough passphrase"))
+                .expect("this build can hash a password")
+        });
+        &REAL
+    }
+
+    /// An account, with whatever this test needs about it.
+    fn made(store: &AuthStore, name: &str, role: Role, verifier: Option<&str>) -> Account {
         store
-            .put_credential("dfisenko", "$argon2id$v=19$fake", None, 100)
+            .create_account(name, role, None, verifier, &by(), 100)
+            .expect(name)
+    }
+
+    /// The actor a test's changes are recorded under.
+    fn by() -> Actor {
+        Actor::nobody("test")
+    }
+
+    /// A rename, for a test that is about what a rename keeps.
+    fn rename(store: &AuthStore, id: &str, to: &str, now: i64) -> Changed {
+        let change = Change {
+            name: Some(to.to_string()),
+            ..Change::default()
+        };
+        store.change_account(id, &change, &by(), now).expect(to)
+    }
+
+    /// A role change, for a test that is about what a role decides.
+    fn set_role(store: &AuthStore, id: &str, role: Role, now: i64) -> Changed {
+        let change = Change {
+            role: Some(role),
+            ..Change::default()
+        };
+        store
+            .change_account(id, &change, &by(), now)
+            .expect("a role change")
+    }
+
+    /// Removing one, for a test that is about what goes with it.
+    fn forget(store: &AuthStore, id: &str, now: i64) -> Removed {
+        store.remove_account(id, &by(), now).expect("a removal")
+    }
+
+    fn api_token(id: &str, account: &Account) -> Token {
+        Token {
+            id: id.to_string(),
+            verifier: String::from("hashed"),
+            kind: TokenKind::Api,
+            label: None,
+            account: Some(account.id.clone()),
+            created_at: 100,
+            expires_at: None,
+            spent_at: None,
+        }
+    }
+
+    fn setup_token(id: &str, expires_at: i64) -> Token {
+        Token {
+            id: id.to_string(),
+            verifier: String::from("hashed"),
+            kind: TokenKind::Setup,
+            label: None,
+            account: None,
+            created_at: 100,
+            expires_at: Some(expires_at),
+            spent_at: None,
+        }
+    }
+
+    /// Start a session the way a login does, and hand back what was written.
+    ///
+    /// Through `start_session`, because that is the only way in: a session written
+    /// without the check is a login that a password reset in the meantime does not
+    /// stop.
+    fn open_session(store: &AuthStore, id: &str, account: &Account, expires_at: i64) -> Session {
+        let held = account.verifier.clone().expect("a test account has one");
+        let opened = session(id, account, expires_at);
+        assert!(
+            store.start_session(&opened, &held).unwrap(),
+            "the account does not hold the verifier this passed"
+        );
+        opened
+    }
+
+    fn session(id: &str, account: &Account, expires_at: i64) -> Session {
+        Session {
+            id: id.to_string(),
+            verifier: String::from("hashed"),
+            account: account.id.clone(),
+            csrf: String::from("forgery-token"),
+            created_at: 100,
+            expires_at,
+        }
+    }
+
+    /// An account is written and read back, by identifier and by name, and a
+    /// new one has no password.
+    #[test]
+    fn an_account_is_written_and_read_back() {
+        let (_dir, store) = store();
+        let made = store
+            .create_account(
+                "dfisenko",
+                Role::Operator,
+                Some("D Fisenko"),
+                None,
+                &by(),
+                100,
+            )
             .unwrap();
 
-        let (verifier, seed) = store
-            .credential("dfisenko")
-            .unwrap()
-            .expect("it was written");
-        assert_eq!(verifier, "$argon2id$v=19$fake");
-        assert_eq!(seed, None);
-        assert_eq!(store.credential("nobody").unwrap(), None);
+        assert!(!made.can_log_in(), "a new account has no password");
+        let read = store.account(&made.id).unwrap().expect("it was written");
+        assert_eq!(read, made);
+        assert_eq!(store.account_named("dfisenko").unwrap(), Some(made.clone()));
+        assert_eq!(store.account_named("nobody").unwrap(), None);
+        assert_eq!(read.role, Role::Operator);
+        assert_eq!(read.display.as_deref(), Some("D Fisenko"));
+
+        assert!(matches!(
+            store
+                .set_password(&made.id, verifier(), None, &by(), 200)
+                .unwrap(),
+            Replaced::Applied
+        ));
+        let with_password = store.account(&made.id).unwrap().unwrap();
+        assert!(with_password.can_log_in());
+        assert_eq!(with_password.updated_at, 200);
+    }
+
+    /// One name, one account. Two accounts with one name is the state where a
+    /// credential belongs to whichever of them the query happened to find.
+    #[test]
+    fn two_accounts_cannot_share_a_name() {
+        let (_dir, store) = store();
+        made(&store, "alice", Role::Admin, None);
+        let refused = store
+            .create_account("alice", Role::Viewer, None, None, &by(), 200)
+            .expect_err("that name is taken");
+        // A refusal about the name, not a database failure. The API answers 409 for
+        // this one and 500 for the other, so which it is decides what an operator goes
+        // looking for. Found by review.
+        assert!(matches!(refused, StoreError::Refused { .. }), "{refused:?}");
+        assert!(refused.to_string().contains("that name"), "{refused}");
     }
 
     /// A password change replaces the verifier in one statement, so there is no
-    /// moment where the user has none.
+    /// moment where the account has none.
     #[test]
-    fn a_second_credential_for_one_user_replaces_the_first() {
+    fn a_second_verifier_replaces_the_first() {
         let (_dir, store) = store();
-        store
-            .put_credential("dfisenko", "first", None, 100)
-            .unwrap();
-        store
-            .put_credential("dfisenko", "second", Some("seed"), 200)
-            .unwrap();
+        let made = account(&store, "dfisenko");
+        assert!(matches!(
+            store
+                .set_password(&made.id, "second", None, &by(), 200)
+                .unwrap(),
+            Replaced::Applied
+        ));
 
-        let (verifier, seed) = store.credential("dfisenko").unwrap().unwrap();
-        assert_eq!(verifier, "second");
-        assert_eq!(seed.as_deref(), Some("seed"));
+        let read = store.account(&made.id).unwrap().unwrap();
+        assert_eq!(read.verifier.as_deref(), Some("second"));
+        assert_eq!(
+            store
+                .set_password("no-such-account", "x", None, &by(), 300)
+                .unwrap(),
+            Replaced::Missing
+        );
     }
 
-    /// A token that acts as a user goes when the user does. Otherwise it is a way
-    /// in that no password change closes.
+    /// A rename keeps the tokens and the sessions, because they hang off the
+    /// identifier. With the name as the key this is what disconnected a credential
+    /// from the person who had it (ADR-021).
     #[test]
-    fn forgetting_a_user_forgets_their_tokens() {
+    fn a_rename_keeps_what_proves_the_account() {
         let (_dir, store) = store();
+        let made = account(&store, "alice");
         store
-            .put_credential("dfisenko", "verifier", None, 100)
+            .put_token(&api_token("t1", &made), Some(&by()), 100)
             .unwrap();
-        store
-            .put_token(&Token {
-                id: "token-1".into(),
-                verifier: "hashed".into(),
-                kind: TokenKind::Api,
-                label: None,
-                user: Some("dfisenko".into()),
-                created_at: 100,
-                expires_at: None,
-                spent_at: None,
-            })
-            .unwrap();
+        open_session(&store, "s1", &made, 500);
 
-        assert!(store.forget_credential("dfisenko").unwrap());
-        assert_eq!(store.credential("dfisenko").unwrap(), None);
-        assert_eq!(store.token("token-1").unwrap(), None);
-        assert!(
-            !store.forget_credential("dfisenko").unwrap(),
+        assert!(matches!(
+            rename(&store, &made.id, "alice.smith", 200),
+            Changed::Applied(_)
+        ));
+
+        assert_eq!(store.account_named("alice").unwrap(), None);
+        let read = store.account_named("alice.smith").unwrap().unwrap();
+        assert_eq!(read.id, made.id, "the identifier moved with the name");
+        assert_eq!(
+            read.verifier, made.verifier,
+            "the password was disconnected"
+        );
+        assert!(store.token("t1").unwrap().is_some());
+        assert!(store.session("s1").unwrap().is_some());
+    }
+
+    /// A name that comes back is a different account, so nothing of the old one
+    /// works for it. This is the whole reason the identifier exists.
+    #[test]
+    fn a_name_that_comes_back_inherits_nothing() {
+        let (_dir, store) = store();
+        let first = account(&store, "alice");
+        store
+            .put_token(&api_token("t1", &first), Some(&by()), 100)
+            .unwrap();
+        open_session(&store, "s1", &first, 500);
+
+        assert!(matches!(
+            forget(&store, &first.id, 200),
+            Removed::Applied(_)
+        ));
+        let second = account(&store, "alice");
+
+        assert_ne!(second.id, first.id, "the identifier came back");
+        assert!(store.token("t1").unwrap().is_none(), "the token came back");
+        assert!(store.session("s1").unwrap().is_none());
+        assert!(store.account(&first.id).unwrap().is_none());
+    }
+
+    /// Removing an account takes its tokens and its sessions with it, in one
+    /// transaction rather than through a later pass.
+    #[test]
+    fn removing_an_account_takes_its_tokens_and_sessions() {
+        let (_dir, store) = store();
+        let made = account(&store, "dfisenko");
+        store
+            .put_token(&api_token("t1", &made), Some(&by()), 100)
+            .unwrap();
+        open_session(&store, "s1", &made, 500);
+
+        assert!(matches!(forget(&store, &made.id, 200), Removed::Applied(_)));
+        assert_eq!(store.account(&made.id).unwrap(), None);
+        assert_eq!(store.token("t1").unwrap(), None);
+        assert_eq!(store.session("s1").unwrap(), None);
+        assert_eq!(
+            forget(&store, &made.id, 300),
+            Removed::Missing,
             "forgetting what is not there is not a change"
         );
     }
 
-    /// A setup token is spent once, and the store decides which caller did it
-    /// (ADR-008).
+    /// The reference carries the deletion, so removing an account takes its
+    /// tokens without anything else remembering to.
     #[test]
-    fn a_token_is_spent_exactly_once() {
+    fn deleting_an_account_cascades_to_its_tokens() {
         let (_dir, store) = store();
+        let made = account(&store, "dfisenko");
         store
-            .put_token(&Token {
-                id: "setup".into(),
-                verifier: "hashed".into(),
-                kind: TokenKind::Setup,
-                label: None,
-                user: None,
-                created_at: 100,
-                expires_at: Some(1_000),
-                spent_at: None,
-            })
+            .put_token(&api_token("api", &made), Some(&by()), 100)
             .unwrap();
 
-        assert!(store.spend_token("setup", 200).unwrap());
-        assert!(
-            !store.spend_token("setup", 300).unwrap(),
-            "it was spent twice"
+        // Straight at the parent row, so what removes the token is the cascade.
+        {
+            let connection = store.locked();
+            connection
+                .execute("DELETE FROM accounts WHERE id = ?1", params![made.id])
+                .unwrap();
+        }
+        assert_eq!(store.token("api").unwrap(), None);
+    }
+
+    /// A password change keeps the account's tokens. The cascade is about the
+    /// account going, not about the verifier changing.
+    #[test]
+    fn changing_a_verifier_keeps_the_tokens() {
+        let (_dir, store) = store();
+        let made = account(&store, "dfisenko");
+        store
+            .put_token(&api_token("api", &made), Some(&by()), 100)
+            .unwrap();
+
+        assert!(matches!(
+            store
+                .set_password(&made.id, "second", None, &by(), 200)
+                .unwrap(),
+            Replaced::Applied
+        ));
+        assert!(store.token("api").unwrap().is_some(), "the update cascaded");
+    }
+
+    /// A role is changed in place, and a role this build does not know is refused
+    /// rather than read as the least privileged one.
+    #[test]
+    fn a_role_is_changed_and_an_unknown_one_is_refused() {
+        let (_dir, store) = store();
+        let made = account(&store, "alice");
+
+        assert!(matches!(
+            set_role(&store, &made.id, Role::Viewer, 200),
+            Changed::Applied(_)
+        ));
+        assert_eq!(store.account(&made.id).unwrap().unwrap().role, Role::Viewer);
+        assert_eq!(
+            set_role(&store, "no-such-account", Role::Admin, 300),
+            Changed::Missing
         );
 
-        let token = store.token("setup").unwrap().unwrap();
-        assert_eq!(token.spent_at, Some(200));
-        assert!(!token.usable_at(300), "a spent token is not usable");
+        // A newer build's role, straight into the table.
+        {
+            let connection = store.locked();
+            connection
+                .execute(
+                    "UPDATE accounts SET role = 'superuser' WHERE id = ?1",
+                    params![made.id],
+                )
+                .unwrap();
+        }
+        let refused = store.account(&made.id).expect_err("that role is unknown");
+        assert!(refused.to_string().contains("superuser"), "{refused}");
+    }
+
+    /// A display name is set and cleared, and it is not what finds the row.
+    #[test]
+    fn a_display_name_is_set_and_cleared() {
+        let (_dir, store) = store();
+        let made = account(&store, "alice");
+
+        let shown = |display: Option<&str>, now: i64| {
+            let change = Change {
+                display: Some(display.map(ToString::to_string)),
+                ..Change::default()
+            };
+            store.change_account(&made.id, &change, &by(), now).unwrap()
+        };
+
+        assert!(matches!(shown(Some("Alice"), 200), Changed::Applied(_)));
+        assert_eq!(
+            store.account(&made.id).unwrap().unwrap().display.as_deref(),
+            Some("Alice")
+        );
+        assert!(matches!(shown(None, 300), Changed::Applied(_)));
+        assert_eq!(store.account(&made.id).unwrap().unwrap().display, None);
+    }
+
+    /// Every account, by name, which is the order a person reads them in.
+    #[test]
+    fn the_accounts_are_listed_by_name() {
+        let (_dir, store) = store();
+        assert!(store.accounts().unwrap().is_empty());
+        account(&store, "bob");
+        account(&store, "alice");
+
+        let names: Vec<String> = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .map(|account| account.name)
+            .collect();
+        assert_eq!(names, vec!["alice", "bob"]);
     }
 
     /// Expired and spent are both unusable, and the store answers both rather
@@ -762,30 +1865,22 @@ mod tests {
     #[test]
     fn a_token_is_usable_until_it_expires() {
         let token = Token {
-            id: "api".into(),
-            verifier: "hashed".into(),
-            kind: TokenKind::Api,
-            label: None,
-            user: Some("dfisenko".into()),
-            created_at: 100,
             expires_at: Some(500),
-            spent_at: None,
+            ..setup_token("api", 500)
         };
         assert!(token.usable_at(499));
-        assert!(!token.usable_at(500), "the moment it expires it is done");
-
-        let forever = Token {
-            expires_at: None,
-            ..token
-        };
-        assert!(forever.usable_at(i64::MAX), "no expiry means no expiry");
+        assert!(!token.usable_at(500), "it is over at its expiry");
+        assert!(
+            !Token {
+                spent_at: Some(200),
+                ..token
+            }
+            .usable_at(300)
+        );
     }
 
-    /// A kind this build does not know is a refusal, not a default. An older
-    /// binary reading a newer row must not take it for something else.
-    ///
-    /// The row goes in because the schema constrains the kinds this build knows
-    /// and leaves the rest alone, which is what lets a newer build write one.
+    /// A token kind this build does not know is refused rather than taken for one
+    /// it does know.
     #[test]
     fn a_token_kind_this_build_does_not_know_is_refused() {
         let (_dir, store) = store();
@@ -793,186 +1888,156 @@ mod tests {
             let connection = store.locked();
             connection
                 .execute(
-                    "INSERT INTO tokens (id, verifier, kind, created_at)
-                     VALUES ('odd', 'hashed', 'from-the-future', 100)",
+                    "INSERT INTO tokens (id, verifier, kind, account, created_at)
+                     VALUES ('odd', 'hashed', 'from-the-future', NULL, 100)",
                     [],
                 )
                 .unwrap();
         }
-
-        let error = store.token("odd").expect_err("the kind is unknown");
-        assert!(error.to_string().contains("from-the-future"), "{error}");
+        let refused = store.token("odd").expect_err("that kind is unknown");
+        assert!(refused.to_string().contains("from-the-future"), "{refused}");
     }
 
+    /// Newest first, which is the order somebody revoking one reads them in.
     #[test]
     fn tokens_are_listed_newest_first() {
         let (_dir, store) = store();
-        store
-            .put_credential("dfisenko", "verifier", None, 100)
-            .unwrap();
-        for (id, at) in [("old", 100), ("new", 300), ("middle", 200)] {
+        let made = account(&store, "alice");
+        for (id, created_at) in [("old", 100), ("new", 300), ("middle", 200)] {
             store
-                .put_token(&Token {
-                    id: id.into(),
-                    verifier: "hashed".into(),
-                    kind: TokenKind::Api,
-                    label: None,
-                    user: Some("dfisenko".into()),
-                    created_at: at,
-                    expires_at: None,
-                    spent_at: None,
-                })
+                .put_token(
+                    &Token {
+                        created_at,
+                        ..api_token(id, &made)
+                    },
+                    Some(&by()),
+                    100,
+                )
                 .unwrap();
         }
 
-        let listed: Vec<String> = store.tokens().unwrap().into_iter().map(|t| t.id).collect();
-        assert_eq!(listed, ["new", "middle", "old"]);
+        let ids: Vec<String> = store
+            .tokens()
+            .unwrap()
+            .into_iter()
+            .map(|token| token.id)
+            .collect();
+        assert_eq!(ids, vec!["new", "middle", "old"]);
     }
 
-    /// A setup token that never expires, and an API token that acts as nobody,
-    /// are both refused by the schema rather than by whoever writes one
-    /// (ADR-008). Found by review.
+    /// The rules about each kind are in the schema, so no caller can leave them
+    /// out: a setup token acts as nobody and always expires, and an API token
+    /// always acts as somebody.
     #[test]
     fn each_kind_of_token_has_to_make_sense() {
         let (_dir, store) = store();
-        store
-            .put_credential("dfisenko", "verifier", None, 100)
-            .unwrap();
-
-        let token = |kind: TokenKind, user: Option<&str>, expires_at: Option<i64>| Token {
-            id: format!("{}-{user:?}-{expires_at:?}", kind.label()),
-            verifier: "hashed".into(),
-            kind,
-            label: None,
-            user: user.map(ToString::to_string),
-            created_at: 100,
-            expires_at,
-            spent_at: None,
-        };
+        let made = account(&store, "alice");
 
         store
-            .put_token(&token(TokenKind::Setup, None, Some(1_000)))
-            .expect("a setup token that expires and acts as nobody");
+            .put_token(
+                &Token {
+                    account: Some(made.id.clone()),
+                    ..setup_token("wrong", 1_000)
+                },
+                Some(&by()),
+                100,
+            )
+            .expect_err("a setup token acts as nobody");
         store
-            .put_token(&token(TokenKind::Setup, None, None))
-            .expect_err("a setup token that never expires");
+            .put_token(
+                &Token {
+                    expires_at: None,
+                    ..setup_token("forever", 1_000)
+                },
+                Some(&by()),
+                100,
+            )
+            .expect_err("a setup token always expires");
         store
-            .put_token(&token(TokenKind::Setup, Some("dfisenko"), Some(1_000)))
-            .expect_err("a setup token that acts as somebody");
-        store
-            .put_token(&token(TokenKind::Api, None, None))
-            .expect_err("an API token that acts as nobody");
+            .put_token(
+                &Token {
+                    account: None,
+                    ..api_token("nobody", &made)
+                },
+                Some(&by()),
+                100,
+            )
+            .expect_err("an API token acts as somebody");
     }
 
-    /// The reference carries the deletion, so forgetting a user takes their
-    /// tokens with it without anything else remembering to.
+    /// A token cannot be redeemed once somebody who can administer can log in.
+    ///
+    /// Checked inside the transaction, so two requests holding one token cannot both
+    /// pass it. A token is only written when nobody can administer (ADR-008), and one
+    /// that was written before somebody appeared must not still work.
     #[test]
-    fn deleting_a_credential_cascades_to_its_tokens() {
+    fn redeeming_is_refused_once_an_administrator_can_log_in() {
         let (_dir, store) = store();
+        let made = made(&store, "dfisenko", Role::Admin, Some(verifier()));
         store
-            .put_credential("dfisenko", "verifier", None, 100)
-            .unwrap();
-        store
-            .put_token(&Token {
-                id: "api".into(),
-                verifier: "hashed".into(),
-                kind: TokenKind::Api,
-                label: None,
-                user: Some("dfisenko".into()),
-                created_at: 100,
-                expires_at: None,
-                spent_at: None,
-            })
+            .put_token(&setup_token("setup", 1_000), Some(&by()), 100)
             .unwrap();
 
-        // Straight at the parent row, so what removes the token is the cascade.
-        {
-            let connection = store.locked();
-            connection
-                .execute("DELETE FROM credentials WHERE user = 'dfisenko'", [])
-                .unwrap();
-        }
-        assert_eq!(store.token("api").unwrap(), None);
-    }
-
-    /// A password change keeps the user's tokens. The cascade is about the user
-    /// going, not about the verifier changing.
-    #[test]
-    fn changing_a_credential_keeps_the_tokens() {
-        let (_dir, store) = store();
-        store
-            .put_credential("dfisenko", "first", None, 100)
-            .unwrap();
-        store
-            .put_token(&Token {
-                id: "api".into(),
-                verifier: "hashed".into(),
-                kind: TokenKind::Api,
-                label: None,
-                user: Some("dfisenko".into()),
-                created_at: 100,
-                expires_at: None,
-                spent_at: None,
-            })
-            .unwrap();
-
-        store
-            .put_credential("dfisenko", "second", None, 200)
-            .unwrap();
-        assert!(store.token("api").unwrap().is_some(), "the upsert cascaded");
-    }
-
-    /// Redeeming writes the **first** credential. A name that is already there is
-    /// a takeover rather than a setup, so it is refused and the token stays
-    /// unspent. Found by review.
-    #[test]
-    fn redeeming_does_not_replace_a_credential_that_exists() {
-        let (_dir, store) = store();
-        store
-            .put_credential("dfisenko", "the real one", None, 100)
-            .unwrap();
-        store
-            .put_token(&Token {
-                id: "setup".into(),
-                verifier: "hashed".into(),
-                kind: TokenKind::Setup,
-                label: None,
-                user: None,
-                created_at: 100,
-                expires_at: Some(1_000),
-                spent_at: None,
-            })
-            .unwrap();
-
-        store
-            .redeem_setup_token("setup", "dfisenko", "taken over", 200)
-            .expect_err("that user already exists");
-
-        let (verifier, _) = store.credential("dfisenko").unwrap().unwrap();
-        assert_eq!(verifier, "the real one", "it was replaced");
+        assert!(
+            store
+                .redeem_setup_token("setup", "mallory", "a second way in", 200)
+                .unwrap()
+                .is_none(),
+            "a second administrator was made"
+        );
+        assert_eq!(store.account_named("mallory").unwrap(), None);
+        let read = store.account(&made.id).unwrap().unwrap();
+        assert_eq!(read.verifier, made.verifier, "it was replaced");
         let token = store.token("setup").unwrap().unwrap();
         assert_eq!(token.spent_at, None, "the token was spent for nothing");
     }
 
-    /// A token cannot name a user who does not exist. Without that, a token
-    /// written after a user was forgotten comes back to life when the name is
-    /// reused. Found by review.
+    /// A name that is already there is a takeover rather than a setup, so the
+    /// insert fails and the whole transaction rolls back: the token stays unspent
+    /// and can be presented again. Found by review.
     #[test]
-    fn a_token_cannot_name_a_user_who_is_not_there() {
+    fn redeeming_does_not_replace_an_account_that_exists() {
+        let (_dir, store) = store();
+        // A viewer, so the administrator check above is not what refuses this.
+        let made = made(&store, "dfisenko", Role::Viewer, Some("the real one"));
+        store
+            .put_token(&setup_token("setup", 1_000), Some(&by()), 100)
+            .unwrap();
+
+        store
+            .redeem_setup_token("setup", "dfisenko", "taken over", 200)
+            .expect_err("that account already exists");
+
+        let read = store.account(&made.id).unwrap().unwrap();
+        assert_eq!(
+            read.verifier.as_deref(),
+            Some("the real one"),
+            "it was replaced"
+        );
+        assert_eq!(read.role, Role::Viewer, "the role was raised");
+        let token = store.token("setup").unwrap().unwrap();
+        assert_eq!(token.spent_at, None, "the token was spent for nothing");
+    }
+
+    /// A token cannot name an account that does not exist. Without that, a token
+    /// written after an account was removed comes back to life. Found by review.
+    #[test]
+    fn a_token_cannot_name_an_account_that_is_not_there() {
         let (_dir, store) = store();
         let refused = store
-            .put_token(&Token {
-                id: "orphan".into(),
-                verifier: "hashed".into(),
-                kind: TokenKind::Api,
-                label: None,
-                user: Some("nobody".into()),
-                created_at: 100,
-                expires_at: None,
-                spent_at: None,
-            })
-            .expect_err("there is no such user");
-        assert!(refused.to_string().contains("FOREIGN KEY"), "{refused}");
+            .put_token(
+                &Token {
+                    account: Some(String::from("no-such-account")),
+                    ..setup_token("orphan", 1_000)
+                },
+                Some(&by()),
+                100,
+            )
+            .expect_err("there is no such account");
+        assert!(
+            refused.to_string().contains("FOREIGN KEY") || refused.to_string().contains("CHECK"),
+            "{refused}"
+        );
     }
 
     /// Text that identifies somebody is refused rather than cut. Two long names
@@ -983,56 +2048,185 @@ mod tests {
         let (_dir, store) = store();
         let long = "n".repeat(MAX_TEXT + 1);
 
+        // A name is refused by the rule for a name, which is stricter than this store's
+        // own bound: 64 characters, and only the ones a name may hold.
         let refused = store
-            .put_credential(&long, "verifier", None, 100)
+            .create_account(&long, Role::Admin, None, None, &by(), 100)
             .expect_err("the name is too long");
-        assert!(refused.to_string().contains("accepts"), "{refused}");
-        assert_eq!(store.credential(&long).unwrap(), None, "it stored a prefix");
+        assert!(refused.to_string().contains("longer than"), "{refused}");
+        assert_eq!(
+            store.account_named(&long).unwrap(),
+            None,
+            "it stored a prefix"
+        );
 
-        store
-            .put_credential("dfisenko", &long, None, 100)
+        // A verifier has no rule of its own, so the store's own bound refuses it.
+        let made = account(&store, "dfisenko");
+        let refused = store
+            .set_password(&made.id, &long, None, &by(), 100)
             .expect_err("the verifier is too long");
+        assert!(refused.to_string().contains("accepts"), "{refused}");
     }
 
-    /// Spending the token and writing the first credential are one act.
-    ///
-    /// Spending first and stopping leaves an installation nobody can log into.
-    /// Writing the credential first and stopping leaves a token somebody else can
-    /// present. Found by review.
+    /// A database from a build before the accounts moved here is refused at the door,
+    /// whatever version it records. Its version 1 was a `credentials` table, so the
+    /// migration runner has nothing to run and every call after it fails with "no such
+    /// table". Found by review.
     #[test]
-    fn a_setup_token_is_redeemed_once_and_writes_the_first_credential() {
+    fn a_database_without_the_accounts_table_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE schema_version (version INTEGER NOT NULL);
+                 INSERT INTO schema_version (version) VALUES (1);
+                 CREATE TABLE credentials (user TEXT PRIMARY KEY, verifier TEXT NOT NULL);",
+            )
+            .unwrap();
+        drop(connection);
+
+        let refused = AuthStore::open(dir.path()).expect_err("that is not this schema");
+        assert!(
+            refused.to_string().contains("no accounts table"),
+            "{refused}"
+        );
+    }
+
+    /// The store keeps the rule for a name and a display name itself. The API and the
+    /// command line each check it before calling, and a third caller arrives with the
+    /// cluster, so a rule kept only in a handler is a rule that caller does not have.
+    /// Found by review.
+    #[test]
+    fn the_store_keeps_the_rule_for_a_name_itself() {
+        let (_dir, store) = store();
+        for name in ["Alice", "alice smith", "alice\n", ""] {
+            store
+                .create_account(name, Role::Operator, None, None, &by(), 100)
+                .expect_err(name);
+        }
+        store
+            .create_account(
+                "bob",
+                Role::Operator,
+                Some("Bob\nroot logged in"),
+                None,
+                &by(),
+                100,
+            )
+            .expect_err("a display name cannot write a log line");
+
+        let made = account(&store, "alice");
+        store
+            .change_account(
+                &made.id,
+                &Change {
+                    name: Some(String::from("Alice")),
+                    ..Change::default()
+                },
+                &by(),
+                200,
+            )
+            .expect_err("a rename follows the same rule");
+        assert_eq!(
+            store.account_named("alice").unwrap().map(|held| held.name),
+            Some(String::from("alice")),
+            "the refused rename changed the row"
+        );
+    }
+
+    /// A verifier nothing can parse is not a way in, so the account holding one does not
+    /// count as an administrator who can log in. It used to: the last working
+    /// administrator could then step down, and no setup token was written because a
+    /// damaged row answered the question yes. Found by review.
+    #[test]
+    fn a_damaged_verifier_is_not_a_way_in() {
+        let (_dir, store) = store();
+        let damaged = made(&store, "alice", Role::Admin, Some("not a verifier"));
+        assert!(!damaged.can_log_in());
+        assert!(
+            !store.administrator_can_log_in().unwrap(),
+            "a damaged verifier counted as a way in"
+        );
+
+        // So the account that really can log in is the last one, and it stays.
+        let working = made(&store, "keeper", Role::Admin, Some(verifier()));
+        assert!(store.administrator_can_log_in().unwrap());
+        assert_eq!(
+            store.remove_account(&working.id, &by(), 300).unwrap(),
+            Removed::LastAdministrator,
+            "the only administrator who can log in was removed"
+        );
+        // And the damaged one can go, because it takes nothing away.
+        assert!(matches!(
+            store.remove_account(&damaged.id, &by(), 400).unwrap(),
+            Removed::Applied(_)
+        ));
+    }
+
+    /// A token that was spent makes nothing, and the spend is what stops it.
+    #[test]
+    fn a_spent_token_makes_nothing_even_where_nobody_can_administer() {
         let (_dir, store) = store();
         store
-            .put_token(&Token {
-                id: "setup".into(),
-                verifier: "hashed".into(),
-                kind: TokenKind::Setup,
-                label: None,
-                user: None,
-                created_at: 100,
-                expires_at: Some(1_000),
-                spent_at: None,
-            })
+            .put_token(
+                &Token {
+                    spent_at: Some(150),
+                    ..setup_token("setup", 1_000)
+                },
+                Some(&by()),
+                100,
+            )
             .unwrap();
+
+        // Nobody can administer, so the guard that refuses a second redemption is not
+        // what refuses this one. What refuses it is that the token was already spent.
+        // The other test proves "once" with an administrator in the way, which is the
+        // guard rather than the spend. Found by review.
+        assert!(
+            store
+                .redeem_setup_token("setup", "dfisenko", verifier(), 200)
+                .unwrap()
+                .is_none(),
+            "a spent token was redeemed"
+        );
+        assert_eq!(store.accounts().unwrap().len(), 0);
+    }
+
+    /// Spending the token and making the first account are one act, and it is one
+    /// transaction because they are one row's worth of work now (ADR-021).
+    #[test]
+    fn a_setup_token_is_redeemed_once_and_makes_the_first_account() {
+        let (_dir, store) = store();
+        store
+            .put_token(&setup_token("setup", 1_000), Some(&by()), 100)
+            .unwrap();
+
+        let made = store
+            .redeem_setup_token("setup", "dfisenko", verifier(), 200)
+            .unwrap()
+            .expect("it was usable");
+        assert_eq!(made.role, Role::Admin, "the first account can administer");
+        assert!(made.can_log_in());
+        assert_eq!(store.account_named("dfisenko").unwrap(), Some(made));
 
         assert!(
             store
-                .redeem_setup_token("setup", "dfisenko", "verifier", 200)
-                .unwrap()
-        );
-        assert!(store.credential("dfisenko").unwrap().is_some());
-
-        assert!(
-            !store
                 .redeem_setup_token("setup", "somebody", "other", 300)
-                .unwrap(),
+                .unwrap()
+                .is_none(),
             "it was redeemed twice"
         );
         assert_eq!(
-            store.credential("somebody").unwrap(),
+            store.account_named("somebody").unwrap(),
             None,
-            "the second redemption wrote a credential anyway"
+            "the second redemption made an account anyway"
         );
+
+        // Spent at the moment it was redeemed, and unusable from then on.
+        let token = store.token("setup").unwrap().unwrap();
+        assert_eq!(token.spent_at, Some(200));
+        assert!(!token.usable_at(300), "a spent token is not usable");
     }
 
     /// An expired setup token, and an API token presented as one, are both
@@ -1041,46 +2235,28 @@ mod tests {
     fn only_an_unexpired_setup_token_is_redeemable() {
         let (_dir, store) = store();
         store
-            .put_token(&Token {
-                id: "stale".into(),
-                verifier: "hashed".into(),
-                kind: TokenKind::Setup,
-                label: None,
-                user: None,
-                created_at: 100,
-                expires_at: Some(200),
-                spent_at: None,
-            })
+            .put_token(&setup_token("stale", 200), Some(&by()), 100)
             .unwrap();
+        let made = account(&store, "dfisenko");
         store
-            .put_credential("dfisenko", "verifier", None, 100)
-            .unwrap();
-        store
-            .put_token(&Token {
-                id: "api".into(),
-                verifier: "hashed".into(),
-                kind: TokenKind::Api,
-                label: None,
-                user: Some("dfisenko".into()),
-                created_at: 100,
-                expires_at: None,
-                spent_at: None,
-            })
+            .put_token(&api_token("api", &made), Some(&by()), 100)
             .unwrap();
 
         assert!(
-            !store
-                .redeem_setup_token("stale", "somebody", "verifier", 300)
-                .unwrap(),
+            store
+                .redeem_setup_token("stale", "somebody", verifier(), 300)
+                .unwrap()
+                .is_none(),
             "an expired token was redeemed"
         );
         assert!(
-            !store
-                .redeem_setup_token("api", "somebody", "verifier", 300)
-                .unwrap(),
+            store
+                .redeem_setup_token("api", "somebody", verifier(), 300)
+                .unwrap()
+                .is_none(),
             "an API token was redeemed as a setup token"
         );
-        assert_eq!(store.credential("somebody").unwrap(), None);
+        assert_eq!(store.account_named("somebody").unwrap(), None);
     }
 
     /// Secrets live here, so nobody else on the machine reads it.
@@ -1100,56 +2276,41 @@ mod tests {
     /// A session is written, read back, and gone when it is ended.
     #[test]
     fn a_session_lasts_until_it_is_ended() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open(dir.path()).unwrap();
-        store
-            .put_credential("alice", "verifier", None, 100)
-            .unwrap();
+        let (_dir, store) = store();
+        let made = account(&store, "alice");
+        let opened = open_session(&store, "s1", &made, 200);
 
-        let session = Session {
-            id: String::from("s1"),
-            verifier: String::from("hashed"),
-            user: String::from("alice"),
-            csrf: String::from("forgery-token"),
-            created_at: 100,
-            expires_at: 200,
-        };
-        store.put_session(&session).unwrap();
-
-        assert_eq!(store.session("s1").unwrap().as_ref(), Some(&session));
-        assert!(session.usable_at(199));
-        assert!(!session.usable_at(200), "it is over at its expiry");
+        assert_eq!(store.session("s1").unwrap().as_ref(), Some(&opened));
+        assert!(opened.usable_at(199));
+        assert!(!opened.usable_at(200), "it is over at its expiry");
 
         assert!(store.forget_session("s1").unwrap());
         assert!(store.session("s1").unwrap().is_none());
         assert!(!store.forget_session("s1").unwrap(), "it went twice");
     }
 
-    /// A session cannot name somebody who does not exist, and it goes when they
-    /// do. Otherwise a session written for a forgotten name comes back to life
-    /// when that name is reused.
+    /// A session cannot name an account that does not exist, and it goes when the
+    /// account does.
     #[test]
-    fn a_session_goes_when_the_credential_does() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open(dir.path()).unwrap();
+    fn a_session_goes_when_the_account_does() {
+        let (_dir, store) = store();
+        let made = account(&store, "alice");
 
-        let session = |user: &str| Session {
-            id: String::from("s1"),
-            verifier: String::from("hashed"),
-            user: user.to_string(),
-            csrf: String::from("forgery-token"),
-            created_at: 100,
-            expires_at: 200,
-        };
-        store
-            .put_session(&session("nobody"))
-            .expect_err("that user does not exist");
+        assert!(
+            !store
+                .start_session(
+                    &Session {
+                        account: String::from("no-such-account"),
+                        ..session("s0", &made, 200)
+                    },
+                    &made.verifier.clone().expect("a test account has one"),
+                )
+                .unwrap(),
+            "it started a session for an account that does not exist"
+        );
 
-        store
-            .put_credential("alice", "verifier", None, 100)
-            .unwrap();
-        store.put_session(&session("alice")).unwrap();
-        assert!(store.forget_credential("alice").unwrap());
+        open_session(&store, "s1", &made, 200);
+        assert!(matches!(forget(&store, &made.id, 300), Removed::Applied(_)));
         assert!(
             store.session("s1").unwrap().is_none(),
             "the session outlived the account"
@@ -1159,23 +2320,10 @@ mod tests {
     /// Expired sessions are pruned, and the ones still running are left.
     #[test]
     fn pruning_takes_the_sessions_that_are_over() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open(dir.path()).unwrap();
-        store
-            .put_credential("alice", "verifier", None, 100)
-            .unwrap();
-
+        let (_dir, store) = store();
+        let made = account(&store, "alice");
         for (id, expires_at) in [("old", 150), ("older", 120), ("live", 500)] {
-            store
-                .put_session(&Session {
-                    id: id.to_string(),
-                    verifier: String::from("hashed"),
-                    user: String::from("alice"),
-                    csrf: String::from("forgery-token"),
-                    created_at: 100,
-                    expires_at,
-                })
-                .unwrap();
+            open_session(&store, id, &made, expires_at);
         }
 
         assert_eq!(store.prune_sessions(200).unwrap(), 2);
@@ -1183,84 +2331,332 @@ mod tests {
         assert!(store.session("old").unwrap().is_none());
     }
 
-    /// Whether anybody can log in, which is what decides a setup token.
+    /// Whether an administrator can log in, which is what decides a setup token.
+    /// Both halves: the role, and a password. A demoted administrator and one
+    /// with no password are both "nobody can administer this server".
     #[test]
-    fn a_state_root_with_nobody_says_so() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open(dir.path()).unwrap();
+    fn a_state_root_with_nobody_who_can_administer_says_so() {
+        let (_dir, store) = store();
+        assert!(!store.administrator_can_log_in().unwrap());
 
-        assert!(!store.any_credential().unwrap());
+        // The role and no password.
+        let alice = made(&store, "alice", Role::Admin, None);
+        assert!(!store.administrator_can_log_in().unwrap());
+
+        // A password as well.
         store
-            .put_credential("alice", "verifier", None, 100)
+            .set_password(&alice.id, verifier(), None, &by(), 100)
             .unwrap();
-        assert!(store.any_credential().unwrap());
-        store.forget_credential("alice").unwrap();
-        assert!(!store.any_credential().unwrap());
+        assert!(store.administrator_can_log_in().unwrap());
+
+        // A password and not the role. One of two steps down, and the other cannot:
+        // the guard is what makes "nobody can administer" unreachable from here, so a
+        // fresh store is the only way this answers no.
+        let keeper = made(&store, "keeper", Role::Admin, Some(verifier()));
+        assert!(matches!(
+            set_role(&store, &alice.id, Role::Operator, 200),
+            Changed::Applied(_)
+        ));
+        assert!(store.administrator_can_log_in().unwrap());
+        assert_eq!(
+            forget(&store, &keeper.id, 200),
+            Removed::LastAdministrator,
+            "the last administrator was removed"
+        );
+        assert!(store.administrator_can_log_in().unwrap());
     }
 
     /// A revoked token stops working at once, because the row is gone.
     #[test]
     fn revoking_a_token_removes_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open(dir.path()).unwrap();
+        let (_dir, store) = store();
+        let made = account(&store, "alice");
         store
-            .put_credential("alice", "verifier", None, 100)
-            .unwrap();
-        store
-            .put_token(&Token {
-                id: String::from("t1"),
-                verifier: String::from("hashed"),
-                kind: TokenKind::Api,
-                label: Some(String::from("a script")),
-                user: Some(String::from("alice")),
-                created_at: 100,
-                expires_at: None,
-                spent_at: None,
-            })
+            .put_token(
+                &Token {
+                    label: Some(String::from("a script")),
+                    ..api_token("t1", &made)
+                },
+                Some(&by()),
+                100,
+            )
             .unwrap();
 
         assert!(store.token("t1").unwrap().is_some());
-        assert!(store.forget_token("t1").unwrap());
+        assert!(store.forget_token("t1", Some(&by()), 200).unwrap());
         assert!(store.token("t1").unwrap().is_none());
-        assert!(!store.forget_token("t1").unwrap(), "it went twice");
+        assert!(
+            !store.forget_token("t1", Some(&by()), 200).unwrap(),
+            "it went twice"
+        );
     }
 
-    /// Every name with a credential, for the rule that credentials follow
-    /// identities.
+    /// A token is a credential, so making one and revoking one are in the account's
+    /// history, with who did it. A history that records a password change and not a
+    /// token somebody made answers half the question. Found by review.
     #[test]
-    fn the_names_with_credentials_are_listed() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open(dir.path()).unwrap();
-
-        assert!(store.credential_names().unwrap().is_empty());
-        store.put_credential("bob", "verifier", None, 100).unwrap();
+    fn a_token_and_its_revocation_are_in_the_history() {
+        let (_dir, store) = store();
+        let made = account(&store, "alice");
+        let by = Actor {
+            id: String::from("admin-id"),
+            name: String::from("keeper"),
+        };
         store
-            .put_credential("alice", "verifier", None, 100)
+            .put_token(
+                &Token {
+                    label: Some(String::from("the backup script")),
+                    ..api_token("t1", &made)
+                },
+                Some(&by),
+                300,
+            )
             .unwrap();
-        assert_eq!(store.credential_names().unwrap(), vec!["alice", "bob"]);
+        assert!(store.forget_token("t1", Some(&by), 400).unwrap());
+
+        let history = store.account_changes(10).unwrap();
+        let actions: Vec<&str> = history.iter().map(|row| row.action.as_str()).collect();
+        assert_eq!(actions, vec!["revoke-token", "token", "create"]);
+        assert!(
+            history
+                .iter()
+                .all(|row| row.action == "create" || row.actor_name == "keeper"),
+            "{history:?}"
+        );
+        assert_eq!(
+            history[1].detail.as_deref(),
+            Some("the backup script"),
+            "the row does not say which token"
+        );
+        assert!(history.iter().all(|row| row.account == made.id));
     }
 
-    /// A password change ends that user's sessions and leaves everybody else's.
+    /// A restore ends every session in the database it restored. A session is one
+    /// node's, and the machine restoring an archive never issued the ones in it
+    /// (ADR-023). The accounts stay, because carrying them is what the archive is for.
+    /// Found by review.
     #[test]
-    fn ending_one_users_sessions_leaves_the_others() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open(dir.path()).unwrap();
-        for user in ["alice", "bob"] {
-            store.put_credential(user, "verifier", None, 100).unwrap();
-            store
-                .put_session(&Session {
-                    id: format!("{user}-session"),
-                    verifier: String::from("hashed"),
-                    user: user.to_string(),
-                    csrf: String::from("forgery-token"),
-                    created_at: 100,
-                    expires_at: 500,
-                })
-                .unwrap();
-        }
+    fn a_restore_ends_the_sessions_it_carried() {
+        let (_dir, store) = store();
+        let alice = account(&store, "alice");
+        open_session(&store, "one", &alice, 500);
+        open_session(&store, "two", &alice, 500);
 
-        assert_eq!(store.forget_sessions_of("alice").unwrap(), 1);
+        assert_eq!(store.forget_every_session().unwrap(), 2);
+        assert!(store.session("one").unwrap().is_none());
+        assert!(store.session("two").unwrap().is_none());
+        assert_eq!(
+            store.account_named("alice").unwrap().map(|held| held.id),
+            Some(alice.id),
+            "it took the account with the sessions"
+        );
+    }
+
+    /// A password change ends that account's sessions and leaves everybody
+    /// else's.
+    #[test]
+    fn ending_one_accounts_sessions_leaves_the_others() {
+        let (_dir, store) = store();
+        let alice = account(&store, "alice");
+        let bob = account(&store, "bob");
+        open_session(&store, "alice-session", &alice, 500);
+        open_session(&store, "bob-session", &bob, 500);
+
+        assert!(matches!(
+            store
+                .set_password(&alice.id, "a new one", None, &by(), 200)
+                .unwrap(),
+            Replaced::Applied
+        ));
         assert!(store.session("alice-session").unwrap().is_none());
         assert!(store.session("bob-session").unwrap().is_some());
+    }
+
+    /// The last administrator who can log in stays, and the check is inside the
+    /// transaction that would change them. Two callers that each read it outside one
+    /// both see the other administrator and both act. Found by review.
+    #[test]
+    fn the_last_administrator_who_can_log_in_stays() {
+        let (_dir, store) = store();
+        let alice = made(&store, "alice", Role::Admin, Some(verifier()));
+        let bob = made(&store, "bob", Role::Admin, Some(verifier()));
+        let by = Actor::nobody("test");
+
+        // One of two can step down.
+        let demote = Change {
+            role: Some(Role::Viewer),
+            ..Change::default()
+        };
+        assert!(matches!(
+            store.change_account(&bob.id, &demote, &by, 200).unwrap(),
+            Changed::Applied(_)
+        ));
+
+        // The last one cannot, and neither can they be removed.
+        assert_eq!(
+            store.change_account(&alice.id, &demote, &by, 300).unwrap(),
+            Changed::LastAdministrator
+        );
+        assert_eq!(
+            store.remove_account(&alice.id, &by, 300).unwrap(),
+            Removed::LastAdministrator
+        );
+        assert_eq!(store.account(&alice.id).unwrap().unwrap().role, Role::Admin);
+
+        // An administrator with no password does not count, because they cannot log
+        // in. That is the state a setup token exists for.
+        made(&store, "carol", Role::Admin, None);
+        assert_eq!(
+            store.change_account(&alice.id, &demote, &by, 400).unwrap(),
+            Changed::LastAdministrator
+        );
+    }
+
+    /// A change to more than one field is one transaction, so a refusal leaves none
+    /// of it. A field at a time promoted an account and then answered 409 about the
+    /// name. Found by review.
+    #[test]
+    fn a_change_that_is_refused_changes_nothing() {
+        let (_dir, store) = store();
+        let alice = made(&store, "alice", Role::Admin, Some(verifier()));
+        made(&store, "keeper", Role::Admin, Some(verifier()));
+        account(&store, "taken");
+        let by = Actor::nobody("test");
+
+        let asked = Change {
+            name: Some(String::from("taken")),
+            role: Some(Role::Viewer),
+            display: Some(Some(String::from("Alice"))),
+        };
+        assert_eq!(
+            store.change_account(&alice.id, &asked, &by, 200).unwrap(),
+            Changed::NameTaken
+        );
+
+        let after = store.account(&alice.id).unwrap().unwrap();
+        assert_eq!(after.name, "alice", "the name changed");
+        assert_eq!(after.role, Role::Admin, "the role changed anyway");
+        assert_eq!(after.display, None, "the display name changed anyway");
+        let changed = store
+            .account_changes(10)
+            .unwrap()
+            .into_iter()
+            .any(|row| row.action != "create");
+        assert!(!changed, "a refused change is in the history");
+    }
+
+    /// A change that happens writes its audit rows in the same transaction, with the
+    /// actor's name as well as their identifier.
+    #[test]
+    fn a_change_records_itself_with_who_made_it() {
+        let (_dir, store) = store();
+        let alice = made(&store, "alice", Role::Admin, Some(verifier()));
+        made(&store, "keeper", Role::Admin, Some(verifier()));
+        let by = Actor {
+            id: String::from("account-9"),
+            name: String::from("keeper"),
+        };
+
+        let asked = Change {
+            name: Some(String::from("alice.cooper")),
+            role: Some(Role::Operator),
+            display: Some(Some(String::from("Alice"))),
+        };
+        assert!(matches!(
+            store.change_account(&alice.id, &asked, &by, 200).unwrap(),
+            Changed::Applied(_)
+        ));
+
+        let history: Vec<AccountChange> = store
+            .account_changes(10)
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.action != "create")
+            .collect();
+        assert_eq!(history.len(), 3, "{history:?}");
+        for row in &history {
+            assert_eq!(row.actor, "account-9");
+            assert_eq!(row.actor_name, "keeper");
+            assert_eq!(row.account, alice.id);
+            // The name at the time, not the name it became.
+            assert_eq!(row.name, "alice");
+        }
+        let actions: std::collections::BTreeSet<&str> =
+            history.iter().map(|row| row.action.as_str()).collect();
+        assert_eq!(actions, ["display", "rename", "role"].into_iter().collect());
+    }
+
+    /// A password is written only while the verifier is the one the caller checked.
+    /// Otherwise a change made while the caller was hashing is overwritten by a
+    /// decision taken before it. Found by review.
+    #[test]
+    fn a_password_is_not_written_over_a_newer_one() {
+        let (_dir, store) = store();
+        let alice = account(&store, "alice");
+        let by = Actor::nobody("test");
+        let first = alice.verifier.clone().expect("a verifier");
+
+        // Somebody else changes it first.
+        assert!(matches!(
+            store
+                .set_password(&alice.id, "the newer one", None, &by, 200)
+                .unwrap(),
+            Replaced::Applied
+        ));
+
+        // The caller who checked the old one is refused rather than overwriting it.
+        assert_eq!(
+            store
+                .set_password(&alice.id, "from the old check", Some(&first), &by, 300)
+                .unwrap(),
+            Replaced::Moved
+        );
+        assert_eq!(
+            store
+                .account(&alice.id)
+                .unwrap()
+                .unwrap()
+                .verifier
+                .as_deref(),
+            Some("the newer one")
+        );
+    }
+
+    /// A password change ends the sessions in the same transaction, and a login that
+    /// checked the old password cannot then start one. Found by review.
+    #[test]
+    fn a_password_change_fences_a_login_that_was_in_flight() {
+        let (_dir, store) = store();
+        let alice = account(&store, "alice");
+        let by = Actor::nobody("test");
+        let first = alice.verifier.clone().expect("a verifier");
+        open_session(&store, "old", &alice, 500);
+
+        assert!(matches!(
+            store
+                .set_password(&alice.id, "the newer one", None, &by, 200)
+                .unwrap(),
+            Replaced::Applied
+        ));
+        assert!(
+            store.session("old").unwrap().is_none(),
+            "the sessions outlived the password"
+        );
+
+        // The login was hashing while that happened, so its session is refused.
+        assert!(
+            !store
+                .start_session(&session("late", &alice, 500), &first)
+                .unwrap(),
+            "a session was started with the password that was replaced"
+        );
+        assert!(store.session("late").unwrap().is_none());
+
+        // And a login against the new one works.
+        assert!(
+            store
+                .start_session(&session("fresh", &alice, 500), "the newer one")
+                .unwrap()
+        );
     }
 }

@@ -47,6 +47,14 @@ pub enum StoreError {
         id: String,
         problem: String,
     },
+
+    /// A caller asked the store to hold something it will not hold, such as a name
+    /// that breaks the rule in `ariadne_core::account`.
+    ///
+    /// The store checks this itself rather than trusting the caller, because the API
+    /// and the command line are two callers and a third arrives with the cluster.
+    #[error("{problem}")]
+    Refused { problem: String },
 }
 
 impl StoreError {
@@ -60,6 +68,12 @@ impl StoreError {
     pub(crate) fn failed(operation: &'static str, error: &impl std::fmt::Display) -> Self {
         Self::Failed {
             operation,
+            problem: error.to_string(),
+        }
+    }
+
+    pub(crate) fn refused(error: &impl std::fmt::Display) -> Self {
+        Self::Refused {
             problem: error.to_string(),
         }
     }

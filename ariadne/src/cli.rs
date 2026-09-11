@@ -52,6 +52,14 @@ pub enum ConfigCommand {
         /// Which config file to edit, by name: `server.toml`.
         file: String,
     },
+    /// Run an older revision's configuration again, as a new revision.
+    ///
+    /// This is the way out of a generation that no longer matches what was recorded
+    /// for it: a start refuses one of those, so the API is not there to do it with.
+    Rollback {
+        /// The revision whose content to run again.
+        revision: u64,
+    },
 }
 
 /// What a backup or a restore is asked for.
@@ -137,12 +145,38 @@ fn backup(
 ) -> Result<(), String> {
     config::make_roots(roots).map_err(|error| error.to_string())?;
     let _claim = claim(roots)?;
+
+    // Not from a state root that is part one installation and part another. An
+    // archive of a mixture carries the mixture and leaves the warning behind, and it
+    // starts wherever it is restored. Found by review.
+    if state::backup::unfinished(&roots.state.path) {
+        return Err(format!(
+            "a restore of this state root started and did not finish, so an archive of \
+             it would carry part of one installation and part of another. Finish the \
+             restore first. The mark is {}",
+            state::backup::unfinished_path(&roots.state.path).display()
+        ));
+    }
+
     let manager = open(roots)?;
-    let revision = manager
-        .generations()
-        .current()
+    // The generation the pointer names, checked against what was recorded for it. Two
+    // reasons, and both are about the archive being restorable. A start refuses a
+    // generation that does not match its record (`03-generations.md`), so an archive of
+    // one replaces a working installation with one that cannot start. And a state root
+    // that has adopted nothing has nothing to carry: the restore would replace the
+    // databases and find no configuration to serve. Both leave the restore's mark behind.
+    // `verified_current` answers the first with an error and the second with `None`.
+    // Found by review, twice.
+    let Some(revision) = manager
+        .verified_current()
         .map_err(|error| error.to_string())?
-        .unwrap_or(0);
+    else {
+        return Err(String::from(
+            "this state root has adopted no configuration, so there is nothing to back \
+             up yet. Start the server once, which writes the default files and adopts \
+             them, and take the backup after that",
+        ));
+    };
 
     let passphrase = read_passphrase(passphrase_file)?;
     let archive = output.unwrap_or_else(|| {
@@ -153,7 +187,6 @@ fn backup(
     });
 
     let what = state::backup::What {
-        config_root: roots.config.path.clone(),
         state_root: roots.state.path.clone(),
         telemetry,
         passphrase,
@@ -212,6 +245,14 @@ fn restore(
         staged.manifest.version
     );
 
+    // A mark from another archive means a restore of something else started here and
+    // did not finish. Finishing it with this archive would leave the files of this
+    // one beside whatever of the other one this does not carry, and would clear the
+    // mark that said so. Checked before the listing, so a dry run says it too. Found
+    // by review.
+    state::backup::mark_allows(&roots.state.path, &staged.manifest)
+        .map_err(|error| error.to_string())?;
+
     // Intact is not the same as usable. The checksums say the archive is what it was
     // written as; these say the server can run on it. A configuration file that will
     // not parse, or a database this build cannot read, is refused here rather than
@@ -224,35 +265,67 @@ fn restore(
         );
     }
 
-    let replacing = state::backup::would_replace(&staged, &roots.config.path, &roots.state.path);
-    if replacing.is_empty() {
-        println!("nothing here will be replaced");
-    } else {
-        println!("this replaces {} files, including:", replacing.len());
-        for path in replacing.iter().take(REPLACING_SHOWN) {
-            println!("  {}", path.display());
-        }
-        if replacing.len() > REPLACING_SHOWN {
-            println!("  and {} more", replacing.len() - REPLACING_SHOWN);
-        }
-    }
+    let replacing = state::backup::would_replace(&staged, &roots.state.path);
+    listing("this replaces", &replacing, "nothing here will be replaced");
+    // What goes, as well as what is replaced. The sweep removes whatever the archive
+    // does not carry from the directories it owns, and the preview used to say nothing
+    // about those: an operator saw the replacements and not the deletions. Found by
+    // review.
+    let removing = state::backup::would_remove(&staged, &roots.state.path)
+        .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
+    listing("this deletes", &removing, "nothing here will be deleted");
+    println!(
+        "and it writes {} from the restored configuration",
+        roots.config.path.display()
+    );
     if !yes {
         println!("nothing was written. Run it again with --yes to do it");
         return Ok(());
     }
 
-    let written = state::backup::put_in_place(&staged, &roots.config.path, &roots.state.path)
+    // Before anything is replaced. A restore is several durability domains and
+    // cannot be one atomic step, so a failure halfway leaves configuration from the
+    // archive beside credentials from the installation that was here. That mixture
+    // starts and looks like a working server. The mark is what stops it, and it goes
+    // when the revision is recorded. Found by review.
+    state::backup::mark_unfinished(&roots.state.path, archive, &staged.manifest)
+        .map_err(|error| error.to_string())?;
+
+    let written = state::backup::put_in_place(&staged, &roots.state.path)
         .map_err(|error| error.to_string())?;
     println!("restored {} files", written.len());
 
-    // The restored configuration becomes a revision of its own, so the restore is in
-    // the history rather than an event outside it. The command log came from the
-    // archive, so this is the first entry after whatever the archive held.
-    //
-    // Submitted rather than adopted: `adopt` does nothing when a generation is
-    // already current, and a restore has just put one there. Review found that,
-    // and it meant a restore left no trace of itself.
+    // The sessions the archive carried belong to the machine that made them. A session
+    // is node-local (ADR-023): a cookie one server issued, which a restore onto another
+    // machine has no business handing out again. The accounts stay, because they are
+    // what the archive is for. Found by review.
+    let restored_auth = written
+        .iter()
+        .any(|path| path == Path::new(state::auth::FILE));
+    if restored_auth {
+        let store = state::AuthStore::open(&roots.state.path).map_err(|error| {
+            format!("the files are restored and the credentials could not be opened: {error}")
+        })?;
+        let ended = store.forget_every_session().map_err(|error| {
+            format!("the files are restored and the archive's sessions are still here: {error}")
+        })?;
+        if ended > 0 {
+            println!("{ended} sessions from the archive ended, because a session is one node's");
+        }
+    }
+
     let manager = open(roots)?;
+
+    // The restore itself becomes a revision, so it is in the history rather than an
+    // event outside it. The command log came from the archive, so this is the first
+    // entry after whatever the archive held.
+    //
+    // This is also what writes the config root. An adoption takes the generation the
+    // pointer names, which this restore just put back, and publishing a revision
+    // projects it into the config root over whatever is there. So the checkout comes
+    // from the archive's authoritative generation rather than from a copy of somebody
+    // else's checkout, which is the mixing review found: an archive that carried both
+    // could restore a hand edit nobody had adopted and then adopt it. Found by review.
     let now = state::backup::now();
     let id = format!("restore:{}", state::backup::stamp(now));
     let command = config::Command {
@@ -269,11 +342,34 @@ fn restore(
         ),
         Err(error) => {
             return Err(format!(
-                "the files are restored and the revision could not be recorded: {error}"
+                "the files are restored and the revision could not be recorded: {error}. \
+                 Roll back to a revision that verifies, or run an older archive"
             ));
         }
     }
+
+    // Last, so everything before it is done. A failure here leaves a server that
+    // refuses to start and an archive that finishes the job when it is run again,
+    // which is the safe way round.
+    state::backup::mark_finished(&roots.state.path).map_err(|error| {
+        format!("the restore finished and the mark it left could not be cleared: {error}")
+    })?;
     Ok(())
+}
+
+/// List what a restore is about to do to a set of files, or say that it does nothing.
+fn listing(what: &str, paths: &[PathBuf], nothing: &str) {
+    if paths.is_empty() {
+        println!("{nothing}");
+        return;
+    }
+    println!("{what} {} files, including:", paths.len());
+    for path in paths.iter().take(REPLACING_SHOWN) {
+        println!("  {}", path.display());
+    }
+    if paths.len() > REPLACING_SHOWN {
+        println!("  and {} more", paths.len() - REPLACING_SHOWN);
+    }
 }
 
 /// Check that a staged restore is one this server can run on.
@@ -283,21 +379,43 @@ fn restore(
 /// newer build. Both happen on the staged copies, so nothing has been replaced when
 /// this refuses.
 fn usable(staged: &state::backup::Staged) -> Result<(), String> {
+    // An archive with no active generation cannot be restored, and finding that out
+    // afterwards is the worst way: the restore replaces the databases, then has no
+    // configuration to serve, and the mark it wrote stays. A backup taken before a
+    // server ever started is one way to get such an archive. Found by review.
+    let pointer = Path::new("generations").join("current");
+    if !staged
+        .manifest
+        .entries
+        .iter()
+        .any(|entry| entry.path == pointer)
+    {
+        return Err(String::from(
+            "this archive names no active configuration, so there would be nothing to \
+             serve after it replaced this state root. The server it came from had \
+             adopted none. Nothing was written",
+        ));
+    }
+
+    // Every configuration file in the archive, which now means every file in the
+    // generations it carries. They go through the same reader the write path uses, so an
+    // archive this build cannot run on is refused before it replaces anything. A
+    // generation file is never sealed: only the secret directories are encrypted, so a
+    // sealed one means a crafted or damaged archive, and reading its ciphertext here
+    // fails to parse, which is the refusal we want.
     for entry in &staged.manifest.entries {
-        let path = staged.directory.path().join(match entry.root {
-            state::backup::Root::Config => Path::new("config").join(&entry.path),
-            state::backup::Root::State => Path::new("state").join(&entry.path),
-        });
-        // A config file is never sealed by a backup this server writes: only the
-        // state secrets are encrypted. A sealed config entry means a crafted or a
-        // damaged archive, and reading its ciphertext here fails to parse, which is
-        // the refusal we want. So config files are always checked.
-        if entry.root != state::backup::Root::Config {
+        let Some(name) = entry.path.file_name() else {
+            continue;
+        };
+        if !entry.path.starts_with("generations")
+            || entry.path.extension().is_none_or(|kind| kind != "toml")
+        {
             continue;
         }
+        let path = staged.directory.path().join("state").join(&entry.path);
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("{}: {error}", entry.path.display()))?;
-        config::check_file(&entry.path, &text).map_err(|error| {
+        config::check_file(Path::new(name), &text).map_err(|error| {
             format!(
                 "this archive holds a configuration this server cannot use, so nothing \
                  was replaced: {error}"
@@ -310,6 +428,14 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
         state::ControlStore::open(&state_root).map_err(|error| {
             format!("this archive's command log is not one this build can read: {error}")
         })?;
+        // And the generation the archive points at has to match what the archive's own
+        // command log recorded for it. Checking the files parse is not the same check: a
+        // start verifies the generation against its record and refuses when they differ
+        // (`03-generations.md`), so an archive that fails that check replaces a working
+        // installation with one that cannot start, and the mark stays behind. This is the
+        // same check, run on the staged copy while nothing has been written. Found by
+        // review.
+        verifiable(&state_root)?;
     }
     // A sealed credentials database is ciphertext, so opening it says it is not a
     // database. What happened is that no passphrase was given, and the restore leaves
@@ -328,11 +454,66 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
             format!("this archive's credentials are not ones this build can read: {error}")
         })?;
     }
+
+    // The query log is in an archive only because the operator asked for it, and a
+    // database this build cannot read does not stop a start: the server answers and
+    // records nothing (`08-state-stores.md`). So this says so and carries on, rather
+    // than refusing a restore over a file the server itself tolerates. Said now,
+    // because afterwards the only sign is one line in the server's log.
+    if state_root.join(state::telemetry::FILE).exists()
+        && let Err(error) =
+            state::TelemetryStore::open(&state_root, state::telemetry::Retention::default())
+    {
+        println!(
+            "this archive's query log is not one this build can read, so the restored \
+             server records no queries until that file is replaced: {error}"
+        );
+    }
     Ok(())
 }
 
 /// How many replaced files are listed before the count takes over.
 const REPLACING_SHOWN: usize = 10;
+
+/// Whether the generation a staged archive points at matches its own record.
+///
+/// The archive carries the generation store, the pointer and the command log, so it
+/// carries everything this needs. A start does the same thing to the real state root.
+fn verifiable(staged_state: &Path) -> Result<(), String> {
+    let generations = config::Generations::new(staged_state);
+    let Some(revision) = generations
+        .current()
+        .map_err(|error| format!("this archive's pointer cannot be read: {error}"))?
+    else {
+        return Err(String::from(
+            "this archive names no active configuration, so there would be nothing to \
+             serve after it replaced this state root. Nothing was written",
+        ));
+    };
+    let control = state::ControlStore::open(staged_state)
+        .map_err(|error| format!("this archive's command log cannot be read: {error}"))?;
+    let recorded = control
+        .by_revision(revision)
+        .map_err(|error| format!("this archive's command log cannot be read: {error}"))?
+        .and_then(|row| row.generation);
+    let Some(bytes) = recorded else {
+        return Err(format!(
+            "this archive points at revision {revision} and its command log has no \
+             record of what that revision held, so a server restored from it could not \
+             verify what it serves. Nothing was written"
+        ));
+    };
+    let generation = config::ConfigGeneration::from_bytes(&bytes).map_err(|error| {
+        format!("this archive's record of revision {revision} is not readable: {error}")
+    })?;
+    generations.verify(&generation).map_err(|error| {
+        format!(
+            "this archive's revision {revision} does not match what its own command log \
+             recorded for it, so a server restored from it would refuse to start: \
+             {error}. Nothing was written"
+        )
+    })
+}
 
 /// The passphrase from a file, with the whitespace at the ends taken off.
 ///
@@ -361,6 +542,7 @@ pub fn run(command: ConfigCommand, roots: &Roots) -> std::process::ExitCode {
         ConfigCommand::Show { setting, json } => show(roots, setting.as_deref(), json).into(),
         ConfigCommand::Apply { file, as_file } => apply(roots, &file, as_file.as_deref()).into(),
         ConfigCommand::Edit { file } => edit(roots, &file).into(),
+        ConfigCommand::Rollback { revision } => rollback(roots, revision).into(),
     };
 
     match outcome {
@@ -579,6 +761,35 @@ fn apply(roots: &Roots, from: &str, as_file: Option<&str>) -> Result<(), String>
     drop(claim);
 
     println!("revision {applied}");
+    Ok(())
+}
+
+/// Run an older revision's content again, as a new revision.
+///
+/// The command line has this because the API cannot always be reached when it is
+/// needed. A generation that does not match what was recorded for it stops the start
+/// (`03-generations.md`), and a stopped server serves no API. The content comes from the
+/// older generation, which is checked against its own record first, so this reads
+/// nothing from the damaged one.
+fn rollback(roots: &Roots, revision: u64) -> Result<(), String> {
+    let claim = claim(roots)?;
+    let manager = open(roots)?;
+
+    let payload = Payload::Rollback { to: revision };
+    let command = config::Command {
+        id: config::command_id("cli", &payload, attempt_salt(&manager)),
+        origin: config::ChangeOrigin::Api { user: whoami() },
+        revision: None,
+        payload,
+    };
+    let applied = match manager.submit(command, unix_time()) {
+        Ok(applied) => applied.revision,
+        Err(config::CommandError::AlreadyApplied(applied)) => applied.revision,
+        Err(error) => return Err(error.to_string()),
+    };
+    drop(claim);
+
+    println!("revision {applied} holds what revision {revision} held");
     Ok(())
 }
 
@@ -875,6 +1086,42 @@ mod tests {
         let manager = ConfigManager::open(&roots).unwrap();
         manager.adopt(100).unwrap();
         (dir, roots)
+    }
+
+    /// An archive whose pointer names a revision its own command log does not record is
+    /// refused before anything is replaced. A start verifies the generation it serves
+    /// against that record, so restoring one of these would replace a working
+    /// installation with one that cannot start, and the mark would stay. Found by review.
+    #[test]
+    fn an_archive_whose_generation_has_no_record_is_refused() {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        let what = state::backup::What {
+            state_root: roots.state.path.clone(),
+            telemetry: false,
+            passphrase: None,
+            revision: 1,
+            version: String::from("0.1.0"),
+        };
+        state::backup::write(&what, &archive).unwrap();
+
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        // The pointer names a revision nothing recorded. The manifest still matches every
+        // file, so the checksums pass and this is the check that has to catch it.
+        std::fs::write(
+            staged
+                .directory
+                .path()
+                .join("state")
+                .join("generations")
+                .join("current"),
+            "7\n",
+        )
+        .unwrap();
+
+        let refused = usable(&staged).expect_err("that archive cannot be served");
+        assert!(refused.contains("revision 7"), "{refused}");
+        assert!(refused.contains("Nothing was written"), "{refused}");
     }
 
     /// A script that stands in for `$EDITOR`, writing `text` into whatever file
@@ -1221,6 +1468,74 @@ mod tests {
             before, after,
             "a sealed credentials database was written back over the existing one"
         );
+    }
+
+    /// A restore that finishes leaves no mark, and a dry run leaves none either.
+    ///
+    /// The mark is what stops a start on a half-restored state root, so a restore
+    /// that finished and left it behind would be a server that will not start.
+    #[test]
+    fn a_finished_restore_leaves_no_mark() {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+
+        // A dry run writes nothing at all, the mark included.
+        restore(&roots, &archive, None, false, "0.1.0").unwrap();
+        assert!(!state::backup::unfinished(&roots.state.path));
+
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        assert!(
+            !state::backup::unfinished(&roots.state.path),
+            "a finished restore left the mark, so the server will not start"
+        );
+    }
+
+    /// A backup is refused while a restore is unfinished, and a restore of another
+    /// archive is refused too. Both would turn a mixture of two installations into
+    /// something that looks whole.
+    #[test]
+    fn a_mark_from_a_restore_stops_a_backup_and_another_archive() {
+        let (dir, roots) = adopted();
+        let first = dir.path().join("first.tar.gz");
+        backup(&roots, Some(first.clone()), false, None, "0.1.0").unwrap();
+
+        // A second archive of the same root, a second apart, so its fingerprint
+        // differs from the first one's.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let second = dir.path().join("second.tar.gz");
+        backup(&roots, Some(second.clone()), false, None, "0.1.0").unwrap();
+
+        // As though a restore of the first archive stopped halfway.
+        let staged = state::backup::stage(&first, "0.1.0", None).unwrap();
+        state::backup::mark_unfinished(&roots.state.path, &first, &staged.manifest).unwrap();
+        drop(staged);
+
+        let problem = backup(
+            &roots,
+            Some(dir.path().join("third.tar.gz")),
+            false,
+            None,
+            "0.1.0",
+        )
+        .expect_err("a backup of a mixture");
+        assert!(problem.contains("did not finish"), "{problem}");
+
+        let problem =
+            restore(&roots, &second, None, true, "0.1.0").expect_err("another archive's restore");
+        assert!(problem.contains("another archive"), "{problem}");
+
+        // The one that left the mark finishes the job and clears it.
+        restore(&roots, &first, None, true, "0.1.0").unwrap();
+        assert!(!state::backup::unfinished(&roots.state.path));
+        backup(
+            &roots,
+            Some(dir.path().join("fourth.tar.gz")),
+            false,
+            None,
+            "0.1.0",
+        )
+        .unwrap();
     }
 
     /// An empty passphrase file is refused, rather than treated as no passphrase.

@@ -295,12 +295,7 @@ impl ConfigManager {
     pub fn snapshot_of(&self, revision: u64) -> Result<Snapshot, CommandError> {
         let files = self.files_of(revision)?;
         let checked = validate(&files, &self.roots)?;
-        Ok(Snapshot::new(
-            revision,
-            checked.node,
-            checked.server,
-            checked.users,
-        ))
+        Ok(Snapshot::new(revision, checked.node, checked.server))
     }
 
     /// On a first boot, take the config root as the starting point.
@@ -747,13 +742,27 @@ impl ConfigManager {
         // What the older revision does not have, for a rollback. The manifest
         // needs it, because an absent file is otherwise indistinguishable from one
         // that failed to copy (`03-generations.md`).
+        //
+        // From the **record** of what is running, not from its directory. A rollback is
+        // the way out of a generation whose directory is damaged, gone, or replaced by a
+        // link, and reading that directory here made the recovery depend on the thing it
+        // recovers from. The record is what the server wrote, so it names the same files.
+        // Found by review.
         let rolled_back_deletions = match command.payload {
-            Payload::Rollback { .. } => self
-                .current_files(current)?
-                .keys()
-                .filter(|path| !files.contains_key(*path))
-                .cloned()
-                .collect(),
+            Payload::Rollback { .. } => match current {
+                Some(revision) => self
+                    .recorded_generation(revision)?
+                    .map(|generation| {
+                        generation
+                            .manifest
+                            .iter()
+                            .map(|entry| entry.path.clone())
+                            .filter(|path| !files.contains_key(path))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            },
             _ => Vec::new(),
         };
 
@@ -763,7 +772,7 @@ impl ConfigManager {
         // generation current with the previous snapshot serving, so the running
         // revision and the reported one disagreed (`07-hot-reload.md`).
         let checked = validate(&files, &self.roots)?;
-        let snapshot = Snapshot::new(revision, checked.node, checked.server, checked.users);
+        let snapshot = Snapshot::new(revision, checked.node, checked.server);
 
         // What cannot be published, checked before anything moves. A listener
         // that cannot bind is a fact about the machine, and it fails here rather
@@ -846,9 +855,50 @@ impl ConfigManager {
             return Ok(files);
         }
 
+        // This command's content is the current generation's content plus a change, so
+        // the current one has to be what was recorded for it. Without this check, a
+        // command on a server whose running generation was damaged copied the damage
+        // forward under a manifest of its own, which makes the corruption part of the
+        // history. A start already refuses to serve such a generation and serves the
+        // newest intact one instead (`03-generations.md`). The way out is a rollback,
+        // whose content comes from a generation that verifies, so a rollback is not
+        // checked here. Found by review.
+        if let Some(revision) = current {
+            self.verified_base(revision)?;
+        }
+
         let mut files = self.current_files(current)?;
         apply_payload(&command.payload, &mut files, &self.roots)?;
         Ok(files)
+    }
+
+    /// Refuse a generation that is not what was recorded for it.
+    ///
+    /// Two callers, one rule: a start checks the generation it is about to serve, and a
+    /// command checks the one it builds on.
+    fn verified_base(&self, revision: u64) -> Result<(), CommandError> {
+        let directory = self.generations.directory(revision);
+        let Some(generation) = self.recorded_generation(revision)? else {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &directory,
+                "generation",
+                format!(
+                    "there is no record of revision {revision} to check it against. \
+                     Roll back to a revision that verifies, or restore from a backup"
+                ),
+            )));
+        };
+        self.generations.verify(&generation).map_err(|problem| {
+            CommandError::Invalid(ConfigError::invalid(
+                &directory,
+                "generation",
+                format!(
+                    "revision {revision} does not match what was recorded for it: \
+                     {problem}. Roll back to a revision that verifies, or restore \
+                     from a backup"
+                ),
+            ))
+        })
     }
 
     /// What is running now, as a file set.
@@ -1064,7 +1114,6 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     // for.
     let mut node = None;
     let mut server = None;
-    let mut users = None;
 
     for (path, (contents, _)) in files {
         let Some(name) = path.to_str() else { continue };
@@ -1091,10 +1140,6 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
             let raw: crate::raw::Server = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
             server = Some(crate::server::Server::validate(raw, &full)?);
-        } else if name == crate::users::FILE {
-            let raw: crate::raw::Users = toml::from_str(text)
-                .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            users = Some(crate::users::Users::validate(raw, &full)?);
         }
     }
 
@@ -1112,19 +1157,6 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     Ok(crate::Config {
         node: node.ok_or_else(|| missing_file(crate::node::FILE))?,
         server: server.ok_or_else(|| missing_file(crate::server::FILE))?,
-        // Not required, unlike the two above. A first boot writes it, and a
-        // server whose `users.toml` is gone has nobody rather than nothing to
-        // run: the setup token is what creates the first administrator, and it is
-        // written exactly when there is no administrator (ADR-008). Requiring the
-        // file instead would turn an upgrade that predates it into a server that
-        // refuses every change.
-        //
-        // Absent **from a file set** is still a decision, though, and it is marked as
-        // one: a generation that carries no `users.toml` is somebody's deletion, and
-        // the credentials of the names it used to hold go with it
-        // (`10-auth-tokens.md`). Only the snapshot before anything is published has
-        // no decision behind it. Found by review.
-        users: users.unwrap_or_else(crate::users::Users::declared_empty),
     })
 }
 
@@ -1780,6 +1812,21 @@ impl ConfigManager {
                 return Ok(recovered);
             }
 
+            // Nor out of a generation whose files do not match what was recorded for
+            // it. The bytes written would be the damage, and the next pass over the
+            // config root would offer them back as somebody's edit. The start serves
+            // the newest intact generation instead (`03-generations.md`). Found by
+            // review.
+            if let Err(problem) = self.generations.verify(&generation) {
+                tracing::error!(
+                    revision,
+                    %problem,
+                    "the running generation does not match what was recorded for it, \
+                     so the config root is left exactly as it is"
+                );
+                return Ok(recovered);
+            }
+
             match self.project(&generation, Overwrite::NotEdits) {
                 Ok(projected) if !projected.is_empty() => tracing::warn!(
                     written = projected.written.len(),
@@ -1799,10 +1846,39 @@ impl ConfigManager {
         Ok(recovered)
     }
 
+    /// The active revision, checked against what was recorded for it.
+    ///
+    /// `current` alone trusts the disk: the pointer names a directory, and the
+    /// directory's files are read without their hashes, so silent damage was served
+    /// as configuration.
+    ///
+    /// A generation that does not match its record is an error and not a fallback.
+    /// The first version walked back to the newest intact ancestor and served that,
+    /// which left the server running one revision while the pointer named another:
+    /// two answers to "what is current", and a write path, a backup and an audit that
+    /// each had to pick one. One marker decides (ADR-022 rule 1), so a damaged marker
+    /// stops the server and the way out is a rollback or a restore. Found by review,
+    /// which was right that the fallback cost more than the outage it prevented.
+    ///
+    /// `Ok(None)` means there is no pointer at all, which is a state root nothing has
+    /// adopted yet.
+    pub fn verified_current(&self) -> Result<Option<u64>, CommandError> {
+        let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
+            return Ok(None);
+        };
+        self.verified_base(revision)?;
+        Ok(Some(revision))
+    }
+
     /// What a revision was recorded as holding, from the command that made it.
     ///
     /// `None` when no command in the log claims that revision, which is a
     /// generation staged by a run that never recorded getting that far.
+    ///
+    /// A record whose manifest names a different revision is `None` as well. It would
+    /// otherwise check one directory and answer about another: a row for revision 8
+    /// carrying revision 7's manifest verified directory 7 and reported 8 as intact.
+    /// Found by review.
     fn recorded_generation(&self, revision: u64) -> Result<Option<ConfigGeneration>, CommandError> {
         let Some(row) = self.control.by_revision(revision)? else {
             return Ok(None);
@@ -1810,7 +1886,17 @@ impl ConfigManager {
         let Some(bytes) = &row.generation else {
             return Ok(None);
         };
-        Ok(Some(ConfigGeneration::from_bytes(bytes)?))
+        let generation = ConfigGeneration::from_bytes(bytes)?;
+        if generation.revision != revision {
+            tracing::error!(
+                revision,
+                recorded = generation.revision,
+                "the record of a revision names a different one, so it says nothing \
+                 about that revision"
+            );
+            return Ok(None);
+        }
+        Ok(Some(generation))
     }
 
     /// Activate what a command staged, unless something newer is running.
@@ -1855,12 +1941,7 @@ impl ConfigManager {
         if let Some(preflight) = &self.preflight {
             let files = self.generations.files(generation.revision)?;
             let checked = validate(&files, &self.roots)?;
-            let snapshot = Snapshot::new(
-                generation.revision,
-                checked.node,
-                checked.server,
-                checked.users,
-            );
+            let snapshot = Snapshot::new(generation.revision, checked.node, checked.server);
             if let Err(problem) = preflight(&snapshot) {
                 return Ok(Finished::Unservable(problem));
             }
@@ -2203,6 +2284,185 @@ mod tests {
         let revisions: Vec<u64> = audit.iter().map(|row| row.revision).collect();
         assert_eq!(revisions, vec![3, 2, 1], "the log is not newest first");
         assert!(audit.iter().all(|row| row.state == CommandState::Activated));
+    }
+
+    /// A start checks the generation the pointer names against what was recorded for
+    /// it, and a mismatch is a refusal rather than a fallback. Serving an ancestor
+    /// instead left the pointer naming one revision and the server running another, so
+    /// "what is current" had two answers. Found by review, twice: the check was missing
+    /// first, and the fallback was wrong second.
+    #[test]
+    fn a_damaged_running_generation_stops_the_start() {
+        let (_dir, manager) = manager();
+        for n in 1..=2 {
+            manager
+                .submit(
+                    command(
+                        &format!("c{n}"),
+                        replace("server.toml", &format!("# {n}\n")),
+                    ),
+                    100 + n,
+                )
+                .unwrap();
+        }
+        assert_eq!(manager.verified_current().unwrap(), Some(2));
+
+        // One byte of the running generation, changed behind the server's back.
+        let damaged = manager.generations.directory(2).join("server.toml");
+        std::fs::write(&damaged, "# not what was recorded\n").unwrap();
+
+        let refused = manager
+            .verified_current()
+            .expect_err("it served damage as configuration");
+        assert!(
+            refused
+                .to_string()
+                .contains("does not match what was recorded"),
+            "{refused}"
+        );
+        assert!(refused.to_string().contains("Roll back"), "{refused}");
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(2),
+            "the check moved the pointer"
+        );
+    }
+
+    /// A file added to the running generation stops the start as well. Checking every
+    /// recorded file says nothing about what else is in the directory, and the loader
+    /// reads the whole directory, so an unrecorded file could become configuration that
+    /// no command adopted. Found by review.
+    #[test]
+    fn a_file_nobody_recorded_stops_the_start() {
+        let (_dir, manager) = manager();
+        manager
+            .submit(command("c1", replace("server.toml", "# mine\n")), 100)
+            .unwrap();
+        std::fs::write(
+            manager.generations.directory(1).join("blocking.toml"),
+            "# a file no command applied\n",
+        )
+        .unwrap();
+
+        let refused = manager
+            .verified_current()
+            .expect_err("it served a file nobody recorded");
+        assert!(refused.to_string().contains("blocking.toml"), "{refused}");
+    }
+
+    /// A record has to be about the revision it is filed under. Two revisions holding
+    /// the same content make revision 1's record verify against revision 2's directory,
+    /// so without the check a start would verify one generation and serve another.
+    /// Found by review.
+    #[test]
+    fn a_record_about_another_revision_says_nothing_about_this_one() {
+        let (_dir, manager) = manager();
+        for n in 1..=2 {
+            manager
+                .submit(
+                    command(&format!("c{n}"), replace("server.toml", "# same\n")),
+                    100 + n,
+                )
+                .unwrap();
+        }
+        let first = manager
+            .control
+            .by_revision(1)
+            .unwrap()
+            .expect("revision 1 is in the log")
+            .generation
+            .expect("it recorded what it staged");
+
+        // Revision 2's row, carrying revision 1's manifest.
+        manager.control.stage(&id("c2"), &first).unwrap();
+
+        let refused = manager
+            .verified_current()
+            .expect_err("it verified another revision's manifest");
+        assert!(
+            refused.to_string().contains("no record of revision 2"),
+            "{refused}"
+        );
+    }
+
+    /// A command is refused while the running generation does not match its record.
+    /// Copying damage forward and giving it a fresh manifest is how corruption becomes
+    /// history. Found by review.
+    #[test]
+    fn a_command_is_refused_on_top_of_a_damaged_generation() {
+        let (_dir, manager) = manager();
+        manager
+            .submit(command("c1", replace("server.toml", "# mine\n")), 100)
+            .unwrap();
+        std::fs::write(
+            manager.generations.directory(1).join("server.toml"),
+            "# not what was recorded\n",
+        )
+        .unwrap();
+
+        let refused = manager
+            .submit(command("c2", replace("server.toml", "# next\n")), 200)
+            .expect_err("the base does not verify");
+        assert!(
+            refused
+                .to_string()
+                .contains("does not match what was recorded"),
+            "{refused}"
+        );
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(1),
+            "the refused command left a revision behind"
+        );
+    }
+
+    /// A rollback is the way out of that state, so it is not refused with it. Its
+    /// content comes from a generation that verifies, not from the damaged one.
+    #[test]
+    fn a_rollback_is_the_way_off_a_damaged_generation() {
+        let (_dir, manager) = manager();
+        for (id, text) in [("c1", "# the first\n"), ("c2", "# the second\n")] {
+            manager
+                .submit(command(id, replace("server.toml", text)), 100)
+                .unwrap();
+        }
+        std::fs::write(
+            manager.generations.directory(2).join("server.toml"),
+            "# not what was recorded\n",
+        )
+        .unwrap();
+
+        let applied = manager
+            .submit(command("c3", Payload::Rollback { to: 1 }), 300)
+            .expect("a rollback reads revision 1, which verifies");
+        assert_eq!(applied.revision, 3);
+        assert_eq!(running(&manager, "server.toml"), "# the first\n");
+        assert_eq!(
+            manager.verified_current().unwrap(),
+            Some(3),
+            "the rollback left a head that does not verify"
+        );
+    }
+
+    /// A rollback works when the running generation's directory is gone, not only when
+    /// its files disagree with the record. It is the recovery path, so it must not read
+    /// what it recovers from. Found by review.
+    #[test]
+    fn a_rollback_works_with_the_running_directory_gone() {
+        let (_dir, manager) = manager();
+        for (id, text) in [("c1", "# the first\n"), ("c2", "# the second\n")] {
+            manager
+                .submit(command(id, replace("server.toml", text)), 100)
+                .unwrap();
+        }
+        std::fs::remove_dir_all(manager.generations.directory(2)).unwrap();
+
+        let applied = manager
+            .submit(command("c3", Payload::Rollback { to: 1 }), 300)
+            .expect("a rollback reads revision 1 and its own record");
+        assert_eq!(applied.revision, 3);
+        assert_eq!(running(&manager, "server.toml"), "# the first\n");
+        assert_eq!(manager.verified_current().unwrap(), Some(3));
     }
 
     /// The identifier is what makes a retry safe.
@@ -3792,22 +4052,23 @@ mod tests {
     }
 
     /// A dotted setting writes the table it names and no empty header above it.
-    /// A name may hold a dot, and the key path is parsed the way TOML parses one.
+    /// A key may hold a dot, and the path is parsed the way TOML parses one. No file
+    /// today needs that, and `clients.toml` and the zone files will.
     #[test]
     fn a_dotted_setting_writes_one_table() {
         let after = set_in_text(
-            std::path::Path::new("users.toml"),
+            std::path::Path::new("clients.toml"),
             "",
-            "user.\"first.last\".role",
-            "\"admin\"",
+            "group.\"the.kids\".block",
+            "\"strict\"",
         )
         .unwrap();
 
-        assert_eq!(after, "[user.\"first.last\"]\nrole = \"admin\"\n");
+        assert_eq!(after, "[group.\"the.kids\"]\nblock = \"strict\"\n");
         let document: toml_edit::DocumentMut = after.parse().unwrap();
         assert_eq!(
-            document["user"]["first.last"]["role"].as_str(),
-            Some("admin"),
+            document["group"]["the.kids"]["block"].as_str(),
+            Some("strict"),
             "{after}"
         );
     }

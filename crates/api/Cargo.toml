@@ -29,8 +29,6 @@ tempfile.workspace = true
 # The test that keeps ADR-008 from being reversed captures the log and asserts the
 # setup token is not in it.
 tracing-subscriber.workspace = true
-# The setup tests build a users.toml to hand in.
-toml.workspace = true
 tokio = { workspace = true, features = ["full"] }
 
 [lints]

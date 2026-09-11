@@ -1,8 +1,13 @@
 //! Who is calling, and what they are allowed to do.
 //!
-//! One place, before any handler runs. A handler that decided for itself would be
-//! a handler somebody could add without deciding, and the one that forgets is the
-//! one that matters.
+//! One place, called in the first lines of every handler. A handler that decided for
+//! itself would be a handler somebody could add without deciding, and the one that
+//! forgets is the one that matters.
+//!
+//! Not before the handler, and the difference is worth being exact about: axum parses the
+//! path, the query and the body first, so a request nothing can parse is refused for that
+//! before this runs. The order discloses nothing, because the routes are in a schema
+//! document anybody can read. Found by review.
 //!
 //! Two ways in. A program sends `Authorization: Bearer <id>.<secret>`. A browser
 //! sends a session cookie and, for anything that changes something, a header
@@ -16,9 +21,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use ariadne_core::{Presented, Secret, token_matches};
+use ariadne_core::{Presented, Role, Secret, token_matches};
 use axum::http::{HeaderMap, StatusCode, header};
-use config::Role;
 use state::TokenKind;
 
 use crate::ApiState;
@@ -41,7 +45,10 @@ pub const SETUP_LIFETIME: i64 = 24 * 60 * 60;
 /// Who is calling.
 #[derive(Debug, Clone)]
 pub struct Caller {
-    /// The identity, as `users.toml` spells it.
+    /// Which account, by identifier. What a change is recorded against, because a
+    /// name can be renamed and the identifier cannot (ADR-021).
+    pub id: String,
+    /// The name the account has right now, for a message and for the audit row.
     pub name: String,
     pub role: Role,
     /// How they proved it, which decides whether a forgery token is needed.
@@ -73,8 +80,8 @@ impl Caller {
     }
 
     /// Refuse unless this caller may change who exists.
-    pub fn may_manage_users(&self) -> Result<(), Problem> {
-        if self.role.may_manage_users() {
+    pub fn may_manage_accounts(&self) -> Result<(), Problem> {
+        if self.role.may_manage_accounts() {
             return Ok(());
         }
         Err(Problem::forbidden(format!(
@@ -133,7 +140,7 @@ fn caller(
     now: i64,
     changes: Changes,
 ) -> Result<Caller, Problem> {
-    let (name, how) = if let Some(presented) = bearer(headers) {
+    let (id, how) = if let Some(presented) = bearer(headers) {
         (from_token(state, &presented, now)?, How::Token)
     } else if let Some(presented) = cookie(headers) {
         (
@@ -147,25 +154,32 @@ fn caller(
         ));
     };
 
-    // The role comes from the running configuration, not from the store. An
-    // identity that was removed from `users.toml` has no role, and a token that
-    // still exists for it is not a way in. Found while writing the store: the two
-    // halves are deliberately in different places (ADR-012), so this is where they
-    // have to meet.
-    let snapshot = state.live.snapshot();
-    let Some(user) = snapshot.users.get(&name) else {
-        return Err(unauthenticated(format!(
-            "{name} is not in users.toml, so this credential names nobody"
-        )));
+    // One read, of one row. The name, the role and what proved the identity are one
+    // object now (ADR-021), so this cannot see a role from one place and a
+    // credential from another. The earlier design read the role from the published
+    // configuration and the credential from the store, and a token whose account had
+    // been renamed in between named nobody.
+    let Some(account) = state
+        .auth
+        .account(&id)
+        .map_err(|error| Problem::storage("The account could not be read", error))?
+    else {
+        // The row is gone and the credential that pointed at it should have gone
+        // with it, by the cascade. Refusing rather than trusting the cascade, because
+        // this is the check that decides whether a request acts.
+        return Err(unauthenticated(
+            "that credential names an account this server does not have",
+        ));
     };
     Ok(Caller {
-        name,
-        role: user.role(),
+        id: account.id,
+        name: account.name,
+        role: account.role,
         how,
     })
 }
 
-/// The name a bearer token belongs to.
+/// Which account a bearer token acts as.
 fn from_token(state: &ApiState, presented: &Presented, now: i64) -> Result<String, Problem> {
     state.attempts.allow(&presented.id)?;
 
@@ -189,15 +203,15 @@ fn from_token(state: &ApiState, presented: &Presented, now: i64) -> Result<Strin
         return Err(refuse());
     }
 
-    let Some(user) = token.user else {
+    let Some(account) = token.account else {
         state.attempts.failed(&presented.id);
         return Err(refuse());
     };
     state.attempts.succeeded(&presented.id);
-    Ok(user)
+    Ok(account)
 }
 
-/// The name a session cookie belongs to, with the forgery check.
+/// Which account a session cookie belongs to, with the forgery check.
 fn from_session(
     state: &ApiState,
     presented: &Presented,
@@ -244,7 +258,7 @@ fn from_session(
         }
     }
     state.attempts.succeeded(&presented.id);
-    Ok(session.user)
+    Ok(session.account)
 }
 
 /// The token in `Authorization: Bearer`, when there is one.
@@ -303,6 +317,31 @@ const WINDOW: Duration = Duration::from_secs(60);
 /// attacker keep guessing, and running out of memory lets them stop the server.
 const TRACKED: usize = 4096;
 
+/// The longest key this map holds.
+///
+/// The count is bounded and the keys were not, so `TRACKED` entries of a key the
+/// caller chose the length of is still memory somebody else decides the size of. A
+/// login carries a user name, which this server refuses past 64 characters, and a
+/// token carries an identifier, which it refuses past 64 as well. So nothing this
+/// server accepts reaches this bound. Found by review.
+const KEY_LONGEST: usize = 64;
+
+/// What a key too long to hold is counted under.
+///
+/// One bucket for all of them rather than one each. Every such key belongs to a
+/// credential this server would refuse anyway, so sharing a count makes the limit
+/// stricter for those and cannot reach a name a person has.
+const TOO_LONG: &str = "\0too-long";
+
+/// The key an attempt is counted under.
+fn bucket(key: &str) -> &str {
+    if key.len() > KEY_LONGEST {
+        TOO_LONG
+    } else {
+        key
+    }
+}
+
 /// Failed attempts, counted per identifier.
 ///
 /// Per identifier and not per address, because the only listener is a socket and a
@@ -327,7 +366,7 @@ impl Attempts {
         let mut counted = self.locked();
         prune(&mut counted);
         let entry = counted
-            .entry(key.to_string())
+            .entry(bucket(key).to_string())
             .or_insert((0, Instant::now()));
         if entry.1.elapsed() >= WINDOW {
             *entry = (0, Instant::now());
@@ -354,7 +393,7 @@ impl Attempts {
         let mut counted = self.locked();
         prune(&mut counted);
         let entry = counted
-            .entry(key.to_string())
+            .entry(bucket(key).to_string())
             .or_insert((0, Instant::now()));
         if entry.1.elapsed() >= WINDOW {
             *entry = (0, Instant::now());
@@ -364,7 +403,7 @@ impl Attempts {
 
     /// Forget the failures for an identifier that has just succeeded.
     pub fn succeeded(&self, key: &str) {
-        self.locked().remove(key);
+        self.locked().remove(bucket(key));
     }
 
     fn locked(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u32, Instant)>> {
@@ -456,6 +495,7 @@ mod tests {
     #[test]
     fn a_viewer_cannot_change_anything() {
         let viewer = Caller {
+            id: String::from("account-1"),
             name: String::from("v"),
             role: Role::Viewer,
             how: How::Token,
@@ -469,14 +509,16 @@ mod tests {
             ..viewer.clone()
         };
         operator.may_write().expect("an operator changes settings");
-        operator.may_manage_users().expect_err("and not who exists");
+        operator
+            .may_manage_accounts()
+            .expect_err("and not who exists");
 
         let admin = Caller {
             role: Role::Admin,
             ..viewer
         };
         admin.may_write().unwrap();
-        admin.may_manage_users().unwrap();
+        admin.may_manage_accounts().unwrap();
     }
 
     /// Failures are counted per identifier, refused past the limit, and forgotten
@@ -514,6 +556,34 @@ mod tests {
         for _ in 0..(FAILURES - 1) {
             attempts.allow("t1").expect("the count started again");
         }
+    }
+
+    /// A key longer than any credential this server accepts is counted under one
+    /// shared bucket, so the map is bounded by its length as well as by its count.
+    /// A login carries a user name and a bearer token carries an identifier, and both
+    /// arrive before anything has authenticated the caller. Found by review.
+    #[test]
+    fn a_key_too_long_to_be_a_credential_shares_one_count() {
+        let attempts = Attempts::default();
+        let long = |n: usize| format!("{}{n}", "a".repeat(KEY_LONGEST));
+
+        for n in 0..FAILURES {
+            attempts.failed(&long(n as usize));
+        }
+        assert_eq!(
+            attempts.locked().len(),
+            1,
+            "each long key kept its own entry"
+        );
+
+        // Every key that long is now at the limit, which is stricter and is the point:
+        // none of them can be a name or an identifier this server issued.
+        attempts
+            .allow(&long(999))
+            .expect_err("a key that long shares a count that is spent");
+
+        // And a name a person can have is untouched by it.
+        attempts.allow("alice").expect("a real name is unaffected");
     }
 
     /// The map cannot grow without bound, because a caller chooses the keys. And an
