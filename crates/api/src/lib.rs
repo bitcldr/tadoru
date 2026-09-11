@@ -74,12 +74,39 @@ pub struct ApiState {
 pub fn router(state: ApiState) -> Router {
     Router::new()
         .nest("/api", routes::router())
+        // A path nobody serves and a method a path does not take both answer with a
+        // problem document, like every other failure here. Without this they answered
+        // with an empty body and a bare status, so a client with one way of reading a
+        // failure had two. Found by review.
+        .fallback(unknown)
+        .method_not_allowed_fallback(wrong_method)
         .with_state(state)
         .layer(tower_http::limit::RequestBodyLimitLayer::new(MAX_BODY))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             REQUEST_TIMEOUT,
         ))
+}
+
+/// The answer for a path this server does not serve.
+async fn unknown(method: axum::http::Method, uri: axum::http::Uri) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    problem::Problem::not_found(format!("this server serves no {method} {uri}")).into_response()
+}
+
+/// The answer for a method a path does not take.
+async fn wrong_method(
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    problem::Problem::new(
+        axum::http::StatusCode::METHOD_NOT_ALLOWED,
+        "method-not-allowed",
+        "That path does not take that method",
+        format!("{uri} does not answer {method}"),
+    )
+    .into_response()
 }
 
 /// The largest request body this accepts.
@@ -329,10 +356,24 @@ pub(crate) mod testing {
     pub(crate) const TOKEN: &str =
         "testtoken.00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
+    /// A verifier a password can be checked against, made once for this test binary.
+    ///
+    /// A made-up string will not do: whether an account can log in is whether a password
+    /// can be checked against its stored verifier, so an unparseable one is an account
+    /// nobody can log into and no administrator (`10-auth-tokens.md`). Hashing costs about
+    /// a tenth of a second, so it happens once here rather than per test.
+    pub(crate) fn verifier() -> &'static str {
+        static REAL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            ariadne_core::hash_password(&Secret::new("a long enough passphrase"))
+                .expect("this build can hash a password")
+        });
+        &REAL
+    }
+
     /// A server nobody can log into yet, with a setup token written.
     ///
-    /// This is a first boot: `users.toml` names nobody and the store holds no
-    /// credential, which is the state ADR-008's token exists for.
+    /// This is a first boot: the store holds no account, which is the state
+    /// ADR-008's token exists for.
     pub(crate) fn fresh() -> (tempfile::TempDir, ApiState, Arc<ConfigManager>, Secret) {
         let dir = tempfile::tempdir().unwrap();
         let decided = |name: &str| config::Decided {
@@ -363,8 +404,7 @@ pub(crate) mod testing {
                 i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
             });
         let crate::setup::Setup::Written(token) =
-            crate::setup::ensure(&roots.state.path, &store, &config::Users::default(), now)
-                .unwrap()
+            crate::setup::ensure(&roots.state.path, &store, now).unwrap()
         else {
             panic!("a first boot needs a setup token");
         };
@@ -386,13 +426,13 @@ pub(crate) mod testing {
     /// acts as them. The directory is returned because dropping it deletes
     /// everything.
     pub(crate) fn served() -> (tempfile::TempDir, ApiState, Arc<ConfigManager>, String) {
-        served_as(config::Role::Admin)
+        served_as(ariadne_core::Role::Admin)
     }
 
     /// The same, with a caller of the role given. The query log's writer is
     /// stopped, which flushes the rows it was given.
     pub(crate) fn served_as(
-        role: config::Role,
+        role: ariadne_core::Role,
     ) -> (tempfile::TempDir, ApiState, Arc<ConfigManager>, String) {
         let (dir, state, manager, token, writer) = served_with_writer(role);
         drop(writer);
@@ -404,7 +444,7 @@ pub(crate) mod testing {
     /// For a test about a redaction, which goes **through** the writer thread and
     /// needs it running.
     pub(crate) fn served_with_writer(
-        role: config::Role,
+        role: ariadne_core::Role,
     ) -> (
         tempfile::TempDir,
         ApiState,
@@ -424,22 +464,6 @@ pub(crate) mod testing {
         };
         config::prepare(&roots).unwrap();
 
-        // An administrator in `users.toml` before the generation is adopted, so
-        // the running snapshot has somebody in it. The API reads roles from the
-        // snapshot and what proves them from the store, which is the split
-        // ADR-012 asks for.
-        // An administrator as well as the caller. A file that names somebody has to
-        // name somebody who can change who exists, and a test whose file is refused
-        // is a test about nothing.
-        std::fs::write(
-            roots.config.path.join(config::users::FILE),
-            format!(
-                "[user.keeper]\nrole = \"admin\"\n[user.tester]\nrole = \"{}\"\n",
-                role.label()
-            ),
-        )
-        .unwrap();
-
         let live = Arc::new(Live::starting());
         let manager = Arc::new(
             ConfigManager::open(&roots)
@@ -449,25 +473,43 @@ pub(crate) mod testing {
         manager.adopt(100).unwrap();
 
         let store = state::AuthStore::open(&roots.state.path).unwrap();
+        // An administrator as well as the caller, so a test that removes or demotes
+        // the caller is not a test about the last administrator (`10-auth-tokens.md`).
+        let by = state::Actor::nobody("test");
+        store
+            .create_account(
+                "keeper",
+                ariadne_core::Role::Admin,
+                None,
+                Some(verifier()),
+                &by,
+                100,
+            )
+            .unwrap();
+        let tester = store
+            .create_account("tester", role, None, Some(verifier()), &by, 100)
+            .unwrap();
+
         // A known token, so a test can send one without being handed it. Its
         // secret is written here and its hash is what the store keeps, which is
         // the same path a real token takes.
         let presented = ariadne_core::Presented::parse(TOKEN).expect("a token");
         let whole = ariadne_core::Secret::new(TOKEN);
         store
-            .put_credential("tester", "unused-here", None, 100)
-            .unwrap();
-        store
-            .put_token(&state::Token {
-                id: presented.id,
-                verifier: ariadne_core::hash_token(&presented.secret),
-                kind: state::TokenKind::Api,
-                label: Some(String::from("the test's own")),
-                user: Some(String::from("tester")),
-                created_at: 100,
-                expires_at: None,
-                spent_at: None,
-            })
+            .put_token(
+                &state::Token {
+                    id: presented.id,
+                    verifier: ariadne_core::hash_token(&presented.secret),
+                    kind: state::TokenKind::Api,
+                    label: Some(String::from("the test's own")),
+                    account: Some(tester.id.clone()),
+                    created_at: 100,
+                    expires_at: None,
+                    spent_at: None,
+                },
+                None,
+                100,
+            )
             .unwrap();
 
         // A query log with two rows in it, so the range endpoint has something to

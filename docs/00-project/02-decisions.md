@@ -136,6 +136,11 @@ by an external model review (OpenAI Codex).
 
 ## ADR-012: Config lives in text files; state and telemetry live in SQLite (supersedes ADR-002)
 
+**Rule 1 is superseded in part by ADR-021**: accounts are not configuration. **The
+rationale is superseded by ADR-022**: a consistency boundary is what a store is for. The
+layout and rule 5, which says no secret is ever configuration, stand. Kept as written,
+because this log is append-only.
+
 Decided 2026-08-28 after studying how Technitium and Pi-hole store data, and after an
 external model review (Codex) of the proposed reversal.
 
@@ -382,3 +387,172 @@ under `/api/v1`.
   project does not ship and cannot update. The other is the rolling upgrade of
   phase 12, where two nodes of one cluster run two releases and something talks to
   both. Reversing it means a new ADR that says which one happened.
+
+## ADR-021: An account is one object in one store (supersedes part of ADR-012)
+
+Decided 2026-09-10, after the maintainer challenged the split that ADR-012 rule 1
+set up. Two rounds of review had already found defects that all came from it.
+
+- **Context:** ADR-012 rule 1 lists "user identities and roles" as configuration, so
+  `users.toml` held the name and the role while `auth.sqlite` held the password
+  verifier, the tokens and the sessions. The rule that put verifiers in the database
+  is sound. It does not follow that the identity has to be on the other side of it.
+  An account is one object with one lifecycle: a create, a rename, a delete, a
+  backup and a restore have to treat every part of it together. The split made that
+  impossible, and the cost was not theoretical:
+  1. Nothing can change both halves in one transaction, so the code carried a
+     reconciliation pass, a compensating delete, and two re-checks around a password
+     write.
+  2. The join key was the **name**, which is mutable. A rename disconnected a
+     credential. A name that came back inherited the old one, and the pass that was
+     supposed to prevent that logged its failures and moved on.
+  3. A restore of one half moved authority between installations: `users.toml` from
+     the archive beside the credentials that were already on the machine.
+  4. A rollback restored `users.toml`. So rolling back a forwarder change restored
+     somebody's old role, and two attempts to guard that were both wrong.
+  5. A hand edit creates an administrator with no credential. The setup token flow
+     then has to tell that state apart from a demoted administrator.
+  6. Roles were going to replicate as configuration while credentials stayed
+     node-local. One person then has different powers on different nodes of one
+     cluster. `14-authn-authz/00-phase.md` already plans to replicate secrets through
+     their own commands, so node-local credentials were never the requirement the
+     split was paying for.
+- **Decision:** The whole account lives in `auth.sqlite`: the name, the role, the
+  display name, the password verifier, the tokens and the sessions. `users.toml` is
+  gone. Accounts are keyed by an immutable identifier that is never reused, and the
+  tokens and the sessions hang off that rather than off the name. ADR-012's other
+  rules stand, including rule 5: secrets are never configuration.
+- **Consequences:**
+  - A rename keeps the tokens and the sessions. A name that comes back is a new
+    account and inherits nothing.
+  - Removing an account is one transaction that takes its verifier, its tokens and
+    its sessions with it. The reconciliation pass is gone.
+  - An account change is not a revision, so `POST /api/accounts` and the rest carry
+    no `If-Match` and produce no generation. The audit moves with the object: an
+    `account_changes` table in the same database, read at `GET /api/accounts/history`.
+  - A rollback needs no more than the role that writes, because it cannot reach an
+    account any more.
+  - Accounts are not hand-editable. When nobody can log in, `ariadne accounts` is
+    the way in, and it needs the server stopped, the same as `ariadne config apply`.
+    The setup token still covers a server with no administrator who can log in
+    (ADR-008).
+  - A state root from an earlier build keeps no accounts. The schema makes the new
+    tables and drops the old ones without carrying rows: a credential is half an
+    account, and the role that went with it was in a file the migration cannot read.
+    This project has no release, so the accounts on a development machine are made
+    again through the setup token. The first version of this bullet promised an import
+    that read the roles out of `users.toml`. A rollback then restored that file and ran
+    the import again, and review was right that the machinery cost more than it was
+    worth.
+  - Cluster replication of accounts becomes the secret-command channel that
+    `14-authn-authz/00-phase.md` already plans, rather than riding the configuration
+    generations. That is one channel to build instead of one channel and one
+    exception.
+
+## ADR-022: A consistency boundary is what a store is for (supersedes part of ADR-012)
+
+Decided 2026-09-10, after the maintainer took apart the rationale in ADR-012 rather
+than its file layout.
+
+- **Context:** ADR-012 sorts data by what it is: human intent goes to TOML, runtime
+  state goes to SQLite, generated artifacts go to purpose-built files. That is useful
+  guidance for a reader. It is the wrong rule for drawing a boundary, because it says
+  nothing about what has to commit together. ADR-021 is the proof: an account was
+  filed correctly by that rule and still ended up split across two stores with no
+  transaction and a mutable join key. Four claims in ADR-012 do not hold:
+  1. **"No schema migrations for config."** A renamed setting, a changed default and a
+     new representation all need upgrade logic. Text moves that logic into the reader.
+     It does not remove it.
+  2. **"TOML files are the source of truth, hand-editable."** Since ADR-013 the active
+     generation is what the server runs, and the config root is a copy of it that a
+     person edits. An edit is imported as a command. So the config root is an editable
+     checkout, which is a different promise and a true one.
+  3. **"One database per concern isolates failures."** True for workloads that share
+     nothing, which the query log and the leases do. Not a rule: "concern" is a
+     judgment, and the accounts were two concerns by that judgment and one object in
+     fact.
+  4. **"Generated means safe to delete."** It covers four different guarantees. A cache
+     snapshot is disposable. A signed zone needs the local keys. A compiled blocklist
+     needs the remote source to answer. Secondary zone data needs the primary to be
+     reachable, and deleting it can stop authoritative service.
+- **Decision:** The rule for drawing a boundary is what has to commit, restore,
+  replicate and change identity together. That set is one aggregate, and one aggregate
+  lives in one store with one lifecycle owner. Six rules follow:
+  1. One authoritative commit marker per aggregate. Everything else about its state is
+     derived and reconciled from it.
+  2. Every aggregate that outlives a rename carries an immutable identifier. Accounts
+     have one today, and zones and cluster nodes get one as they arrive.
+  3. Generated artifacts split in two. Disposable ones can be deleted to recover disk
+     space. The ones that need a source outside this machine are not disposable, and
+     the layout says which is which.
+  4. A boundary that has to stay split names its recovery rules. The setup token is the
+     example that stays: a file and a row that have to be made and spent together, with
+     the rules in `03-config-store-and-api/10-auth-tokens.md`.
+- **Consequences:**
+  - ADR-012 keeps its layout and rule 5, which says no secret is ever configuration.
+    Its rationale is replaced by this one. The file categories were mostly right. The
+    reason given for them was not the reason.
+  - The configuration aggregate already follows rule 1, and the documents did not say
+    so. `generations/current` is the marker. `control.sqlite` holds the audit and the
+    idempotency ledger, which are derived: a command whose row says `staged` is settled
+    by recovery against the pointer, in the direction the pointer says.
+  - The boundaries this leaves standing do not change. `bootstrap.toml` is separate so
+    that recovery works without the other stores. `telemetry.sqlite` is separate
+    because it is high-volume and loss-tolerant. `leases.sqlite` is separate because
+    allocation needs its own transactions. The large materializations stay outside
+    SQLite.
+  - The zones, the keys and the cluster nodes get their boundaries in the phases that
+    build them. This decision gives the rule for drawing one. Writing the detail now,
+    for machinery nobody designed yet, is how a plan collects rules that a later phase
+    corrects.
+
+## ADR-023: Accounts are cluster state on a node-local file, and sessions stay local
+
+Decided 2026-09-10, after review found that `05-storage-layout.md` tagged `auth.sqlite`
+as never replicated while ADR-021 and `14-authn-authz/00-phase.md` said its accounts
+replicate.
+
+- **Context:** ADR-021 moved the whole account into `auth.sqlite` and said that cluster
+  replication of accounts rides the secret-command channel. It did not say what a node
+  that joins does before it has any. Three documents then disagreed, and the tags in the
+  layout made it worse. One letter answered two questions at once: whose file this is,
+  and whether the content replicates. Every path in the layout is a local file on some
+  node, so the first question has one answer everywhere and tells a reader nothing. The
+  gap was not only a wording one:
+  1. A joining node holds no accounts, so a start writes a setup token (ADR-008).
+     Whoever reads that token becomes an administrator of a cluster that never made
+     them, and two nodes then answer to different people.
+  2. Nothing said whether a token made on one node works on another, or whether a
+     browser session survives a failover. Both are the kind of question an operator
+     asks once and expects the same answer to twice.
+  3. Nothing said what a restore does to the accounts of a node that belongs to a
+     cluster. The archive is older than the cluster, and phase 12 already fences a
+     restored node for exactly that reason.
+- **Decision:** This is about who owns what. The protocol is phase 12's, and writing it
+  here would fix the details of machinery nobody has built.
+  1. `auth.sqlite` is a node-local file. Its accounts are cluster-scoped: the identifier,
+     the name, the role, the display name, the password verifier and the API tokens.
+     Every node converges on all of it, and the two-factor material phase 14 adds joins
+     that list.
+  2. Sessions are node-scoped. A session is a cookie one node issued, and it never
+     replicates. A failover asks for the password again.
+  3. The cluster owns the accounts, so a node serves no management request until it
+     holds them. DNS and DHCP service is unaffected, because neither reads an account.
+  4. A node in a cluster mints and redeems no setup token of its own. Only the cluster
+     makes accounts, and a joining node holds none, so without this rule the token a
+     start writes hands somebody an administrator the cluster never made.
+  5. The layout answers two questions per file, and keeps them apart: whose file this
+     is, and whether the nodes converge on the content. One file can be split across the
+     second, and `auth.sqlite` is.
+- **Consequences:**
+  - Phase 12 builds it, in `12-clustering/08-auth-replication.md`: what a joining node
+    receives, how later changes travel, where the stream position lives, what a join
+    discards, and what a restore onto a member does. Those are protocol decisions, and
+    they belong with the code that makes them.
+  - Phase 14 stops carrying the rule as one line at the end of its notes.
+  - A single-node install is unaffected. Nothing here runs until a cluster exists.
+  - Phase 03 cannot ask whether this node belongs to a cluster, because there is no
+    membership yet. The rule is written down here and in
+    `03-config-store-and-api/10-auth-tokens.md`, and phase 12 enforces it.
+  - A session that does not survive a failover costs one login. Replicating sessions
+    instead costs a node the ability to end a session it did not issue.

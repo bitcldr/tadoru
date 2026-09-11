@@ -46,23 +46,13 @@ pub struct Manifest {
 /// One file in the archive.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Entry {
-    /// Where it goes, relative to the state root or the config root.
+    /// Where it goes, relative to the state root.
     pub path: PathBuf,
-    /// Which root it belongs to.
-    pub root: Root,
     pub bytes: u64,
     /// The checksum of what is **in the archive**, so a reader can check the
     /// archive without a key.
     pub blake3: String,
     pub encrypted: bool,
-}
-
-/// Which root a file in the archive belongs to.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "lowercase")]
-pub enum Root {
-    Config,
-    State,
 }
 
 /// How the secrets in an archive were encrypted.
@@ -88,8 +78,6 @@ pub struct Backed {
 /// What to put in the archive.
 #[derive(Debug, Clone)]
 pub struct What {
-    /// The config root, whose files are the configuration itself.
-    pub config_root: PathBuf,
     /// The state root, holding the generations and the databases.
     pub state_root: PathBuf,
     /// Include the query log. Off by default: it is the one an operator sometimes
@@ -103,27 +91,61 @@ pub struct What {
     pub version: String,
 }
 
-/// The databases worth keeping, and whether one is optional.
+/// The mode an archive is written with.
 ///
-/// The cache snapshot, the compiled blocklists, the signed zone output and the
-/// secondary zone data are all left out, because the server rebuilds them.
-/// The one file in the config root an archive never carries.
+/// The owner, and nobody else. It can hold password verifiers in the clear, and it
+/// travels, so the narrow mode is the default and widening it is the operator's
+/// decision.
+pub const ARCHIVE_MODE: u32 = 0o600;
+
+/// The mode a restored file that is neither a secret nor a database is given.
 ///
-/// It says where everything lives, it is root-owned, and it is read to find the
-/// roots before anything else runs (`00-project/05-storage-layout.md`).
-const BOOTSTRAP: &str = "bootstrap.toml";
+/// The same mode this server writes a configuration file with
+/// (`00-project/05-storage-layout.md`). A restore is not the place where a file's
+/// mode comes from the umask of whoever ran it.
+const RESTORED_FILE_MODE: u32 = 0o640;
+
+/// The mode a directory a restore makes is given.
+const RESTORED_DIRECTORY_MODE: u32 = 0o750;
+
+/// The mode a directory holding secrets is given.
+const SECRET_DIRECTORY_MODE: u32 = 0o700;
+
+/// Whether this path is one of the SQLite databases.
+fn is_database(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "sqlite")
+}
+
+/// The file that says a restore started and did not finish.
+///
+/// A restore replaces a directory of files and several databases, which are several
+/// durability domains, so it cannot be one atomic step. A failure halfway leaves a
+/// mixture: configuration from the archive beside credentials from the installation
+/// that was there, or the other way round. That mixture starts and serves, and it
+/// looks like a working server. So the restore writes this file before it replaces
+/// anything and removes it when the revision is recorded, and a start that finds it
+/// refuses rather than serving a mixture. Found by review.
+pub const UNFINISHED: &str = "restore-unfinished";
 
 /// The directories whose files are encrypted in the archive.
 ///
-/// Everything the storage layout marks with an `S`, except `auth.sqlite`, which is
+/// Everything the storage layout marks secret, except `auth.sqlite`, which is
 /// a database of verifiers rather than of keys and which goes in as a database. The
 /// setup token is not here because it is not in the archive at all.
 const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
 
+/// The databases worth keeping, and whether one is optional.
+///
+/// The cache snapshot, the compiled blocklists, the signed zone output and the
+/// secondary zone data are all left out, because the server rebuilds them.
+///
+/// `leases.sqlite` is not here. Phase 13 builds the DHCP engine that writes it, and
+/// this list grows with that phase. A file nothing writes cannot be backed up wrongly,
+/// and a row here for one is a promise this code cannot keep yet.
 const DATABASES: &[(&str, bool)] = &[
     (crate::control::FILE, true),
     (crate::auth::FILE, true),
-    (crate::leases::FILE, true),
     (crate::telemetry::FILE, false),
 ];
 
@@ -138,7 +160,7 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
         .map_err(|error| StoreError::failed("making a place to stage the backup", &error))?;
 
     let mut entries = Vec::new();
-    let mut files: Vec<(PathBuf, Root, PathBuf)> = Vec::new();
+    let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
 
     // The databases first, each through SQLite rather than through a file copy.
     for (name, always) in DATABASES {
@@ -148,7 +170,7 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
         }
         let copy = staging.path().join(name);
         online_backup(&source, &copy)?;
-        files.push((PathBuf::from(name), Root::State, copy));
+        files.push((PathBuf::from(name), copy));
     }
 
     // The generation store, which is what the server runs, and the pointer to the
@@ -161,22 +183,17 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
     if generations.exists() {
         for (relative, full) in walk(&generations, &what.state_root)? {
             let copy = copy_into(staging.path().join("state"), &relative, &full)?;
-            files.push((relative, Root::State, copy));
+            files.push((relative, copy));
         }
     }
-    // What the operator reads and edits. The generation is the truth and this is a
-    // copy of it, and a restore that put back only the generation would leave
-    // somebody looking at the configuration of the machine that died.
-    for (relative, full) in walk(&what.config_root, &what.config_root)? {
-        // `bootstrap.toml` says where everything lives. It is root-owned and outside
-        // the generation model, so an archive that carried it could move the roots of
-        // the machine it is restored onto. Found by review.
-        if relative == Path::new(BOOTSTRAP) {
-            continue;
-        }
-        let copy = copy_into(staging.path().join("config"), &relative, &full)?;
-        files.push((relative, Root::Config, copy));
-    }
+
+    // The config root is not in here, and that is the change review asked for. The
+    // generation is what the server runs and the config root is an editable checkout of
+    // it (ADR-013, ADR-022). An archive carrying both carries two answers: a checkout
+    // holding a hand edit nobody adopted would be restored and then adopted as a
+    // revision, so a restore of a machine's authoritative history would quietly bring
+    // that machine's unadopted edits with it. A restore projects the checkout from the
+    // generation it restored instead, so the two cannot disagree.
 
     // The secrets, encrypted. An archive travels: to another machine, to an object
     // store, into somebody's home directory.
@@ -223,7 +240,7 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
             // The path is the associated data, so a ciphertext cannot be moved to
             // another name inside the archive and still open. Found by review.
             seal(&full, &sealed, &key, &relative)?;
-            files.push((relative, Root::State, sealed));
+            files.push((relative, sealed));
         }
         Some(Encryption {
             cipher: String::from(CIPHER),
@@ -239,9 +256,9 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
     // still carries it: a backup nobody can take is a backup nobody has. Found by
     // review, which was right that the layout and this file disagreed.
     if let Some(passphrase) = what.passphrase.as_ref()
-        && let Some((_, _, staged_auth)) = files
+        && let Some((_, staged_auth)) = files
             .iter()
-            .find(|(relative, _, _)| relative == Path::new(crate::auth::FILE))
+            .find(|(relative, _)| relative == Path::new(crate::auth::FILE))
             .cloned()
     {
         let salt = encryption
@@ -258,7 +275,7 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
         seal(&staged_auth, &sealed, &key, Path::new(crate::auth::FILE))?;
         for entry in &mut files {
             if entry.0 == Path::new(crate::auth::FILE) {
-                entry.2 = sealed.clone();
+                entry.1 = sealed.clone();
             }
         }
         encryption = Some(Encryption {
@@ -270,13 +287,12 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
 
     // The checksums, over what is in the archive rather than over the original, so
     // a reader can check the archive without a key.
-    for (relative, root, full) in &files {
+    for (relative, full) in &files {
         let bytes = std::fs::metadata(full)
             .map_err(|error| StoreError::failed("measuring a file for the backup", &error))?
             .len();
         entries.push(Entry {
             path: relative.clone(),
-            root: *root,
             bytes,
             blake3: checksum(full)?,
             encrypted: SECRET_DIRECTORIES
@@ -294,7 +310,44 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
         entries,
     };
 
-    let file = std::fs::File::create(archive)
+    // Written beside the final name and renamed onto it at the end. Writing the
+    // final name directly truncates it first, so a backup that failed halfway had
+    // already destroyed the archive it was replacing. Found by review.
+    //
+    // The name carries this process's number, so two backups writing to one output path
+    // cannot unlink each other's half-written file. The state root's lock stops two
+    // backups of one state root, and nothing stops two of different roots aiming at the
+    // same output. Found by review.
+    let partial = archive.with_extension(format!("partial-{}", std::process::id()));
+
+    // The owner, and nobody else. An archive can hold password verifiers in the clear
+    // when no passphrase was given, and the process umask is not a promise about who
+    // reads it. The mode is set as the file is made, so there is no moment where a
+    // wider one exists. Found by review.
+    //
+    // Created fresh rather than opened. The name is predictable, so a link planted at
+    // it would send the whole archive wherever it points, and `create` follows one.
+    // Whatever holds the name is removed first, which removes a link itself and not
+    // what it points at. Found by review.
+    match std::fs::remove_file(&partial) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(StoreError::failed(
+                "clearing a leftover half-written archive",
+                &error,
+            ));
+        }
+    }
+    let mut opening = std::fs::OpenOptions::new();
+    opening.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opening.mode(ARCHIVE_MODE);
+    }
+    let file = opening
+        .open(&partial)
         .map_err(|error| StoreError::failed("creating the archive", &error))?;
     let compressed = flate2::write::GzEncoder::new(file, flate2::Compression::default());
     let mut writing = tar::Builder::new(compressed);
@@ -310,16 +363,29 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
         .append_data(&mut header, MANIFEST, &text[..])
         .map_err(|error| StoreError::failed("writing the manifest", &error))?;
 
-    for (relative, root, full) in &files {
-        let inside = inside(*root, relative);
+    for (relative, full) in &files {
+        let inside = inside(relative);
         writing
             .append_path_with_name(full, &inside)
             .map_err(|error| StoreError::failed("adding a file to the archive", &error))?;
     }
-    writing
+    let file = writing
         .into_inner()
         .and_then(flate2::write::GzEncoder::finish)
         .map_err(|error| StoreError::failed("finishing the archive", &error))?;
+    // Flushed, renamed onto the final name, and the directory flushed. The rename is
+    // what publishes it: until then the old archive under that name is untouched, and
+    // a failure leaves a `.partial` beside it rather than a truncated archive.
+    file.sync_all()
+        .map_err(|error| StoreError::failed("flushing the archive", &error))?;
+    drop(file);
+    std::fs::rename(&partial, archive)
+        .map_err(|error| StoreError::failed("publishing the archive", &error))?;
+    if let Some(parent) = archive.parent()
+        && parent.as_os_str() != ""
+    {
+        flush(parent)?;
+    }
 
     Ok(Backed {
         archive: archive.to_path_buf(),
@@ -340,11 +406,8 @@ fn copy_into(under: PathBuf, relative: &Path, from: &Path) -> Result<PathBuf, St
 }
 
 /// Where a file lives inside the archive.
-fn inside(root: Root, relative: &Path) -> PathBuf {
-    match root {
-        Root::Config => Path::new("config").join(relative),
-        Root::State => Path::new("state").join(relative),
-    }
+fn inside(relative: &Path) -> PathBuf {
+    Path::new("state").join(relative)
 }
 
 /// Read the manifest without unpacking anything else.
@@ -427,7 +490,7 @@ pub fn stage(
     let mut seen = std::collections::BTreeSet::new();
     for entry in &manifest.entries {
         check_path(&entry.path)?;
-        if !seen.insert((entry.root, entry.path.clone())) {
+        if !seen.insert(entry.path.clone()) {
             return Err(StoreError::failed(
                 "checking the archive",
                 &Message(format!(
@@ -441,7 +504,7 @@ pub fn stage(
 
     let mut sealed = Vec::new();
     for entry in &manifest.entries {
-        let staged = directory.path().join(inside(entry.root, &entry.path));
+        let staged = directory.path().join(inside(&entry.path));
         // A plain file, not a link that points somewhere else.
         if staged.symlink_metadata().is_ok_and(|kind| !kind.is_file()) {
             return Err(StoreError::failed(
@@ -500,58 +563,36 @@ pub fn stage(
 ///
 /// It replaces. A restore never merges: two configurations mixed together is a
 /// third that nobody chose.
-pub fn put_in_place(
-    staged: &Staged,
-    config_root: &Path,
-    state_root: &Path,
-) -> Result<Vec<PathBuf>, StoreError> {
-    // What the archive does not carry goes, inside the directories the archive owns.
-    // A restore replaces: leaving a file the archive knows nothing about is a
-    // configuration that is part one server and part another, which is a third that
-    // nobody chose. Found by review.
-    //
-    // `owner.sqlite` is left alone, because it is the lock this restore is holding,
-    // and so is anything the server rebuilds for itself.
-    let carried: std::collections::BTreeSet<PathBuf> = staged
-        .manifest
-        .entries
-        .iter()
-        .map(|entry| match entry.root {
-            Root::Config => config_root.join(&entry.path),
-            Root::State => state_root.join(&entry.path),
-        })
-        .collect();
-    // The secret directories are owned only when the archive carried them **and**
-    // they could be opened. A restore that carries no key must not delete the only
-    // copy of one, and a restore that carries a key it cannot open must not either.
-    // Found by review: a restore from another machine left that machine's old keys
-    // in place beside the new configuration.
-    let carries_secrets = |directory: &str| {
-        staged.manifest.entries.iter().any(|entry| {
-            entry.root == Root::State
-                && entry.path.starts_with(directory)
-                && !staged.sealed.contains(&entry.path)
-        })
-    };
-    let mut owned_directories = vec![config_root.to_path_buf(), state_root.join("generations")];
-    for directory in SECRET_DIRECTORIES {
-        if carries_secrets(directory) {
-            owned_directories.push(state_root.join(directory));
-        }
-    }
-
-    for owned in owned_directories {
+pub fn put_in_place(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    // The parents of what was removed, flushed after the removals. A removal that is
+    // not durable can come back after a power loss, and the mark this restore clears
+    // at the end **is** durable, so the pair would leave a mixture nothing warns
+    // about. Found by review.
+    let carried = carried_paths(staged, state_root);
+    let mut emptied = std::collections::BTreeSet::new();
+    for owned in owned_directories(staged, state_root) {
         if !owned.exists() {
             continue;
         }
         for (_, path) in walk(&owned, &owned)? {
+            // Nothing to exclude here. The sweep visits the generation store and the
+            // secret directories, and neither `bootstrap.toml` nor the restore's own mark
+            // lives in one: the first is in the config root, which an archive no longer
+            // touches, and the second sits at the top of the state root. The exclusion
+            // this used to carry was unreachable. Found by review.
             if carried.contains(&path) {
                 continue;
             }
             std::fs::remove_file(&path).map_err(|error| {
                 StoreError::failed("removing a file the archive does not carry", &error)
             })?;
+            if let Some(parent) = path.parent() {
+                emptied.insert(parent.to_path_buf());
+            }
         }
+    }
+    for parent in emptied {
+        flush(&parent)?;
     }
 
     let mut written = Vec::new();
@@ -561,33 +602,34 @@ pub fn put_in_place(
         if staged.sealed.contains(&entry.path) {
             continue;
         }
-        let from = staged
-            .directory
-            .path()
-            .join(inside(entry.root, &entry.path));
-        let root = match entry.root {
-            Root::Config => config_root,
-            Root::State => state_root,
-        };
-        let to = root.join(&entry.path);
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                StoreError::failed("making a directory for a restored file", &error)
-            })?;
-        }
+        let from = staged.directory.path().join(inside(&entry.path));
+        // The destination is built one component at a time, and a component that
+        // exists and is a link stops the restore. `create_dir_all` and a plain join
+        // follow whatever is already on disk, so a link planted inside a root sent
+        // the write outside the root. Found by review, and it was the worst defect
+        // in this file's third review.
+        let to = assured_within(state_root, &entry.path)?;
 
         // A database's write-ahead log and its shared-memory file belong to the
         // database that was there. Leaving them beside a restored file lets the next
         // open replay pages from another database, or refuse to open at all. Found
-        // by review.
-        if to
-            .extension()
-            .is_some_and(|extension| extension == "sqlite")
-        {
+        // by review. A leftover that cannot be removed fails the restore for the
+        // same reason: pretending it is gone restores a database that replays
+        // another database's pages. Also found by review.
+        if is_database(&to) {
             for beside in ["-wal", "-shm"] {
                 let mut name = to.clone().into_os_string();
                 name.push(beside);
-                let _ = std::fs::remove_file(PathBuf::from(name));
+                match std::fs::remove_file(PathBuf::from(name)) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(StoreError::failed(
+                            "removing a database's leftover write-ahead log",
+                            &error,
+                        ));
+                    }
+                }
             }
         }
 
@@ -595,9 +637,36 @@ pub fn put_in_place(
         // sees half a file and a failure leaves the old one. Both the file and the
         // directory are flushed, or a restore that is followed by a power cut leaves
         // a name with nothing behind it.
+        //
+        // The temporary is created fresh, never opened if something already holds
+        // the name. `fs::copy` follows a link at the destination, so a planted
+        // `.restoring` link was a second way to write outside the roots. Whatever
+        // holds the name is removed first, which removes a link itself and not what
+        // it points at. Found by review.
         let temporary = to.with_extension("restoring");
-        std::fs::copy(&from, &temporary)
-            .map_err(|error| StoreError::failed("copying a restored file", &error))?;
+        match std::fs::remove_file(&temporary) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(StoreError::failed("clearing a leftover temporary", &error));
+            }
+        }
+        {
+            let mut opening = std::fs::OpenOptions::new();
+            opening.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opening.mode(0o600);
+            }
+            let mut fresh = opening
+                .open(&temporary)
+                .map_err(|error| StoreError::failed("creating a restored file", &error))?;
+            let mut source = std::fs::File::open(&from)
+                .map_err(|error| StoreError::failed("opening a staged file", &error))?;
+            std::io::copy(&mut source, &mut fresh)
+                .map_err(|error| StoreError::failed("copying a restored file", &error))?;
+        }
         flush(&temporary)?;
         std::fs::rename(&temporary, &to)
             .map_err(|error| StoreError::failed("putting a restored file in place", &error))?;
@@ -605,35 +674,195 @@ pub fn put_in_place(
             flush(parent)?;
         }
 
-        // A restored secret is readable by its owner and by nobody else, whatever the
-        // archive said about it.
+        // The mode the storage layout asks for, whatever the archive or the umask
+        // said. A secret and a database are owner-only, and everything else follows
+        // the mode this server writes a configuration file with. Without this a
+        // restored file took the umask of whoever ran the restore, so a restored
+        // `auth.sqlite` could be world-readable while the same file written by the
+        // server is not. Found by review.
         #[cfg(unix)]
-        if entry.encrypted {
+        {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o600))
-                .map_err(|error| StoreError::failed("setting the mode of a secret", &error))?;
+            let mode = if entry.encrypted || is_database(&to) {
+                crate::open::DATABASE_MODE
+            } else {
+                RESTORED_FILE_MODE
+            };
+            std::fs::set_permissions(&to, std::fs::Permissions::from_mode(mode)).map_err(
+                |error| StoreError::failed("setting the mode of a restored file", &error),
+            )?;
         }
         written.push(entry.path.clone());
     }
     Ok(written)
 }
 
+/// Every path the archive carries, as it would land in the state root.
+fn carried_paths(staged: &Staged, state_root: &Path) -> std::collections::BTreeSet<PathBuf> {
+    staged
+        .manifest
+        .entries
+        .iter()
+        .map(|entry| state_root.join(&entry.path))
+        .collect()
+}
+
+/// The directories a restore owns, and therefore sweeps.
+///
+/// The generation store always, because that is what the archive is about. A secret
+/// directory only when the archive carried it **and** the secrets could be opened: a
+/// restore that carries no key must not delete the only copy of one, and a restore that
+/// carries a key it cannot open must not either. Found by review, after a restore from
+/// another machine left that machine's old keys beside the new configuration.
+///
+/// The config root is not swept, and is not in the archive either. It is a checkout of
+/// the generation, and a restore projects it from the generation it restored.
+fn owned_directories(staged: &Staged, state_root: &Path) -> Vec<PathBuf> {
+    let carries_secrets =
+        |directory: &str| {
+            staged.manifest.entries.iter().any(|entry| {
+                entry.path.starts_with(directory) && !staged.sealed.contains(&entry.path)
+            })
+        };
+    let mut owned = vec![state_root.join("generations")];
+    for directory in SECRET_DIRECTORIES {
+        if carries_secrets(directory) {
+            owned.push(state_root.join(directory));
+        }
+    }
+    owned
+}
+
 /// The files a restore would replace, for saying so before it does.
 ///
 /// A restore replaces rather than merges, so an operator has to be told what is
 /// about to go.
-pub fn would_replace(staged: &Staged, config_root: &Path, state_root: &Path) -> Vec<PathBuf> {
+pub fn would_replace(staged: &Staged, state_root: &Path) -> Vec<PathBuf> {
     staged
         .manifest
         .entries
         .iter()
         .filter(|entry| !staged.sealed.contains(&entry.path))
-        .map(|entry| match entry.root {
-            Root::Config => config_root.join(&entry.path),
-            Root::State => state_root.join(&entry.path),
-        })
+        .map(|entry| state_root.join(&entry.path))
         .filter(|path| path.exists())
         .collect()
+}
+
+/// The files a restore would delete, for saying so before it does.
+///
+/// The sweep removes what the archive does not carry from the directories it owns, and
+/// the preview said nothing about those: an operator was told about the files that would
+/// be replaced and not about the ones that would go. Found by review.
+pub fn would_remove(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    let carried = carried_paths(staged, state_root);
+    let mut going = Vec::new();
+    for owned in owned_directories(staged, state_root) {
+        if !owned.exists() {
+            continue;
+        }
+        // A directory this cannot read is an error and not an empty answer. Swallowing it
+        // made the preview a second, weaker plan than the sweep: the sweep would walk the
+        // same directory, succeed or fail on its own, and delete files the preview never
+        // listed. Found by review.
+        for (_, path) in walk(&owned, &owned)? {
+            if !carried.contains(&path) {
+                going.push(path);
+            }
+        }
+    }
+    going.sort();
+    Ok(going)
+}
+
+/// Join a relative path onto a root, one component at a time, refusing links.
+///
+/// The manifest's paths are already checked for `..` and absolutes, and that is not
+/// enough: a component that exists on disk as a link sends the rest of the path
+/// wherever the link points, which is how a planted link inside a root turned a
+/// restore into a write outside both roots. Each directory is created if missing and
+/// refused if it exists as anything but a real directory. The final component is
+/// refused if it exists as a link. Found by review.
+fn assured_within(root: &Path, relative: &Path) -> Result<PathBuf, StoreError> {
+    // The root itself is the operator's path, not the manifest's, so making it whole
+    // is not following anybody's link. A restore onto a wiped machine starts from
+    // nothing.
+    std::fs::create_dir_all(root)
+        .map_err(|error| StoreError::failed("making a storage root", &error))?;
+    let mut at = root.to_path_buf();
+    let components: Vec<_> = relative.components().collect();
+    for (position, component) in components.iter().enumerate() {
+        at.push(component);
+        let found = match at.symlink_metadata() {
+            Ok(found) => found,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if position + 1 < components.len() {
+                    // The mode the storage layout asks for, rather than the umask of
+                    // whoever ran the restore. A secret directory is owner-only.
+                    let mut making = std::fs::DirBuilder::new();
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::DirBuilderExt;
+                        let secret = SECRET_DIRECTORIES
+                            .iter()
+                            .any(|name| relative.starts_with(name));
+                        making.mode(if secret {
+                            SECRET_DIRECTORY_MODE
+                        } else {
+                            RESTORED_DIRECTORY_MODE
+                        });
+                    }
+                    making.create(&at).map_err(|error| {
+                        StoreError::failed("making a directory for a restored file", &error)
+                    })?;
+                    // And set it, because `mkdir` takes the umask off whatever it was
+                    // asked for. A restore is not the place where a mode comes from the
+                    // shell that ran it. Found by review.
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let secret = SECRET_DIRECTORIES
+                            .iter()
+                            .any(|name| relative.starts_with(name));
+                        let mode = if secret {
+                            SECRET_DIRECTORY_MODE
+                        } else {
+                            RESTORED_DIRECTORY_MODE
+                        };
+                        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode))
+                            .map_err(|error| {
+                                StoreError::failed(
+                                    "setting the mode of a restored directory",
+                                    &error,
+                                )
+                            })?;
+                    }
+                }
+                continue;
+            }
+            Err(error) => {
+                return Err(StoreError::failed("reading a restore destination", &error));
+            }
+        };
+        if found.file_type().is_symlink() {
+            return Err(StoreError::failed(
+                "restoring a file",
+                &Message(format!(
+                    "{} is a link, and a restore does not write through links",
+                    at.display()
+                )),
+            ));
+        }
+        if position + 1 < components.len() && !found.is_dir() {
+            return Err(StoreError::failed(
+                "restoring a file",
+                &Message(format!(
+                    "{} is in the way of a restored directory",
+                    at.display()
+                )),
+            ));
+        }
+    }
+    Ok(at)
 }
 
 /// Refuse a path that would write outside the root it is joined onto.
@@ -735,6 +964,24 @@ fn checksum(path: &Path) -> Result<String, StoreError> {
 
 /// Every file under a directory, as (path relative to `against`, full path).
 fn walk(directory: &Path, against: &Path) -> Result<Vec<(PathBuf, PathBuf)>, StoreError> {
+    // The directory this starts from, before anything is read out of it. Every entry
+    // inside is checked for being a link, and the root itself was not: a `generations`
+    // replaced by a link to somewhere else was read through, so a backup copied files
+    // from outside the state root and the restore's sweep **deleted** them. The test
+    // that was supposed to catch it counted the files left in the other directory, which
+    // cannot tell "wrote nothing" from "deleted everything". Found by review.
+    let start = std::fs::symlink_metadata(directory)
+        .map_err(|error| StoreError::failed("reading a directory to back it up", &error))?;
+    if start.file_type().is_symlink() {
+        return Err(StoreError::failed(
+            "reading a directory to back it up",
+            &Message(format!(
+                "{} is a link, and neither a backup nor a restore follows one",
+                directory.display()
+            )),
+        ));
+    }
+
     let mut found = Vec::new();
     let mut waiting = vec![directory.to_path_buf()];
     while let Some(next) = waiting.pop() {
@@ -743,9 +990,32 @@ fn walk(directory: &Path, against: &Path) -> Result<Vec<(PathBuf, PathBuf)>, Sto
         for entry in entries {
             let entry =
                 entry.map_err(|error| StoreError::failed("reading a directory entry", &error))?;
+            // The entry's own type, which does not follow a link. `is_dir` does follow
+            // one, so a symlinked directory here was descended into: a backup then
+            // copied whatever it pointed at, and the restore's removal sweep deleted
+            // files outside both roots on the way past. A link is skipped rather than
+            // followed, and rather than being treated as the file it names. Found by
+            // review, and it was the worst defect in this file.
+            let kind = entry
+                .file_type()
+                .map_err(|error| StoreError::failed("reading what a directory entry is", &error))?;
             let path = entry.path();
-            if path.is_dir() {
+            if kind.is_symlink() {
+                tracing::warn!(
+                    path = %path.display(),
+                    "a link inside a storage root is skipped rather than followed"
+                );
+                continue;
+            }
+            if kind.is_dir() {
                 waiting.push(path);
+                continue;
+            }
+            if !kind.is_file() {
+                tracing::warn!(
+                    path = %path.display(),
+                    "something inside a storage root is not a file, so it is skipped"
+                );
                 continue;
             }
             let relative = path.strip_prefix(against).unwrap_or(&path).to_path_buf();
@@ -897,6 +1167,146 @@ pub fn now() -> i64 {
     now_seconds()
 }
 
+/// Where the unfinished-restore mark lives.
+pub fn unfinished_path(state_root: &Path) -> PathBuf {
+    state_root.join(UNFINISHED)
+}
+
+/// Which archive a mark belongs to.
+///
+/// A hash of the whole manifest, so two archives are the same only when they carry
+/// the same files with the same checksums.
+fn fingerprint(manifest: &Manifest) -> String {
+    // The whole manifest, hashed, not the revision and the second. An account change
+    // does not move the configuration revision, so two archives taken in one second
+    // at one revision carried different files under one fingerprint, and the wrong
+    // one could finish the other's restore. Found by review.
+    let serialized = serde_json::to_vec(manifest).unwrap_or_default();
+    blake3::hash(&serialized).to_hex().to_string()
+}
+
+/// Say that a restore is under way, before anything is replaced.
+///
+/// The text is for the person who finds it. The file's existence is what a start
+/// reads, and the fingerprint is what a second restore reads: an archive that is not
+/// the one that left the mark must not be able to clear it, because the two carry
+/// different files and a mixture of both is not either of them. Found by review.
+pub fn mark_unfinished(
+    state_root: &Path,
+    archive: &Path,
+    manifest: &Manifest,
+) -> Result<(), StoreError> {
+    let path = unfinished_path(state_root);
+    let text = format!(
+        "{}\nA restore of {} started and did not finish.\nRun the same archive \
+         again to finish it. This server will not serve until it is gone.\n",
+        fingerprint(manifest),
+        archive.display()
+    );
+    // Written beside the mark and renamed on, so the mark is whole or absent and never
+    // half of one. Writing in place truncates a mark that is already there, and a crash
+    // in the middle leaves a fingerprint that matches no archive: the retry then reports
+    // a different archive and refuses the restore that would have finished. Found by
+    // review.
+    // Created fresh, for the reason the archive's own temporary is: the name is
+    // predictable and a link at it would send the mark somewhere else.
+    let partial = path.with_extension("partial");
+    match std::fs::remove_file(&partial) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(StoreError::failed("clearing a leftover mark", &error));
+        }
+    }
+    let mut opening = std::fs::OpenOptions::new();
+    opening.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opening.mode(crate::open::DATABASE_MODE);
+    }
+    {
+        use std::io::Write;
+        let mut fresh = opening
+            .open(&partial)
+            .map_err(|error| StoreError::failed("marking a restore as started", &error))?;
+        fresh
+            .write_all(text.as_bytes())
+            .map_err(|error| StoreError::failed("marking a restore as started", &error))?;
+    }
+    flush(&partial)?;
+    std::fs::rename(&partial, &path)
+        .map_err(|error| StoreError::failed("marking a restore as started", &error))?;
+    if let Some(parent) = path.parent() {
+        flush(parent)?;
+    }
+    Ok(())
+}
+
+/// Refuse when a mark from a different archive is there.
+///
+/// Called before a restore replaces anything. Finishing restore A with archive B
+/// leaves the files of B and whatever of A that B does not carry, and clears the
+/// mark that said so. Found by review.
+pub fn mark_allows(state_root: &Path, manifest: &Manifest) -> Result<(), StoreError> {
+    let path = unfinished_path(state_root);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(StoreError::failed(
+                "reading the mark a restore left",
+                &error,
+            ));
+        }
+    };
+    let held = text.lines().next().unwrap_or_default().trim();
+    if held == fingerprint(manifest) {
+        return Ok(());
+    }
+    Err(StoreError::failed(
+        "checking the mark a restore left",
+        &Message(format!(
+            "a restore of another archive started here and did not finish, so this \
+             state root is part one installation and part another. Finish that one \
+             first, with the archive it names in {}",
+            path.display()
+        )),
+    ))
+}
+
+/// Say that the restore finished.
+pub fn mark_finished(state_root: &Path) -> Result<(), StoreError> {
+    let path = unfinished_path(state_root);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(StoreError::failed(
+                "clearing the mark a restore left",
+                &error,
+            ));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        flush(parent)?;
+    }
+    Ok(())
+}
+
+/// Whether a restore started and did not finish.
+///
+/// Fail closed. A path that cannot be read is not a path that says no: the answer
+/// decides whether a server serves a mixture of two installations, so an unreadable
+/// answer counts as yes. Found by review.
+pub fn unfinished(state_root: &Path) -> bool {
+    match std::fs::metadata(unfinished_path(state_root)) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
+}
+
 /// Something to say, as an error this crate can carry.
 #[derive(Debug)]
 struct Message(String);
@@ -914,17 +1324,16 @@ impl std::error::Error for Message {}
 mod tests {
     use super::*;
 
-    /// A state root with a database, a generation, a configuration file and a
-    /// secret in it.
+    /// A state root with a database, a generation and a secret in it.
+    ///
+    /// No config root: an archive carries the generation, which is what the server runs,
+    /// and a restore writes the config root from it (ADR-013).
     fn a_server() -> (tempfile::TempDir, What) {
         let dir = tempfile::tempdir().unwrap();
-        let config_root = dir.path().join("config");
         let state_root = dir.path().join("state");
-        std::fs::create_dir_all(&config_root).unwrap();
         std::fs::create_dir_all(state_root.join("generations/1")).unwrap();
         std::fs::create_dir_all(state_root.join("secrets/dnssec")).unwrap();
 
-        std::fs::write(config_root.join("server.toml"), "max_retries = 4\n").unwrap();
         std::fs::write(
             state_root.join("generations/1/server.toml"),
             "max_retries = 4\n",
@@ -938,7 +1347,6 @@ mod tests {
         drop(store);
 
         let what = What {
-            config_root,
             state_root,
             telemetry: false,
             passphrase: Some(ariadne_core::Secret::new("a long enough passphrase")),
@@ -968,9 +1376,12 @@ mod tests {
             names.iter().any(|name| name == "control.sqlite"),
             "{names:?}"
         );
-        assert!(names.iter().any(|name| name == "server.toml"), "{names:?}");
         assert!(
-            names.iter().any(|name| name.contains("generations")),
+            names.iter().any(|name| name == "generations/current"),
+            "{names:?}"
+        );
+        assert!(
+            names.iter().any(|name| name == "generations/1/server.toml"),
             "{names:?}"
         );
         assert!(
@@ -986,16 +1397,15 @@ mod tests {
             "{names:?}"
         );
 
-        // Now wipe both roots and restore.
-        std::fs::remove_dir_all(&what.config_root).unwrap();
+        // Now wipe the state root and restore.
         std::fs::remove_dir_all(&what.state_root).unwrap();
         let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
         assert!(staged.sealed.is_empty(), "the secret could not be opened");
-        let written = put_in_place(&staged, &what.config_root, &what.state_root).unwrap();
+        let written = put_in_place(&staged, &what.state_root).unwrap();
         assert_eq!(written.len(), backed.manifest.entries.len());
 
         assert_eq!(
-            std::fs::read_to_string(what.config_root.join("server.toml")).unwrap(),
+            std::fs::read_to_string(what.state_root.join("generations/1/server.toml")).unwrap(),
             "max_retries = 4\n"
         );
         assert_eq!(
@@ -1040,14 +1450,13 @@ mod tests {
         let (dir, what) = a_server();
         let archive = dir.path().join("backup.tar.gz");
         write(&what, &archive).unwrap();
-        std::fs::remove_dir_all(&what.config_root).unwrap();
         std::fs::remove_dir_all(&what.state_root).unwrap();
 
         let staged = stage(&archive, "0.1.0", None).unwrap();
         assert_eq!(staged.sealed.len(), 1, "{:?}", staged.sealed);
-        put_in_place(&staged, &what.config_root, &what.state_root).unwrap();
+        put_in_place(&staged, &what.state_root).unwrap();
 
-        assert!(what.config_root.join("server.toml").exists());
+        assert!(what.state_root.join("generations/1/server.toml").exists());
         assert!(
             !what.state_root.join("secrets/dnssec/key").exists(),
             "a secret was written back as ciphertext"
@@ -1251,7 +1660,7 @@ mod tests {
         std::fs::remove_dir_all(what.state_root.join("secrets")).unwrap();
 
         let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
-        put_in_place(&staged, &what.config_root, &what.state_root).unwrap();
+        put_in_place(&staged, &what.state_root).unwrap();
 
         assert_eq!(
             std::fs::read_to_string(what.state_root.join("secrets/dnssec/key")).unwrap(),
@@ -1289,8 +1698,8 @@ mod tests {
         manifest.entries[first].blake3 = manifest.entries[second].blake3.clone();
         manifest.entries[second].blake3 = checksum;
 
-        let inside_first = inside(Root::State, &manifest.entries[first].path);
-        let inside_second = inside(Root::State, &manifest.entries[second].path);
+        let inside_first = inside(&manifest.entries[first].path);
+        let inside_second = inside(&manifest.entries[second].path);
         let crafted = dir.path().join("crafted.tar.gz");
         rewrite(
             &archive,
@@ -1314,9 +1723,7 @@ mod tests {
         let archive = dir.path().join("backup.tar.gz");
         write(&what, &archive).unwrap();
 
-        // Something the archive knows nothing about, in each directory a restore
-        // owns.
-        std::fs::write(what.config_root.join("blocking.toml"), "# later\n").unwrap();
+        // Something the archive knows nothing about, in a directory a restore owns.
         std::fs::write(
             what.state_root.join("generations/1/blocking.toml"),
             "# later\n",
@@ -1324,14 +1731,21 @@ mod tests {
         .unwrap();
 
         let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
-        put_in_place(&staged, &what.config_root, &what.state_root).unwrap();
+        // Said before it is done, as well as done.
+        assert!(
+            would_remove(&staged, &what.state_root)
+                .unwrap()
+                .iter()
+                .any(|path| path.ends_with(Path::new("generations/1/blocking.toml"))),
+            "the preview did not say what would go"
+        );
+        put_in_place(&staged, &what.state_root).unwrap();
 
         assert!(
-            !what.config_root.join("blocking.toml").exists(),
+            !what.state_root.join("generations/1/blocking.toml").exists(),
             "a restore left a file the archive does not carry"
         );
-        assert!(!what.state_root.join("generations/1/blocking.toml").exists());
-        assert!(what.config_root.join("server.toml").exists());
+        assert!(what.state_root.join("generations/1/server.toml").exists());
     }
 
     /// A database's write-ahead log goes with the database it belonged to. Left
@@ -1347,7 +1761,7 @@ mod tests {
         std::fs::write(what.state_root.join("control.sqlite-shm"), "old shared").unwrap();
 
         let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
-        put_in_place(&staged, &what.config_root, &what.state_root).unwrap();
+        put_in_place(&staged, &what.state_root).unwrap();
 
         assert!(!what.state_root.join("control.sqlite-wal").exists());
         assert!(!what.state_root.join("control.sqlite-shm").exists());
@@ -1367,7 +1781,7 @@ mod tests {
         std::fs::remove_dir_all(what.state_root.join("secrets")).unwrap();
 
         let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
-        put_in_place(&staged, &what.config_root, &what.state_root).unwrap();
+        put_in_place(&staged, &what.state_root).unwrap();
 
         let mode = std::fs::metadata(what.state_root.join("secrets/dnssec/key"))
             .unwrap()
@@ -1410,6 +1824,279 @@ mod tests {
         );
     }
 
+    /// The mark a restore leaves says a restore is under way, clears once, and
+    /// clears again without complaining. A start reads it to refuse a state root
+    /// that is part one installation and part another.
+    #[test]
+    fn the_mark_a_restore_leaves_says_it_is_unfinished() {
+        let (dir, what) = a_server();
+
+        // A manifest to fingerprint the mark with, from a real archive of this root.
+        let first = dir.path().join("first.tar.gz");
+        let manifest = write(&what, &first).unwrap().manifest;
+
+        assert!(!unfinished(&what.state_root));
+        mark_unfinished(&what.state_root, Path::new("an-archive.tar.gz"), &manifest).unwrap();
+        assert!(unfinished(&what.state_root));
+
+        // The archive that left the mark may clear it. Another one may not, because
+        // finishing one restore with a different archive leaves a mixture of both.
+        mark_allows(&what.state_root, &manifest).unwrap();
+        let other = Manifest {
+            created: manifest.created + 1,
+            ..manifest.clone()
+        };
+        let refused = mark_allows(&what.state_root, &other).expect_err("another archive");
+        assert!(refused.to_string().contains("another archive"), "{refused}");
+
+        // It says what to do, for the person who finds it.
+        let text = std::fs::read_to_string(unfinished_path(&what.state_root)).unwrap();
+        assert!(text.contains("an-archive.tar.gz"), "{text}");
+        assert!(text.contains("again"), "{text}");
+
+        mark_finished(&what.state_root).unwrap();
+        assert!(!unfinished(&what.state_root));
+        // Clearing what is already gone is not a failure: the restore calls this
+        // after a step that may have run before.
+        mark_finished(&what.state_root).unwrap();
+
+        // And it never travels in an archive, because it describes this machine's
+        // half-finished restore and not the installation being carried.
+        mark_unfinished(&what.state_root, Path::new("an-archive.tar.gz"), &manifest).unwrap();
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        assert!(
+            backed
+                .manifest
+                .entries
+                .iter()
+                .all(|entry| entry.path != Path::new(UNFINISHED)),
+            "the mark is in the archive"
+        );
+    }
+
+    /// An archive is about the state root, and a restore writes nothing outside it.
+    ///
+    /// `bootstrap.toml` is the reason this is worth a test. It says where every root is,
+    /// no archive carries it, and an earlier version of the sweep deleted it while
+    /// replacing the config root. Nothing here touches the config root at all now: the
+    /// caller writes it from the generation this put back. Found by review, twice.
+    #[test]
+    fn a_restore_writes_nothing_outside_the_state_root() {
+        let (dir, what) = a_server();
+        let config_root = dir.path().join("config");
+        std::fs::create_dir_all(&config_root).unwrap();
+        let bootstrap = config_root.join("bootstrap.toml");
+        std::fs::write(&bootstrap, "state_dir = \"/somewhere\"\n").unwrap();
+        std::fs::write(config_root.join("server.toml"), "# somebody's own\n").unwrap();
+
+        let archive = dir.path().join("backup.tar.gz");
+        write(&what, &archive).unwrap();
+        let staged = stage(&archive, "0.1.0", None).unwrap();
+        for entry in &staged.manifest.entries {
+            assert!(
+                !entry.path.starts_with(".."),
+                "an entry leaves the state root: {:?}",
+                entry.path
+            );
+        }
+        put_in_place(&staged, &what.state_root).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&bootstrap).unwrap(),
+            "state_dir = \"/somewhere\"\n",
+            "the restore wrote outside the state root"
+        );
+        assert_eq!(
+            std::fs::read_to_string(config_root.join("server.toml")).unwrap(),
+            "# somebody's own\n",
+            "the restore wrote outside the state root"
+        );
+    }
+
+    /// A link inside a root is skipped rather than followed.
+    ///
+    /// `is_dir` follows a link, so a symlinked directory was descended into: the backup
+    /// copied whatever it pointed at, and the restore's removal sweep deleted files
+    /// outside both roots on the way past. Found by review.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_inside_a_root_is_not_followed() {
+        let (dir, what) = a_server();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let theirs = outside.join("somebody-elses-file");
+        std::fs::write(&theirs, "not ours").unwrap();
+        std::os::unix::fs::symlink(&outside, what.state_root.join("generations/linked")).unwrap();
+
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        assert!(
+            backed
+                .manifest
+                .entries
+                .iter()
+                .all(|entry| !entry.path.starts_with("linked")),
+            "the backup followed a link out of the root"
+        );
+
+        let staged = stage(&archive, "0.1.0", None).unwrap();
+        put_in_place(&staged, &what.state_root).unwrap();
+        assert!(
+            theirs.exists(),
+            "the restore deleted a file outside the state root"
+        );
+    }
+
+    /// A backup refuses a planted link as well, and for the same reason: the walk would
+    /// copy files from outside the state root into the archive. Found by review.
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_does_not_read_through_a_planted_link() {
+        let (dir, what) = a_server();
+        let outside = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("somebody-elses-file"), "not ours").unwrap();
+        let generations = what.state_root.join("generations");
+        std::fs::remove_dir_all(&generations).unwrap();
+        std::os::unix::fs::symlink(&outside, &generations).unwrap();
+
+        let archive = dir.path().join("backup.tar.gz");
+        let refused = write(&what, &archive).expect_err("a backup read through a link");
+        assert!(refused.to_string().contains("link"), "{refused}");
+    }
+
+    /// The archive is readable by its owner and by nobody else.
+    ///
+    /// It can hold password verifiers in the clear when no passphrase was given, and
+    /// the process umask is not a promise about who reads it. Found by review.
+    #[cfg(unix)]
+    #[test]
+    fn the_archive_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (dir, what) = a_server();
+        let archive = dir.path().join("backup.tar.gz");
+        write(&what, &archive).unwrap();
+
+        let mode = std::fs::metadata(&archive).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, ARCHIVE_MODE, "{mode:o}");
+    }
+
+    /// A restore does not write through a link planted at its destination.
+    ///
+    /// `create_dir_all` and a plain join follow whatever is on disk, so a link inside
+    /// a root sent the write outside both roots, and so did a link holding the
+    /// temporary's name. Both found by review.
+    #[cfg(unix)]
+    #[test]
+    fn a_restore_does_not_write_through_a_planted_link() {
+        let (dir, what) = a_server();
+        let archive = dir.path().join("backup.tar.gz");
+        write(&what, &archive).unwrap();
+
+        // A directory component replaced by a link to somewhere else, with somebody
+        // else's file in it. The file is what proves the sweep did not walk through the
+        // link: a count of nothing cannot tell "wrote nothing" from "deleted
+        // everything", which is what the first version of this test asserted. Found by
+        // review.
+        let outside = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&outside).unwrap();
+        let theirs = outside.join("somebody-elses-file");
+        std::fs::write(&theirs, "not ours").unwrap();
+        let generations = what.state_root.join("generations");
+        std::fs::remove_dir_all(&generations).unwrap();
+        std::os::unix::fs::symlink(&outside, &generations).unwrap();
+
+        let staged = stage(&archive, "0.1.0", None).unwrap();
+        let refused = put_in_place(&staged, &what.state_root)
+            .expect_err("a restore wrote through a directory link");
+        assert!(refused.to_string().contains("link"), "{refused}");
+        assert!(
+            theirs.exists(),
+            "the sweep deleted a file outside the state root"
+        );
+        assert_eq!(
+            std::fs::read_dir(&outside).unwrap().count(),
+            1,
+            "something was written outside the state root"
+        );
+        std::fs::remove_file(&generations).unwrap();
+
+        // The temporary's name held by a link to a file outside.
+        let target = dir.path().join("target-file");
+        std::fs::write(&target, "not ours").unwrap();
+        std::fs::create_dir_all(what.state_root.join("generations/1")).unwrap();
+        std::os::unix::fs::symlink(
+            &target,
+            what.state_root.join("generations/1/server.restoring"),
+        )
+        .unwrap();
+
+        let staged = stage(&archive, "0.1.0", None).unwrap();
+        put_in_place(&staged, &what.state_root).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "not ours",
+            "the restore wrote through the planted temporary"
+        );
+    }
+
+    /// A failed backup leaves the archive it was replacing, because the final name
+    /// is written by a rename at the end. Found by review: the final name was
+    /// truncated first, so a failure destroyed the previous archive.
+    #[test]
+    fn a_failed_backup_leaves_the_previous_archive() {
+        let (dir, mut what) = a_server();
+        let archive = dir.path().join("backup.tar.gz");
+        write(&what, &archive).unwrap();
+        let before = std::fs::read(&archive).unwrap();
+
+        // Secrets with no passphrase is a refusal partway through the write.
+        std::fs::create_dir_all(what.state_root.join("secrets")).unwrap();
+        std::fs::write(what.state_root.join("secrets/key"), "a key").unwrap();
+        what.passphrase = None;
+        write(&what, &archive).expect_err("secrets with no passphrase");
+
+        assert_eq!(
+            std::fs::read(&archive).unwrap(),
+            before,
+            "the failed backup destroyed the previous archive"
+        );
+        assert!(
+            !archive.with_extension("partial").exists()
+                || std::fs::read(&archive).unwrap() == before,
+            "the archive itself changed"
+        );
+    }
+
+    /// Two archives with the same revision and second are still two archives.
+    ///
+    /// An account change does not move the configuration revision, so the fingerprint
+    /// hashes the whole manifest rather than the revision and the clock. Found by
+    /// review.
+    #[test]
+    fn two_archives_in_one_second_have_two_fingerprints() {
+        let (_dir, what) = a_server();
+        let manifest = Manifest {
+            version: what.version.clone(),
+            revision: 3,
+            created: 1_000,
+            encryption: None,
+            entries: vec![],
+        };
+        let other = Manifest {
+            entries: vec![Entry {
+                path: PathBuf::from("auth.sqlite"),
+                bytes: 1,
+                blake3: String::from("different"),
+                encrypted: false,
+            }],
+            ..manifest.clone()
+        };
+        assert_ne!(fingerprint(&manifest), fingerprint(&other));
+    }
+
     /// With a passphrase, what proves an identity is encrypted in the archive too.
     /// The storage layout marks that database as a secret.
     #[test]
@@ -1417,10 +2104,12 @@ mod tests {
         let (dir, what) = a_server();
         let store = crate::AuthStore::open(&what.state_root).unwrap();
         store
-            .put_credential(
+            .create_account(
                 "alice",
-                "$argon2id$a-verifier-nobody-should-read",
+                ariadne_core::Role::Admin,
                 None,
+                Some(crate::auth::tests::verifier()),
+                &crate::Actor::nobody("test"),
                 100,
             )
             .unwrap();
@@ -1450,9 +2139,10 @@ mod tests {
 
         std::fs::remove_file(what.state_root.join(crate::auth::FILE)).unwrap();
         let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
-        put_in_place(&staged, &what.config_root, &what.state_root).unwrap();
+        put_in_place(&staged, &what.state_root).unwrap();
         let store = crate::AuthStore::open(&what.state_root).unwrap();
-        assert!(store.credential("alice").unwrap().is_some());
+        let restored = store.account_named("alice").unwrap().expect("the account");
+        assert!(restored.can_log_in());
     }
 
     /// Without a passphrase the credentials still travel, because a backup nobody can

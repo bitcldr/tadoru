@@ -93,6 +93,21 @@ impl Problem {
         )
     }
 
+    /// A store failure, as the answer it deserves.
+    ///
+    /// `StoreError::Refused` is the caller asking the store to hold something it will
+    /// not hold, such as a name another account has. That is a 409 and not a 500: a
+    /// name collision reported as a server failure sends an operator looking for a
+    /// broken database. Everything else here is this server's problem. Found by review.
+    pub fn store(title: &str, error: &state::StoreError) -> Self {
+        match error {
+            state::StoreError::Refused { problem } => {
+                Self::new(StatusCode::CONFLICT, "refused", title, problem.clone())
+            }
+            other => Self::storage(title, other),
+        }
+    }
+
     pub fn unavailable(detail: impl Into<String>) -> Self {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -115,6 +130,21 @@ impl Problem {
                 error.problem.clone(),
             )
         }
+    }
+
+    /// A name, a role or a display name the server will not carry.
+    ///
+    /// The account version of `invalid`. That one carries the file, the setting and
+    /// the line, because a configuration failure is about a file. An account is not
+    /// configuration (ADR-021), so there is no line to name and the detail is the
+    /// whole of it.
+    pub fn invalid_account(detail: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid-account",
+            "That is not an account this server can carry",
+            detail,
+        )
     }
 
     /// A change written against a revision that is no longer current.

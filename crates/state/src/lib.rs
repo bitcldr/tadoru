@@ -16,7 +16,6 @@ pub mod auth;
 pub mod backup;
 pub mod control;
 pub mod error;
-pub mod leases;
 /// How a database is opened and migrated.
 ///
 /// Crate-private on purpose. It returns a `rusqlite::Connection`, and a caller
@@ -28,12 +27,14 @@ mod open;
 pub mod owner;
 pub mod telemetry;
 
-pub use auth::{AuthStore, Session, Token, TokenKind};
+pub use auth::{
+    Account, AccountChange, Actor, AuthStore, Change, Changed, Removed, Replaced, Session, Token,
+    TokenKind,
+};
 pub use control::{
     ControlStore, MAX_AUDIT_ROWS, MAX_GENERATION_BYTES, MAX_TEXT, Outcome, Recorded,
 };
 pub use error::StoreError;
-pub use leases::LeaseStore;
 pub use open::DATABASE_MODE;
 pub use owner::Owner;
 pub use telemetry::{
