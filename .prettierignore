@@ -1,0 +1,4 @@
+# Generated pages. A test compares them byte for byte with what the build renders, so a
+# formatter that pads a table or reflows an example fails the build. Change the code the
+# page comes from instead.
+manual/api.md

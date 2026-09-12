@@ -1,0 +1,119 @@
+# When something is refused
+
+Ariadne refuses rather than guesses, and every refusal names what is wrong. This page has
+the refusals you meet, and what to do about each one.
+
+## A setting the server cannot use
+
+A value outside its range is refused, and the message names the file, the setting and the
+problem:
+
+```
+ariadne: ./data/config/server.toml, setting latency_alpha: 500 hundredths is outside 1 to 100 hundredths
+```
+
+On a first start that stops the server, which is the right answer before anything is
+running. Once a revision is current, a refused edit is a refused revision instead. The last
+good configuration keeps serving, and the refusal goes in the audit trail. The watcher
+repeats the refusal every half minute until the file is fixed. A bad hand edit never takes
+DNS down.
+
+Over the API the same refusal is a 422 with a problem document, and the document names the
+file, the setting and the line. `ariadne config validate <file>` gives you the same answer
+before the server sees the file.
+
+## Two rules that cannot both hold
+
+`upstream_timeout_ms` must not outlive `resolution_deadline_ms`, and `minimum_ttl` must not
+exceed `maximum_ttl`. A floor above a ceiling is refused as a pair. Choosing one of the two
+silently serves a configuration nobody asked for.
+
+## A change that seems to do nothing
+
+Three changes take effect at the next start: moving the metrics endpoint, turning it off,
+and changing `udp_workers` for an address that is already served. The log names the change
+and says a restart is needed. Everything else takes effect as soon as the revision is
+current.
+
+A read of `GET /api/server` answers from the snapshot the query path is using. If it does
+not show your edit, the edit is not a revision yet. `GET /api/revisions` says whether it was
+refused, and why.
+
+## A start that stops
+
+The server serves the generation its pointer names, and it checks that generation against
+what was recorded for it first. Three things stop the start: a file that changed behind the
+server's back, a file nobody recorded, and a pointer that is gone. The message names the
+file and the way out.
+
+It does not fall back to an older revision. That leaves the pointer naming one revision and
+the server running another, and then nothing says which is current.
+
+There are three ways out, and the message names them.
+
+```bash
+# Which revisions are on disk. The pointer names the one that was being served.
+ls ./data/state/generations
+
+# Run revision 4's content again, as a new revision. Needs the server stopped.
+ariadne config rollback 4
+```
+
+The rollback reads revision 4 and checks it against its own record, so it never reads the
+damaged one. The second way out is a restore from a backup, which
+[backup.md](backup.md) covers. The third is to move the state root aside and start fresh,
+which loses the history and the accounts with it.
+
+## A restore that did not finish
+
+A start refuses a state root where a restore began and stopped. What is on disk is part
+one installation and part another. A server that runs on that mixture is worse than one
+that does not start. The message names the mark it found.
+
+Run the same archive again to finish the job. A backup is refused for the same reason until
+it is finished.
+
+## A state root an older build wrote
+
+A state root from an earlier build does not open. This project has no release, so such a
+root is a development one: `auth.sqlite` records a schema version this build refuses.
+Deleting that file is the way on, and a start with no account then writes a setup token.
+
+## The API refuses
+
+| Answer | Means                                                        | Do                                                     |
+| ------ | ------------------------------------------------------------ | ------------------------------------------------------ |
+| 401    | No credentials, or none this server knows                     | Log in again, or use a token that exists               |
+| 403    | A role that is not allowed, or a cookie without its forgery token | Use an account with the role, or send `x-csrf-token` |
+| 409    | The revision moved, or that change was already refused        | Read again and send the new `If-Match`                 |
+| 422    | A setting the server cannot use                               | Read the `setting` and `line` in the problem document  |
+| 429    | Too many failed attempts with this credential                 | Wait the seconds the answer names                      |
+| 503    | The query log is off, or a change did not settle in time      | For a change, read `GET /api/revisions` for the outcome |
+
+Every failure a handler raises is a problem document, as `application/problem+json`. It
+carries a stable `type`, a `title` that is the same for every failure of that kind, and a
+`detail` about this one. [api.md](api.md) lists the answers each route gives.
+
+Four requests never reach a handler, and those answer with a bare status and no problem
+document:
+
+- a body that is not JSON,
+- a content type a route does not take,
+- a body past the size limit,
+- a request that outlives the timeout.
+
+## The command line refuses
+
+`config apply`, `config edit`, `config rollback`, `accounts`, `backup` and `restore` take
+the state root's own lock, so they are refused while the server runs. The message says so
+and names the way in, which is the API. [cli.md](cli.md) has the table of which command
+needs what.
+
+## Nothing resolves
+
+Forwarding is off by default, so every name the server does not hold itself answers
+NXDOMAIN. Name some upstreams in `forwarders`, which
+[configuration.md](configuration.md) shows.
+
+`example.test` and `big.example.test` are compiled in and answer with no upstream, which is
+the quickest way to tell a resolution problem from a listener problem.

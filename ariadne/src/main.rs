@@ -911,6 +911,88 @@ fn install_metrics(address: SocketAddr) -> Result<(), Box<dyn std::error::Error>
 mod tests {
     use super::*;
 
+    /// The manual names every command and every flag.
+    ///
+    /// `manual/cli.md` is written rather than generated, because a page of `--help`
+    /// output is not a page anybody reads. The list of commands and flags is still the
+    /// code's, so this test owns it: a subcommand or a flag added without its mention in
+    /// the manual fails the build.
+    #[test]
+    fn the_manual_names_every_command_and_flag() {
+        use clap::CommandFactory as _;
+
+        let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the workspace root is one directory up")
+            .join("manual/cli.md");
+        let text = std::fs::read_to_string(&page).expect("the manual page is there");
+
+        let command = Args::command();
+        let mut missing = Vec::new();
+
+        // A global flag is on every subcommand, and the page lists those once in a
+        // table of its own, so the whole page is where to look for one.
+        let global: Vec<String> = command
+            .get_arguments()
+            .filter_map(clap::Arg::get_long)
+            .map(|flag| format!("--{flag}"))
+            .collect();
+        for flag in &global {
+            if !text.contains(flag) {
+                missing.push(flag.clone());
+            }
+        }
+
+        for group in command.get_subcommands() {
+            let name = group.get_name();
+            // The section for this group of commands, and not the whole page. A flag
+            // documented under the wrong command passed before this. Found by review.
+            let section = section(&text, name);
+            if section.is_empty() {
+                missing.push(format!("a section for {name}"));
+                continue;
+            }
+            for one in group.get_subcommands() {
+                if !section.contains(one.get_name()) {
+                    missing.push(format!("{name} {}", one.get_name()));
+                }
+                for flag in one.get_arguments().filter_map(clap::Arg::get_long) {
+                    let flag = format!("--{flag}");
+                    if !section.contains(&flag) && !global.contains(&flag) {
+                        missing.push(format!("{name} {} {flag}", one.get_name()));
+                    }
+                }
+            }
+            for flag in group.get_arguments().filter_map(clap::Arg::get_long) {
+                let flag = format!("--{flag}");
+                if !section.contains(&flag) && !global.contains(&flag) {
+                    missing.push(format!("{name} {flag}"));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "manual/cli.md does not name {missing:?}"
+        );
+    }
+
+    /// The part of the page under a heading that names this group of commands.
+    ///
+    /// The headings are ``## `ariadne config` `` and the like, and one heading can cover
+    /// two groups whose commands belong together.
+    fn section<'a>(text: &'a str, group: &str) -> &'a str {
+        for (index, _) in text.match_indices("\n## ") {
+            let rest = &text[index + 1..];
+            let heading = rest.lines().next().unwrap_or_default();
+            if !heading.contains(&format!("`ariadne {group}`")) {
+                continue;
+            }
+            let end = rest[1..].find("\n## ").map_or(rest.len(), |at| at + 1);
+            return &rest[..end];
+        }
+        ""
+    }
+
     /// A generation asking for the API on a network address is refused by the
     /// preflight, and the refusal names the setting to change. The whole point is
     /// that the operator learns at apply time rather than at the next restart, so
