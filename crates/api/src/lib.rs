@@ -22,6 +22,7 @@
 
 pub mod auth;
 pub mod problem;
+pub mod reference;
 pub mod routes;
 pub mod setup;
 

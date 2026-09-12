@@ -256,6 +256,18 @@ on a different account. The identifier never moves and is never reused (ADR-021)
 /api/accounts` answers with both, so a person works by name and a program works by
 identifier. Found by review.
 
+### Every route, in one page
+
+The reference is `manual/api.md`. One section per route: the role it needs, every
+parameter with its type, every answer, and a call you can run. It is rendered from the
+schema document rather than written, so the routes and answers it lists are the ones this
+build declares. `cargo test -p api` compares the committed page with what this build
+renders, and refuses a difference.
+
+It sits in the manual because its reader is running the server rather than changing it
+(ADR-024). This file stays the design: why the API is shaped this way, and what each
+convention costs. The reference says what it is.
+
 ### The schema is generated from the handlers
 
 `utoipa` derives the OpenAPI document from the types the handlers use, and the
@@ -314,9 +326,21 @@ history must not delay a configuration change.
 - [x] `/revisions` with the history, and `POST /revisions/{n}/rollback`.
 - [x] `/health`: liveness, the running revision, and the last failure.
 - [x] Problem documents (RFC 9457) carrying the setting and the line.
+- [x] `manual/api.md`, rendered from the schema (ADR-024). `cargo test -p api` compares
+      the committed page with what the build renders, and
+      `ARIADNE_WRITE_API_REFERENCE=1 cargo test -p api reference` writes it again.
 - [x] `utoipa` schema at `/api/openapi.json`, naming both ways to authenticate, the
       forgery, revision and idempotency headers, the entity tag on a read, and
-      `application/problem+json` on every failure.
+      `application/problem+json` on every failure a handler raises.
+- [x] Every answer a handler can give is declared. A script walked each
+      `#[utoipa::path]` block against its handler and found 54 missing answers. Most
+      were 500 from a store failure, and 429 from the per-credential attempt limit.
+      Review found the first one, and the script found the rest.
+- [ ] A rejection from an extractor answers `application/problem+json` too. A body that
+      is not JSON, and a content type a route does not take, are refused by axum with a
+      bare status and a text body. A client that matches on the problem type gets
+      neither. It needs a body extractor of ours around `Json`, which is a change to
+      every handler that takes a body.
 - [ ] `X-Forwarded-For` honoured only from configured proxy addresses. It needs
       the TCP listener, and ADR-018 holds that until the encrypted transports of
       phase 08 can give it TLS. Nothing reaches the socket through a proxy.

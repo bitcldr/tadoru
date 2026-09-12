@@ -1,0 +1,107 @@
+# Accounts
+
+An account is what the management API authenticates. There are three roles, an account is
+not configuration, and there is no account file: the whole of one lives in `auth.sqlite`
+inside the state root. The name, the role, the password verifier, the API tokens and the
+sessions have one lifecycle, so they live in one place (ADR-021).
+
+## The three roles
+
+| Role       | Can do                                                                                                           |
+| ---------- | ---------------------------------------------------------------------------------------------------------------- |
+| `admin`    | Anything, including the accounts and setting somebody else's password                                             |
+| `operator` | Changes settings, rolls back, reads the configuration, the query log and the statistics, and clears the query log |
+| `viewer`   | Reads the configuration, the query log and the statistics                                                        |
+
+There will not be a fourth. Only an administrator reads the account list, so "reads" for an
+operator and a viewer does not include who exists.
+
+## The first administrator
+
+A start with no account writes a one-time setup token, because nobody can use the API yet.
+The token lasts a day, it works once, and presenting it spends it.
+
+```bash
+S=./data/run/api.sock
+TOKEN=$(cat ./data/state/setup-token)
+curl -s -X POST --unix-socket $S \
+  -H 'content-type: application/json' \
+  -d "{\"token\":\"$TOKEN\",\"user\":\"alice\",\"password\":\"a long enough passphrase\"}" \
+  http://localhost/api/setup
+```
+
+That makes the account and spends the token in one transaction, and then the token file is
+deleted. It is not a configuration change, so it produces no revision.
+
+The server prints the token to a terminal only. A secret printed to a log lives in
+`journalctl` and in `docker logs` for as long as those are kept. So the token goes to a
+file at mode 0600 instead.
+
+## Logging in
+
+A program sends `Authorization: Bearer <id>.<secret>`. A browser logs in and gets a cookie
+plus a forgery token. [api.md](api.md) has the whole sequence as commands you can run, and
+every route that takes them.
+
+A change made with a cookie must echo the session's forgery token in the `x-csrf-token`
+header. A browser sends a cookie whether or not the page meant to. So a cookie on its own
+lets another site make a request in your name. A change without the header answers 403. A
+bearer token needs no forgery token, because a browser does not send one by itself.
+
+A session stays on the server that issued it. A restore ends the sessions the archive
+carried, and a failover in a later release asks for the password again.
+
+## Names and passwords
+
+A name is lower case letters, digits, and `-` `_` `.` at most 64 characters. Anything else
+is refused, so that one person cannot become two accounts. A display name is up to 128
+characters with no control characters, and it is what a person sees instead of the login
+name.
+
+A password is at least twelve characters, and there are no rules about which characters.
+Length is what makes a password hard to guess, and a rule about punctuation mostly makes
+people write it down. Passwords are stored as argon2id verifiers, never as text.
+
+An account can exist with no password, which is what an administrator adding somebody
+leaves behind. That person cannot set the first one themselves, because nothing can
+authenticate as an account with no password. An administrator sets it. After that, a change
+of your own password takes the password being replaced, so a borrowed session cannot lock
+its owner out.
+
+## API tokens
+
+A token acts as the account that made it, with that account's role. It is shown once, at
+the moment it is made, and stored as a hash. A token that is lost is revoked and replaced
+rather than recovered.
+
+Every role can make a token for itself and revoke its own. An administrator sees and
+revokes anybody's. A token does not expire.
+
+## Changing an account
+
+While the server runs, use the API. `POST /api/accounts` makes one. `PATCH` changes a
+role, a display name or the name. `DELETE` removes the account with its tokens and its
+sessions. `PUT /api/accounts/{account}/password` sets a password, and
+`GET /api/accounts/history` says what was done to the accounts and by whom.
+
+The routes take the account's identifier rather than its name, because a name moves and an
+identifier never does. `GET /api/accounts` answers with both, so a person works by name and
+a program works by identifier.
+
+With the server stopped, use `ariadne accounts`. [cli.md](cli.md) has every subcommand and
+flag.
+
+## Locked out
+
+The last administrator who can log in is not demoted, not removed, and not left without a
+usable password. There is no file to repair that from.
+
+If you are locked out anyway, there are two ways back. Stop the server and use
+`ariadne accounts password <name> --password-file ./passphrase`, which needs no current
+password. Or, for a server nobody can administer at all, let a start write a setup token
+and redeem it.
+
+A state root from an earlier build does not open, and that is the other way to lose the
+accounts. This project has no release, so such a root is a development one: `auth.sqlite`
+records a schema version this build refuses, and deleting that file is the way on. A start
+with no account then writes a setup token.

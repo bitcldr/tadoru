@@ -1,6 +1,12 @@
 # Ariadne Documentation
 
-Directory names sort in work order. Start at `00-project/00-vision.md`.
+This tree is the design: what to build, why, and in what order. Directory names sort in
+work order. Start at `00-project/00-vision.md`.
+
+A page that tells an operator what to do is not in this tree. It belongs to the manual,
+which the repository's own `README.md` links (ADR-024). Nothing here links into the manual,
+because a design page that depends on an operator page has the direction backwards. A task
+that says to write or update a manual page is the exception, and it names the file.
 
 ## Status
 
@@ -35,7 +41,7 @@ means the phase's exit criteria in its `00-phase.md` are met.
 | `00-project/`                    | Vision, architecture, decision log (ADRs), RFC index, doc style guide, storage layout, Rust style  |
 | `01-wire-format-and-transports/` | Phase 01: DNS wire format, UDP + TCP, EDNS, fuzzing                                                |
 | `02-forwarder-and-cache/`        | Phase 02: upstream forwarding, bounded L1 cache, negative caching                                  |
-| `03-config-store-and-api/`       | Phase 03: TOML config files, generations, SQLite state stores, HTTP API, query log                 |
+| `03-config-store-and-api/`       | Phase 03: TOML config files, generations, SQLite state stores, HTTP API, query log |
 | `04-blocking-and-first-deploy/`  | Phase 04: blocklists, client groups, local zone lite, packaging, benchmarks - first homelab deploy |
 | `05-recursive-resolver/`         | Phase 05: iterative resolution, QNAME minimization, ACLs, rate limiting                            |
 | `06-advanced-cache/`             | Phase 06: serve stale, prefetch, persistent cache                                                  |
