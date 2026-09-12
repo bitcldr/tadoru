@@ -4,7 +4,7 @@ Ariadne is a DNS + DHCP server written in Rust from scratch (Technitium-inspired
 homelab-targeted, learning-focused). **The `docs/` directory is the source of truth
 for what to build and how.** Read before coding:
 
-1. `docs/README.md` — map of all documentation.
+1. `docs/README.md` — map of the design tree, and where each phase stands.
 2. `docs/00-project/01-architecture.md` — crate layout and dependency rules
    (which crate may depend on which; violations are design bugs).
 3. `docs/00-project/02-decisions.md` — ADR log. Do not contradict an ADR without
@@ -16,6 +16,35 @@ for what to build and how.** Read before coding:
    test rules. Read before adding a method to an existing type.
 6. `docs/NN-*/00-phase.md` of the current phase — goal, exit criteria, and the
    ordered feature files. Implement feature files in order.
+
+## Two documentation trees
+
+`docs/` and `manual/` have different readers, and a page belongs to one of them.
+
+- `docs/` is for whoever changes the code: phases, feature designs, ADRs, and the
+  reasoning behind each decision. This is the source of truth for what to build.
+- `manual/` is for whoever runs the server: the API, the configuration, the CLI,
+  accounts, the query log, backup, and what a refusal means. It says what the server
+  does, and the reason only where the reason changes what somebody does. Design history
+  stays in `docs/`. `manual/README.md` is its index, and it lists only pages that exist.
+
+Rules:
+
+- Do not write a design in `manual/`, and do not write operator instructions in
+  `docs/`. A `docs/` page that a user needs is a `manual/` page in the wrong tree.
+- Links go one way. A `manual/` page can link into `docs/`, and a `docs/` page does not
+  link into `manual/`. The exception is a task that says to write or update a manual page,
+  which names the file. A design page that depends on an operator page has the direction
+  backwards.
+- Generate a reference page where the code already holds the facts. `manual/api.md`
+  comes from the OpenAPI document (`crates/api/src/reference.rs`), and a test refuses a
+  difference. Never hand-edit a generated page. Change the code it comes from.
+- A written manual page whose subject is a list the code owns gets a test that holds it to
+  that list. `manual/configuration.md` names every setting (`crates/config/src/raw.rs`),
+  and `manual/cli.md` names every command and flag (`ariadne/src/main.rs`). Add the page
+  entry in the same commit as the setting or the command, or the build fails.
+- A `manual/` page starts with the answer and stays in the plain English of the
+  `simple-english` skill, the same as `docs/`.
 
 ## Work order
 
@@ -201,7 +230,7 @@ characters on the subject line.
 | `refactor` | A change that leaves behavior alone                          |
 | `perf`     | A change made for speed, with a measurement in the body      |
 | `test`     | Tests and fuzz targets                                       |
-| `docs`     | `docs/`, `AGENTS.md`, and code comments                      |
+| `docs`     | `docs/`, `manual/`, `AGENTS.md`, and code comments           |
 | `build`    | Cargo manifests, the workspace, dependencies                 |
 | `ci`       | `.github/workflows/`                                         |
 | `chore`    | Everything else, such as `.gitignore` and tooling            |
@@ -240,6 +269,24 @@ Docs are the source of truth, so stale docs are bugs. Doc updates belong in the
   criteria) so it stays the truthful plan.
 - **Phase started, finished, or feature docs written?** Update the status table in
   `docs/README.md`.
+- **Behavior an operator sees changed? Update `manual/` in the same commit.** This is
+  not optional and it is not a follow-up. The page to open, by what changed:
+
+  | Changed                                            | Page                       |
+  | -------------------------------------------------- | -------------------------- |
+  | A setting, its default, its range, its file         | `manual/configuration.md`  |
+  | A command, a flag, what needs the server stopped    | `manual/cli.md`            |
+  | A route, a parameter, an answer                     | `manual/api.md` (generated) |
+  | A role, a password rule, a token, a session         | `manual/accounts.md`       |
+  | A query log column, retention, privacy              | `manual/query-log.md`      |
+  | What the archive holds, what a restore does         | `manual/backup.md`         |
+  | A new refusal, or a different message               | `manual/troubleshooting.md` |
+  | Where a file lands, a flag for a root, startup      | `manual/install.md`        |
+
+  A new page goes in the table in `manual/README.md` and in the table in the repository
+  `README.md`. A generated page is regenerated rather than edited. Two written pages are
+  held to the code by a test, so a setting or a command without its page entry fails the
+  build. The rest are held by nothing but this rule.
 - **Task done? Tick it immediately**, in the same commit as the code. Never leave a
   finished task unticked and never tick one that is not finished and tested. If a
   task turns out to be blocked, say so inline (`- [ ] X (needs Y from file NN)`)

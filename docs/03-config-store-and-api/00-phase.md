@@ -103,6 +103,12 @@ persistence hacks.
     staging, validate, activate. Built with the state root's own lock as the
     quiesce, so a backup needs the server stopped. The feature file says why and
     what that costs.
+15. The manual, which is the operator documentation for everything above (ADR-024). It
+    sits in `manual/` rather than here, because its reader runs the server rather than
+    changing it. `manual/api.md` is rendered from the schema document by
+    `cargo test -p api`, so the routes, parameters and answers it lists are the ones this
+    build declares. The written pages are `install.md`, `configuration.md`, `cli.md`,
+    `accounts.md`, `query-log.md`, `backup.md` and `troubleshooting.md`.
 
 ## What was built
 
@@ -150,6 +156,12 @@ reasoning and the open tasks.
 14. **Backup and restore.** One archive with a checksum per file and the secrets
     encrypted, and a restore that stages, checks, says what it will replace, and
     becomes a revision of its own.
+15. **The manual.** The operator tree this phase's work needed a home in (ADR-024).
+    `manual/api.md` is rendered from the schema document. `install.md`,
+    `configuration.md`, `cli.md`, `accounts.md`, `query-log.md`, `backup.md` and
+    `troubleshooting.md` are written, and two of them are held to the code by a test.
+    The settings page names every setting the raw types carry, and the command page
+    names every command and flag the binary takes.
 
 ## Starting and stopping
 

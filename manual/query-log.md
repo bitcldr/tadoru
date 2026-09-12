@@ -1,0 +1,81 @@
+# The query log
+
+An answered query becomes a row in SQLite, and you read the rows back over the API by
+time range, client and limit. Two settings decide what a row carries. The redaction
+happens at the moment of writing, rather than at the moment of reading.
+
+Writing is batched through a bounded queue, so a burst larger than the queue drops rows
+rather than slowing the answers down. The read says how many it dropped inside the range
+you asked for.
+
+## What a row holds
+
+When the query arrived, which client asked, what was asked for, what was answered, how
+long this server took, and where the answer came from. The source is `cache`, `forwarded`,
+`local` or `blocked`.
+
+There is a column for the upstream that answered, and nothing fills it in yet. The reply
+does not carry which address gave it, and reporting that is still to be built.
+
+## Reading it
+
+```bash
+S=./data/run/api.sock
+A="authorization: Bearer $TOK"
+
+# The last hundred rows, newest first.
+curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?limit=100"
+
+# One client, between two moments, in milliseconds since the Unix epoch.
+curl -s --unix-socket $S -H "$A" \
+  "http://localhost/api/queries?client=192.0.2.10&from=1788900000000&to=1788999999999"
+
+# Hour by hour, and the busiest names.
+curl -s --unix-socket $S -H "$A" http://localhost/api/stats/hourly
+curl -s --unix-socket $S -H "$A" "http://localhost/api/stats/top?kind=domains&limit=20"
+```
+
+Every role reads the log and the statistics. [api.md](api.md) has each parameter, its
+range, and what the answer carries.
+
+The answer says how many rows were dropped inside the range, so an incomplete answer says
+so rather than looking complete. A log with gaps and no way to know is worse than one that
+reports what it lost.
+
+The hourly buckets carry the counts and the latency at the middle and at the tail. A
+bucket is kept for 400 days after the hour it counts, so it outlives the rows it was
+folded from. A question about last month has an answer after those rows are gone.
+
+## Privacy
+
+`store_names` and `store_clients` decide what a row carries, and both are on by default.
+Turning one off stops new rows carrying that value. What is not written cannot leak: not
+through a backup, not through a stolen disk, and not through a route somebody adds in two
+years.
+
+Turning a setting off does not erase the rows already there. The answer to that change says
+how many rows still carry the value. Saying nothing leaves you believing the rows are
+clean. To clear them as well:
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' -d '{"column":"name","purge":true}' \
+  http://localhost/api/queries/redact
+```
+
+`purge` drops the aggregates built from that column too. A cleared row and a kept top list
+leave the value readable in the list. Somebody asking for a value to be gone means the list
+as well.
+
+The clearing is written down in the query log's own record: when, which column, how many
+rows, and who asked. Clearing a column is a thing somebody did, so it is a thing the record
+holds.
+
+Only an operator or an administrator clears a column.
+
+## How long a row is kept
+
+`retention_days` is 30 by default, and it takes 1 to 3650. Pruning has a size bound as
+well, fixed at 512 MiB, so a busy server does not fill a disk before the days run out.
+That bound is not a setting. [configuration.md](configuration.md) has the settings that
+are.

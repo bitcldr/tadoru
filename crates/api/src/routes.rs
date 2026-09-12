@@ -105,17 +105,25 @@ pub struct Health {
 /// A change the server refused.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Failure {
+    /// The revision the refused change asked for. The number is spent: a refusal is
+    /// in the history like anything else.
     pub revision: u64,
+    /// Why it was refused, in the words the caller was given.
     pub problem: String,
+    /// When it was refused, in seconds since the Unix epoch.
     pub at: i64,
 }
 
 /// Liveness, and what is running.
+///
+/// Open: no credentials, because a monitoring system has to be able to ask whether the
+/// server is up.
 #[utoipa::path(
     get,
     path = "/api/health",
+    tag = "health",
     security(),
-    responses((status = 200, body = Health, description = "The server is answering")),
+    responses((status = 200, body = Health, description = "The server is answering", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}}))),
 )]
 async fn health(State(state): State<ApiState>) -> axum::response::Response {
     let snapshot = state.live.snapshot();
@@ -172,11 +180,19 @@ fn tagged(revision: u64, body: impl IntoResponse) -> axum::response::Response {
 }
 
 /// The OpenAPI document for this API.
+///
+/// Open: no credentials, because it is documentation.
 #[utoipa::path(
     get,
     path = "/api/openapi.json",
+    tag = "health",
     security(),
-    responses((status = 200, description = "The OpenAPI document")),
+    responses((
+        status = 200,
+        body = serde_json::Value,
+        content_type = "application/json",
+        description = "The OpenAPI document, as OpenAPI 3.1",
+    )),
 )]
 async fn openapi() -> impl IntoResponse {
     use utoipa::OpenApi as _;
@@ -190,16 +206,22 @@ async fn openapi() -> impl IntoResponse {
 }
 
 /// How this server resolves.
+///
+/// Role: any role.
 #[utoipa::path(
     get,
     path = "/api/server",
+    tag = "configuration",
     responses(
         (
             status = 200,
-            description = "The resolver settings that are running",
+            body = config::raw::Server,
+            description = "The resolver settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies",
             headers(("etag" = String, description = "The revision this answer is from. Send it back as If-Match to write against it")),
+            example = json!({"forwarders": ["1.1.1.1", "9.9.9.9"], "resolution_deadline_ms": 3000, "upstream_timeout_ms": 2000, "max_retries": 2, "latency_alpha": 20, "cache_bytes": 67108864, "minimum_ttl": 0, "maximum_ttl": 86400, "failure_ttl": 60, "store_names": true, "store_clients": true, "retention_days": 30}),
         ),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn read_server(
@@ -220,16 +242,22 @@ async fn read_server(
 }
 
 /// What this machine does.
+///
+/// Role: any role.
 #[utoipa::path(
     get,
     path = "/api/node",
+    tag = "configuration",
     responses(
         (
             status = 200,
-            description = "The node settings that are running",
+            body = config::raw::Node,
+            description = "The node settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies",
             headers(("etag" = String, description = "The revision this answer is from. Send it back as If-Match to write against it")),
+            example = json!({"listen": ["127.0.0.1:5300"], "metrics_listen": "127.0.0.1:9153", "api_listen": "", "udp_workers": 0}),
         ),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn read_node(State(state): State<ApiState>, headers: HeaderMap) -> axum::response::Response {
@@ -243,14 +271,19 @@ async fn read_node(State(state): State<ApiState>, headers: HeaderMap) -> axum::r
     )
 }
 
-/// Who has an account, and what they may do.
+/// Who has an account, and what each of them is allowed to do.
+///
+/// Role: `admin`, because who exists is not part of what a reader reads.
 #[utoipa::path(
     get,
     path = "/api/accounts",
+    tag = "accounts",
     responses(
-        (status = 200, body = Vec<AccountRow>, description = "The accounts, by name"),
+        (status = 200, body = Vec<AccountRow>, description = "The accounts, by name", example = json!([{"id": "b470dfe3a6d01b92", "name": "alice", "role": "admin", "can_log_in": true, "created_at": 1789137404, "updated_at": 1789137404}, {"id": "7de6046c6554b95c", "name": "bob", "role": "operator", "display": "Bob Smith", "can_log_in": false, "created_at": 1789137404, "updated_at": 1789137404}])),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that may not read this"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to read this"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn read_accounts(
@@ -276,19 +309,25 @@ async fn read_accounts(
 }
 
 /// Make an account.
+///
+/// Role: `admin`.
 #[utoipa::path(
     post,
     path = "/api/accounts",
+    tag = "accounts",
     params(
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
-    request_body = NewAccount,
+    request_body(content = NewAccount, example = json!({"name": "bob", "role": "operator", "display": "Bob Smith"})),
     responses(
-        (status = 201, body = AccountRow, description = "The account now exists, and has no password"),
+        (status = 201, body = AccountRow, description = "The account now exists, and has no password", example = json!({"id": "7de6046c6554b95c", "name": "bob", "role": "operator", "display": "Bob Smith", "can_log_in": false, "created_at": 1789137404, "updated_at": 1789137404})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that may not change who exists"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change who exists, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "That name is taken"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A name or a role the server cannot use"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or not an object"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn create_account(
@@ -351,22 +390,28 @@ async fn create_account(
     }
 }
 
-/// Change what an account may do, what it is called, or the name shown for it.
+/// Change an account's role, its name, or the name shown for it.
+///
+/// Role: `admin`.
 #[utoipa::path(
     patch,
     path = "/api/accounts/{account}",
+    tag = "accounts",
     params(
-        ("account" = String, Path, description = "The account's identifier, which a rename does not move"),
+        ("account" = String, Path, description = "The account's identifier, which a rename does not move", example = "7de6046c6554b95c"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
-    request_body = ChangeAccount,
+    request_body(content = ChangeAccount, example = json!({"role": "viewer", "display": "Bob"})),
     responses(
-        (status = 200, body = AccountRow, description = "The account as it is now"),
+        (status = 200, body = AccountRow, description = "The account as it is now", example = json!({"id": "7de6046c6554b95c", "name": "bob", "role": "viewer", "display": "Bob", "can_log_in": true, "created_at": 1789137404, "updated_at": 1789137416})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that may not change who exists"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change who exists, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No account with that identifier"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The new name is taken, or this is the last administrator"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A name or a role the server cannot use"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or not an object"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn patch_account(
@@ -441,19 +486,24 @@ async fn patch_account(
 }
 
 /// Remove an account, and everything that proves it.
+///
+/// Role: `admin`.
 #[utoipa::path(
     delete,
     path = "/api/accounts/{account}",
+    tag = "accounts",
     params(
-        ("account" = String, Path, description = "The account's identifier, which a rename does not move"),
+        ("account" = String, Path, description = "The account's identifier, which a rename does not move", example = "7de6046c6554b95c"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
     responses(
         (status = 204, description = "The account, its tokens and its sessions are gone"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that may not change who exists"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change who exists, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No account with that identifier"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The last administrator who can log in"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn delete_account(
@@ -493,13 +543,18 @@ async fn delete_account(
 }
 
 /// What was done to the accounts, and by whom.
+///
+/// Role: `admin`.
 #[utoipa::path(
     get,
     path = "/api/accounts/history",
+    tag = "accounts",
     responses(
-        (status = 200, body = Vec<AccountChangeRow>, description = "The newest changes first"),
+        (status = 200, body = Vec<AccountChangeRow>, description = "The newest changes first, and at most 200 of them", example = json!([{"at": 1789137416, "actor": "b470dfe3a6d01b92", "actor_name": "alice", "action": "password", "account": "7de6046c6554b95c", "name": "bob"}, {"at": 1789137404, "actor": "b470dfe3a6d01b92", "actor_name": "alice", "action": "create", "account": "7de6046c6554b95c", "name": "bob", "detail": "operator"}])),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that may not read this"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to read this"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn account_history(
@@ -611,13 +666,19 @@ pub struct AccountRow {
     /// Immutable. What a change is recorded against, and what a rename does not
     /// move.
     pub id: String,
+    /// What somebody types to log in: lower case letters, digits, and `-` `_` `.`.
     pub name: String,
+    /// `admin`, `operator` or `viewer`.
     pub role: String,
+    /// The name to show a person instead of the login name. Absent for an account
+    /// without one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display: Option<String>,
     /// Whether this account has a password. An account can exist without one.
     pub can_log_in: bool,
+    /// When the account was made, in seconds since the Unix epoch.
     pub created_at: i64,
+    /// When it last changed, in seconds since the Unix epoch.
     pub updated_at: i64,
 }
 
@@ -638,17 +699,25 @@ impl From<&state::Account> for AccountRow {
 /// One account change, as a read answers it.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AccountChangeRow {
+    /// When it happened, in seconds since the Unix epoch.
     pub at: i64,
     /// Who did it, by identifier, or `setup` or `cli` for the ones nobody was logged
     /// in for.
     pub actor: String,
-    /// The name that actor had at the time. Here as well as the identifier, so a reader
-    /// recognises who it was without joining a row that can be gone. Found by review:
-    /// the store recorded this and the answer dropped it.
+    /// The name that actor had at the time, so a reader recognises who it was without
+    /// looking up a row that can be gone.
+    // Here as well as the identifier because the store records both, and the first
+    // version of this answer dropped this one. Found by review.
     pub actor_name: String,
+    /// What was done: `create`, `rename`, `role`, `display`, `password`, `delete`,
+    /// `token` or `revoke-token`.
     pub action: String,
+    /// Which account it was done to, by identifier.
     pub account: String,
+    /// The name that account had at the time.
     pub name: String,
+    /// What changed, in a few words: the new role, the new name, or a token's label.
+    /// Never a secret.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -670,9 +739,13 @@ impl From<&state::AccountChange> for AccountChangeRow {
 /// An account to make.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 pub struct NewAccount {
+    /// The name to log in with: lower case letters, digits, and `-` `_` `.`, at most
+    /// 64 characters. Refused otherwise, so that one person cannot become two accounts.
     pub name: String,
     /// `admin`, `operator` or `viewer`. Required: there is no safe one to assume.
     pub role: String,
+    /// The name to show a person instead of the login name. At most 128 characters and
+    /// no control characters.
     #[serde(default)]
     pub display: Option<String>,
 }
@@ -680,34 +753,46 @@ pub struct NewAccount {
 /// What to change about an account. Anything left out is left alone.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 pub struct ChangeAccount {
-    /// A new name. The tokens and the sessions stay.
+    /// A new name: lower case letters, digits, and `-` `_` `.`, at most 64 characters.
+    /// The tokens and the sessions stay, because they hang off the identifier rather
+    /// than the name.
     #[serde(default)]
     pub name: Option<String>,
+    /// A new role: `admin`, `operator` or `viewer`.
     #[serde(default)]
     pub role: Option<String>,
-    /// The name to show. An empty string clears it.
+    /// The name to show, at most 128 characters and no control characters. An empty
+    /// string clears it.
     #[serde(default)]
     pub display: Option<String>,
 }
 
 /// Change the settings this names, and leave the rest of the file alone.
+///
+/// Role: `operator` or `admin`.
 #[utoipa::path(
     patch,
     path = "/api/server",
+    tag = "configuration",
     params(
         ("if-match" = Option<String>, Header, description = "The revision you read, as an entity tag. A change written against an older one is refused with 409"),
         ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
-    request_body = serde_json::Value,
+    request_body(
+        content = config::raw::Server,
+        description = "The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key this server does not know is refused rather than ignored",
+        example = json!({"max_retries": 4}),
+    ),
     responses(
-        (status = 200, description = "Applied, with the revision it became"),
+        (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:2644e6b680cedf4d73fba923"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that may not change the configuration"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that has moved, or a change already refused"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn patch_server(
@@ -825,23 +910,32 @@ async fn still_carried(
     }
 }
 
+/// Change what this machine does, one setting at a time.
+///
+/// Role: `operator` or `admin`.
 #[utoipa::path(
     patch,
     path = "/api/node",
+    tag = "configuration",
     params(
         ("if-match" = Option<String>, Header, description = "The revision you read, as an entity tag. A change written against an older one is refused with 409"),
         ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
-    request_body = serde_json::Value,
+    request_body(
+        content = config::raw::Node,
+        description = "The settings to change. Anything left out is left alone. A key this server does not know is refused rather than ignored",
+        example = json!({"udp_workers": 4}),
+    ),
     responses(
-        (status = 200, description = "Applied, with the revision it became"),
+        (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:9f31c0a7de54b18e2b7ac641"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that may not change the configuration"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that has moved, or a change already refused"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn patch_node(
@@ -865,23 +959,33 @@ async fn patch_node(
 }
 
 /// Replace the whole file with the text in the body.
+///
+/// Role: `operator` or `admin`.
 #[utoipa::path(
     put,
     path = "/api/server",
+    tag = "configuration",
     params(
         ("if-match" = Option<String>, Header, description = "The revision you read, as an entity tag. A change written against an older one is refused with 409"),
         ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
-    request_body = String,
+    request_body(
+        content = String,
+        content_type = "text/plain",
+        description = "The whole file, as its own text. Not JSON: this replaces the file, comments and all",
+        example = "# what this server forwards to\nforwarders = [\"1.1.1.1\", \"9.9.9.9\"]\nmax_retries = 3\n",
+    ),
     responses(
-        (status = 200, description = "Applied, with the revision it became"),
+        (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:57bd2e94af10c8d63e0b95f2"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that may not change the configuration"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that has moved, or a change already refused"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn replace_server(
@@ -900,23 +1004,34 @@ async fn replace_server(
     apply(&state, &headers, payload, &caller).await
 }
 
+/// Replace `node.toml` with the text in the body.
+///
+/// Role: `operator` or `admin`.
 #[utoipa::path(
     put,
     path = "/api/node",
+    tag = "configuration",
     params(
         ("if-match" = Option<String>, Header, description = "The revision you read, as an entity tag. A change written against an older one is refused with 409"),
         ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
-    request_body = String,
+    request_body(
+        content = String,
+        content_type = "text/plain",
+        description = "The whole file, as its own text. Not JSON: this replaces the file, comments and all",
+        example = "# what this machine answers on\nlisten = [\"127.0.0.1:5300\"]\nudp_workers = 4\n",
+    ),
     responses(
-        (status = 200, description = "Applied, with the revision it became"),
+        (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:c8a4f61b0d97e532ab146d80"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that may not change the configuration"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that has moved, or a change already refused"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn replace_node(
@@ -940,19 +1055,26 @@ async fn replace_node(
 pub struct Setup {
     /// The token from the file in the state root.
     pub token: String,
-    /// The name the first administrator will have.
+    /// The name the first administrator will have: lower case letters, digits, and
+    /// `-` `_` `.`, at most 64 characters.
     pub user: String,
+    /// Their password, at least 12 characters. There are no rules about which
+    /// characters: length is what makes a password hard to guess.
     pub password: String,
 }
 
 /// Who somebody is, after they proved it.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Identity {
-    /// The account's immutable identifier, which is what a change names. Here because
-    /// only an administrator can read the account list, so without it a viewer had no way
-    /// to learn the identifier their own password change needs. Found by review.
+    /// The account's immutable identifier, which is what a change to this account
+    /// names.
+    // Here because only an administrator reads the account list, so without it somebody
+    // who is not one had no way to learn the identifier their own password change needs.
+    // Found by review.
     pub id: String,
+    /// The name that account logs in with.
     pub user: String,
+    /// `admin`, `operator` or `viewer`.
     pub role: String,
     /// The value a page echoes in the `x-csrf-token` header, for a session. A
     /// bearer token needs none, because a browser does not send one by itself.
@@ -961,15 +1083,23 @@ pub struct Identity {
 }
 
 /// Create the first administrator, once, with the setup token (ADR-008).
+///
+/// Open: no credentials, because the token is the credential and it works once.
 #[utoipa::path(
     post,
     path = "/api/setup",
+    tag = "session",
     security(),
-    request_body = Setup,
+    request_body(content = Setup, example = json!({"token": "aa11bb22cc33.9c459c458bee553bf742646574ac3299e0d29315c25230cfbabc28950e8c0f3a", "user": "alice", "password": "a long enough passphrase"})),
     responses(
-        (status = 200, body = Identity, description = "The first administrator now exists"),
+        (status = 200, body = Identity, description = "The first administrator now exists", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin"})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "Not the setup token, or it is spent"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "A name this server will not carry"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A name this server will not carry, or a password too short to be one"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "An account with that name already exists"),
     ),
 )]
 async fn setup(
@@ -1155,20 +1285,28 @@ impl From<state::StoreError> for Refusal {
 /// What a login is asked for.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 pub struct Login {
+    /// The name the account logs in with.
     pub user: String,
+    /// The password. A wrong one costs the same time as a name that does not exist.
     pub password: String,
 }
 
 /// Log in, and get a session cookie.
+///
+/// Open: no credentials, because this is where credentials are presented.
 #[utoipa::path(
     post,
     path = "/api/session",
+    tag = "session",
     security(),
-    request_body = Login,
+    request_body(content = Login, example = json!({"user": "alice", "password": "a long enough passphrase"})),
     responses(
-        (status = 200, body = Identity, description = "Logged in, with the cookie set"),
+        (status = 200, body = Identity, description = "Logged in, with the cookie set", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309"})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "Those are not credentials this server knows"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts for that name"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
     ),
 )]
 async fn log_in(
@@ -1225,7 +1363,8 @@ async fn log_in(
             );
             return Problem::storage(
                 "The stored password could not be read",
-                "this account's password verifier is damaged, so no password can be                  checked against it. Set a password for the account again",
+                "this account's password verifier is damaged, so no password can be \
+                 checked against it. Set a password for the account again",
             )
             .into_response();
         }
@@ -1319,15 +1458,25 @@ static ABSENT_VERIFIER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|
 });
 
 /// End this session.
+///
+/// Role: any role, and your own session only. For a cookie rather than a bearer
+/// token.
 #[utoipa::path(
     delete,
     path = "/api/session",
+    tag = "session",
+    security(("session" = [])),
     params(
-        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
+        ("cookie" = String, Header, description = "The session cookie, as `ariadne_session=<id>.<secret>`. This route is for a cookie only"),
+        ("x-csrf-token" = String, Header, description = "The forgery token the login answered with. Required here, because another site must not be able to log somebody out"),
     ),
     responses(
         (status = 204, description = "The session is over"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "There was no session to end"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A bearer token was sent, and this route ends a cookie's session"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No session to end"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The session's forgery token is missing or wrong"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Ending the session failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn log_out(State(state): State<ApiState>, headers: HeaderMap) -> axum::response::Response {
@@ -1347,7 +1496,7 @@ async fn log_out(State(state): State<ApiState>, headers: HeaderMap) -> axum::res
     if let Some(id) = auth::session_id(&headers)
         && let Err(error) = state.auth.forget_session(&id)
     {
-        return Problem::storage("The session could not be ended", error).into_response();
+        return Problem::storage("Ending the session failed", error).into_response();
     }
     // The cookie goes as well, or the browser keeps sending one that is dead.
     (
@@ -1366,32 +1515,46 @@ async fn log_out(State(state): State<ApiState>, headers: HeaderMap) -> axum::res
 /// What a range query asks for.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 pub struct Range {
-    /// From this moment, in milliseconds since the Unix epoch.
+    /// From this moment, in milliseconds since the Unix epoch. Left out, it means the
+    /// oldest row the log still holds.
+    #[param(example = 1789134000000_i64)]
     pub from: Option<i64>,
-    /// To this moment. The default is now.
+    /// To this moment, in milliseconds since the Unix epoch. The default is now.
+    #[param(example = 1789137600000_i64)]
     pub to: Option<i64>,
-    /// One client's address, or every client.
+    /// One client's address. Leave it out for every client.
+    #[param(example = "192.0.2.10")]
     pub client: Option<String>,
-    /// How many rows at most, newest first.
+    /// How many rows at most, newest first. A thousand by default, which is also the
+    /// most one answer carries: read a page at a time by moving `to` back.
+    #[param(example = 100)]
     pub limit: Option<usize>,
 }
 
 /// One row of the query log, as the API answers it.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Query {
+    /// When the query arrived, in milliseconds since the Unix epoch.
     pub at: i64,
-    /// Absent when `store_clients` was off when the row was written.
+    /// Absent for a row written with `store_clients` off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
-    /// Absent when `store_names` was off when the row was written.
+    /// Absent for a row written with `store_names` off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The record type asked for, as its number: 1 is A, 28 is AAAA, 15 is MX.
     pub qtype: u16,
+    /// The response code answered: 0 is NOERROR, 2 is SERVFAIL, 3 is NXDOMAIN.
     pub rcode: u16,
+    /// How many records the answer carried.
     pub answers: u32,
+    /// How long this server took, in microseconds, from arrival to answer.
     pub elapsed_us: u64,
     /// `cache`, `forwarded`, `local` or `blocked`.
     pub source: String,
+    /// Which upstream answered. Always absent today: the reply does not carry which
+    /// address gave it, and reporting that is an open task in the query log's own
+    /// design (`11-query-log.md`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
 }
@@ -1399,6 +1562,7 @@ pub struct Query {
 /// What a range query answered, and whether it is the whole answer.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Queries {
+    /// The rows, newest first.
     pub rows: Vec<Query>,
     /// How many rows were dropped inside the interval asked for.
     ///
@@ -1417,15 +1581,20 @@ pub struct Queries {
 pub const MAX_QUERY_ROWS: usize = 1000;
 
 /// What was asked, and answered, between two moments.
+///
+/// Role: any role.
 #[utoipa::path(
     get,
     path = "/api/queries",
+    tag = "query log",
     params(Range),
     responses(
-        (status = 200, body = Queries, description = "The rows, newest first"),
+        (status = 200, body = Queries, description = "The rows, newest first", example = json!({"rows": [{"at": 1789137428125_i64, "client": "192.0.2.10", "name": "example.com.", "qtype": 1, "rcode": 0, "answers": 2, "elapsed_us": 14213, "source": "forwarded"}], "dropped_in_range": 0})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range or a client this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn queries(
@@ -1500,11 +1669,12 @@ async fn queries(
 /// What a redaction asks for.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 pub struct Redact {
-    /// `name` or `client`.
+    /// Which column to clear: `name` or `client`.
     pub column: String,
-    /// Also drop the aggregates built from that column. Clearing the rows and
-    /// leaving the top list would leave the value readable in the list, which is not
-    /// what somebody asking for it to be gone means (`13-stats.md`).
+    /// Also drop the aggregates built from that column. Off by default.
+    ///
+    /// A cleared row and a kept top list leave the value readable in the list. Somebody
+    /// asking for a value to be gone means the list too (`13-stats.md`).
     #[serde(default)]
     pub purge: bool,
 }
@@ -1512,6 +1682,7 @@ pub struct Redact {
 /// What a redaction did.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Redacted {
+    /// Which column was cleared: `name` or `client`.
     pub column: String,
     /// How many rows changed.
     pub rows: usize,
@@ -1523,22 +1694,27 @@ pub struct Redacted {
 /// Clear a column in the rows already written.
 ///
 /// Turning a privacy setting off stops new rows carrying a value
-/// (`12-privacy-levels.md`). This is what an operator asks for when the old rows
-/// have to go as well, and it is written down in the query log's own record of
-/// redactions, because clearing a column is a thing somebody did.
+/// (`12-privacy-levels.md`). This clears the rows that are already there. It is written
+/// down in the query log's own record, because clearing a column is a thing somebody
+/// did.
+///
+/// Role: `operator` or `admin`.
 #[utoipa::path(
     post,
     path = "/api/queries/redact",
+    tag = "query log",
     params(
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
-    request_body = Redact,
+    request_body(content = Redact, example = json!({"column": "client", "purge": false})),
     responses(
-        (status = 200, body = Redacted, description = "The column is clear"),
+        (status = 200, body = Redacted, description = "The column is clear", example = json!({"column": "client", "rows": 2, "still_carried": 0})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A column this build does not know"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that may not change anything"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change anything, or a session cookie without its forgery token"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn redact(
@@ -1625,35 +1801,70 @@ async fn redact(
 pub struct Hour {
     /// The start of the hour, in milliseconds since the Unix epoch.
     pub hour: i64,
+    /// How many queries arrived in that hour.
     pub queries: u64,
+    /// How many of them a blocklist answered.
     pub blocked: u64,
+    /// How many the cache answered without asking anybody.
     pub cached: u64,
+    /// How many failed: SERVFAIL, a timeout, or no upstream that answered.
     pub failed: u64,
     /// How long an answer took, in microseconds, at the middle and the tail. Not an
     /// average: a small number of very slow answers is what a person notices, and it
     /// barely moves a mean.
     pub p50_us: u64,
+    /// The slowest answer in the fastest 95 out of 100, in microseconds.
     pub p95_us: u64,
+    /// The same for 99 out of 100, which is where a person notices.
     pub p99_us: u64,
 }
 
 /// What a range of hours asks for.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 pub struct Hours {
-    /// From this moment, in milliseconds since the Unix epoch.
+    /// From this moment, in milliseconds since the Unix epoch. Left out, it means every
+    /// hour the buckets still hold.
+    #[param(example = 1789134000000_i64)]
     pub from: Option<i64>,
-    /// To this moment. The default is now.
+    /// To this moment, in milliseconds since the Unix epoch. The default is now.
+    #[param(example = 1789137600000_i64)]
     pub to: Option<i64>,
+}
+
+/// Which list `GET /api/stats/top` answers with.
+///
+/// The schema's vocabulary for the `kind` parameter. The store has its own type for the
+/// same choice, and this one is the wire's: the API says what it accepts without the
+/// store having to know about schema documents.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TopKind {
+    /// The names that were asked for.
+    Domains,
+    /// The addresses that asked.
+    Clients,
 }
 
 /// What a top list asks for.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 pub struct TopOf {
-    /// `domains` or `clients`.
+    /// Which list: `domains` for the names asked for, `clients` for the addresses that
+    /// asked. `domains` by default.
+    // A string in the extractor and an enumeration in the schema. An enumeration here
+    // hands a bad value to the framework, which answers without a problem document,
+    // while this handler's own message says what the two lists are.
+    #[param(value_type = Option<TopKind>, example = "domains")]
     pub kind: Option<String>,
+    /// From this moment, in milliseconds since the Unix epoch. Left out, it means every
+    /// hour the buckets still hold.
+    #[param(example = 1789134000000_i64)]
     pub from: Option<i64>,
+    /// To this moment, in milliseconds since the Unix epoch. The default is now.
+    #[param(example = 1789137600000_i64)]
     pub to: Option<i64>,
-    /// How many at most. A hundred by default.
+    /// How many at most, and a thousand at the very most. A hundred by default, and
+    /// everything the list leaves out is summed into one `other` row.
+    #[param(example = 20)]
     pub limit: Option<usize>,
 }
 
@@ -1663,7 +1874,9 @@ pub struct Rank {
     /// The name or the address, or `other` for everything the list left out. That
     /// row is what makes the totals add up.
     pub key: String,
+    /// How many queries that name or client accounted for in the range.
     pub queries: u64,
+    /// How many of those a blocklist answered.
     pub blocked: u64,
 }
 
@@ -1672,17 +1885,22 @@ pub const MAX_RANKED: usize = 1000;
 
 /// What happened, hour by hour.
 ///
-/// From the buckets and never from the rows, which is what lets a question about a
-/// year be answered after the rows were pruned (`13-stats.md`).
+/// From the buckets and never from the rows. A bucket is kept for 400 days after the
+/// hour it counts, so it outlives the rows it was folded from (`13-stats.md`).
+///
+/// Role: any role.
 #[utoipa::path(
     get,
     path = "/api/stats/hourly",
+    tag = "statistics",
     params(Hours),
     responses(
-        (status = 200, body = Vec<Hour>, description = "The hours, oldest first"),
+        (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000}])),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn hourly(
@@ -1725,15 +1943,20 @@ async fn hourly(
 }
 
 /// The busiest names or clients across a range.
+///
+/// Role: any role.
 #[utoipa::path(
     get,
     path = "/api/stats/top",
+    tag = "statistics",
     params(TopOf),
     responses(
-        (status = 200, body = Vec<Rank>, description = "The busiest first"),
+        (status = 200, body = Vec<Rank>, description = "The busiest first", example = json!([{"key": "example.com.", "queries": 412, "blocked": 0}, {"key": "other", "queries": 118, "blocked": 0}])),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A kind or a range this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn top(
@@ -1803,34 +2026,40 @@ fn no_stats() -> Problem {
 /// What a password change is asked for.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 pub struct NewPassword {
+    /// The new password, at least 12 characters.
     pub password: String,
-    /// The password being replaced. Required when you are changing your own, and
-    /// ignored when an administrator is setting somebody else's.
+    /// The password being replaced. Required for your own password, and ignored for
+    /// an administrator setting somebody else's.
     pub current: Option<String>,
 }
 
-/// Set a password: your own, or anybody's if you are an administrator.
+/// Set your own password. An administrator can set anybody's.
 ///
-/// This is what makes a second user able to log in at all. Without it, only the
-/// name the setup token created has a credential, and every identity an
-/// Set a password.
+/// This is what makes an account somebody added able to log in. Changing your own takes
+/// the password being replaced, always, so a borrowed session cannot lock its owner out.
+/// An administrator setting somebody else's does not, because they are not proving that
+/// they are that person.
 ///
-/// Your own takes the one being replaced. An administrator sets somebody else's
-/// without it, which is what makes an account an administrator added usable.
+/// Role: your own, whatever your role, or anybody's with `admin`.
 #[utoipa::path(
     put,
     path = "/api/accounts/{account}/password",
+    tag = "accounts",
     params(
-        ("account" = String, Path, description = "Whose password, by the account's identifier"),
+        ("account" = String, Path, description = "Whose password, by the account's identifier", example = "7de6046c6554b95c"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
-    request_body = NewPassword,
+    request_body(content = NewPassword, example = json!({"password": "bob long passphrase"})),
     responses(
         (status = 204, description = "The password is changed and that account's sessions are over"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or the current password is wrong"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "Somebody else's password, without the role for it"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "Somebody else's password, without the role for it, or a session cookie without its forgery token"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No account with that identifier"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A password too short to be one"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn set_password(
@@ -1948,25 +2177,30 @@ async fn set_password(
 /// A token, as the list shows it. Never the token itself.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TokenRow {
+    /// The public half of the token, which is what a log records and what revoking
+    /// one names. Never the secret half.
     pub id: String,
+    /// What it is for, in the words whoever made it used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// Which account it acts as, by identifier.
     pub account: String,
+    /// When it was made, in seconds since the Unix epoch.
     pub created_at: i64,
 }
 
 /// What a new token is asked for.
 #[derive(Debug, Default, serde::Deserialize, utoipa::ToSchema)]
 pub struct NewToken {
-    /// What it is for, in your words. Shown in the list, so that revoking the
-    /// right one does not need a guess.
+    /// What it is for, in your words, at most 200 characters. Shown in the list, so
+    /// that revoking the right one does not need a guess.
     pub label: Option<String>,
 }
 
 /// A new token, shown once.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Created {
+    /// The public half, which is what the list shows and what revoking it names.
     pub id: String,
     /// The only copy that will ever exist. It is not stored and cannot be read
     /// again.
@@ -1974,12 +2208,17 @@ pub struct Created {
 }
 
 /// The tokens that act for you.
+///
+/// Role: any role for your own, and `admin` to see everybody's.
 #[utoipa::path(
     get,
     path = "/api/tokens",
+    tag = "tokens",
     responses(
-        (status = 200, body = Vec<TokenRow>, description = "Your tokens, newest first"),
+        (status = 200, body = Vec<TokenRow>, description = "Your tokens, or every account's for an administrator, newest first", example = json!([{"id": "7a9282af6cc6", "label": "a dashboard", "account": "b470dfe3a6d01b92", "created_at": 1789137404}])),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn list_tokens(
@@ -2019,17 +2258,27 @@ async fn list_tokens(
 }
 
 /// Make a token that acts for you.
+///
+/// Role: any role. The token acts as you, so it carries your role.
 #[utoipa::path(
     post,
     path = "/api/tokens",
+    tag = "tokens",
     params(
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
-    request_body = NewToken,
+    request_body(
+        content = Option<NewToken>,
+        description = "A label, or no body at all for a token with none",
+        example = json!({"label": "a dashboard"}),
+    ),
     responses(
-        (status = 200, body = Created, description = "The token, shown this once only"),
+        (status = 200, body = Created, description = "The token, shown this once only", example = json!({"id": "7a9282af6cc6", "token": "7a9282af6cc6.9c459c458bee553bf742646574ac3299e0d29315c25230cfbabc28950e8c0f3a"})),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A label longer than 200 characters"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Writing the token failed"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that may not change anything"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change anything, or a session cookie without its forgery token"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn create_token(
@@ -2079,7 +2328,7 @@ async fn create_token(
         .auth
         .put_token(&token, Some(&actor(&caller)), now_seconds())
     {
-        return Problem::store("The token could not be written", &error).into_response();
+        return Problem::store("Writing the token failed", &error).into_response();
     }
 
     tracing::info!(user = %caller.name, id = %presented.id, "an API token was created");
@@ -2091,18 +2340,23 @@ async fn create_token(
 }
 
 /// Revoke a token.
+///
+/// Role: your own, whatever your role, or anybody's with `admin`.
 #[utoipa::path(
     delete,
     path = "/api/tokens/{token}",
+    tag = "tokens",
     params(
-        ("token" = String, Path, description = "The token's identifier, not the token"),
+        ("token" = String, Path, description = "The token's identifier, which is the part before the dot. Not the token itself", example = "7a9282af6cc6"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
     responses(
         (status = 204, description = "It is gone"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "Somebody else's token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "Somebody else's token, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "There is no such token"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn revoke_token(
@@ -2185,31 +2439,41 @@ fn refuse_setup() -> Problem {
 /// One revision, as the history shows it.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Revision {
+    /// The number this change became. Numbers only ever go up, including for a
+    /// rollback and for a change that was refused.
     pub revision: u64,
-    /// The command that asked for it. This is what a client looks for when a
-    /// change timed out and it has no key to retry with (`09-http-api.md`).
+    /// The command that asked for it. A client whose change timed out with no key to
+    /// retry with looks for this (`09-http-api.md`).
     pub command: String,
     /// What the change was, in words.
     pub summary: String,
     /// Where it came from: `api`, `filesystem`, `cluster` or `dynamic-update`.
     pub origin: String,
-    /// Who or what inside that origin, when the origin has one.
+    /// Who or what inside that origin. Absent for an origin with nobody behind it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
+    /// Where it got to: `activated` for a change that is running, `failed` for one
+    /// that was refused, and `staged` or `received` for one a crash interrupted.
     pub state: String,
-    /// Why it was refused, when it was.
+    /// Why it was refused. Absent for a change that was applied.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// When it was recorded, in seconds since the Unix epoch.
     pub at: i64,
 }
 
 /// The generation history, newest first.
+///
+/// Role: any role.
 #[utoipa::path(
     get,
     path = "/api/revisions",
+    tag = "revisions",
     responses(
-        (status = 200, body = Vec<Revision>, description = "What has been applied"),
+        (status = 200, body = Vec<Revision>, description = "What was asked for, newest first, and at most 200 of them. A refused change is here too, with the reason", example = json!([{"revision": 2, "command": "api:2644e6b680cedf4d73fba923", "summary": "set max_retries to 4 in server.toml", "origin": "api", "actor": "alice", "state": "activated", "at": 1789137416}])),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the history failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn revisions(State(state): State<ApiState>, headers: HeaderMap) -> axum::response::Response {
@@ -2256,20 +2520,27 @@ async fn revisions(State(state): State<ApiState>, headers: HeaderMap) -> axum::r
 }
 
 /// Put an older revision's content back, as a new revision.
+///
+/// Role: `operator` or `admin`.
 #[utoipa::path(
     post,
     path = "/api/revisions/{revision}/rollback",
+    tag = "revisions",
     params(
-        ("revision" = u64, Path, description = "The revision whose content to restore"),
+        ("revision" = u64, Path, description = "The revision whose content to restore", example = 4),
+        ("if-match" = Option<String>, Header, description = "The revision you read, as an entity tag. A change written against an older one is refused with 409"),
+        ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
     responses(
-        (status = 200, description = "Applied, with the new revision it became"),
+        (status = 200, body = Applied, description = "Applied, with the new revision it became", example = json!({"revision": 5, "command": "api:6c11a254b8879d46b4680d06"})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that may not change the configuration"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that has moved, or a change already refused"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "There is no such revision to restore"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn rollback(
@@ -2310,12 +2581,12 @@ pub struct Applied {
     pub revision: u64,
     /// The identifier it was recorded under, so a client can ask about it.
     pub command: String,
-    /// What the rows already written still carry, when this change turned a privacy
-    /// setting off.
+    /// What the rows already written still carry. Present for a change that turned a
+    /// privacy setting off.
     ///
     /// Turning `store_names` off stops new rows carrying the name. It does not erase
-    /// the ones already there, and saying nothing would leave an operator believing
-    /// it did (`12-privacy-levels.md`).
+    /// the ones already there, so this field names what is left
+    /// (`12-privacy-levels.md`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub still_stored: Vec<StillStored>,
 }
@@ -2325,9 +2596,11 @@ pub struct Applied {
 pub struct StillStored {
     /// `name` or `client`.
     pub column: String,
-    /// How many rows carry it, or absent when the count could not be read. Absent
-    /// is not zero: a column nobody could count is still a column with something in
-    /// it. Found by review.
+    /// How many rows still carry it. Absent for a count that failed.
+    /// Absent is not zero. A column nobody can count is still a column with
+    /// something in it.
+    // Found by review, which was right that reporting zero for "we do not know" is the
+    // one answer nobody can act on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<u64>,
     /// What to call to clear them. Keeping them is the default, and this is the
@@ -2653,6 +2926,8 @@ fn now_seconds() -> i64 {
         top,
     ),
     components(schemas(
+        config::raw::Server,
+        config::raw::Node,
         Health,
         Failure,
         Revision,
@@ -2665,6 +2940,7 @@ fn now_seconds() -> i64 {
         NewToken,
         Created,
         NewPassword,
+        TopKind,
     )),
     info(
         title = "Ariadne",
@@ -2707,7 +2983,9 @@ impl utoipa::Modify for HowToAuthenticate {
             "session",
             SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
                 crate::auth::COOKIE,
-                "A session from `POST /api/session`. Every change also needs the                  `x-csrf-token` header, because a browser sends a cookie whether or not                  the page meant to.",
+                "A session from `POST /api/session`. Every change also needs the \
+                 `x-csrf-token` header, because a browser sends a cookie whether or not \
+                 the page meant to.",
             ))),
         );
     }

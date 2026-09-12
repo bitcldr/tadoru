@@ -13,27 +13,31 @@ use serde::Serialize;
 
 /// One failure, as RFC 9457 describes it.
 ///
-/// `title` is the same for every failure of a kind and `detail` is about this
-/// one, which is what lets a client match on the first and show the second.
+/// `title` is the same for every failure of a kind, and `detail` is about this one. A
+/// client matches on the first and shows the second.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct Problem {
     /// A stable identifier for the kind of failure, as a relative reference.
     #[serde(rename = "type")]
     pub kind: String,
+    /// The same sentence for every failure of this kind, for a client to match on.
     pub title: String,
+    /// The HTTP status, repeated here so a stored problem document still says what it
+    /// was answered with.
     pub status: u16,
+    /// What went wrong with this request, in the words a person needs.
     pub detail: String,
-    /// The file the failure is about, when it is about one.
+    /// The file the failure is about. Absent for a failure about no file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// The setting, as it is spelled in the file. This is the field a web
     /// interface puts the message next to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setting: Option<String>,
-    /// The line, when the failure came from parsing.
+    /// The line. Present for a failure that came from parsing a file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
-    /// What is running now, when the failure is a conflict.
+    /// What is running now. Present on a conflict, and absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_revision: Option<u64>,
 }
@@ -216,7 +220,7 @@ impl From<&CommandError> for Problem {
             CommandError::Storage(inner) => Self::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "storage",
-                "The change could not be recorded",
+                "Recording the change failed",
                 inner.to_string(),
             ),
         }

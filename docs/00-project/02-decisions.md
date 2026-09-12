@@ -556,3 +556,50 @@ replicate.
     `03-config-store-and-api/10-auth-tokens.md`, and phase 12 enforces it.
   - A session that does not survive a failover costs one login. Replicating sessions
     instead costs a node the ability to end a session it did not issue.
+
+## ADR-024: Two documentation trees, and a generated reference
+
+Decided 2026-09-11, after the API reference was written and the question became where it
+belongs.
+
+- **Context:** `docs/` was the only tree, and it is written for whoever changes the code:
+  phases in work order, feature designs, and this log. The API reference is not that. Its
+  reader has a server running and a question about one route. Sending them into
+  `docs/03-config-store-and-api/` walks them past a phase plan, an exit-criteria list,
+  and the reasoning behind a decision they did not ask about. The two kinds of page
+  answer different questions. A design page says why, and an operator page says what.
+  Mixing them costs the operator every time.
+- **Decision:**
+  1. `manual/` is the operator tree, beside `docs/`. It holds the API, and later the
+     configuration, the command line, accounts, backup and troubleshooting. `docs/`
+     stays the design tree and the source of truth for what to build.
+  2. A page belongs to one tree. An operator instruction in `docs/` is in the wrong
+     tree. So is design history in `manual/`: what was considered, what was rejected,
+     which phase adds what. A short reason that changes what an operator does stays,
+     because a rule with no reason is a rule somebody works around.
+  3. Links go one way. A manual page can link into `docs/`, and a `docs/` page does not
+     link into the manual. A task that says to write or update a manual page is the
+     exception, and it names the file. The repository `README.md` is the front door to
+     both trees.
+  4. A reference page is generated where the code already holds the facts.
+     `manual/api.md` is rendered from the OpenAPI document the handlers derive, and a
+     test compares the committed page with what the build renders. A generated page is
+     never edited by hand, and a formatter counts as editing it.
+  5. A written page whose subject is a list the code owns is held to that list by a test.
+     `manual/configuration.md` names every setting, and `manual/cli.md` names every
+     command and flag. The words are ours, and the list is the code's.
+  6. A design citation inside generated prose becomes a link into `docs/`. A route's doc
+     comment cites a feature file or an ADR, which is right for a code reader, and a
+     bare `12-privacy-levels.md` means nothing to an operator.
+- **Consequences:**
+  - Two trees mean two places to forget. The rule lives in `AGENTS.md` next to the other
+    doc-upkeep rules, and the doc-upkeep list names `manual/`.
+  - Written pages in `manual/` can rot, the same as any prose. Generating what the code
+    already knows is what keeps most of the manual honest, so a page that can be
+    generated is generated.
+  - A generated page's words are the handlers' doc comments. A test proves the routes,
+    parameters and statuses are this build's, and nothing proves a sentence describes
+    what a handler does. `manual/README.md` says so rather than implying more.
+  - The root `README.md` becomes the front door to both trees rather than to `docs/`.
+  - Reversing this means one tree again, and moving `manual/` back under `docs/` with
+    `reference::PAGE` and every link changed. Nothing else depends on the split.

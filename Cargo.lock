@@ -406,6 +406,7 @@ dependencies = [
  "ariadne-core",
  "notify",
  "serde",
+ "serde_json",
  "sha2",
  "state",
  "tempfile",
@@ -414,6 +415,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "tracing",
+ "utoipa",
 ]
 
 [[package]]
