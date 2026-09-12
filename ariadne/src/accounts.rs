@@ -286,11 +286,14 @@ fn read_password(file: &Path) -> Result<ariadne_core::Secret, String> {
     if password.is_empty() {
         return Err(format!("{} is empty", file.display()));
     }
-    if password.len() < PASSWORD_LENGTH {
+    // Characters, not bytes, which is what the API counts and what the manual says.
+    // `len()` here let three four-byte characters pass a rule about twelve. Found by
+    // review.
+    let counted = password.chars().count();
+    if counted < PASSWORD_LENGTH {
         return Err(format!(
-            "that password is {} characters, and the shortest this server accepts is \
-             {PASSWORD_LENGTH}",
-            password.len()
+            "that password is {counted} characters, and the shortest this server \
+             accepts is {PASSWORD_LENGTH}"
         ));
     }
     Ok(ariadne_core::Secret::new(password))
