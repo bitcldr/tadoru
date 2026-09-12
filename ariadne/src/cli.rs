@@ -566,6 +566,23 @@ fn validate(file: &Path, json: bool) -> Outcome {
     };
     let name = file.display().to_string();
 
+    // A name this build does not check reads as valid otherwise, because nothing looked
+    // at it. That is a false pass in a deployment pipeline, which is the place this
+    // command is for. Found by review.
+    if !config::checks_file(file) {
+        let known = config::checked_files().join(" or ");
+        let problem = format!("this build checks {known}, and not a file called this");
+        if json {
+            println!(
+                "{{{},\"valid\":false,{}}}",
+                json_field("file", &name),
+                json_field("problem", &problem)
+            );
+            return Outcome::Done;
+        }
+        return Outcome::Failed(format!("{name}: {problem}"));
+    }
+
     match config::check_file(file, &text) {
         Ok(()) => {
             if json {
@@ -1174,17 +1191,29 @@ mod tests {
         );
     }
 
-    /// A file this crate does not read is not this crate's to judge. A zone file
-    /// belongs to the zone engine, and a note belongs to whoever wrote it.
+    /// A file this build does not check is refused rather than called valid.
+    ///
+    /// This reverses what this test asserted before. The write path still carries a file
+    /// this crate does not read, and a zone file belongs to the zone engine. But
+    /// `validate` answers one question, "is this file valid?", and answering "valid"
+    /// about a file nothing looked at is a false pass in the deployment pipeline this
+    /// command is for. A renamed copy, `server.toml.new`, was the case that found it.
+    /// Found by review.
     #[test]
-    fn validate_passes_a_file_it_does_not_know() {
+    fn validate_refuses_a_file_it_does_not_know() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("notes.txt");
         std::fs::write(&file, "this is not TOML at all: [[[\n").unwrap();
+        let problem = validate(&file, false).problem().unwrap_or_default();
         assert!(
-            validate(&file, false).problem().is_none(),
-            "a file this server does not read is not this server's to judge"
+            problem.contains("server.toml"),
+            "the refusal has to name the files this build checks: {problem}"
         );
+
+        // The same file under a name this build knows is checked, and fails on content.
+        let named = dir.path().join("server.toml");
+        std::fs::write(&named, "this is not TOML at all: [[[\n").unwrap();
+        assert!(validate(&named, false).problem().is_some());
     }
 
     /// A setting nobody wrote still prints the value the server is using, because

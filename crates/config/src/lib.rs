@@ -107,6 +107,24 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
     })
 }
 
+/// Whether this build checks a file of that name.
+///
+/// [`check_file`] passes a name it does not know, because the write path carries files
+/// this crate does not read: a zone file belongs to the zone engine. A command line
+/// asking "is this file valid?" needs the other answer, or a renamed copy reads as
+/// valid when nothing looked at it. Found by review.
+pub fn checks_file(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    matches!(name.as_str(), node::FILE | server::FILE)
+}
+
+/// The files this build checks, for a message that names them.
+pub fn checked_files() -> [&'static str; 2] {
+    [node::FILE, server::FILE]
+}
+
 /// Check one config file's text, the way the write path checks it.
 ///
 /// By the file's **name**, because that is what says how to read it. A file this
