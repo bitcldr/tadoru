@@ -9,6 +9,18 @@ pub enum StoreError {
     #[error("{path}: {problem}")]
     Unopenable { path: PathBuf, problem: String },
 
+    /// Another process holds the state root's lock.
+    ///
+    /// Its own variant, because a caller's advice depends on it. "Stop the server" is the
+    /// answer to this and the wrong answer to a permission error on the same file. Found by
+    /// review of what `ariadne restore` prints.
+    #[error(
+        "{path}: is locked by another process. One Ariadne process at a time holds this \
+         lock, and it holds it while it writes configuration generations, backs up or \
+         restores. Stop the one that is running, or use another --data-dir"
+    )]
+    Owned { path: PathBuf },
+
     /// The database is at a version this binary does not know.
     ///
     /// Refusing to start is the point. Down-migrations are not written, and an

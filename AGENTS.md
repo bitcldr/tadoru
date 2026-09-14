@@ -32,10 +32,14 @@ Rules:
 
 - Do not write a design in `manual/`, and do not write operator instructions in
   `docs/`. A `docs/` page that a user needs is a `manual/` page in the wrong tree.
-- Links go one way. A `manual/` page can link into `docs/`, and a `docs/` page does not
-  link into `manual/`. The exception is a task that says to write or update a manual page,
-  which names the file. A design page that depends on an operator page has the direction
-  backwards.
+- The two trees do not link to each other (ADR-028). A `manual/` page never points into
+  `docs/`, never cites an ADR, and never names a numbered design file. A decision number
+  means nothing to whoever runs the server. Put the reason in the page's own words, or
+  leave it out. A `docs/` page does not link into `manual/` either. The exception is a task
+  that says to write or update a manual page, which names the file.
+  `ariadne/tests/manual.rs` fails on a page that carries `docs`, `ADR-` or a name like
+  `06-config-cli.md`. That covers the generated page too, and
+  `crates/api/src/reference.rs` takes each citation out of a doc comment on the way there.
 - Generate a reference page where the code already holds the facts. `manual/api.md`
   comes from the OpenAPI document (`crates/api/src/reference.rs`), and a test refuses a
   difference. Never hand-edit a generated page. Change the code it comes from.

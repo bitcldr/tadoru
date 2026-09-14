@@ -769,3 +769,40 @@ backup.
     quiesce said the gate for an online backup arrives with whatever needs it. This is
     that, and it needed no gate. The lock is taken where it is free and skipped where it
     is held.
+
+## ADR-028: The manual does not link into the design tree (supersedes part of ADR-024)
+
+Decided 2026-09-14, because the maintainer asked for a manual that points at nothing in
+`docs/`, and for the rule to live in the steering file.
+
+- **Context:** ADR-024 split the two trees and let links run one way: a `manual/` page
+  could link into `docs/`, and a design citation inside generated prose became such a
+  link. `manual/api.md` carried fourteen of them, and five written pages cited an ADR by
+  number. Reading one of those pages, an operator meets `ADR-018` or
+  `12-privacy-levels.md` and has to decide whether the design tree is something they are
+  supposed to read. It is not. A decision number is a fact about how this repository was
+  written, and an operator needs what the server does.
+- **Decision:**
+  1. A `manual/` page points into `docs/` nowhere, and it cites no ADR. It names no
+     numbered design file either, which is the same pointer with the path left off.
+  2. The reason for a rule stays where it changes what somebody does, in the page's own
+     words. A page that needs the design history to make sense is a page that is saying
+     too much.
+  3. A doc comment keeps its citation. `crates/api/src/reference.rs` takes each one out
+     on the way to the page: a parenthesis whose whole content is citations goes, and the
+     space in front of it goes with it.
+  4. A citation the pass cannot take out cleanly fails a test rather than reaching the
+     page. The fix is to reword that doc comment.
+  5. Three tests hold this. `the_page_names_no_design_file` covers the generated page, and
+     `ariadne/tests/manual.rs` covers every page in the tree for a path, a marker and a
+     numbered file name.
+  6. `AGENTS.md` carries the rule, next to the other rule about the two trees.
+- **Consequences:**
+  - A reader of the manual who wants the reasoning has to find it themselves. That is the
+    trade, and it is the right way round: the manual is short and says what is true of
+    the server.
+  - A doc comment written for the API reference now has two audiences with different
+    needs, and the pass is what keeps them apart. A comment that cites the design in the
+    middle of a sentence has to be reworded, which the test says.
+  - ADR-024's sixth point is reversed, and its fifth and fourth stand. The generated page
+    is still generated, and the written pages are still held to the code's lists.

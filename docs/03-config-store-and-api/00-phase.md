@@ -105,9 +105,9 @@ persistence hacks.
     dashboard-ready endpoints, Prometheus `/metrics`.
 14. `14-backup-restore.md` - manifest-based backup: quiesce writers, SQLite online
     backup API, active generation plus journals plus secrets, checksums; restore into
-    staging, validate, activate. Built with the state root's own lock as the
-    quiesce, so a backup needs the server stopped. The feature file says why and
-    what that costs.
+    staging, validate, activate. Built with the state root's own lock as the quiesce
+    where the lock is free, and beside a running server where it is not (ADR-027). A
+    restore is the one command that needs the server stopped.
 15. The manual, which is the operator documentation for everything above (ADR-024). It
     sits in `manual/` rather than here, because its reader runs the server rather than
     changing it. `manual/api.md` is rendered from the schema document by

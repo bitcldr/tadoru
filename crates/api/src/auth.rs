@@ -128,9 +128,9 @@ where
 ///
 /// The role is `operator`: enough to change the configuration and to roll back, and
 /// not enough to touch who exists. The command line has `ariadne accounts` for that,
-/// which takes the state root and therefore needs the server stopped. Making this an
-/// administrator would hand every local process in the service uid the accounts as
-/// well, for no workflow that needs it.
+/// which writes `auth.sqlite` directly. Making this an administrator would hand every
+/// local process in the service uid the accounts as well, for no workflow that needs
+/// it.
 pub fn writer_or_socket(
     state: &ApiState,
     headers: &HeaderMap,

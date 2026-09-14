@@ -15,12 +15,12 @@ pads the tables fails the build. `.prettierignore` names this file.
 Every route, with the role it needs, its parameters, its answers, and a call you can
 run.
 
-This page says what the API is. Why it is shaped this way is
-[docs/03-config-store-and-api/09-http-api.md](../docs/03-config-store-and-api/09-http-api.md).
+This page is rendered from the server's own route definitions, so an answer here is an
+answer this build gives.
 
 ## Getting in
 
-The API listens on a Unix domain socket, never on a port ([ADR-018](../docs/00-project/02-decisions.md)). Every example below
+The API listens on a Unix domain socket, never on a port. Every example below
 uses `$S` for that socket and one credential. This sequence makes both, on a server with
 no accounts in it:
 
@@ -55,6 +55,11 @@ A program sends `$A`. A browser sends the cookie, and then every change also nee
 
 Four routes answer without credentials: `GET /api/health`, `GET /api/openapi.json`,
 `POST /api/setup` and `POST /api/session`. Everything else answers 401 without one.
+
+One credential is not a header. A caller on the management socket whose user is the one the
+server runs as, or root, is accepted as an operator for the configuration and revision
+routes. That is what `ariadne config apply` uses, and it is why those commands need no
+token. Every other route still wants a header or a cookie.
 
 Every failure is a problem document (RFC 9457), as `application/problem+json`. That
 includes a body this server cannot read: one that is not JSON, one whose JSON a route
@@ -193,7 +198,7 @@ curl -s -X POST --unix-socket $S \
 
 ### POST /api/setup
 
-Create the first administrator, once, with the setup token ([ADR-008](../docs/00-project/02-decisions.md)).
+Create the first administrator, once, with the setup token.
 
 Open: no credentials, because the token is the credential and it works once.
 
@@ -279,9 +284,9 @@ Role: `operator` or `admin`.
 | header | `if-match` | string | no | The revision you read, as an entity tag. A change written against an older one is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
-| body | `api_listen` | string | no | Where the management API listens on the network. Refused today, whatever it says: the API keeps to its socket until the transports carry TLS ([ADR-018](../docs/00-project/02-decisions.md)). |
+| body | `api_listen` | string | no | Where the management API listens on the network. Refused today, whatever it says: the API keeps to its socket until the transports carry TLS. |
 | body | `listen` | array of string | no | Where to answer DNS, on UDP and TCP for every entry. An address with a port after it, or without one to default to 5300. A name, a wildcard address and port zero are all refused. The default is `["127.0.0.1:5300"]`. |
-| body | `metrics_listen` | string | no | Where Prometheus reads, as one address, or an empty string to turn it off. The default is `127.0.0.1:9153`. A change takes effect at the next start. |
+| body | `metrics_listen` | string | no | Where Prometheus reads, as one address, or an empty string to turn it off. The default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address that cannot be bound is logged rather than refused: the revision still stands. Moving it and turning it off take effect at the next start, because the exporter installs a process-wide recorder that keeps one address for the life of the process. |
 | body | `udp_workers` | integer | no | How many UDP workers to run, each with its own socket. 0 to 256, and zero means one per core, which is the default. |
 
 | Answer | Body | Means |
@@ -294,6 +299,7 @@ Role: `operator` or `admin`.
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown |
 
 ```bash
@@ -330,10 +336,9 @@ Role: `operator` or `admin`.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, or a change already refused |
-| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
-| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown |
 
 ```bash
@@ -356,7 +361,7 @@ How this server resolves.
 
 Two answers, and `Accept` picks one. The settings as JSON is what a dashboard reads.
 The file's own text is what an editor needs. `PUT` takes the text, and a JSON object
-carries no comments ([`06-config-cli.md`](../docs/03-config-store-and-api/06-config-cli.md)).
+carries no comments.
 
 Role: any role.
 
@@ -431,6 +436,7 @@ Role: `operator` or `admin`.
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown |
 
 ```bash
@@ -467,10 +473,9 @@ Role: `operator` or `admin`.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, or a change already refused |
-| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
-| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown |
 
 ```bash
@@ -544,7 +549,7 @@ Role: `operator` or `admin`.
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, or a change already refused |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such revision to restore |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
-| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown |
 
 ```bash
@@ -943,7 +948,7 @@ curl -s --unix-socket $S -H "$A" \
 Clear a column in the rows already written.
 
 Turning a privacy setting off stops new rows carrying a value
-([`12-privacy-levels.md`](../docs/03-config-store-and-api/12-privacy-levels.md)). This clears the rows that are already there. It is written
+. This clears the rows that are already there. It is written
 down in the query log's own record, because clearing a column is a thing somebody
 did.
 
@@ -953,7 +958,7 @@ Role: `operator` or `admin`.
 | --- | --- | --- | --- | --- |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `column` | string | yes | Which column to clear: `name` or `client`. |
-| body | `purge` | boolean | no | Also drop the aggregates built from that column. Off by default. A cleared row and a kept top list leave the value readable in the list. Somebody asking for a value to be gone means the list too ([`13-stats.md`](../docs/03-config-store-and-api/13-stats.md)). |
+| body | `purge` | boolean | no | Also drop the aggregates built from that column. Off by default. A cleared row and a kept top list leave the value readable in the list. Somebody asking for a value to be gone means the list too. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -987,7 +992,7 @@ curl -s -X POST --unix-socket $S -H "$A" \
 What happened, hour by hour.
 
 From the buckets and never from the rows. A bucket is kept for 400 days after the
-hour it counts, so it outlives the rows it was folded from ([`13-stats.md`](../docs/03-config-store-and-api/13-stats.md)).
+hour it counts, so it outlives the rows it was folded from.
 
 Role: any role.
 
@@ -1111,7 +1116,7 @@ What a change answers with.
 | --- | --- | --- | --- |
 | `command` | string | yes | The identifier it was recorded under, so a client can ask about it. |
 | `revision` | integer | yes | The revision the change became. |
-| `still_stored` | array of [`StillStored`](#schema-stillstored) | no | What the rows already written still carry. Present for a change that turned a privacy setting off. Turning `store_names` off stops new rows carrying the name. It does not erase the ones already there, so this field names what is left ([`12-privacy-levels.md`](../docs/03-config-store-and-api/12-privacy-levels.md)). |
+| `still_stored` | array of [`StillStored`](#schema-stillstored) | no | What the rows already written still carry. Present for a change that turned a privacy setting off. Turning `store_names` off stops new rows carrying the name. It does not erase the ones already there, so this field names what is left. |
 
 <a id="schema-changeaccount"></a>
 
@@ -1170,7 +1175,7 @@ One hour of the aggregates.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `blocked` | integer | yes | How many of them a blocklist answered. |
+| `blocked` | integer | yes | How many of them a blocklist answered. Zero in this build, which blocks nothing yet. |
 | `cached` | integer | yes | How many the cache answered without asking anybody. |
 | `failed` | integer | yes | How many failed: SERVFAIL, a timeout, or no upstream that answered. |
 | `hour` | integer | yes | The start of the hour, in milliseconds since the Unix epoch. |
@@ -1244,9 +1249,9 @@ What a new token is asked for.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `api_listen` | string | no | Where the management API listens on the network. Refused today, whatever it says: the API keeps to its socket until the transports carry TLS ([ADR-018](../docs/00-project/02-decisions.md)). |
+| `api_listen` | string | no | Where the management API listens on the network. Refused today, whatever it says: the API keeps to its socket until the transports carry TLS. |
 | `listen` | array of string | no | Where to answer DNS, on UDP and TCP for every entry. An address with a port after it, or without one to default to 5300. A name, a wildcard address and port zero are all refused. The default is `["127.0.0.1:5300"]`. |
-| `metrics_listen` | string | no | Where Prometheus reads, as one address, or an empty string to turn it off. The default is `127.0.0.1:9153`. A change takes effect at the next start. |
+| `metrics_listen` | string | no | Where Prometheus reads, as one address, or an empty string to turn it off. The default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address that cannot be bound is logged rather than refused: the revision still stands. Moving it and turning it off take effect at the next start, because the exporter installs a process-wide recorder that keeps one address for the life of the process. |
 | `udp_workers` | integer | no | How many UDP workers to run, each with its own socket. 0 to 256, and zero means one per core, which is the default. |
 
 <a id="schema-problem"></a>
@@ -1295,8 +1300,8 @@ One row of the query log, as the API answers it.
 | `name` | string | no | Absent for a row written with `store_names` off. |
 | `qtype` | integer | yes | The record type asked for, as its number: 1 is A, 28 is AAAA, 15 is MX. |
 | `rcode` | integer | yes | The response code answered: 0 is NOERROR, 2 is SERVFAIL, 3 is NXDOMAIN. |
-| `source` | string | yes | `cache`, `forwarded`, `local` or `blocked`. |
-| `upstream` | string | no | Which upstream answered. Always absent today: the reply does not carry which address gave it, and reporting that is an open task in the query log's own design ([`11-query-log.md`](../docs/03-config-store-and-api/11-query-log.md)). |
+| `source` | string | yes | `cache`, `forwarded`, `local` or `blocked`. No row says `blocked` in this build, which blocks nothing yet. |
+| `upstream` | string | no | Which upstream answered. Always absent today: the reply does not carry which address gave it, and reporting that is an open task in the query log's own design. |
 
 <a id="schema-rank"></a>
 
@@ -1306,7 +1311,7 @@ One name or client in a top list.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `blocked` | integer | yes | How many of those a blocklist answered. |
+| `blocked` | integer | yes | How many of those a blocklist answered. Zero in this build, which blocks nothing yet. |
 | `key` | string | yes | The name or the address, or `other` for everything the list left out. That row is what makes the totals add up. |
 | `queries` | integer | yes | How many queries that name or client accounted for in the range. |
 
@@ -1319,7 +1324,7 @@ What a redaction asks for.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `column` | string | yes | Which column to clear: `name` or `client`. |
-| `purge` | boolean | no | Also drop the aggregates built from that column. Off by default. A cleared row and a kept top list leave the value readable in the list. Somebody asking for a value to be gone means the list too ([`13-stats.md`](../docs/03-config-store-and-api/13-stats.md)). |
+| `purge` | boolean | no | Also drop the aggregates built from that column. Off by default. A cleared row and a kept top list leave the value readable in the list. Somebody asking for a value to be gone means the list too. |
 
 <a id="schema-redacted"></a>
 
@@ -1343,7 +1348,7 @@ One revision, as the history shows it.
 | --- | --- | --- | --- |
 | `actor` | string | no | Who or what inside that origin. Absent for an origin with nobody behind it. |
 | `at` | integer | yes | When it was recorded, in seconds since the Unix epoch. |
-| `command` | string | yes | The command that asked for it. A client whose change timed out with no key to retry with looks for this ([`09-http-api.md`](../docs/03-config-store-and-api/09-http-api.md)). |
+| `command` | string | yes | The command that asked for it. A client whose change timed out with no key to retry with looks for this. |
 | `origin` | string | yes | Where it came from: `api`, `filesystem`, `cluster` or `dynamic-update`. |
 | `problem` | string | no | Why it was refused. Absent for a change that was applied. |
 | `revision` | integer | yes | The number this change became. Numbers only ever go up, including for a rollback and for a change that was refused. |

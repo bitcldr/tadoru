@@ -1,9 +1,12 @@
 # The command line
 
 `ariadne` with no subcommand runs the server. Every subcommand reads or changes something
-and then exits. The `config` commands work whether or not a server is running. The
-accounts, the backup and the restore need it stopped, because they take the state root's
-own lock.
+and then exits. Almost all of them work whether or not a server is running. A `config`
+command that changes something goes through the server's socket where a server answers, and
+takes the state root's lock where none does. The `accounts` commands let the database order
+the writers, and a backup copies a live state root. `config validate` and `config show` ask
+nothing and read on their own. Only `restore` needs the server stopped, because it replaces
+the files the server is reading.
 
 ```
 ariadne [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
@@ -55,10 +58,10 @@ transaction.
 What proves the command to a running server is the kernel. The uid on the other end of the
 socket arrives with the connection, and a server accepts its own uid and root. There is no
 token to make and no password to type, and the audit trail records the uid that asked, as
-`uid:998`. Another user in the service group reaches the socket and gets nothing from this
+`uid:998`. Another user in the server's own group reaches the socket and gets nothing from this
 path. They log in like any other client.
 
-A refusal from `accounts`, `backup` or `restore` says so and names the way in.
+A refusal from `restore` says so and names the way in, which is to stop the server.
 
 ## `ariadne config`
 
@@ -103,8 +106,8 @@ worse than no check at all.
 `apply` from standard input needs `--as-file`, because there is no name to read.
 
 `rollback` writes the old content as a new revision rather than moving a pointer
-backwards. The history keeps going forwards, so it loses nothing about which revision ran
-(ADR-019). It is also the way out of a damaged generation, which
+backwards. The history keeps going forwards, so it loses nothing about which revision ran.
+It is also the way out of a damaged generation, which
 [troubleshooting.md](troubleshooting.md) covers.
 
 It reaches the ten revisions before the one running now. Their content stays on disk, and
@@ -168,7 +171,7 @@ the recovery path. Over the API, changing your own password takes the current on
 ariadne backup --data-dir ./data --output ariadne-backup.tar.gz \
   --passphrase-file ./passphrase
 
-# Say what a restore will replace and delete, and write nothing.
+# Say what a restore will replace and delete, and replace nothing.
 ariadne restore ariadne-backup.tar.gz --data-dir ./data \
   --passphrase-file ./passphrase
 
@@ -186,5 +189,7 @@ ariadne restore ariadne-backup.tar.gz --data-dir ./data \
 server running and says so in its output. Such an archive carries the revisions it
 checked, rather than every one on disk. [backup.md](backup.md) has the difference.
 
-`restore` without `--yes` lists the files it replaces and the files it deletes, and writes
-nothing. That is the preview, and reading it is the point of having one.
+`restore` without `--yes` lists the files it replaces and the files it deletes, and
+replaces nothing. That is the preview, and reading it is the point of having one. It does
+make the three roots and take the state root's lock before it prints, so a preview against
+a path that does not exist creates it.

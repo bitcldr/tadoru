@@ -911,6 +911,7 @@ pub struct ChangeAccount {
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
@@ -918,10 +919,18 @@ async fn patch_server(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
-    body: String,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
         Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    // Bytes rather than `String`, and the credential first. Axum's `String` extractor
+    // answers its own bare 400 for a body that is not UTF-8, before this handler runs, so
+    // a caller with no credential heard 400 about their body instead of 401. Found by
+    // review.
+    let body = match crate::problem::text_of(&body) {
+        Ok(body) => body,
         Err(problem) => return problem.into_response(),
     };
     // Which settings this change turns off, decided before it applies because that
@@ -1056,6 +1065,7 @@ async fn still_carried(
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
@@ -1063,10 +1073,18 @@ async fn patch_node(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
-    body: String,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
         Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    // Bytes rather than `String`, and the credential first. Axum's `String` extractor
+    // answers its own bare 400 for a body that is not UTF-8, before this handler runs, so
+    // a caller with no credential heard 400 about their body instead of 401. Found by
+    // review.
+    let body = match crate::problem::text_of(&body) {
+        Ok(body) => body,
         Err(problem) => return problem.into_response(),
     };
     patch_file(
@@ -1101,13 +1119,12 @@ async fn patch_node(
     responses(
         (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:57bd2e94af10c8d63e0b95f2"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
-        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown"),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
@@ -1156,13 +1173,12 @@ async fn replace_server(
     responses(
         (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:c8a4f61b0d97e532ab146d80"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
-        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown"),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
@@ -1705,7 +1721,8 @@ pub struct Query {
     pub answers: u32,
     /// How long this server took, in microseconds, from arrival to answer.
     pub elapsed_us: u64,
-    /// `cache`, `forwarded`, `local` or `blocked`.
+    /// `cache`, `forwarded`, `local` or `blocked`. No row says `blocked` in this build,
+    /// which blocks nothing yet.
     pub source: String,
     /// Which upstream answered. Always absent today: the reply does not carry which
     /// address gave it, and reporting that is an open task in the query log's own
@@ -1963,7 +1980,8 @@ pub struct Hour {
     pub hour: i64,
     /// How many queries arrived in that hour.
     pub queries: u64,
-    /// How many of them a blocklist answered.
+    /// How many of them a blocklist answered. Zero in this build, which blocks
+    /// nothing yet.
     pub blocked: u64,
     /// How many the cache answered without asking anybody.
     pub cached: u64,
@@ -2036,7 +2054,8 @@ pub struct Rank {
     pub key: String,
     /// How many queries that name or client accounted for in the range.
     pub queries: u64,
-    /// How many of those a blocklist answered.
+    /// How many of those a blocklist answered. Zero in this build, which blocks
+    /// nothing yet.
     pub blocked: u64,
 }
 
@@ -2728,7 +2747,7 @@ async fn revisions(
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "There is no such revision to restore"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown"),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
@@ -2811,9 +2830,13 @@ async fn patch_file(
     caller: &auth::Caller,
     turned_off: Vec<state::telemetry::Column>,
 ) -> axum::response::Response {
-    let asked: serde_json::Value = match serde_json::from_str(body) {
+    // The content type is checked here, not only the body. Every other route that
+    // takes JSON checks it through this function, and these two declare the 415 it
+    // gives. Parsing a body labelled TOML as JSON is the confusion that costs an
+    // operator an hour. Found by review of a declared answer no code produced.
+    let asked: serde_json::Value = match crate::problem::json_of(headers, body.as_bytes()) {
         Ok(value) => value,
-        Err(error) => return Problem::bad_request(error.to_string()).into_response(),
+        Err(problem) => return problem.into_response(),
     };
     let Some(object) = asked.as_object() else {
         return Problem::bad_request("the body has to be a JSON object of settings")
@@ -3400,6 +3423,7 @@ mod tests {
 
         let request = signed()
             .method("PATCH")
+            .header("content-type", "application/json")
             .uri("/api/server")
             .header("if-match", "\"1\"")
             .body(Body::from(r#"{"max_retries":5}"#))
@@ -3424,6 +3448,7 @@ mod tests {
         let keyed = || {
             signed()
                 .method("PATCH")
+                .header("content-type", "application/json")
                 .uri("/api/server")
                 .header("idempotency-key", "the-same-change")
                 .body(Body::from(r#"{"latency_alpha":42}"#))
@@ -3607,6 +3632,7 @@ mod tests {
         let against = || {
             signed()
                 .method("PATCH")
+                .header("content-type", "application/json")
                 .uri("/api/server")
                 .header("if-match", "\"1\"")
                 .body(Body::from(r#"{"max_retries":4}"#))
@@ -3689,7 +3715,8 @@ mod tests {
             "the detail does not name the field: {body}"
         );
 
-        // And a `PUT` of a file, with bytes that are not text.
+        // And a `PUT` of a file, with bytes that are not text. A `PUT` takes any
+        // content type, and this one is refused for its bytes rather than its label.
         let (status, body) = call(
             &router,
             signed()
@@ -3701,6 +3728,21 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(body.contains("unreadable-body"), "{body}");
+
+        // A `PATCH` of the same file takes JSON, so it needs the type that says so.
+        // The route declares this answer, and review found the declaration true of
+        // every other JSON route and not of this one.
+        let (status, body) = call(
+            &router,
+            signed()
+                .method("PATCH")
+                .uri("/api/server")
+                .body(Body::from(r#"{"max_retries":4}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert!(body.contains("wrong-content-type"), "{body}");
     }
 
     /// A keyed change is recorded even when it writes what is already there.
@@ -3759,6 +3801,7 @@ mod tests {
         let keyed = |body: &str| {
             signed()
                 .method("PATCH")
+                .header("content-type", "application/json")
                 .uri("/api/server")
                 .header("idempotency-key", "reused")
                 .body(Body::from(body.to_string()))
@@ -3787,6 +3830,7 @@ mod tests {
         let (_dir, router, manager) = served();
         let request = signed()
             .method("PATCH")
+            .header("content-type", "application/json")
             .uri("/api/server")
             .header("idempotency-key", "   ")
             .body(Body::from(r#"{"max_retries":4}"#))
@@ -3815,6 +3859,7 @@ mod tests {
         // And the tag a read gives is a tag a change is accepted against.
         let request = signed()
             .method("PATCH")
+            .header("content-type", "application/json")
             .uri("/api/server")
             .header("if-match", "\"1\"")
             .body(Body::from(r#"{"max_retries":4}"#))
@@ -3913,6 +3958,7 @@ mod tests {
         let keyed = || {
             signed()
                 .method("PATCH")
+                .header("content-type", "application/json")
                 .uri("/api/server")
                 .header("idempotency-key", "the-bad-one")
                 .body(Body::from(r#"{"max_retries":900}"#))

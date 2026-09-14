@@ -296,6 +296,29 @@ impl From<&axum::extract::rejection::JsonRejection> for Problem {
     }
 }
 
+/// Whether a `content-type` header says JSON.
+///
+/// A media type is case-insensitive (RFC 9110 section 8.3.1), so `Application/JSON` is the
+/// same type as `application/json`. A structured suffix counts as well, which is how
+/// `application/merge-patch+json` says JSON. Both halves have to be there: `garbage+json`
+/// names no type at all. Found by review of a comparison that was case-sensitive.
+fn says_json(header: &str) -> bool {
+    let kind = header.split(';').next().unwrap_or_default().trim();
+    let Some((top, sub)) = kind.split_once('/') else {
+        return false;
+    };
+    if top.is_empty() || sub.is_empty() {
+        return false;
+    }
+    // One token, so `application/foo/bar+json` and `application/ +json` name no type.
+    // Found by review.
+    if sub.contains('/') || sub.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let sub = sub.to_ascii_lowercase();
+    top.eq_ignore_ascii_case("application") && (sub == "json" || sub.ends_with("+json"))
+}
+
 /// One JSON body, read after the caller is known.
 ///
 /// The same answers [`Body`] gives, for a handler that took the bytes so it could
@@ -308,10 +331,7 @@ pub fn json_of<T: serde::de::DeserializeOwned>(
     let json = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|kind| {
-            let kind = kind.split(';').next().unwrap_or_default().trim();
-            kind == "application/json" || kind.ends_with("+json")
-        });
+        .is_some_and(says_json);
     if !json {
         return Err(Problem::new(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -343,6 +363,11 @@ pub fn json_of<T: serde::de::DeserializeOwned>(
 /// not a file this server can write, and it used to answer with the framework's bare
 /// status.
 pub fn text_of(body: &[u8]) -> Result<String, Problem> {
+    // No content type check, and the routes that use this declare no 415. `curl
+    // --data-binary @file` sends `application/x-www-form-urlencoded` by default, so a
+    // rule about the type would refuse the most ordinary way anybody sends a file. A body
+    // that is text is a body this route can use, whatever the sender called it. Found by
+    // review of a 415 the page declared and no code produced.
     String::from_utf8(body.to_vec()).map_err(|error| {
         Problem::new(
             StatusCode::BAD_REQUEST,
@@ -368,5 +393,49 @@ impl IntoResponse for Problem {
             body,
         )
             .into_response()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// A media type is case-insensitive, and a parameter after it changes nothing.
+    #[test]
+    fn a_json_type_is_recognized_however_it_is_spelled() {
+        assert!(says_json("application/json"));
+        assert!(says_json("Application/JSON"));
+        assert!(says_json("application/json; charset=utf-8"));
+        assert!(says_json("  application/json  "));
+        assert!(says_json("application/merge-patch+json"));
+        assert!(says_json("application/vnd.api+JSON"));
+    }
+
+    /// What is not a JSON media type, including what only looks like one.
+    #[test]
+    fn what_is_not_a_json_type() {
+        assert!(!says_json("text/plain"));
+        assert!(!says_json("application/x-www-form-urlencoded"));
+        // No type and no subtype, so this names nothing. Found by review.
+        assert!(!says_json("garbage+json"));
+        assert!(!says_json("/json"));
+        assert!(!says_json("application/"));
+        assert!(!says_json(""));
+        assert!(!says_json("text/json"));
+    }
+
+    /// A body with the right type and the wrong shape is 400 or 422, not 415.
+    #[test]
+    fn a_type_that_says_json_gets_past_the_check() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, "Application/JSON".parse().unwrap());
+        let read: Result<serde_json::Value, Problem> = json_of(&headers, b"{\"a\":1}");
+        assert!(read.is_ok(), "a spelling of the right type was refused");
+
+        let bare = axum::http::HeaderMap::new();
+        let read: Result<serde_json::Value, Problem> = json_of(&bare, b"{\"a\":1}");
+        let problem = read.expect_err("no content type is 415");
+        assert_eq!(problem.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 }

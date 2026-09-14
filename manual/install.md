@@ -34,8 +34,10 @@ start after that reads them and changes nothing. Every setting is in the files, 
 out at its default, with prose above it saying what it does and which values it takes.
 
 Out of the box the server answers on `127.0.0.1:5300` and forwards nothing, so every name
-it does not hold itself gets NXDOMAIN. Port 5300 rather than 53, because 53 needs
-privilege a development run does not have. Binding 53 and dropping privilege comes later.
+it does not hold itself gets NXDOMAIN. Port 5300 rather than 53, because 53 needs a
+privilege a development run does not have. Name `127.0.0.1:53` in `node.toml` and the server
+binds it wherever the operating system allows that, which means as root or with
+`CAP_NET_BIND_SERVICE`. The packaging that grants it is not built yet.
 
 The first start also writes a one-time setup token, because nobody can use the management
 API yet. It goes to a file at mode 0600 in the state root, and the server prints it to a
@@ -60,7 +62,8 @@ dig @127.0.0.1 -p 5300 big.example.test A
 ```
 
 `example.test` and `big.example.test` are compiled in, so the transports have something to
-prove themselves against. Real zone files replace them.
+prove themselves against. They are all this build answers for itself: local zones are
+designed and not written yet, so nothing here replaces them.
 
 Any other name answers NXDOMAIN until you name an upstream, because the forwarder list
 starts empty. [configuration.md](configuration.md) shows how, and then
@@ -86,9 +89,11 @@ server reads it before anything else runs, it holds nothing but those two paths,
 revision carries it. It cannot name the config root, because it lives in the config root.
 Only a flag moves that root, because a flag is read before the file is looked for.
 
-The API socket is `RUNTIME/api.sock` at mode 0660, owned by the service group. The owner
-and that group reach it, and nobody else does. It is not on a port, and a network address
-is refused until the encrypted transports arrive (ADR-018).
+The API socket is `RUNTIME/api.sock` at mode 0660, owned by the user and the group the
+server runs as. That user and that group reach it, and nobody else does. Reaching it also
+needs a runtime root the group can enter, which is how the server makes that directory. A
+directory that was there already keeps its own owner, group and mode. The socket is not on
+a port, and a network address is refused until the encrypted transports arrive.
 
 ## Logging and stopping
 

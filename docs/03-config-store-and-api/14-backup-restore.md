@@ -254,26 +254,26 @@ it needs before it unpacks anything.
 The archive is a tar file, compressed, with the manifest first so a reader can
 check what it is about to unpack before unpacking it.
 
-### The quiesce is the state root's own lock
+### The quiesce is the state root's own lock, where the lock is free
 
 The plan was a `RwLock` that every writer takes for reading and the backup takes
 for writing. The lock order was the gate, then the config manager's mutex, then any
 SQLite transaction.
 
-What was built is simpler, because the lock it needed already existed. `ariadne
+What was built has no gate, because the lock it needed already existed. `ariadne
 backup` and `ariadne restore` take the state root's owner lock (`06-config-cli.md`),
-which one process holds for its whole life. So a backup does not run while the
-server does, and there is nothing to hold still. The config write path is not
-running at all. Each database is copied through SQLite's own backup interface, which
-is consistent against a live database anyway.
+which one process holds for its whole life. A restore keeps that rule and needs the
+server stopped. A backup does not: it takes the lock where nothing holds it, and it
+runs beside a running server where something does (ADR-027).
 
 That removes the gate, the third lock and the lock order with it. What is left is
 the order the rest of this phase already has: the owner lock, then the manager's
 mutex, then a SQLite transaction. A deadlock between a backup and a command cannot
-happen, because the two cannot both be running.
+happen, because a backup takes no lock the command wants.
 
-The cost was real and it was stated here rather than discovered: a backup needed the
-server stopped. That is no longer the rule, and it needed no gate either (ADR-027).
+The cost of the first rule was real, and it was stated here rather than discovered: a
+backup needed the server stopped. ADR-027 reversed that, and the paragraphs below say
+what an online backup carries instead.
 
 `ariadne backup` takes the lock where nothing holds it, and runs without it where a
 server does. What it needs is not stillness but two facts that were already true. Each database
@@ -286,6 +286,14 @@ half staged and pruning can take an old one away while the copy runs. So an onli
 carries the revisions whose content is what was recorded for them. It writes a pointer
 naming the revision that was running, and says how many it carried. A revision it left out
 is one a restore of that archive cannot roll back to.
+
+What the socket proves is narrow, and it is worth writing down. A server answering on the
+runtime root is not proof that the same server holds this state root: the two roots are
+named separately, so `--state-dir` and `--runtime-dir` can name roots of different
+installations. Nothing on the socket says which state root the server has. So a backup that
+finds the lock held and a server answering is reading the likely case rather than a proven
+one. A route that answers with the server's own state root would close it, and there is no
+such route today.
 
 A revision goes in whole or not at all. Pruning deletes a directory file by file. A copy
 that starts while a delete is running therefore reads part of a generation, and every one

@@ -5,14 +5,15 @@
 //! The same information as `/api/openapi.json`, in the order a person reads.
 //!
 //! Rendered rather than written, because a written one drifts. The schema is generated
-//! from the handlers' own types (`docs/03-config-store-and-api/09-http-api.md`), so this
-//! is a second rendering of the same source and not a second source. A test compares what
-//! this produces with `manual/api.md` and fails when they differ, and
-//! `ARIADNE_WRITE_API_REFERENCE=1 cargo test -p api` writes the file again.
+//! from the handlers' own types, so this is a second rendering of the same source and not
+//! a second source. A test compares what this produces with `manual/api.md` and fails
+//! when they differ, and `ARIADNE_WRITE_API_REFERENCE=1 cargo test -p api` writes the
+//! file again.
 //!
-//! It goes in `manual/`, which is what somebody running this server reads, rather than in
-//! `docs/`, which is how the server was designed. What it cannot say is why, and that
-//! stays in the design tree.
+//! It goes in `manual/`, which is what somebody running this server reads. A doc comment
+//! that cites a feature file or a decision loses that citation on the way here: the page
+//! never points into `docs/` (`AGENTS.md`). The pointer stays in the code, where the
+//! reader who wants it is.
 
 use std::collections::BTreeMap;
 
@@ -20,12 +21,6 @@ use serde_json::Value;
 
 /// Where the rendered page lives, from the workspace root.
 pub const PAGE: &str = "manual/api.md";
-
-/// Where a cited feature file lives, from the page.
-const FEATURES: &str = "../docs/03-config-store-and-api/";
-
-/// Where a cited decision lives, from the page.
-const DECISIONS: &str = "../docs/00-project/02-decisions.md";
 
 /// How a decision is cited in a doc comment.
 const MARKER: &str = "ADR-";
@@ -116,7 +111,7 @@ fn render(document: &Value) -> String {
         }
     }
     out.push_str(&schemas(document));
-    linked(&out)
+    plain(&out)
 }
 
 /// Every schema the routes name, with its fields.
@@ -546,26 +541,29 @@ fn sentence(text: &str) -> String {
     format!("{trimmed}.")
 }
 
-/// The design references in the page, as links a reader can follow.
+/// The page with the design citations taken out.
 ///
-/// A route's own doc comment cites the design: a feature file, or a decision in the
-/// log. Those names mean nothing to somebody reading `manual/`, and deleting them
-/// would lose the pointer. So the page turns each one into a link into `docs/`.
+/// A route's own doc comment cites the design: a feature file, or a decision in the log.
+/// The reader of the code needs that pointer, and the reader of the manual does not have
+/// the tree it names. `manual/` points into `docs/` nowhere (`AGENTS.md`), so a citation
+/// stops here.
 ///
 /// The pass runs over the whole page rather than per field, because the same citation
-/// arrives through a summary, a parameter and a schema field. A feature file resolves
-/// against phase 03, which is the phase that owns these handlers.
-/// `every_design_link_resolves` fails on a citation that names a file which is not
-/// there, and a citation from another phase is exactly that.
+/// arrives through a summary, a parameter and a schema field. It takes a parenthesis whose
+/// whole content is citations, and the space before it. Anything else it leaves alone, and
+/// `the_page_names_no_design_file` fails on what is left, so a doc comment that cites the
+/// design in the middle of a sentence is reworded rather than mangled here.
 ///
-/// A line inside a fenced example is left alone, and so is a name that is already a
-/// link. Rewriting a command a reader copies would break it, and a link inside a link
-/// is not a link at all. Found by review.
-fn linked(page: &str) -> String {
+/// A line inside a fenced example is left alone. Rewriting a command a reader copies would
+/// break it. Found by review.
+fn plain(page: &str) -> String {
     let mut out = String::new();
     let mut fenced = false;
     for line in page.split_inclusive('\n') {
-        if line.trim_start().starts_with("```") {
+        // Both fences markdown has. A `~~~` block held an example this pass rewrote.
+        // Found by review.
+        let fence = line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~");
+        if fence {
             fenced = !fenced;
             out.push_str(line);
             continue;
@@ -574,35 +572,71 @@ fn linked(page: &str) -> String {
             out.push_str(line);
             continue;
         }
-        out.push_str(&decisions(&files(line)));
+        out.push_str(&without_citations(line));
     }
     out
 }
 
-/// Each feature file a line names, as a link.
-fn files(line: &str) -> String {
+/// One line, with every citation-only parenthesis removed.
+fn without_citations(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
-    while let Some(open) = rest.find('`') {
-        out.push_str(&rest[..open]);
+    while let Some(open) = rest.find('(') {
         let after = &rest[open + 1..];
-        let Some(close) = after.find('`') else {
-            out.push('`');
+        let Some(close) = after.find(')') else {
+            out.push_str(&rest[..=open]);
             rest = after;
             continue;
         };
-        let name = &after[..close];
-        // A code span that is already the text of a link stays as it is.
-        let linked_already = out.ends_with('[') || after[close + 1..].starts_with("](");
-        if feature_file(name) && !linked_already {
-            out.push_str(&format!("[`{name}`]({FEATURES}{name})"));
+        // A link's target is a parenthesis too, and `[see](`06-config-cli.md`)` would
+        // lose the target and keep the text. So a parenthesis right after a closing
+        // square bracket is left alone. Found by review.
+        let target = rest[..open].ends_with(']');
+        let before = &rest[..open];
+        if !target && all_citations(&after[..close]) {
+            // A citation that opens the line takes the space after it instead of the one
+            // in front of it, and the indentation in front of it stays: a list
+            // continuation moved out of its list without this. Found by review.
+            if out.is_empty() && before.trim().is_empty() {
+                out.push_str(before);
+                rest = after[close + 1..]
+                    .strip_prefix(' ')
+                    .unwrap_or(&after[close + 1..]);
+                continue;
+            }
+            // The space before it goes too, or the sentence keeps a gap where the
+            // citation was.
+            out.push_str(before.trim_end_matches(' '));
         } else {
-            out.push_str(&format!("`{name}`"));
+            // `close` is an index into `after`, which starts one past the opening
+            // bracket. So the closing bracket is at `open + 1 + close`.
+            out.push_str(&rest[..=open + 1 + close]);
         }
         rest = &after[close + 1..];
     }
     out.push_str(rest);
     out
+}
+
+/// True when a parenthesis holds nothing but citations, such as `ADR-013` or
+/// `` `11-query-log.md` `` , alone or in a comma-separated list.
+fn all_citations(inside: &str) -> bool {
+    let mut any = false;
+    for piece in inside.split(',') {
+        let piece = piece.trim();
+        if piece.is_empty() {
+            return false;
+        }
+        let file = piece
+            .strip_prefix('`')
+            .and_then(|piece| piece.strip_suffix('`'))
+            .is_some_and(feature_file);
+        if !file && !decision(piece) {
+            return false;
+        }
+        any = true;
+    }
+    any
 }
 
 /// True for a phase feature file, such as `12-privacy-levels.md`.
@@ -631,30 +665,15 @@ fn feature_file(name: &str) -> bool {
     numbered && words > 0
 }
 
-/// Each `ADR-000` marker, as a link to the log.
-fn decisions(page: &str) -> String {
-    let mut out = String::with_capacity(page.len());
-    let mut rest = page;
-    while let Some(start) = rest.find(MARKER) {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + MARKER.len()..];
-        let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
-        // Three digits, and nothing that runs on from them. `ADR-024draft` is a word,
-        // not a citation. Found by review.
-        let alone =
-            !after[digits.len()..].starts_with(|character: char| character.is_alphanumeric());
-        // A marker that is already a link's text stays one link. Found by review.
-        let linked_already = out.ends_with('[') || after[digits.len()..].starts_with("](");
-        if digits.len() == 3 && alone && !linked_already {
-            out.push_str(&format!("[{MARKER}{digits}]({DECISIONS})"));
-            rest = &after[digits.len()..];
-        } else {
-            out.push_str(MARKER);
-            rest = after;
-        }
-    }
-    out.push_str(rest);
-    out
+/// True for a decision marker on its own, such as `ADR-013`.
+///
+/// Three digits, and nothing after them. `ADR-024draft` is a word, not a citation. Found
+/// by review.
+fn decision(piece: &str) -> bool {
+    let Some(digits) = piece.strip_prefix(MARKER) else {
+        return false;
+    };
+    digits.len() == 3 && digits.chars().all(|digit| digit.is_ascii_digit())
 }
 
 fn yes_or_no(required: bool) -> String {
@@ -693,12 +712,12 @@ pads the tables fails the build. `.prettierignore` names this file.
 Every route, with the role it needs, its parameters, its answers, and a call you can
 run.
 
-This page says what the API is. Why it is shaped this way is
-[docs/03-config-store-and-api/09-http-api.md](../docs/03-config-store-and-api/09-http-api.md).
+This page is rendered from the server's own route definitions, so an answer here is an
+answer this build gives.
 
 ## Getting in
 
-The API listens on a Unix domain socket, never on a port (ADR-018). Every example below
+The API listens on a Unix domain socket, never on a port. Every example below
 uses `$S` for that socket and one credential. This sequence makes both, on a server with
 no accounts in it:
 
@@ -733,6 +752,11 @@ A program sends `$A`. A browser sends the cookie, and then every change also nee
 
 Four routes answer without credentials: `GET /api/health`, `GET /api/openapi.json`,
 `POST /api/setup` and `POST /api/session`. Everything else answers 401 without one.
+
+One credential is not a header. A caller on the management socket whose user is the one the
+server runs as, or root, is accepted as an operator for the configuration and revision
+routes. That is what `ariadne config apply` uses, and it is why those commands need no
+token. Every other route still wants a header or a cookie.
 
 Every failure is a problem document (RFC 9457), as `application/problem+json`. That
 includes a body this server cannot read: one that is not JSON, one whose JSON a route
@@ -795,44 +819,53 @@ mod tests {
         );
     }
 
-    /// Every design reference the page carries resolves to a file.
+    /// The page names no design file and no decision.
     ///
-    /// The page links a cited feature file against phase 03. A route that cites a file
-    /// from another phase fails here rather than shipping a dead link.
+    /// `manual/` never points into `docs/` (`AGENTS.md`). A doc comment that cites the
+    /// design loses the citation on the way here, and one this pass cannot take out
+    /// cleanly fails here instead. The fix is to reword that doc comment.
     #[test]
-    fn every_design_link_resolves() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(std::path::Path::parent)
-            .expect("the workspace root is two directories up")
-            .to_path_buf();
-        let here = root.join("manual");
+    fn the_page_names_no_design_file() {
         let rendered = page();
-        let mut counted = 0;
-        for piece in rendered.split("](").skip(1) {
-            let target = piece.split(')').next().unwrap_or_default();
-            if !target.starts_with("../") {
-                continue;
-            }
-            counted += 1;
-            let named = here.join(target);
-            assert!(
-                named.exists(),
-                "{target} is linked from the page and is not there"
-            );
-        }
-        // Counting is not enough. The page's own header carries one link, so a count
-        // stays positive after the citation linking stops working. Both kinds have to
-        // be there. Found by review.
-        assert!(counted > 0, "the page links nothing into the design tree");
         assert!(
-            rendered.contains(&format!("]({FEATURES}")),
-            "no feature file is linked, so the citations are not being rendered"
+            !rendered.contains("docs/"),
+            "the page points into the design tree: {}",
+            around(&rendered, "docs/")
         );
         assert!(
-            rendered.contains(&format!("]({DECISIONS})")),
-            "no decision is linked, so the markers are not being rendered"
+            !rendered.contains(MARKER),
+            "the page cites a decision: {}",
+            around(&rendered, MARKER)
         );
+
+        // A numbered design file with no path in front of it is a pointer too, and
+        // neither check above sees one. `feature_file` is the same rule the pass uses to
+        // recognize a citation. Found by review.
+        let named = rendered.split_whitespace().find(|word| {
+            let bare = word.trim_matches(|character: char| {
+                !character.is_ascii_alphanumeric() && character != '-' && character != '.'
+            });
+            feature_file(bare)
+        });
+        assert!(
+            named.is_none(),
+            "the page names a design file: {}",
+            named.unwrap_or_default()
+        );
+
+        // A sentence a citation came out of, so this proves the pass ran rather than
+        // that the page is empty. Found by review of a test that counted nothing.
+        assert!(
+            rendered.contains("keeps to its socket until the transports carry TLS."),
+            "the sentence a citation was taken out of is gone, so this proves nothing"
+        );
+    }
+
+    /// The words around the first `needle`, so a failure here is findable.
+    fn around(page: &str, needle: &str) -> String {
+        let at = page.find(needle).unwrap_or_default();
+        let from = at.saturating_sub(80);
+        page[from..(at + needle.len() + 20).min(page.len())].to_string()
     }
 
     /// A schema and a group of routes can carry one name, so the anchors differ.
@@ -859,34 +892,62 @@ mod tests {
         assert!(written > 1, "the appendix wrote no anchors");
     }
 
-    /// An example is copied and run, so the linking must not touch a fenced line.
+    /// An example is copied and run, so the pass must not touch a fenced line.
     #[test]
     fn a_fenced_line_is_left_alone() {
-        let page = "before `09-http-api.md` ADR-018\n```bash\ncurl `09-http-api.md` ADR-018\n```\nafter ADR-018\n";
-        let rendered = linked(page);
-        assert!(rendered.contains("curl `09-http-api.md` ADR-018"));
-        assert_eq!(rendered.matches(FEATURES).count(), 1);
-        assert_eq!(rendered.matches(DECISIONS).count(), 2);
+        let page = "a rule (ADR-018) here\n```bash\ncurl x (ADR-018) y\n```\nand (`09-http-api.md`) after\n";
+        let rendered = plain(page);
+        assert!(rendered.contains("curl x (ADR-018) y"), "{rendered}");
+        assert!(rendered.contains("a rule here"), "{rendered}");
+        assert!(rendered.contains("and after"), "{rendered}");
     }
 
-    /// A name that is already the text of a link stays one link.
+    /// A citation goes with the space before it, and the sentence still reads.
     #[test]
-    fn a_link_is_not_wrapped_twice() {
-        let file = "see [`09-http-api.md`](../docs/03-config-store-and-api/09-http-api.md) now";
-        assert_eq!(linked(file), file);
-        let decision = "see [ADR-018](../docs/00-project/02-decisions.md) now";
-        assert_eq!(linked(decision), decision);
+    fn a_citation_goes_and_the_sentence_stays() {
+        assert_eq!(
+            plain("what is left (`12-privacy-levels.md`).\n"),
+            "what is left.\n"
+        );
+        assert_eq!(
+            plain("never on a port (ADR-018). Every example\n"),
+            "never on a port. Every example\n"
+        );
+        assert_eq!(
+            plain("both (ADR-013, `03-generations.md`) hold\n"),
+            "both hold\n"
+        );
     }
 
-    /// A marker or a name that only looks like a citation is left as it is.
+    /// A link keeps its target, and a citation that opens a line takes the space after it.
+    #[test]
+    fn a_link_target_and_a_line_that_opens_with_a_citation() {
+        assert_eq!(
+            plain("[see](`06-config-cli.md`) for more\n"),
+            "[see](`06-config-cli.md`) for more\n"
+        );
+        assert_eq!(plain("(ADR-013) says why\n"), "says why\n");
+    }
+
+    /// A parenthesis that says something is left alone, and so is a near miss.
     #[test]
     fn a_near_miss_is_not_a_citation() {
-        assert_eq!(linked("ADR-024draft"), "ADR-024draft");
-        assert_eq!(linked("ADR-12"), "ADR-12");
-        assert_eq!(linked("`12--name.md`"), "`12--name.md`");
-        assert_eq!(linked("`readme.md`"), "`readme.md`");
+        assert_eq!(
+            plain("a note (which explains it)\n"),
+            "a note (which explains it)\n"
+        );
+        assert_eq!(
+            plain("mixed (ADR-013 and more)\n"),
+            "mixed (ADR-013 and more)\n"
+        );
+        assert_eq!(plain("(ADR-024draft)\n"), "(ADR-024draft)\n");
+        assert_eq!(plain("(ADR-12)\n"), "(ADR-12)\n");
+        assert_eq!(plain("(`12--name.md`)\n"), "(`12--name.md`)\n");
+        assert_eq!(plain("(`readme.md`)\n"), "(`readme.md`)\n");
         assert!(feature_file("09-http-api.md"));
         assert!(!feature_file("9-http-api.md"));
+        assert!(decision("ADR-013"));
+        assert!(!decision("ADR-13"));
     }
 
     /// Every route in the schema has a section, and every section names a real route.
