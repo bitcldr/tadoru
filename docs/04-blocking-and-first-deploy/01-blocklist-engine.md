@@ -345,7 +345,8 @@ A source `id` names three things: the files its content is written to, the `bloc
 column of a blocked query's log row, and the source in every report. So it is checked like
 a name and not like a string. Lower case letters, digits and hyphens, 40 bytes at most, and
 unique in the file. Without that check a source called `../../etc` decides where a file is
-written.
+written. The word `manual` is reserved, because a blocked query's log row uses it for an
+operator's own entry (`04-blocking-responses.md`).
 
 Reusing an `id` for a different list makes the old log rows ambiguous, because a row names
 the id and not the list. `02-atomic-list-compilation.md` says what a changed URL does, and
