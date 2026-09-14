@@ -77,6 +77,13 @@ blake3 = "1"
 # which is what ADR-001 allows.
 chacha20poly1305 = "0.11"
 
+# Benchmarks, for a question about a data structure rather than about a server
+# (`docs/04-blocking-and-first-deploy/14-benchmark-harness.md`). Development only, and
+# without the plotting features: the console output is what a record quotes.
+criterion = { version = "0.8", default-features = false, features = [
+  "cargo_bench_support",
+] }
+
 # Filesystem events, so an edit made with an editor is noticed. Events are
 # hints: what decides is the hash of what is on disk when we look
 # (`docs/03-config-store-and-api/05-file-watcher.md`).
@@ -86,6 +93,7 @@ notify = "8"
 dns-proto = { path = "crates/dns-proto" }
 dhcp-proto = { path = "crates/dhcp-proto" }
 ariadne-core = { path = "crates/core" }
+blocklist = { path = "crates/blocklist" }
 cache = { path = "crates/cache" }
 config = { path = "crates/config" }
 pipeline = { path = "crates/pipeline" }
