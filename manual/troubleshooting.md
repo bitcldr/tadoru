@@ -119,6 +119,10 @@ message names.
 command cannot reach it. That is usually a group you are not in. The socket is mode 0660,
 owned by the service group.
 
+A refusal about a file names the file, and the setting and the line where it knows them.
+That holds with a server answering and with none. A command can add a sentence of its
+own: `edit` says where your typing was kept.
+
 ## Nothing resolves
 
 Forwarding is off by default, so every name the server does not hold itself answers
