@@ -319,17 +319,25 @@ that can be called to write, however convenient it would be.
 - [x] The server runs on these files. `ARIADNE_UPSTREAMS` and the listen
       argument are gone, and the four constants phase 02 left behind take their
       value from `server.toml`.
-- [ ] `blocking.toml`, `clients.toml`, `dhcp.toml`: the shapes only, since the
-      phases that use them are 04 and later.
+- [ ] `blocking.toml`, `clients.toml`, `dhcp.toml`: the shapes only. **Phase 04**
+      brings `blocking.toml` and `clients.toml` with the blocking engine, and **phase
+      13** brings `dhcp.toml` with the DHCP server. Writing a shape before the code
+      that reads it is how a file gets a field nobody needs.
 - [ ] `zones/<id>/zone.toml`: the shape only, for phase 09.
-- [ ] Read with `toml`, edit with `toml_edit`, and no function in this crate
-      that writes a file. Reading is done; the editing half waits for
-      `04-command-write-path.md`, which is what edits.
-- [ ] Bound what a file can contain: its size, the number of entries in each
-      list, and the depth of any include.
+- [x] Read with `toml`, edit with `toml_edit`, and no function in this crate
+      that writes a file. Both halves are built: the write path edits, and a `PATCH`
+      of one setting keeps the comments and the layout around it, which a live server
+      was watched doing.
+- [ ] Bound what a file can contain: its size and the number of entries in each
+      list. There are no includes in this format, so that part of the sentence is gone.
+      **Phase 04**, with the blocklists: the files this phase reads hold a handful of
+      settings each, and the first file with thousands of entries in it is a blocklist
+      source list. Nothing enforces a bound today, so a file large enough to matter is
+      read whole.
 - [ ] Refuse a symbolic link and a path that leaves the config root. The root
-      itself is checked in `01-storage-roots.md`; a path inside it is not,
-      because nothing yet reads a path out of a file.
+      itself is checked in `01-storage-roots.md`, and a path inside it is not, because
+      no setting names a path yet. **Phase 04** is where one does, when a blocklist
+      source can be a file, and the check belongs with the setting that needs it.
 
 ### What these tests still do not check
 
