@@ -23,7 +23,7 @@ use state::{ControlStore, Recorded, StoreError};
 
 use crate::atomic;
 use crate::error::ConfigError;
-use crate::generation::{ConfigGeneration, FileSet, Generations, KEEP, Scope};
+use crate::generation::{ConfigGeneration, FileSet, Generations, KEEP, Ownership, Scope};
 use crate::live::{Live, Snapshot};
 use crate::projected::{Projection, Record};
 use crate::roots::Roots;
@@ -241,10 +241,36 @@ pub type Preflight = Box<dyn Fn(&Snapshot) -> Result<(), String> + Send + Sync>;
 pub type Committed = Box<dyn Fn(&Snapshot) + Send + Sync>;
 
 impl ConfigManager {
-    /// Open the store and the generations under the roots.
+    /// Open the store and the generations under the roots, as their owner.
+    ///
+    /// For a process holding the state root's lock, which is the server and a command
+    /// line with no server running.
     pub fn open(roots: &Roots) -> Result<Self, CommandError> {
+        Self::opened(roots, Ownership::Owner)
+    }
+
+    /// Open them beside a server that owns the state root.
+    ///
+    /// Two things the owner does are skipped. The sweep of interrupted staging
+    /// directories, because a `.staging.` directory is how a change is being written
+    /// right now, and deleting one makes the owner's change fail. And recording a first
+    /// boot, because what this server wrote into the config root is the owner's record to
+    /// keep. Found by a test that ran a change and a backup together.
+    ///
+    /// This is a reader by intent rather than by type. `submit` on the value this returns
+    /// still writes, and a caller that does that is writing a state root somebody else
+    /// owns.
+    ///
+    /// What it does write is the databases opening: SQLite makes its own side files, and a
+    /// migration takes the write lock and applies. That is the case ADR-026 covers, where
+    /// two processes open one database and the second finds the work done.
+    pub fn open_beside(roots: &Roots) -> Result<Self, CommandError> {
+        Self::opened(roots, Ownership::Reader)
+    }
+
+    fn opened(roots: &Roots, ownership: Ownership) -> Result<Self, CommandError> {
         let generations = Generations::new(&roots.state.path);
-        generations.prepare()?;
+        generations.prepare(ownership)?;
         let control = ControlStore::open(&roots.state.path)?;
 
         let manager = Self {
@@ -256,7 +282,9 @@ impl ConfigManager {
             preflight: None,
             commit: None,
         };
-        manager.record_a_first_boot()?;
+        if ownership == Ownership::Owner {
+            manager.record_a_first_boot()?;
+        }
         Ok(manager)
     }
 
@@ -1967,6 +1995,23 @@ impl ConfigManager {
             }
         }
         Ok(carried)
+    }
+
+    /// The files a revision was recorded as holding, relative to its directory.
+    ///
+    /// For a backup taken beside a running server. A generation goes into an archive
+    /// whole or not at all, and what "whole" means is the record rather than the
+    /// directory: pruning deletes a directory file by file, so a reader can find the same
+    /// subset twice and take it for the whole thing. `None` where no record names that
+    /// revision. Found by review.
+    pub fn recorded_files(&self, revision: u64) -> Result<Option<Vec<PathBuf>>, CommandError> {
+        Ok(self.recorded_generation(revision)?.map(|generation| {
+            generation
+                .manifest
+                .into_iter()
+                .map(|entry| entry.path)
+                .collect()
+        }))
     }
 
     /// What a revision was recorded as holding, from the command that made it.

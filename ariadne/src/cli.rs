@@ -186,7 +186,15 @@ fn backup(
         ));
     }
 
-    let manager = open(roots)?;
+    // Beside a running server this opens the store as a reader, which is what keeps it
+    // from sweeping the staging directory of a change that server is writing right now.
+    // Found by a test that ran a change and a backup together.
+    let manager = if online {
+        config::make_roots(roots).map_err(|error| error.to_string())?;
+        ConfigManager::open_beside(roots).map_err(|error| error.to_string())?
+    } else {
+        open(roots)?
+    };
     // The generation the pointer names, checked against what was recorded for it. Two
     // reasons, and both are about the archive being restorable. A start refuses a
     // generation that does not match its record (`03-generations.md`), so an archive of
@@ -222,11 +230,24 @@ fn backup(
         let checked = manager
             .verified_revisions()
             .map_err(|error| error.to_string())?;
-        state::backup::Carry::These(checked)
+        // Each revision travels with the files it was recorded as holding. That is what
+        // says a generation in the archive is whole: pruning deletes a directory file by
+        // file, and a reader can find the same subset twice. Found by review.
+        let mut wanted = Vec::with_capacity(checked.len());
+        for revision in checked {
+            let files = manager
+                .recorded_files(revision)
+                .map_err(|error| error.to_string())?;
+            if let Some(files) = files {
+                wanted.push(state::backup::Wanted { revision, files });
+            }
+        }
+        state::backup::Carry::These(wanted)
     } else {
         state::backup::Carry::Everything
     };
-    let counted = match &carry {
+    // What it is about to try, which is not always what the archive ends up holding.
+    let asked = match &carry {
         state::backup::Carry::These(revisions) => Some(revisions.len()),
         state::backup::Carry::Everything => None,
     };
@@ -284,7 +305,13 @@ fn backup(
             .filter(|entry| entry.encrypted)
             .count()
     );
-    if let Some(carried) = counted {
+    // The revisions the archive holds, from the archive rather than from the list this
+    // asked for. Pruning can take one while the copy runs, and a generation copied part
+    // way through a delete is left out whole, so the two counts differ. Reporting the
+    // list this asked for said the archive carried a revision that is not in it. Found by
+    // review.
+    if let Some(revisions) = &backed.carried {
+        let carried = revisions.len();
         let plural = if carried == 1 {
             "revision"
         } else {
@@ -295,6 +322,16 @@ fn backup(
              configuration. One it left out is one a restore of this archive cannot roll \
              back to"
         );
+        if let Some(asked) = asked
+            && asked > carried
+        {
+            println!(
+                "{} more changed while this ran and are not in the archive. The server \
+                 deletes old revisions as changes land, and a revision this leaves out \
+                 is one a restore of this archive cannot roll back to",
+                asked - carried
+            );
+        }
     }
     if backed.manifest.encryption.is_some() {
         println!(

@@ -54,6 +54,20 @@ pub enum Scope {
     Shared,
 }
 
+/// Whether the process opening the store owns the state root.
+///
+/// Two answers, because two kinds of process open this store. The owner holds the state
+/// root's lock, and it can say a `.staging.` directory is nobody's work. A reader runs
+/// beside a server that owns it, where the same directory can be a change being written
+/// this moment. Found by a test that ran a change and a backup together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ownership {
+    /// Holds the state root's lock, so tidying up is its job.
+    Owner,
+    /// Reads beside a server that holds the lock, and changes nothing it finds.
+    Reader,
+}
+
 /// One file in a generation, with what it takes to know it is intact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileEntry {
@@ -168,8 +182,18 @@ impl Generations {
         }
     }
 
-    /// Make the directory, and remove anything a previous run left half-written.
-    pub fn prepare(&self) -> Result<(), ConfigError> {
+    /// Make the directory, and sweep what a previous run left half-written.
+    ///
+    /// A reader does neither. A staging directory a running server is writing right now
+    /// looks exactly like one an interrupted run left behind, so a process that does not
+    /// own the root must not delete either. Making the directory and setting its mode are
+    /// the owner's as well: a reader has nothing to read from a store that is not there,
+    /// and the mode of the owner's directory is the owner's business. Found by a test that
+    /// ran a change and a backup together, and by review of the first fix for it.
+    pub fn prepare(&self, ownership: Ownership) -> Result<(), ConfigError> {
+        if ownership == Ownership::Reader {
+            return Ok(());
+        }
         std::fs::create_dir_all(&self.root)
             .map_err(|error| ConfigError::unwritable(&self.root, &error))?;
         set_mode(&self.root, crate::DIRECTORY_MODE)?;
@@ -885,7 +909,7 @@ mod tests {
     fn store() -> (tempfile::TempDir, Generations) {
         let dir = tempfile::tempdir().unwrap();
         let store = Generations::new(dir.path());
-        store.prepare().unwrap();
+        store.prepare(Ownership::Owner).unwrap();
         (dir, store)
     }
 
@@ -963,7 +987,9 @@ mod tests {
         std::fs::create_dir_all(&staging).unwrap();
         std::fs::write(staging.join("node.toml"), "half").unwrap();
 
-        Generations::new(dir.path()).prepare().unwrap();
+        Generations::new(dir.path())
+            .prepare(Ownership::Owner)
+            .unwrap();
 
         assert!(!staging.exists(), "the interrupted stage survived");
         assert_eq!(store.current().unwrap(), Some(1));
