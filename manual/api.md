@@ -235,15 +235,21 @@ curl -s -X POST --unix-socket $S \
 
 What this machine does.
 
+Two answers, and `Accept` picks one, the same as `/api/server`.
+
 Role: any role.
 
-This takes no parameters and no body.
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `accept` | string | no | `text/plain` answers with the file's own text, comments and all, which is what `PUT` takes back. Anything else answers with the settings as JSON |
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Node`](#schema-node) as `application/json` | The node settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. Carries `etag`. |
+| 200 | [`Node`](#schema-node) as `application/json` | The node settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag. Carries `etag`. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | Asked for the text, and the running generation has no such file |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Asked for the text, and reading the generation failed |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -345,15 +351,23 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 
 How this server resolves.
 
+Two answers, and `Accept` picks one. The settings as JSON is what a dashboard reads.
+The file's own text is what an editor needs. `PUT` takes the text, and a JSON object
+carries no comments ([`06-config-cli.md`](../docs/03-config-store-and-api/06-config-cli.md)).
+
 Role: any role.
 
-This takes no parameters and no body.
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `accept` | string | no | `text/plain` answers with the file's own text, comments and all, which is what `PUT` takes back. Anything else answers with the settings as JSON |
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Server`](#schema-server) as `application/json` | The resolver settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. Carries `etag`. |
+| 200 | [`Server`](#schema-server) as `application/json` | The resolver settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag. Carries `etag`. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | Asked for the text, and the running generation has no such file |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Asked for the text, and reading the generation failed |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \

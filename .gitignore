@@ -7,3 +7,5 @@ CLAUDE.local.md
 /fuzz/target
 /fuzz/artifacts
 .DS_Store
+passphrase
+*.tar.gz

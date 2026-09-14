@@ -1,8 +1,9 @@
 # The command line
 
 `ariadne` with no subcommand runs the server. Every subcommand reads or changes something
-and then exits. Two of them work while the server runs, and the rest need it stopped,
-because they take the state root's own lock.
+and then exits. The `config` commands work whether or not a server is running. The
+accounts, the backup and the restore need it stopped, because they take the state root's
+own lock.
 
 ```
 ariadne [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
@@ -27,18 +28,37 @@ one command's own.
 
 ## Which commands need the server stopped
 
-| Command                    | With the server running                       |
-| -------------------------- | --------------------------------------------- |
-| `config validate`          | Works. It takes no lock and reads one file    |
-| `config show`              | Works. It reads the running configuration     |
-| `config apply`             | Refused. Use `PUT` or `PATCH` over the API    |
-| `config edit`              | Refused. Use the API                          |
-| `config rollback`          | Refused. Use `POST /api/revisions/{n}/rollback` |
-| `accounts ...`             | Refused. Use the account routes                |
-| `backup`, `restore`        | Refused                                       |
+| Command             | With the server running                              |
+| ------------------- | ---------------------------------------------------- |
+| `config validate`   | Works. It takes no lock and reads one file           |
+| `config show`       | Works. It reads the running configuration            |
+| `config apply`      | Works. The change goes to the server over its socket |
+| `config edit`       | Works. The same way, and it sends the revision back  |
+| `config rollback`   | Works. The same way                                  |
+| `accounts ...`      | Works. All five, reads and writes alike              |
+| `backup`            | Works. With the lock where it is free, and live where it is not |
+| `restore`           | Refused. It replaces what the server is reading       |
 
-A refusal says so and names the way in: the state root belongs to one writer at a time, so
-a command cannot change the same files as a running server.
+One command needs the server stopped. `restore` replaces the files the server is reading,
+so it takes the state root's lock.
+
+A `config` command asks the socket first. A configuration change writes files and flips
+one pointer, and only one writer at a time can do that. A server that answers does the
+work, and nobody there means the command does it itself under the lock. A socket it cannot
+reach is refused rather than worked around.
+
+An `accounts` command takes no lock at all. An account is a few statements in a database,
+and the database is what orders them, so the command and the server can both write. The
+last-administrator rule still holds, because the check and the change are one
+transaction.
+
+What proves the command to a running server is the kernel. The uid on the other end of the
+socket arrives with the connection, and a server accepts its own uid and root. There is no
+token to make and no password to type, and the audit trail records the uid that asked, as
+`uid:998`. Another user in the service group reaches the socket and gets nothing from this
+path. They log in like any other client.
+
+A refusal from `accounts`, `backup` or `restore` says so and names the way in.
 
 ## `ariadne config`
 
@@ -64,16 +84,21 @@ ariadne config rollback 4
 
 | Command                       | Argument                | Options                    |
 | ----------------------------- | ----------------------- | -------------------------- |
-| `validate <file>`             | A path                  | `--json`                   |
+| `validate <file>`             | A path or a name        | `--json`                   |
 | `show [setting]`              | `<file>.<setting>`      | `--json`                   |
 | `apply <file>`                | A path, or `-` for stdin | `--as-file NAME`          |
 | `edit <file>`                 | A file name             |                            |
 | `rollback <revision>`         | A revision number       |                            |
 
-`validate` reads the name of the file to decide how to read it, so a copy has to keep the
-name. `server.toml` works, and `server.toml.new` is refused with a message naming the files
-this build checks. A refusal rather than a pass, because a pipeline reading "valid" from a
-file nothing looked at is worse than no check at all.
+`validate` takes a path or a config file's name. A bare name that is not in the current
+directory is the file of that name in the config root. So
+`ariadne config validate server.toml` means what `ariadne config edit server.toml` means.
+The answer names the file it read, so there is no doubt about which one was checked.
+
+The name decides how a file is read, so a copy has to keep it. `server.toml` works, and
+`server.toml.new` is refused with a message naming the files this build checks. A refusal
+rather than a pass, because a pipeline reading "valid" from a file nothing looked at is
+worse than no check at all.
 
 `apply` from standard input needs `--as-file`, because there is no name to read.
 
@@ -81,6 +106,11 @@ file nothing looked at is worse than no check at all.
 backwards. The history keeps going forwards, so it loses nothing about which revision ran
 (ADR-019). It is also the way out of a damaged generation, which
 [troubleshooting.md](troubleshooting.md) covers.
+
+`apply` means "make this file the configuration", whatever is current, so a change that
+landed since you read the file is replaced. `edit` is the stricter one: it sends the
+revision it started from, and a change that arrived while you were typing is refused with
+the revision that moved. Your typing is kept, and the message says where.
 
 Nothing here writes a configuration file by itself. Every change goes through the same
 write path the API uses, which is what keeps one writer, one audit log and one sequence of
@@ -117,6 +147,9 @@ A password comes from a file rather than an argument, because an argument is in 
 list and in the shell's history. `add` without one makes an account that cannot log in
 until somebody sets a password.
 
+All five work while the server runs. The API does the same over HTTP, for a browser or a
+script that has a token.
+
 `accounts password` sets a password without the one being replaced, which is what makes it
 the recovery path. Over the API, changing your own password takes the current one.
 
@@ -143,7 +176,9 @@ ariadne restore ariadne-backup.tar.gz --data-dir ./data \
 | `backup`            |             | `--output PATH`, `--include-telemetry`, `--passphrase-file PATH` |
 | `restore <archive>` | An archive  | `--passphrase-file PATH`, `--yes`                            |
 
-`backup` without `--output` writes a name with the date in the current directory.
+`backup` without `--output` writes a name with the date in the current directory. It works with the
+server running and says so in its output. Such an archive carries the revisions it
+checked, rather than every one on disk. [backup.md](backup.md) has the difference.
 
 `restore` without `--yes` lists the files it replaces and the files it deletes, and writes
 nothing. That is the preview, and reading it is the point of having one.
