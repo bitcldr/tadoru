@@ -12,7 +12,7 @@ you asked for.
 
 When the query arrived, which client asked, what was asked for, what was answered, how
 long this server took, and where the answer came from. The source is `cache`, `forwarded`,
-`local` or `blocked`.
+`local` or `blocked`. No row says `blocked` yet, because this build blocks nothing.
 
 There is a column for the upstream that answered, and nothing fills it in yet. The reply
 does not carry which address gave it, and reporting that is still to be built.

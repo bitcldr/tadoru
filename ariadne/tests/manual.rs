@@ -1,0 +1,126 @@
+//! What every page in `manual/` must be true of.
+//!
+//! The manual is for whoever runs the server, and the design tree is for whoever changes
+//! the code. A page here that points into `docs/` sends a reader to a file about a
+//! decision rather than about their server, so no page does (`AGENTS.md`). This is the
+//! test that keeps it that way, over every page at once rather than per page.
+//!
+//! The pages held to a list the code owns have their own tests beside that code:
+//! `manual/configuration.md` in `crates/config/src/raw.rs`, `manual/cli.md` in
+//! `ariadne/src/main.rs`, and the generated `manual/api.md` in
+//! `crates/api/src/reference.rs`.
+
+// A test panics where a program would answer, and that is the point of `expect` here: the
+// message says which step of the setup failed.
+#![allow(clippy::expect_used)]
+
+use std::path::PathBuf;
+
+/// The `manual/` directory, from this crate.
+fn manual() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the workspace root is one directory up")
+        .join("manual")
+}
+
+/// Every page, by name and content.
+fn pages() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(manual()).expect("manual/ is there") {
+        let path = entry.expect("a directory entry").path();
+        if path.extension().is_some_and(|kind| kind == "md") {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            out.push((name, std::fs::read_to_string(&path).expect("a page reads")));
+        }
+    }
+    out.sort();
+    assert!(out.len() > 5, "manual/ has almost nothing in it");
+    out
+}
+
+/// The line a needle is on, for a failure somebody has to find.
+fn line_of(page: &str, needle: &str) -> String {
+    page.lines()
+        .find(|line| line.contains(needle))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// No page points into the design tree, or names it.
+///
+/// A `manual/` page links to another `manual/` page, and to a standard or a project
+/// outside this repository. It does not link into `docs/`, because the reader of one tree
+/// is not the reader of the other. The word itself is refused as well: `../docs` with no
+/// slash after it was a link this test used to pass, and "the design tree" is what the
+/// manual calls that tree in prose. Found by review.
+#[test]
+fn no_page_points_into_the_design_tree() {
+    for (name, page) in pages() {
+        assert!(
+            !page.contains("docs"),
+            "manual/{name} names the design tree, and the words for it here are \
+             \"the design tree\": {}",
+            line_of(&page, "docs")
+        );
+    }
+}
+
+/// No page names a design file.
+///
+/// `06-config-cli.md` is a pointer into the design tree with the path left off, so a page
+/// that names one sends a reader looking for a file the manual does not hold. The manual's
+/// own pages have no number in front of them, so the rule is the numbering. Found by
+/// review, which was right that the two tests above let this through.
+#[test]
+fn no_page_names_a_design_file() {
+    for (name, page) in pages() {
+        let found = page.split_whitespace().find(|word| design_file(word));
+        assert!(
+            found.is_none(),
+            "manual/{name} names a design file: {}",
+            found.unwrap_or_default()
+        );
+    }
+}
+
+/// True for a word that is a numbered design file, however it is punctuated.
+///
+/// The word arrives with whatever is around it: a backtick, a bracket, a comma. So this
+/// takes the characters a file name is made of and asks about those.
+fn design_file(word: &str) -> bool {
+    let trimmed: String = word
+        .chars()
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || *character == '-' || *character == '.'
+        })
+        .collect();
+    let Some(stem) = trimmed.strip_suffix(".md") else {
+        return false;
+    };
+    let mut pieces = stem.split('-');
+    let numbered = pieces.next().is_some_and(|number| {
+        number.len() == 2 && number.chars().all(|digit| digit.is_ascii_digit())
+    });
+    numbered && pieces.next().is_some()
+}
+
+/// No page cites a decision.
+///
+/// An `ADR-000` marker means nothing without the log it is in, and the log is in `docs/`.
+/// The page states what the server does, and the reason where the reason changes what
+/// somebody does.
+#[test]
+fn no_page_cites_a_decision() {
+    for (name, page) in pages() {
+        assert!(
+            !page.contains("ADR-"),
+            "manual/{name} cites a decision: {}",
+            line_of(&page, "ADR-")
+        );
+    }
+}

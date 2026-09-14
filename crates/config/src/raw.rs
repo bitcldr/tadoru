@@ -39,7 +39,11 @@ pub struct Node {
     /// port zero are all refused. The default is `["127.0.0.1:5300"]`.
     pub listen: Option<Vec<String>>,
     /// Where Prometheus reads, as one address, or an empty string to turn it off. The
-    /// default is `127.0.0.1:9153`. A change takes effect at the next start.
+    /// default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address
+    /// that cannot be bound is logged rather than refused: the revision still stands.
+    /// Moving it and turning it off take effect at the next start, because the exporter
+    /// installs a process-wide recorder that keeps one address for the life of the
+    /// process.
     pub metrics_listen: Option<String>,
     /// Where the management API listens on the network. Refused today, whatever it
     /// says: the API keeps to its socket until the transports carry TLS (ADR-018).

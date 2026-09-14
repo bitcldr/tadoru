@@ -4,9 +4,9 @@
 //! operation and not a configuration change. That is why this does not go through
 //! the config write path the way `ariadne config` does.
 //!
-//! These subcommands need the state root to themselves, which means the server
-//! stopped. They are the way back in when nobody can log in, and the everyday way
-//! is the API, which works while the server runs.
+//! These subcommands take no lock, so they run while the server runs (ADR-026).
+//! SQLite orders their statements against the server's own. They are the way back
+//! in when nobody can log in, and the everyday way is the API.
 //!
 //! See `docs/03-config-store-and-api/10-auth-tokens.md`.
 
@@ -47,8 +47,8 @@ pub enum AccountCommand {
     },
     /// Set an account's password, without needing the one being replaced.
     ///
-    /// This is the recovery path, and it takes the state root, so the server is
-    /// stopped while it runs. Over the API, changing your own password needs the
+    /// This is the recovery path, and it needs no password to be given up. It runs
+    /// while the server runs. Over the API, changing your own password needs the
     /// current one.
     Password {
         name: String,

@@ -137,9 +137,9 @@ pub fn archive(command: ArchiveCommand, roots: &Roots, version: &str) -> std::pr
 
 /// Write one archive.
 ///
-/// It takes the state root's lock, so a backup and the server do not run at once.
-/// That is the quiesce: the writers this has to hold still are the ones the lock
-/// already holds still, and SQLite's own backup interface handles the databases
+/// It takes the state root's lock where that is free, and runs beside the server where it
+/// is not (ADR-027). What it needs is not stillness: each database goes through SQLite's own
+/// backup interface, and a generation directory never changes after it is written
 /// (`14-backup-restore.md`).
 fn backup(
     roots: &Roots,
@@ -159,19 +159,22 @@ fn backup(
     // revisions it checked, because nothing is holding the store still.
     let (_claim, online) = match state::Owner::take(&roots.state.path) {
         Ok(claim) => (Some(claim), false),
-        Err(refused) => {
-            // A server answering on the socket is what makes the refusal expected. Any
-            // other reason for it is a reason to stop: a state root this cannot lock and
-            // cannot explain is not one to read.
-            match answering(roots)? {
-                Some(_) => (None, true),
-                None => {
-                    return Err(format!(
-                        "{refused}\nthis found no server on the socket, so                      something else holds the state root"
-                    ));
-                }
+        // Contention, and a server answering on the socket, is what makes a refusal
+        // expected. Any other reason for it is a reason to stop: a state root this
+        // cannot lock and cannot explain is not one to read.
+        Err(state::StoreError::Owned { .. }) => match answering(roots)? {
+            Some(_) => (None, true),
+            None => {
+                return Err(String::from(
+                    "the state root is locked and no server answers on the socket, \
+                     so something else holds it",
+                ));
             }
-        }
+        },
+        // A damaged lock file or a permission problem is not a running server, and a
+        // socket that answers does not make it one. This used to start an online backup
+        // on any failure at all. Found by review.
+        Err(refused) => return Err(refused.to_string()),
     };
 
     // Not from a state root that is part one installation and part another. An
@@ -358,7 +361,7 @@ fn restore(
     // The directories first, then the lock. A restore is the one command whose
     // whole point is that the state root may not be there, and the lock lives in it.
     config::make_roots(roots).map_err(|error| error.to_string())?;
-    let _claim = claim(roots)?;
+    let _claim = claim(roots, RESTORE_WAY_OUT)?;
 
     let passphrase = read_passphrase(passphrase_file)?;
     let staged = state::backup::stage(archive, version, passphrase.as_ref())
@@ -405,7 +408,10 @@ fn restore(
         roots.config.path.display()
     );
     if !yes {
-        println!("nothing was written. Run it again with --yes to do it");
+        // Replaced, rather than written. The roots and the lock file are there by now,
+        // which review was right to call a write. Nothing of the installation was
+        // touched, and that is what an operator is reading this line for.
+        println!("nothing was replaced. Run it again with --yes to do it");
         return Ok(());
     }
 
@@ -1139,7 +1145,7 @@ fn apply(roots: &Roots, from: &str, as_file: Option<&str>) -> Result<(), String>
     // Before standard input is read. A pipe cannot be rewound, so refusing the
     // change afterwards would consume somebody's only copy of it. Found by
     // review.
-    let claim = claim(roots)?;
+    let claim = claim(roots, CONFIG_WAY_OUT)?;
 
     let (name, text) = read_submission(from, as_file)?;
 
@@ -1175,7 +1181,7 @@ fn apply(roots: &Roots, from: &str, as_file: Option<&str>) -> Result<(), String>
 /// older generation, which is checked against its own record first, so this reads
 /// nothing from the damaged one.
 fn rollback(roots: &Roots, revision: u64) -> Result<(), String> {
-    let claim = claim(roots)?;
+    let claim = claim(roots, CONFIG_WAY_OUT)?;
     let manager = open(roots)?;
 
     let payload = Payload::Rollback { to: revision };
@@ -1235,7 +1241,7 @@ fn edit(roots: &Roots, name: &str) -> Result<(), String> {
 /// pass a script. Reading the environment inside is what would make this need a
 /// terminal and a person.
 fn edit_with(roots: &Roots, name: &str, editor: &str) -> Result<(), String> {
-    let claim = claim(roots)?;
+    let claim = claim(roots, CONFIG_WAY_OUT)?;
     let manager = open(roots)?;
     let revision = manager
         .generations()
@@ -1448,18 +1454,35 @@ fn unix_time() -> i64 {
 
 /// Claim the state root, or say that the server has it.
 ///
-/// Talking to a running server over its socket is `09-http-api.md`. Until that
-/// exists, a change while the server is running is refused rather than applied
-/// behind its back: two managers on one state root would each allocate revisions
-/// without seeing the other.
-fn claim(roots: &Roots) -> Result<Owner, String> {
-    Owner::take(&roots.state.path).map_err(|error| {
-        format!(
-            "{error}\nthis needs the state root to itself. Use the management API \
-             while the server runs, or stop the server first"
-        )
+/// `way_out` is the caller's own sentence about what to do instead, because the
+/// answer differs per command. A configuration change has a path through the
+/// running server (ADR-025) and a restore has none, so one sentence for both told
+/// somebody to use an API route that does not exist. Found by reading what the
+/// command prints beside what `manual/cli.md` promises.
+fn claim(roots: &Roots, way_out: &str) -> Result<Owner, String> {
+    Owner::take(&roots.state.path).map_err(|error| match error {
+        // Somebody holds it, so the advice is about them.
+        state::StoreError::Owned { .. } => {
+            format!("{error}\nthis needs the state root to itself. {way_out}")
+        }
+        // A permission error or a damaged file is not a running server, and telling an
+        // operator to stop one sends them looking for a process that is not there. Found by
+        // review.
+        other => other.to_string(),
     })
 }
+
+/// What a `config` command says when it holds neither the socket nor the lock.
+const CONFIG_WAY_OUT: &str = "Use the management API while the server runs, or stop the \
+                              server first";
+
+/// What a restore says. There is no route for it, so the only way in is a stopped server.
+///
+/// It names the holder as usually the server rather than always. Another command
+/// line under the lock, such as an offline `config apply`, holds it the same way.
+/// Found by review.
+const RESTORE_WAY_OUT: &str = "Stop the process that holds it, which is usually the \
+                               server. Run this again, and start the server afterwards";
 
 fn open(roots: &Roots) -> Result<ConfigManager, String> {
     config::make_roots(roots).map_err(|error| error.to_string())?;
@@ -1726,7 +1749,10 @@ mod tests {
         std::fs::write(&file, "max_retries = 6\n").unwrap();
 
         let problem = apply(&roots, file.to_str().unwrap(), None).expect_err("it is held");
-        assert!(problem.contains("another Ariadne process"), "{problem}");
+        assert!(
+            problem.contains("is locked by another process"),
+            "{problem}"
+        );
         assert!(problem.contains("management API"), "{problem}");
         drop(held);
 

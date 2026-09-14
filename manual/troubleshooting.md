@@ -99,17 +99,35 @@ A body this server cannot read is a problem document too: one that is not JSON, 
 JSON the route cannot use, a missing content type, and a `PUT` body that is not text. Each
 names the part that is wrong.
 
-Two answers are the framework's own, with a bare status and no problem document. A body
-past the size limit is one, and a request that outlives the timeout is the other.
+Three answers are the framework's own, with a bare status and no problem document. A body
+past the size limit is one. A body the server could not finish reading is another, such as a
+connection that closed halfway. A request that outlives the timeout is the third.
 
 ## The command line refuses
 
-`accounts`, `backup` and `restore` take the state root's own lock, so they are refused
-while the server runs. The message says so and names the way in, which is the API.
+One command is refused while the server runs, and that is `restore`. It replaces the files
+the server is reading, so it takes the state root's own lock. The message is two lines, and
+the second one is the way out. It is quoted here as the binary prints it, one line each:
+
+```
+ariadne: ./data/state/owner.sqlite: is locked by another process. One Ariadne process at a time holds this lock, and it holds it while it writes configuration generations, backs up or restores. Stop the one that is running, or use another --data-dir
+this needs the state root to itself. Stop the process that holds it, which is usually the server. Run this again, and start the server afterwards
+```
+
+Usually the server holds it. Another command line under the lock holds it the same way,
+such as an offline `config apply` in a script that is still running.
+
 [cli.md](cli.md) has the table of which command needs what.
 
-The `config` commands are not in that list any more. They ask the socket and send the
-change to the server. Two answers from one of them are worth knowing.
+Nothing else is refused while the server runs. A `config` command that changes something
+asks the socket first, and sends the change to the server that answers. With no server
+there, it makes the change itself under the lock.
+
+Two commands under that lock refuse each other. A backup with no server running holds the
+lock while it copies, and a change or a restore in that window gets the message above. Run
+it again when the backup ends. An `accounts` command writes the database directly, and the database
+orders it against the server's own writes. A backup copies a state root that is being
+written. Two answers from a `config` command are worth knowing.
 
 "This change was written against revision 4, and revision 5 is running" means somebody
 else changed the configuration while you were typing. Your work is kept, at the path the
@@ -117,7 +135,11 @@ message names.
 
 "Cannot tell whether a server is answering here" means the socket is there and this
 command cannot reach it. That is usually a group you are not in. The socket is mode 0660,
-owned by the service group.
+owned by the user and the group the server runs as.
+
+A runtime root nobody but the server can enter does the same. The server narrows that
+directory to 0750 and never widens it, so a directory somebody made 0700 keeps the group
+out of the socket inside it.
 
 A refusal about a file names the file, and the setting and the line where it knows them.
 That holds with a server answering and with none. A command can add a sentence of its
