@@ -227,15 +227,29 @@ The reasoning for a sorted buffer over a hash set:
 The honest comparison, which review is right to insist on: a hash table can hold offsets
 into the same buffer and compare the full bytes on a hit. That has no collision problem
 and no allocation per name either. It costs a table beside the buffer, and it answers
-one probe rather than about 21 comparisons. So the choice above is the plan rather than
-a conclusion, and a task below benchmarks both against a real list before the code
-settles.
+one probe rather than about 21 comparisons.
+
+That comparison is measured now, against Hagezi's own pro list of 223,220 names, and
+`docs/99-reference/benchmarks.md` holds the numbers and the three runs behind them. The table
+wins every lookup: 14.4 nanoseconds against 31.1 for a miss, and 37.2 against 211 for a
+subtree walk. The buffer costs 23.1 bytes per name and the table 40.6.
+
+The sorted buffer stays, because the speed the table buys does not reach the server and the
+memory it costs does. A whole `decide` over three sources, measured rather than estimated, is
+371 nanoseconds per query with the buffer, which is 3.7 percent of one core at 100,000
+queries per second, or 0.46 percent of an eight-core machine. A table `decide` was not built,
+and the per-lookup ratios put it near a quarter of that. Either way the blocking test is a
+fraction of a core. Against that, the threat-intelligence feed of 2.4 million names costs
+about 55 megabytes as a buffer and about 97 with a table beside it, and this server runs on a
+Raspberry Pi. A table is also built rather than loaded: the artifact is the buffer, so every
+start and every refresh would hash every name again.
 
 The cost of the sorted buffer is measured rather than estimated. Hagezi's pro list of
-223,220 names gives 4.6 megabytes of buffer and 0.9 megabytes of offsets, which is 24.6
-bytes per name. So a list of two million names costs about 49 megabytes, and the 2.4 million
-of the threat-intelligence feed costs about 59. `02-atomic-list-compilation.md` bounds it,
-refuses a source that will not fit, and reports the total.
+223,220 names gives 5.16 megabytes for the buffer and its offsets together, which is 23.1
+bytes per name (`docs/99-reference/benchmarks.md`). So a list of two million names costs
+about 46 megabytes, and the 2.4 million of the threat-intelligence feed costs about 55.
+`02-atomic-list-compilation.md` bounds it, refuses a source that will not fit, and reports
+the total.
 
 Offsets are `u32`, so one set holds under 4 gigabytes of names. A gate refuses a source
 before that, rather than the type failing quietly at the edge.
@@ -457,16 +471,21 @@ struct Names {
 
 impl Compiled {
     /// What this source says about the name.
-    pub fn decide(&self, key: &Key) -> Decision;
+    pub fn decide(&self, key: &Key) -> Decision<'_>;
 }
 
 /// A query name reversed once per request, on the stack.
-pub struct Key([u8; Name::MAX_WIRE], usize);
+pub struct Key([u8; Name::MAX_ENCODED], usize);
 ```
 
 `Key` is built once per request and passed to every set, so a group with five sources
 reverses the name once. A name is 253 bytes at most, so it lives on the stack and the query
 path allocates nothing.
+
+`Name::MAX_ENCODED` is 254, which is the text limit plus one. Encoding takes the dots out
+and puts one length byte per label in, whatever the labels are. The first draft of this file
+called it `MAX_WIRE`, which is the wire form of a name and carries a root byte this
+encoding does not.
 
 ```rust
 /// One line in, one answer out.
@@ -475,38 +494,100 @@ pub enum Line {
     Allow { name: Name, subtree: bool },
     Ignored,
     Unsupported,
-    Invalid,
+    Invalid(Invalid),
 }
 
-pub fn read_line(line: &[u8], format: Format) -> Line;
+/// What a source says about reading its own body.
+pub struct Reading {
+    pub format: Format,
+    /// Whether a plain name means that name and every name under it.
+    pub subtree: bool,
+}
+
+pub fn read_line(line: &[u8], reading: Reading) -> Line;
 ```
 
 Five answers rather than a `Result`, because three of them are not errors and an operator
 reads all six counts.
 
+Two changes from the first draft of this file, both found while writing the reader.
+
+`read_line` takes the `subtree` setting as well as the format, in one `Reading` value. A
+plain name does not say what it covers, so the source's setting is what decides, and the
+reader is where that decision belongs. Returning "a plain name" and resolving it in the
+caller puts one rule in two places.
+
+`Invalid` carries the reason. The reader turns it into a count, and `ariadne blocklist
+import` turns it into a message about one line, which needs the reason. It says whether the
+line was too long, held fields nothing can read as one rule, or held a name with something
+wrong in it.
+
+Three types do the work between a body and a set:
+
+```rust
+/// A body on its way to four sets.
+pub struct Compiler { /* four `Building` values, the counts, the `Reading` */ }
+
+impl Compiler {
+    pub fn read_body(&mut self, body: &[u8]) -> Result<(), BlocklistError>;
+    pub fn read(&mut self, line: &[u8]) -> Result<(), BlocklistError>;
+    /// A line somebody else read: an operator's own entry, or `03-abp-syntax.md`.
+    pub fn add(&mut self, line: Line) -> Result<(), BlocklistError>;
+    pub fn finish(self) -> (Rules, Counts);
+}
+
+/// Names on their way into one set: one arena, and where each name ends in it.
+pub struct Building { /* ... */ }
+```
+
+`Building` appends into one arena rather than allocating per name, and sorts at the end. A
+body of two million lines is two million pushes and four sorts. `finish` is where `rules`
+and `duplicates` are known, because de-duplication happens when a set is sorted.
+
+`Names::find` returns the position rather than a `bool`, and `holds` is written over it. A
+hit is reported to an operator and the report names the rule, so the search that answers is
+the search that finds the bytes.
+
+`Matched` borrows the rule out of the set it was found in, rather than copying it:
+
+```rust
+/// Which rule answered, and where it came from.
+pub struct Matched<'a> {
+    /// The source holding the rule, or `None` for a set that is not a source.
+    pub id: Option<&'a SourceId>,
+    pub name: &'a [u8],
+    pub subtree: bool,
+}
+```
+
+The set lives behind an `Arc` for the whole request, so a borrow costs nothing and a blocked
+request allocates only where it prints the rule for the log row.
+
 ## Tasks
 
-- [ ] The `blocklist` crate, pure, with its `description`, and the crate map row in
+- [x] The `blocklist` crate, pure, with its `description`, and the crate map row in
       `00-project/01-architecture.md`.
-- [ ] `read_line` over `&[u8]` for the hosts, domains and `*.name` forms, with the five
+- [x] `read_line` over `&[u8]` for the hosts, domains and `*.name` forms, with the five
       answers. A `*.name` line is a subtree rule whatever the source's `subtree` setting
       says. A line in square brackets is ignored. ABP and dnsmasq lines are counted as
       unsupported, and ABP arrives with `03-abp-syntax.md`.
-- [ ] Name rules and normalization: length, characters, ASCII, case, the trailing dot, and
+- [x] Name rules and normalization: length, characters, ASCII, case, the trailing dot, and
       the names every hosts file starts with.
-- [ ] The counts, with `rules` counted after de-duplication and `duplicates` beside it.
-- [ ] `Names`: reversed length-prefixed labels, sorted, one buffer, offsets with the
+- [x] The counts, with `rules` counted after de-duplication and `duplicates` beside it.
+- [x] `Names`: reversed length-prefixed labels, sorted, one buffer, offsets with the
       sentinel. The `u32` bound stated and enforced.
-- [ ] `Compiled::decide`: the exact search, the ancestor searches, and the four sets. The
+- [x] `Compiled::decide`: the exact search, the ancestor searches, and the four sets. The
       `Key` lower-cases the query name as it reverses it, because a DNS name is
       case-insensitive.
-- [ ] `Decision` with three answers, and the group evaluation that runs every allow set
+- [x] `Decision` with three answers, and the group evaluation that runs every allow set
       before any block set.
-- [ ] `Exceptions`, so a source's own allow rules stay in that source unless the
+- [x] `Exceptions`, so a source's own allow rules stay in that source unless the
       configuration makes them global.
-- [ ] A benchmark of the sorted buffer against a hash table over the same buffer, on a real
-      list, with the numbers in `docs/99-reference/benchmarks.md`. The structure that loses
-      goes, and this file records which one it was.
+- [x] A benchmark of the sorted buffer against a hash table over the same buffer, on a real
+      list, with the numbers in `docs/99-reference/benchmarks.md`. The hash table lost, and
+      the paragraphs above say why a structure that wins every lookup is not the one that
+      ships. `crates/blocklist/benches/matcher.rs` reads a real list where
+      `ARIADNE_BENCH_LIST` names one.
 - [ ] `blocking.toml` in `config`: sources with `url` or `path`, `subtree`, `exceptions`,
       the manual entries, and the `id` rules. Every setting arrives with its row in
       `manual/configuration.md`, which a test holds it to.
@@ -529,6 +610,9 @@ reads all six counts.
       `wildcard/pro-onlydomains.txt` and `wildcard/pro.txt`, and OISD's `domainswild2` and
       `domainswild`. The bodies are fixtures in the repository rather than a network call in
       a test, and each fixture keeps its header so the counts and the expiry are exercised.
+      The benchmark reads `wildcard/pro-onlydomains.txt` already, and a run of it counted
+      223,220 rules and nothing invalid, which is the number the publisher declares. A run
+      is not a test, so this task is what holds the reader to those files.
 - [ ] `manual/blocking.md`: what a source is, the two formats read today, how to allow a
       name, and what the counts mean. A new page goes in the table in `manual/README.md`
       and in the table in the repository `README.md`.
