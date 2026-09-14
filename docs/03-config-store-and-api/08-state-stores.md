@@ -65,6 +65,17 @@ SQLite allows one writer at a time regardless; naming the writer means the
 serialization happens in our code where it can be reasoned about, rather than
 appearing as a busy error under load.
 
+For `control` and `auth` that is one writer at a time rather than one writer. The
+command line writes both beside a running server (ADR-025, ADR-026), and a backup
+opens both to read them. So a write that reads first takes the write lock at the
+start of its transaction with `BEGIN IMMEDIATE`. A deferred transaction takes that
+lock at its first write instead. If another connection committed since the read,
+SQLite refuses that upgrade at once. The busy timeout does not cover that refusal,
+which is the one case where a caller reads "database is locked" whatever it waits.
+`ControlStore::record` reads the highest revision and then writes a row against it,
+so it follows the rule that ADR-026 wrote down for the account writes. Found by a
+test that ran a change and a backup together.
+
 ### Migrations run forward, once, in a transaction
 
 A `schema_version` table, and a list of migrations in order. Each runs inside a

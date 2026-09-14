@@ -163,8 +163,15 @@ impl ControlStore {
         now: i64,
     ) -> Result<Outcome, StoreError> {
         let mut connection = self.lock();
+        // `BEGIN IMMEDIATE`, because this reads the highest revision and then writes a
+        // row against it. A deferred transaction takes the write lock at the insert, and
+        // SQLite refuses that at once when another connection committed since the read.
+        // The wait a busy timeout buys does not apply to that refusal, so a backup
+        // opening the databases beside this made a change fail with `database is locked`.
+        // Taking the write lock first is the same rule the account writes follow
+        // (ADR-026). Found by a test that ran a change and a backup together.
         let transaction = connection
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
 
         if let Some(existing) = read_one(&transaction, id)? {
