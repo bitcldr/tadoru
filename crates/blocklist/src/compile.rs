@@ -1,0 +1,653 @@
+//! A body in, four sets and six counts out, and what those sets say about one name.
+//!
+//! Four sets rather than two, because an exception carries the same two shapes a block
+//! does: `block_exact`, `block_subtree`, `allow_exact`, `allow_subtree`.
+//!
+//! The decision is three answers rather than an `Option`. A per-source loop that returns a
+//! block on the first hit cannot honor an allow rule in a later source, and a loop that
+//! returns nothing cannot tell "allowed here" from "not listed here".
+//!
+//! See `docs/04-blocking-and-first-deploy/01-blocklist-engine.md`.
+
+use crate::line::{Line, Reading};
+use crate::name::{Key, text_of};
+use crate::set::{Building, Names};
+use crate::{BlocklistError, Name};
+
+/// Why some text is not a source id.
+///
+/// A detail enum, not the crate error, which is `BlocklistError` (`06-rust-style.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdProblem {
+    Empty,
+    TooLong { bytes: usize, limit: usize },
+    Character { byte: u8 },
+}
+
+impl core::fmt::Display for IdProblem {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Empty => write!(out, "it is empty"),
+            Self::TooLong { bytes, limit } => {
+                write!(out, "it is {bytes} bytes, and an id holds {limit}")
+            }
+            Self::Character { byte } => write!(
+                out,
+                "it holds the byte {byte:#04x}, and an id holds lower case letters, digits and -"
+            ),
+        }
+    }
+}
+
+/// What a source is called.
+///
+/// It names three things: the files the content is written to, the `block_list` column of a
+/// blocked query's log row, and the source in every report. So it is checked like a name
+/// rather than kept as a string. Without the check a source called `../../etc` decides
+/// where a file is written.
+///
+/// No word is reserved. A blocked row says in its own column what kind of rule matched
+/// (`06-client-groups.md`), so a source called `manual` or `regex` is a source like any
+/// other.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceId(String);
+
+impl SourceId {
+    /// The longest id, in bytes.
+    pub const MAX: usize = 40;
+
+    /// Read one id.
+    ///
+    /// Uniqueness is not checked here. One file holds the sources, and the file is what
+    /// knows whether an id is in it twice.
+    pub fn new(text: &str) -> Result<Self, IdProblem> {
+        if text.is_empty() {
+            return Err(IdProblem::Empty);
+        }
+        if text.len() > Self::MAX {
+            return Err(IdProblem::TooLong {
+                bytes: text.len(),
+                limit: Self::MAX,
+            });
+        }
+        for byte in text.bytes() {
+            let allowed = byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+            if !allowed {
+                return Err(IdProblem::Character { byte });
+            }
+        }
+        Ok(Self(String::from(text)))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl core::fmt::Display for SourceId {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        out.write_str(&self.0)
+    }
+}
+
+/// Whose blocks a source's own allow rules cancel.
+///
+/// `Source` is the default, and the reason is the publisher. An Adblock-style list ships
+/// thousands of exceptions, and a global one from one publisher quietly turns off a malware
+/// list somebody else maintains.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Exceptions {
+    /// This source only.
+    #[default]
+    Source,
+    /// Every source, the way an operator's own allow entry works.
+    Global,
+}
+
+/// What one pass over a source produced.
+///
+/// `rules` is the number an operator compares against the count the publisher declares. It
+/// is taken after de-duplication, because a list holding one name twice holds one rule.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Lines in the body.
+    pub lines: u32,
+    /// Unique names accepted, over all four sets.
+    pub rules: u32,
+    /// Accepted lines whose name was already there.
+    pub duplicates: u32,
+    /// Comments, blank lines, real hosts mappings, and the machine's own names.
+    pub ignored: u32,
+    /// Lines this build does not read, which is Adblock Plus and dnsmasq today.
+    pub unsupported: u32,
+    /// Lines that look like a rule and are not a usable name.
+    pub invalid: u32,
+}
+
+/// Which rule answered, and where it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Matched<'a> {
+    /// The source holding the rule, or `None` for a set that is not a source, such as an
+    /// operator's own entries.
+    pub id: Option<&'a SourceId>,
+    /// The rule as this server holds it, encoded.
+    pub name: &'a [u8],
+    /// Whether the rule covers the names under it.
+    pub subtree: bool,
+}
+
+impl Matched<'_> {
+    /// The rule as an operator reads it: `name`, or `*.name` where it covers the subtree.
+    ///
+    /// This is the `block_rule` column of a blocked query's log row. It is the rule this
+    /// server compiled rather than the bytes the publisher wrote.
+    pub fn rule(&self) -> String {
+        let name = text_of(self.name);
+        match self.subtree {
+            true => format!("*.{name}"),
+            false => name,
+        }
+    }
+}
+
+/// What a set of rules says about one name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision<'a> {
+    /// An allow rule answered, so the query is answered normally.
+    Allowed(Matched<'a>),
+    /// A block rule answered, and no allow rule cancelled it.
+    Blocked(Matched<'a>),
+    /// Nothing here is about this name.
+    Unlisted,
+}
+
+/// Four sets of names, and nothing about where they came from.
+///
+/// A source has one of these, and so does an operator's own list of entries. Keeping the
+/// sets apart from the identity is what lets a group hold entries without pretending to be
+/// a source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rules {
+    block_exact: Names,
+    block_subtree: Names,
+    allow_exact: Names,
+    allow_subtree: Names,
+}
+
+impl Rules {
+    /// Rules about nothing, which is what a source with no entries compiles to.
+    pub fn empty() -> Self {
+        Self {
+            block_exact: Names::empty(),
+            block_subtree: Names::empty(),
+            allow_exact: Names::empty(),
+            allow_subtree: Names::empty(),
+        }
+    }
+
+    /// How many rules there are, over the four sets.
+    pub fn len(&self) -> usize {
+        self.block_exact.len()
+            + self.block_subtree.len()
+            + self.allow_exact.len()
+            + self.allow_subtree.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// How many bytes the four sets hold, for the report an operator reads.
+    pub fn bytes(&self) -> usize {
+        self.block_exact.bytes()
+            + self.block_subtree.bytes()
+            + self.allow_exact.bytes()
+            + self.allow_subtree.bytes()
+    }
+
+    /// What these rules say, with the allow rules cancelling the block rules.
+    pub fn decide(&self, key: &Key) -> Decision<'_> {
+        if let Some(hit) = self.allows(key) {
+            return Decision::Allowed(hit);
+        }
+        match self.blocks(key) {
+            Some(hit) => Decision::Blocked(hit),
+            None => Decision::Unlisted,
+        }
+    }
+
+    /// The allow rule that answers for this name, if one does.
+    pub fn allows(&self, key: &Key) -> Option<Matched<'_>> {
+        found(&self.allow_exact, &self.allow_subtree, key)
+    }
+
+    /// The block rule that answers for this name, if one does.
+    pub fn blocks(&self, key: &Key) -> Option<Matched<'_>> {
+        found(&self.block_exact, &self.block_subtree, key)
+    }
+}
+
+/// The rule that answers for `key`, from one exact set and one subtree set.
+///
+/// The exact set answers one search of the whole name. The subtree set answers one search
+/// per ancestor, from the whole name down to the first label, so the most specific rule is
+/// the one reported. One search cannot answer the subtree question: a name sorts between
+/// two entries that are not its ancestors.
+fn found<'a>(exact: &'a Names, subtree: &'a Names, key: &Key) -> Option<Matched<'a>> {
+    if let Some(at) = exact.find(key.encoded()) {
+        return Some(Matched {
+            id: None,
+            // The bytes of the rule are the bytes of the name it matched.
+            name: exact.get(at)?,
+            subtree: false,
+        });
+    }
+    for ancestor in key.ancestors() {
+        if let Some(at) = subtree.find(ancestor) {
+            return Some(Matched {
+                id: None,
+                name: subtree.get(at)?,
+                subtree: true,
+            });
+        }
+    }
+    None
+}
+
+/// One compiled source, shared by every group that uses it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compiled {
+    pub id: SourceId,
+    pub rules: Rules,
+    pub scope: Exceptions,
+    pub counts: Counts,
+}
+
+impl Compiled {
+    /// What this source says about the name.
+    ///
+    /// Its own allow rules cancel its own block rules, whatever its `Exceptions` scope
+    /// says. The scope decides whether they cancel another source's blocks, which is the
+    /// group evaluation in `crate::decide`.
+    pub fn decide(&self, key: &Key) -> Decision<'_> {
+        match self.rules.decide(key) {
+            Decision::Allowed(hit) => Decision::Allowed(self.stamp(hit)),
+            Decision::Blocked(hit) => Decision::Blocked(self.stamp(hit)),
+            Decision::Unlisted => Decision::Unlisted,
+        }
+    }
+
+    /// The allow rule that answers for this name, if one does.
+    pub fn allows(&self, key: &Key) -> Option<Matched<'_>> {
+        self.rules.allows(key).map(|hit| self.stamp(hit))
+    }
+
+    /// The same rule, with this source's name on it.
+    fn stamp<'a>(&'a self, hit: Matched<'a>) -> Matched<'a> {
+        Matched {
+            id: Some(&self.id),
+            ..hit
+        }
+    }
+}
+
+/// A body on its way to four sets.
+///
+/// It appends into one arena per set rather than allocating per name, and sorts at the end.
+/// A body of two million lines is two million pushes and four sorts.
+#[derive(Debug)]
+pub struct Compiler {
+    reading: Reading,
+    block_exact: Building,
+    block_subtree: Building,
+    allow_exact: Building,
+    allow_subtree: Building,
+    counts: Counts,
+}
+
+impl Compiler {
+    pub fn new(reading: Reading) -> Self {
+        Self {
+            reading,
+            block_exact: Building::new(),
+            block_subtree: Building::new(),
+            allow_exact: Building::new(),
+            allow_subtree: Building::new(),
+            counts: Counts::default(),
+        }
+    }
+
+    /// Read a whole body, one line at a time.
+    ///
+    /// A line ends at `\n`, and a `\r` before it goes with it. A file written on Windows is
+    /// a file somebody points this server at.
+    pub fn read_body(&mut self, body: &[u8]) -> Result<(), BlocklistError> {
+        // The newline that ends the last line is not an empty line after it, and `wc -l` is
+        // what an operator compares `lines` against. Splitting the raw body counted one
+        // line too many for every file that ends the way files do.
+        let body = body.strip_suffix(b"\n").unwrap_or(body);
+        let body = body.strip_suffix(b"\r").unwrap_or(body);
+        if body.is_empty() {
+            return Ok(());
+        }
+        for line in body.split(|byte| *byte == b'\n') {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            self.read(line)?;
+        }
+        Ok(())
+    }
+
+    /// Read one line of a body and count it.
+    ///
+    /// One line can hold several rules: a hosts line is one address and one or more names.
+    /// `lines` counts the line once, and the rules it holds are counted as each is added.
+    pub fn read(&mut self, line: &[u8]) -> Result<(), BlocklistError> {
+        self.counts.lines = self.counts.lines.saturating_add(1);
+        let reading = self.reading;
+        let mut refused = None;
+        crate::line::read_each(line, reading, |read| {
+            if refused.is_none()
+                && let Err(error) = self.add(read)
+            {
+                refused = Some(error);
+            }
+        });
+        match refused {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// Add a line somebody else read.
+    ///
+    /// This is how an operator's own entries and another dialect's reader
+    /// (`03-abp-syntax.md`) reach the sets. It counts the answer and not the line, because
+    /// an entry in a configuration file is not a line of a body.
+    pub fn add(&mut self, line: Line) -> Result<(), BlocklistError> {
+        match line {
+            Line::Block { name, subtree } => self.push(&name, subtree, true),
+            Line::Allow { name, subtree } => self.push(&name, subtree, false),
+            Line::Ignored => {
+                self.counts.ignored = self.counts.ignored.saturating_add(1);
+                Ok(())
+            }
+            Line::Unsupported => {
+                self.counts.unsupported = self.counts.unsupported.saturating_add(1);
+                Ok(())
+            }
+            Line::Invalid(_) => {
+                self.counts.invalid = self.counts.invalid.saturating_add(1);
+                Ok(())
+            }
+        }
+    }
+
+    /// The four sets and the counts.
+    ///
+    /// `rules` and `duplicates` are known here rather than while reading, because
+    /// de-duplication happens when the sets are sorted.
+    pub fn finish(self) -> (Rules, Counts) {
+        let (block_exact, first) = self.block_exact.build();
+        let (block_subtree, second) = self.block_subtree.build();
+        let (allow_exact, third) = self.allow_exact.build();
+        let (allow_subtree, fourth) = self.allow_subtree.build();
+
+        let rules = Rules {
+            block_exact,
+            block_subtree,
+            allow_exact,
+            allow_subtree,
+        };
+        let mut counts = self.counts;
+        counts.rules = u32::try_from(rules.len()).unwrap_or(u32::MAX);
+        counts.duplicates = first
+            .saturating_add(second)
+            .saturating_add(third)
+            .saturating_add(fourth);
+        (rules, counts)
+    }
+
+    /// One accepted name into the set it belongs to.
+    fn push(&mut self, name: &Name, subtree: bool, block: bool) -> Result<(), BlocklistError> {
+        let set = match (block, subtree) {
+            (true, false) => &mut self.block_exact,
+            (true, true) => &mut self.block_subtree,
+            (false, false) => &mut self.allow_exact,
+            (false, true) => &mut self.allow_subtree,
+        };
+        set.add(name.encoded())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn compiled(body: &str, reading: Reading) -> (Rules, Counts) {
+        let mut compiler = Compiler::new(reading);
+        compiler.read_body(body.as_bytes()).expect("room for it");
+        compiler.finish()
+    }
+
+    fn key(text: &str) -> Key {
+        Key::from(&Name::new(text.as_bytes()).expect("a name"))
+    }
+
+    fn blocked(rules: &Rules, text: &str) -> bool {
+        matches!(rules.decide(&key(text)), Decision::Blocked(_))
+    }
+
+    #[test]
+    fn a_source_id_is_checked_like_a_name() {
+        assert_eq!(
+            SourceId::new("hagezi-pro").map(|id| id.to_string()),
+            Ok(String::from("hagezi-pro"))
+        );
+        assert_eq!(SourceId::new(""), Err(IdProblem::Empty));
+        assert_eq!(
+            SourceId::new("../../etc"),
+            Err(IdProblem::Character { byte: b'.' })
+        );
+        assert_eq!(
+            SourceId::new("Hagezi"),
+            Err(IdProblem::Character { byte: b'H' })
+        );
+        assert_eq!(
+            SourceId::new(&"a".repeat(SourceId::MAX + 1)),
+            Err(IdProblem::TooLong {
+                bytes: SourceId::MAX + 1,
+                limit: SourceId::MAX
+            })
+        );
+        assert!(SourceId::new("manual").is_ok(), "no word is reserved");
+    }
+
+    /// The publishers' own promise: an entry for `example.com` blocks `example.com` and
+    /// `subdomain.example.com`, and does not block `thiseexample.com`.
+    #[test]
+    fn the_subtree_rule_is_a_label_boundary() {
+        let (rules, _) = compiled("example.com\n", Reading::default());
+        assert!(blocked(&rules, "example.com"));
+        assert!(blocked(&rules, "subdomain.example.com"));
+        assert!(!blocked(&rules, "thiseexample.com"));
+    }
+
+    /// `adsnot.example.com` is the name that matters. Its reversed form has the rule as a
+    /// byte prefix, so a prefix test without the boundary rule blocks it.
+    #[test]
+    fn a_prefix_of_the_encoded_form_is_not_a_subdomain() {
+        let (rules, _) = compiled("ads.example.com\n", Reading::default());
+        assert!(blocked(&rules, "img.ads.example.com"));
+        assert!(!blocked(&rules, "adsnot.example.com"));
+        assert!(!blocked(&rules, "notads.example.com"));
+    }
+
+    /// This is the case one binary search gets wrong: the entry beside the query is a
+    /// deeper name, and the ancestor is elsewhere in the set.
+    #[test]
+    fn an_ancestor_deeper_in_the_set_does_not_hide_a_shallower_rule() {
+        let (rules, _) = compiled("ads.example.com\naaa.ads.example.com\n", Reading::default());
+        assert!(blocked(&rules, "zzz.ads.example.com"));
+        assert!(blocked(&rules, "ads.example.com"));
+    }
+
+    /// With `subtree = false` a rule is about its own name and nothing under it.
+    #[test]
+    fn an_exact_rule_blocks_itself_only() {
+        let (rules, _) = compiled(
+            "ads.example.com\n",
+            Reading {
+                subtree: false,
+                ..Reading::default()
+            },
+        );
+        assert!(blocked(&rules, "ads.example.com"));
+        assert!(!blocked(&rules, "img.ads.example.com"));
+    }
+
+    /// A hosts line and a plain name are one rule, and the second one is a duplicate.
+    #[test]
+    fn one_name_twice_is_one_rule_and_one_duplicate() {
+        let (rules, counts) = compiled(
+            "0.0.0.0 ads.example.com\nads.example.com\n",
+            Reading::default(),
+        );
+        assert_eq!(rules.len(), 1);
+        assert_eq!(counts.rules, 1);
+        assert_eq!(counts.duplicates, 1);
+    }
+
+    /// Every count is reported, from a body holding one of each.
+    #[test]
+    fn every_count_is_reported() {
+        let body = "\
+# a comment
+
+ads.example.com
+ads.example.com
+192.0.2.10 printer.example.com
+||abp.example.com^
+not a rule at all
+";
+        let (_, counts) = compiled(body, Reading::default());
+        assert_eq!(counts.lines, 7, "what `wc -l` says about the same body");
+        assert_eq!(counts.rules, 1);
+        assert_eq!(counts.duplicates, 1);
+        assert_eq!(
+            counts.ignored, 3,
+            "the comment, the blank line and the mapping"
+        );
+        assert_eq!(counts.unsupported, 1);
+        assert_eq!(counts.invalid, 1);
+    }
+
+    /// A body written on Windows reads the same.
+    #[test]
+    fn a_carriage_return_before_the_newline_goes() {
+        let (rules, counts) = compiled("ads.example.com\r\nexample.net\r\n", Reading::default());
+        assert_eq!(counts.rules, 2);
+        assert!(blocked(&rules, "ads.example.com"));
+        assert!(blocked(&rules, "example.net"));
+    }
+
+    /// An allow rule in the same set cancels a block rule in it.
+    #[test]
+    fn an_allow_rule_cancels_a_block_rule() {
+        let mut compiler = Compiler::new(Reading::default());
+        compiler.read(b"ads.example.com").expect("room for it");
+        compiler
+            .add(Line::Allow {
+                name: Name::new(b"good.ads.example.com").unwrap(),
+                subtree: true,
+            })
+            .expect("room for it");
+        let (rules, counts) = compiler.finish();
+
+        assert_eq!(counts.rules, 2);
+        assert!(matches!(
+            rules.decide(&key("good.ads.example.com")),
+            Decision::Allowed(_)
+        ));
+        assert!(matches!(
+            rules.decide(&key("bad.ads.example.com")),
+            Decision::Blocked(_)
+        ));
+    }
+
+    /// A name nobody listed is not blocked, and the answer says so rather than saying
+    /// "allowed".
+    #[test]
+    fn a_name_nobody_listed_is_unlisted() {
+        let (rules, _) = compiled("ads.example.com\n", Reading::default());
+        assert_eq!(rules.decide(&key("example.org")), Decision::Unlisted);
+    }
+
+    /// The matched rule reads back as the operator wrote it, which is the log column.
+    #[test]
+    fn a_matched_rule_prints_itself() {
+        let (rules, _) = compiled(
+            "ads.example.com\nexact.example.net\n",
+            Reading {
+                subtree: true,
+                ..Reading::default()
+            },
+        );
+        let Decision::Blocked(hit) = rules.decide(&key("img.ads.example.com")) else {
+            panic!("not blocked");
+        };
+        assert_eq!(hit.rule(), "*.ads.example.com");
+        assert_eq!(hit.id, None, "a set with no source has no id");
+    }
+
+    /// A compiled source puts its own name on the answer, for the log row.
+    #[test]
+    fn a_compiled_source_names_itself_in_the_answer() {
+        let (rules, counts) = compiled("ads.example.com\n", Reading::default());
+        let source = Compiled {
+            id: SourceId::new("hagezi-pro").unwrap(),
+            rules,
+            scope: Exceptions::Source,
+            counts,
+        };
+        let Decision::Blocked(hit) = source.decide(&key("ads.example.com")) else {
+            panic!("not blocked");
+        };
+        assert_eq!(hit.id.map(SourceId::as_str), Some("hagezi-pro"));
+    }
+
+    /// An exact rule and a subtree rule for one name are two rules in two sets, and the
+    /// exact one answers first.
+    #[test]
+    fn an_exact_rule_answers_before_a_subtree_rule() {
+        let mut compiler = Compiler::new(Reading::default());
+        compiler
+            .add(Line::Block {
+                name: Name::new(b"ads.example.com").unwrap(),
+                subtree: false,
+            })
+            .expect("room for it");
+        compiler
+            .add(Line::Block {
+                name: Name::new(b"ads.example.com").unwrap(),
+                subtree: true,
+            })
+            .expect("room for it");
+        let (rules, counts) = compiler.finish();
+        assert_eq!(counts.rules, 2, "two sets hold one name each");
+        assert_eq!(counts.duplicates, 0);
+
+        let Decision::Blocked(hit) = rules.decide(&key("ads.example.com")) else {
+            panic!("not blocked");
+        };
+        assert!(!hit.subtree, "the exact set answers for the name itself");
+    }
+
+    #[test]
+    fn the_bytes_and_the_length_are_reported() {
+        let (rules, _) = compiled("a.com\nb.com\n", Reading::default());
+        assert_eq!(rules.len(), 2);
+        assert!(rules.bytes() > 0);
+        assert!(Rules::empty().is_empty());
+    }
+}

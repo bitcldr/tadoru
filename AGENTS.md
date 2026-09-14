@@ -53,7 +53,7 @@ Rules:
 ## Work order
 
 Phases are the numbered `docs/` directories; work them in directory-name order.
-Current phase: **03 (config files, state stores, API)**.
+Current phase: **04 (blocking, client groups, first deploy)**.
 
 ## Change workflow
 
