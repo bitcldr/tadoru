@@ -130,6 +130,36 @@ pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// 503 that says nothing.
 pub const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// A caller the kernel vouches for, on the other end of this socket.
+///
+/// The uid comes from `SO_PEERCRED`, which the kernel fills in at connect time. A
+/// caller cannot claim a uid: there is no header for this, and nothing a client sends
+/// reaches it. The extension only exists on a connection whose uid the accept loop
+/// already accepted, so a handler that finds one is holding a decision and not a claim.
+///
+/// What it is for is the command line. `ariadne config apply` cannot take the state
+/// root's lock while a server holds it, so it asks the server instead, and the uid the
+/// server runs as is the one uid that could already do the same thing offline
+/// (`06-config-cli.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Local {
+    /// Who connected, as the kernel reports them.
+    pub uid: u32,
+    /// Which process, when the platform says. For the log, and for nothing else.
+    pub pid: Option<i32>,
+}
+
+impl Local {
+    /// The name this caller goes into the audit trail under.
+    ///
+    /// A uid rather than a person. Turning one into a name needs the password
+    /// database, and a management interface that reads that to write an audit row is
+    /// a management interface with a new failure mode.
+    pub fn actor(&self) -> String {
+        format!("uid:{}", self.uid)
+    }
+}
+
 /// The mode the socket is given.
 ///
 /// The owner and the service group, and nobody else. A management interface that
@@ -177,13 +207,30 @@ pub async fn serve(runtime_dir: &std::path::Path, state: ApiState) -> std::io::R
 pub struct Listening {
     listener: tokio::net::UnixListener,
     path: std::path::PathBuf,
+    /// Which uid this process runs as, read from the socket it just made.
+    ///
+    /// There is no way in the standard library to ask for the current uid, and this
+    /// crate has no `libc`. A file this process created carries the answer, so the
+    /// private socket is read before the rename: reading the published name instead
+    /// would read whatever another starter renamed there. Found by review.
+    owner: Option<u32>,
 }
 
 /// Take the socket in the runtime directory.
 pub async fn listening_on(runtime_dir: &std::path::Path) -> std::io::Result<Listening> {
     let path = runtime_dir.join(SOCKET);
-    let listener = bind(&path).await?;
-    Ok(Listening { listener, path })
+    let Bound { listener, owner } = bind(&path).await?;
+    Ok(Listening {
+        listener,
+        path,
+        owner,
+    })
+}
+
+/// A bound socket, and the uid that made it.
+struct Bound {
+    listener: tokio::net::UnixListener,
+    owner: Option<u32>,
 }
 
 impl Listening {
@@ -194,20 +241,33 @@ impl Listening {
 
     /// Answer on it until the task is cancelled.
     pub async fn serve(self, state: ApiState) -> std::io::Result<()> {
-        let Self { listener, path } = self;
+        let Self {
+            listener,
+            path,
+            owner,
+        } = self;
         // The published name, not the listener's own: the socket is bound under a
         // private name and renamed into place, so its own address is the name nobody
         // calls.
-        tracing::info!(socket = %path.display(), "the management API is listening");
-        serve_on(listener, state).await
+        tracing::info!(socket = %path.display(), owner = ?owner, "the management API is listening");
+        serve_on(listener, state, owner).await
     }
 }
 
 /// The accept loop.
-async fn serve_on(listener: tokio::net::UnixListener, state: ApiState) -> std::io::Result<()> {
+async fn serve_on(
+    listener: tokio::net::UnixListener,
+    state: ApiState,
+    owner: Option<u32>,
+) -> std::io::Result<()> {
     let app = router(state);
     loop {
         let (stream, _) = listener.accept().await?;
+        // Who is on the other end, decided here and once per connection. The policy
+        // lives beside the uid that owns the socket, and a connection this refuses
+        // carries no extension at all, so a handler cannot mistake a claim for a
+        // decision.
+        let local = accepted(&stream, owner);
         let service = app.clone();
         tokio::spawn(async move {
             let io = hyper_util::rt::TokioIo::new(stream);
@@ -217,8 +277,11 @@ async fn serve_on(listener: tokio::net::UnixListener, state: ApiState) -> std::i
             let served = hyper::server::conn::http1::Builder::new()
                 .serve_connection(
                     io,
-                    hyper::service::service_fn(move |request| {
+                    hyper::service::service_fn(move |mut request| {
                         let service = service.clone();
+                        if let Some(local) = local {
+                            request.extensions_mut().insert(local);
+                        }
                         async move {
                             use tower::ServiceExt as _;
                             service.oneshot(request).await
@@ -231,6 +294,44 @@ async fn serve_on(listener: tokio::net::UnixListener, state: ApiState) -> std::i
             }
         });
     }
+}
+
+/// Whether the kernel's word about this connection is worth acting on.
+///
+/// Two uids count: the one this process runs as, and root. The first is the only uid
+/// that could already make these changes offline, because it owns the state root and
+/// the lock that guards it. The second can become the first at will.
+///
+/// Everything else gets nothing, which includes the rest of the service group. Being
+/// able to open the socket is not being able to change the configuration: the group is
+/// how an operator reaches the API to log in, and a token or a session is what proves
+/// them after that (`10-auth-tokens.md`).
+///
+/// Two limits are worth stating rather than hiding. A binary that runs with the
+/// service uid authenticates as the service uid, whatever real user started it, which
+/// is what a set-user-ID binary does everywhere. And a process that hands its
+/// connected socket to another process hands the decision with it, the same way a
+/// leaked token travels. Both are the shape of connection-scoped authentication, and
+/// review named them.
+fn accepted(stream: &tokio::net::UnixStream, owner: Option<u32>) -> Option<Local> {
+    let credential = stream.peer_cred().ok()?;
+    let uid = credential.uid();
+    if !trusted(uid, owner) {
+        return None;
+    }
+    Some(Local {
+        uid,
+        pid: credential.pid(),
+    })
+}
+
+/// Whether this uid is one of the two that count.
+///
+/// Separate from the socket so a test can ask the question without a connection. An
+/// owner this cannot read trusts nobody: a policy that cannot tell who it is trusts
+/// no caller rather than every caller.
+fn trusted(uid: u32, owner: Option<u32>) -> bool {
+    owner == Some(uid) || uid == 0
 }
 
 /// Take the socket, and take over one that nobody is answering on.
@@ -253,7 +354,7 @@ async fn serve_on(listener: tokio::net::UnixListener, state: ApiState) -> std::i
 /// does not depend on. The case it would protect against is a misconfiguration:
 /// two servers of one installation are already stopped by the state root's lock,
 /// and DNS is unaffected either way.
-async fn bind(path: &std::path::Path) -> std::io::Result<tokio::net::UnixListener> {
+async fn bind(path: &std::path::Path) -> std::io::Result<Bound> {
     match tokio::net::UnixStream::connect(path).await {
         Ok(_) => {
             return Err(std::io::Error::new(
@@ -297,6 +398,11 @@ async fn bind(path: &std::path::Path) -> std::io::Result<tokio::net::UnixListene
     }
 
     let ours = inode(&mine);
+    // The uid that made this file, read before the rename. It is this process's own
+    // uid, which the standard library cannot be asked for directly. Reading the
+    // published name after the rename would read whatever another starter put there.
+    // Found by review.
+    let owner = owner_of(&mine);
     if let Err(error) = std::fs::rename(&mine, path) {
         let _ = std::fs::remove_file(&mine);
         return Err(error);
@@ -312,7 +418,20 @@ async fn bind(path: &std::path::Path) -> std::io::Result<tokio::net::UnixListene
              this server is not reachable on it"
         );
     }
-    Ok(listener)
+    Ok(Bound { listener, owner })
+}
+
+/// Which uid owns a file, or `None` when that cannot be read.
+#[cfg(unix)]
+fn owner_of(path: &std::path::Path) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    std::fs::metadata(path).ok().map(|metadata| metadata.uid())
+}
+
+#[cfg(not(unix))]
+fn owner_of(_path: &std::path::Path) -> Option<u32> {
+    None
 }
 
 /// Which file a name points at, or `None` when that cannot be read.
@@ -552,6 +671,153 @@ pub(crate) mod testing {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Two uids count, and the rest of the service group does not.
+    ///
+    /// Being able to open the socket is not being able to change the configuration.
+    /// The group reaches the API to log in, and a token or a session proves who is
+    /// calling after that (ADR-025).
+    #[test]
+    fn only_the_owner_and_root_are_trusted() {
+        assert!(trusted(998, Some(998)), "the uid the server runs as");
+        assert!(
+            trusted(0, Some(998)),
+            "root, which can become that uid anyway"
+        );
+        assert!(
+            !trusted(1000, Some(998)),
+            "another user in the service group"
+        );
+        assert!(!trusted(999, Some(998)), "a neighbouring service account");
+    }
+
+    /// An owner nobody could read trusts nobody.
+    ///
+    /// The uid comes from the socket this process made. A platform that cannot say
+    /// leaves the question unanswered, and an unanswered question is not a yes.
+    #[test]
+    fn an_unknown_owner_trusts_nobody() {
+        assert!(!trusted(998, None));
+        assert!(trusted(0, None), "root is trusted on its own account");
+    }
+
+    /// A local caller reaches the configuration and gets nowhere near the accounts.
+    ///
+    /// The whole point of the uid path is `ariadne config apply` against a running
+    /// server. Making it an administrator would hand every process in the service uid
+    /// the account routes for a workflow that does not need them.
+    #[tokio::test]
+    async fn a_local_caller_writes_the_configuration_and_not_the_accounts() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt as _;
+
+        let (_dir, state, _manager, _token) = testing::served();
+        let local = Local {
+            uid: 998,
+            pid: None,
+        };
+
+        let with_local = |mut request: Request<Body>| {
+            request.extensions_mut().insert(local);
+            request
+        };
+
+        // A read, with nothing but the connection behind it.
+        let answer = router(state.clone())
+            .oneshot(with_local(
+                Request::builder()
+                    .uri("/api/server")
+                    .body(Body::empty())
+                    .unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 200, "a local caller reads the settings");
+
+        // And a change.
+        let answer = router(state.clone())
+            .oneshot(with_local(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/server")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{\"max_retries\":4}"))
+                    .unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 200, "a local caller changes the settings");
+
+        // The accounts are not on this path at all.
+        let answer = router(state.clone())
+            .oneshot(with_local(
+                Request::builder()
+                    .uri("/api/accounts")
+                    .body(Body::empty())
+                    .unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            answer.status(),
+            401,
+            "the account routes still want a credential"
+        );
+
+        // Without the extension, the same request is unauthenticated.
+        let answer = router(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/server")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 401, "a connection nobody vouched for");
+    }
+
+    /// The file's own text, for a caller that means to edit it.
+    #[tokio::test]
+    async fn a_text_read_answers_with_the_file_and_its_revision() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt as _;
+
+        let (_dir, state, _manager, token) = testing::served();
+        let answer = router(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/server")
+                    .header("accept", "text/plain")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 200);
+        assert_eq!(
+            answer
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok()),
+            Some("text/plain; charset=utf-8")
+        );
+        assert!(
+            answer.headers().contains_key("etag"),
+            "the text carries the revision to send back as If-Match"
+        );
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(
+            text.contains("max_retries") || text.trim().is_empty() || text.starts_with('#'),
+            "the answer is the file's text: {text}"
+        );
+    }
 
     /// The socket is served, answers, and carries the mode that keeps it to the
     /// owner and the service group.
