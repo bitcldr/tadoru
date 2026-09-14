@@ -273,9 +273,11 @@ pub struct Group {
 }
 ```
 
-`Blocked` and `Rules` live in `core`, because `config` names them while checking and `pipeline`
-names them while answering. `Selection` is a value with two variants, so "every enabled source"
-is a thing a file says rather than a thing a missing key implies.
+`Rules` lives in `blocklist`, not `core`. It is four `Names` sets, and `Names` is a `blocklist`
+type. `config` names it while it checks, and `pipeline` names it while it answers. Both depend on
+`blocklist`, so that one home serves both. Feature 01 built it there. `Blocked` lives in `core`.
+`Selection` is a value with two variants, so "every enabled source" is a thing a file says rather
+than a thing a missing key implies.
 
 `of_client` is a `Vec` indexed by `ClientId` rather than a map, because `05-client-identity.md`
 hands out indexes into one table. So the lookups a request needs are one address lookup and two

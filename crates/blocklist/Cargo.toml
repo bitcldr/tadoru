@@ -1,0 +1,22 @@
+[package]
+name = "blocklist"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reads a list of names somebody published and compiles it into a set the query path tests one name against. Pure: no HTTP, no filesystem, no timer, and no async."
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+# The matcher choice is a measurement rather than an argument
+# (`docs/04-blocking-and-first-deploy/01-blocklist-engine.md`). `harness = false` because
+# criterion runs the cases itself.
+[[bench]]
+name = "matcher"
+harness = false
+
+[lints]
+workspace = true

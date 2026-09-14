@@ -12,6 +12,7 @@ ariadne/
 │   ├── dhcp-proto/   # DHCP/BOOTP wire format and options. No IO. Fuzzable.
 │   ├── core/         # Shared domain types: cache keys, query context, config snapshot types.
 │   ├── cache/        # L1 in-memory cache (concrete, sync) + optional async L2 trait.
+│   ├── blocklist/    # Reads published lists into compiled name sets. Pure: no IO, no async. Fuzzable.
 │   ├── zone/         # Authoritative engine. Consumes immutable compiled zone data. Never touches storage.
 │   ├── resolver/     # Recursive iteration, forwarders, DNSSEC validation. Depends on cache, never the reverse.
 │   ├── config/       # Config manager: TOML files, watcher, generations, snapshot builder. Sole writer of config.
@@ -42,6 +43,10 @@ Dependency rules that prevent cycles (from external review):
 - `config` and `state` are separate crates because they are separate technologies with
   separate failure modes (ADR-012). Neither exposes a universal storage trait; both
   offer concrete types whose public APIs speak domain types only (ADR-006, ADR-011).
+- `blocklist` is pure, the same way `dns-proto` is: no HTTP, no filesystem, no timer and no
+  async. `pipeline` depends on it, and the refresh task that fetches a list lives in the
+  binary crate. "They change together" is not a reason to put a socket in the request path's
+  dependencies (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
 - `config` depends on `state`, and `state` never on `config`. The command applier needs
   the control database; the database must not need to know the shape of a TOML file.
   What they share, `CommandId`, `ChangeOrigin` and `CommandState`, lives in `core`.

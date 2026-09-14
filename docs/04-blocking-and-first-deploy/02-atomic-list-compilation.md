@@ -80,7 +80,7 @@ publishing 40 names is real, and its `min_rules` is its own business.
 
 The two byte limits come from the biggest list on offer rather than from a round number. The
 threat-intelligence feed in `01-blocklist-engine.md` is about 2.4 million entries and 46
-megabytes of text. At the 24.6 bytes per name measured there, it compiles to about 59
+megabytes of text. At the 23.1 bytes per name measured there, it compiles to about 55
 megabytes. So 64 mebibytes of body and 256 mebibytes of compiled set hold it with room. A
 source far past that is one this machine was not asked to carry.
 
