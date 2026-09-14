@@ -492,3 +492,46 @@ fn a_backup_runs_while_the_server_runs() {
     assert!(ok, "show was refused: {shown}");
     assert_eq!(shown.trim(), "6", "show said: {shown}");
 }
+
+/// A rollback to content that is gone is refused, and the message names the directory.
+///
+/// `manual/cli.md` says a rollback reaches the last ten revisions the server ran, so the
+/// answer past that has to be one a person can act on. Through the socket the answer used
+/// to be the problem document's `detail` on its own, which read as `No such file or
+/// directory (os error 2)` and named nothing at all. Found by review.
+#[test]
+fn a_rollback_to_content_that_is_gone_names_the_directory() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (config, runtime) = roots(dir.path());
+    let _server = start(dir.path(), &runtime);
+
+    // Two changes on top of the generation the server adopted, so revision 1 is one this
+    // server is not running and can lose.
+    let running = std::fs::read_to_string(config.join("server.toml")).expect("server.toml");
+    for retries in [4, 5] {
+        let file = dir.path().join(format!("{retries}.toml"));
+        std::fs::write(&file, format!("{running}\nmax_retries = {retries}\n")).expect("a file");
+        let (ok, said) = run(
+            dir.path(),
+            &runtime,
+            &[
+                "config",
+                "apply",
+                file.to_str().expect("a path"),
+                "--as-file",
+                "server.toml",
+            ],
+        );
+        assert!(ok, "apply was refused: {said}");
+    }
+
+    let gone = dir.path().join("state").join("generations").join("1");
+    std::fs::remove_dir_all(&gone).expect("revision 1's directory goes");
+
+    let (ok, said) = run(dir.path(), &runtime, &["config", "rollback", "1"]);
+    assert!(!ok, "it rolled back to content that is gone: {said}");
+    assert!(
+        said.contains(&gone.display().to_string()),
+        "the refusal named no directory: {said}"
+    );
+}
