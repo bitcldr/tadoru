@@ -560,7 +560,7 @@ impl AuthStore {
                 updated_at: now,
             };
             let transaction = connection
-                .transaction()
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|error| StoreError::failed("making an account", &error))?;
             match transaction.execute(
                 "INSERT INTO accounts
@@ -714,7 +714,7 @@ impl AuthStore {
 
         let mut connection = self.locked();
         let transaction = connection
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| StoreError::failed("changing an account", &error))?;
 
         let Some(account) = one_account(&transaction, id)? else {
@@ -799,7 +799,7 @@ impl AuthStore {
     pub fn remove_account(&self, id: &str, by: &Actor, now: i64) -> Result<Removed, StoreError> {
         let mut connection = self.locked();
         let transaction = connection
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| StoreError::failed("removing an account", &error))?;
 
         let Some(account) = one_account(&transaction, id)? else {
@@ -856,7 +856,7 @@ impl AuthStore {
 
         let mut connection = self.locked();
         let transaction = connection
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| StoreError::failed("setting a password", &error))?;
 
         let Some(account) = one_account(&transaction, id)? else {
@@ -946,7 +946,7 @@ impl AuthStore {
 
         let mut connection = self.locked();
         let transaction = connection
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| StoreError::failed("writing a token", &error))?;
         transaction
             .execute(
@@ -1034,7 +1034,7 @@ impl AuthStore {
 
         let mut connection = self.locked();
         let transaction = connection
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| StoreError::failed("redeeming a setup token", &error))?;
 
         // Nobody who can administer may exist yet, checked **inside** the
@@ -1221,7 +1221,7 @@ impl AuthStore {
     pub fn forget_token(&self, id: &str, by: Option<&Actor>, now: i64) -> Result<bool, StoreError> {
         let mut connection = self.locked();
         let transaction = connection
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| StoreError::failed("revoking a token", &error))?;
         let owner: Option<String> = transaction
             .query_row(
@@ -1489,6 +1489,99 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = AuthStore::open(dir.path()).unwrap();
         (dir, store)
+    }
+
+    /// Two threads removing at once, and exactly one of them wins.
+    ///
+    /// The sequential test below says the guard holds when the calls are ordered. This
+    /// one says the ordering is the database's to make: two connections, two threads, no
+    /// lock between them, and the last administrator still cannot be removed. Review
+    /// asked for the concurrent version, and it was right to.
+    #[test]
+    fn two_threads_cannot_remove_the_last_administrator_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = AuthStore::open(dir.path()).unwrap();
+        let two = AuthStore::open(dir.path()).unwrap();
+        let alice = made(&one, "alice", Role::Admin, Some(verifier()));
+        let bob = made(&one, "bob", Role::Admin, Some(verifier()));
+
+        let start = std::sync::Barrier::new(2);
+        let (first, second) = std::thread::scope(|scope| {
+            let left = scope.spawn(|| {
+                start.wait();
+                one.remove_account(&alice.id, &by(), 200)
+            });
+            let right = scope.spawn(|| {
+                start.wait();
+                two.remove_account(&bob.id, &by(), 201)
+            });
+            (
+                left.join().unwrap().unwrap(),
+                right.join().unwrap().unwrap(),
+            )
+        });
+
+        // One removal, one refusal, whichever way round the threads ran.
+        let outcomes = [&first, &second];
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, Removed::Applied(_)))
+                .count(),
+            1,
+            "{first:?} and {second:?}"
+        );
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, Removed::LastAdministrator))
+                .count(),
+            1,
+            "{first:?} and {second:?}"
+        );
+
+        // And one administrator is left, seen through a third connection.
+        let store = AuthStore::open(dir.path()).unwrap();
+        let left = store.accounts().unwrap();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].role.may_manage_accounts(), "{left:?}");
+    }
+
+    /// Two writers of one database, and the last administrator survives both.
+    ///
+    /// This is what the state root's lock used to provide for the account commands, and
+    /// what makes dropping it safe: each write takes SQLite's write lock for its whole
+    /// transaction, so the guard's read and its write cannot be split by another writer.
+    /// Two stores here, on one file, the way the server and the command line are two
+    /// processes on one file.
+    #[test]
+    fn two_writers_cannot_remove_the_last_administrator_between_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = AuthStore::open(dir.path()).unwrap();
+        let two = AuthStore::open(dir.path()).unwrap();
+
+        // Two administrators, both able to log in.
+        let alice = made(&one, "alice", Role::Admin, Some(verifier()));
+        // Read back through the other connection, which is the point of two stores.
+        assert_eq!(two.accounts().unwrap().len(), 1);
+        let bob = made(&two, "bob", Role::Admin, Some(verifier()));
+
+        // Each store removes the other's account. One of them is the last one left.
+        let first = one.remove_account(&alice.id, &by(), 102).unwrap();
+        let second = two.remove_account(&bob.id, &by(), 103).unwrap();
+        assert!(
+            matches!(first, Removed::Applied(_)),
+            "the first removal was refused: {first:?}"
+        );
+        assert!(
+            matches!(second, Removed::LastAdministrator),
+            "the second removal took the last administrator away: {second:?}"
+        );
+
+        // And the survivor is there, seen through the other connection.
+        let left = two.accounts().unwrap();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0].name, "bob");
     }
 
     /// An account that can log in: the role, and something that proves it.
