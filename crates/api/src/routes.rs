@@ -205,21 +205,71 @@ async fn openapi() -> impl IntoResponse {
     )
 }
 
+/// Whether this caller asked for the file's own text rather than its settings.
+///
+/// `Accept: text/plain`, and nothing cleverer. A reader that wants the settings gets
+/// JSON, and one that means to edit the file wants the bytes it would send back to
+/// `PUT`: the comments, the order, and the parts a JSON object does not carry.
+///
+/// The command line is the caller this exists for. `ariadne config edit` against a
+/// running server has to start from what is running, and the generation is where that
+/// lives (`06-config-cli.md`).
+fn wants_text(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|accept| accept.contains("text/plain"))
+}
+
+/// One configuration file, as the text of the generation that is running.
+///
+/// From the generation and not from the config root. The config root is an editable
+/// checkout, so it can hold an edit nobody adopted; the generation is what the server
+/// runs (ADR-013).
+fn file_text(state: &ApiState, name: &str) -> axum::response::Response {
+    let revision = state.live.snapshot().revision;
+    let files = match state.config.files_of(revision) {
+        Ok(files) => files,
+        Err(error) => {
+            return Problem::storage("The configuration could not be read", error).into_response();
+        }
+    };
+    let Some((contents, _)) = files.get(std::path::Path::new(name)) else {
+        return Problem::not_found(format!("revision {revision} has no {name}")).into_response();
+    };
+    let text = String::from_utf8_lossy(contents).into_owned();
+    // The same entity tag a JSON read carries, so a caller that edits this text can
+    // send it back as `If-Match` and have the write refused when the revision moved.
+    tagged(
+        revision,
+        ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text),
+    )
+}
+
 /// How this server resolves.
+///
+/// Two answers, and `Accept` picks one. The settings as JSON is what a dashboard reads.
+/// The file's own text is what an editor needs. `PUT` takes the text, and a JSON object
+/// carries no comments (`06-config-cli.md`).
 ///
 /// Role: any role.
 #[utoipa::path(
     get,
     path = "/api/server",
     tag = "configuration",
+    params(
+        ("accept" = Option<String>, Header, description = "`text/plain` answers with the file's own text, comments and all, which is what `PUT` takes back. Anything else answers with the settings as JSON"),
+    ),
     responses(
         (
             status = 200,
             body = config::raw::Server,
-            description = "The resolver settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies",
+            description = "The resolver settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag",
             headers(("etag" = String, description = "The revision this answer is from. Send it back as If-Match to write against it")),
             example = json!({"forwarders": ["1.1.1.1", "9.9.9.9"], "resolution_deadline_ms": 3000, "upstream_timeout_ms": 2000, "max_retries": 2, "latency_alpha": 20, "cache_bytes": 67108864, "minimum_ttl": 0, "maximum_ttl": 86400, "failure_ttl": 60, "store_names": true, "store_clients": true, "retention_days": 30}),
         ),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "Asked for the text, and the running generation has no such file"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Asked for the text, and reading the generation failed"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
@@ -227,14 +277,18 @@ async fn openapi() -> impl IntoResponse {
 async fn read_server(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    local: auth::FromSocket,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
         return problem.into_response();
     }
     // From the snapshot, so this answers what the server is using rather than what
     // is on disk. The two differ for the moment between a write and its
     // activation, which is exactly when somebody is watching.
     let snapshot = state.live.snapshot();
+    if wants_text(&headers) {
+        return file_text(&state, config::server::FILE);
+    }
     tagged(
         snapshot.revision,
         Json(config::raw::Server::from(&snapshot.server)),
@@ -243,28 +297,42 @@ async fn read_server(
 
 /// What this machine does.
 ///
+/// Two answers, and `Accept` picks one, the same as `/api/server`.
+///
 /// Role: any role.
 #[utoipa::path(
     get,
     path = "/api/node",
     tag = "configuration",
+    params(
+        ("accept" = Option<String>, Header, description = "`text/plain` answers with the file's own text, comments and all, which is what `PUT` takes back. Anything else answers with the settings as JSON"),
+    ),
     responses(
         (
             status = 200,
             body = config::raw::Node,
-            description = "The node settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies",
+            description = "The node settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag",
             headers(("etag" = String, description = "The revision this answer is from. Send it back as If-Match to write against it")),
             example = json!({"listen": ["127.0.0.1:5300"], "metrics_listen": "127.0.0.1:9153", "api_listen": "", "udp_workers": 0}),
         ),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "Asked for the text, and the running generation has no such file"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Asked for the text, and reading the generation failed"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
-async fn read_node(State(state): State<ApiState>, headers: HeaderMap) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+async fn read_node(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+) -> axum::response::Response {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
         return problem.into_response();
     }
     let snapshot = state.live.snapshot();
+    if wants_text(&headers) {
+        return file_text(&state, config::node::FILE);
+    }
     tagged(
         snapshot.revision,
         Json(config::raw::Node::from(&snapshot.node)),
@@ -798,9 +866,10 @@ pub struct ChangeAccount {
 async fn patch_server(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    local: auth::FromSocket,
     body: String,
 ) -> axum::response::Response {
-    let caller = match auth::writer(&state, &headers, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -941,9 +1010,10 @@ async fn still_carried(
 async fn patch_node(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    local: auth::FromSocket,
     body: String,
 ) -> axum::response::Response {
-    let caller = match auth::writer(&state, &headers, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -991,9 +1061,10 @@ async fn patch_node(
 async fn replace_server(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    local: auth::FromSocket,
     body: String,
 ) -> axum::response::Response {
-    let caller = match auth::writer(&state, &headers, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -1037,9 +1108,10 @@ async fn replace_server(
 async fn replace_node(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    local: auth::FromSocket,
     body: String,
 ) -> axum::response::Response {
-    let caller = match auth::writer(&state, &headers, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2476,8 +2548,12 @@ pub struct Revision {
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
-async fn revisions(State(state): State<ApiState>, headers: HeaderMap) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+async fn revisions(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+) -> axum::response::Response {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
         return problem.into_response();
     }
     // On a blocking thread, because SQLite is synchronous and a transaction must
@@ -2547,8 +2623,9 @@ async fn rollback(
     State(state): State<ApiState>,
     Path(revision): Path<u64>,
     headers: HeaderMap,
+    local: auth::FromSocket,
 ) -> axum::response::Response {
-    let caller = match auth::writer(&state, &headers, now_seconds()) {
+    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -2734,6 +2811,11 @@ async fn apply_and_say(
     // three changes, and a bare retry of A is one. Deriving it from revision zero
     // instead made the third one look like a repeat of the first, and it silently
     // did not happen. Both found by review.
+    // A caller that chose a key promises itself exact replay, and that promise needs
+    // every attempt in the ledger. A caller that chose none gets the other rule: writing
+    // what is already there is not a change and spends no revision number
+    // (`04-command-write-path.md`). Found by review.
+    let keyed = headers.contains_key("idempotency-key");
     let id = match headers.get("idempotency-key").map(|value| value.to_str()) {
         Some(Ok(key)) if key.trim().is_empty() => {
             return Problem::bad_request("the idempotency key is empty").into_response();
@@ -2786,7 +2868,11 @@ async fn apply_and_say(
     let id_for_answer = command.id.to_string();
     let writing = tokio::task::spawn_blocking(move || {
         let _place = place;
-        config.submit(command, now)
+        if keyed {
+            config.submit(command, now)
+        } else {
+            config.submit_if_changed(command, now)
+        }
     });
 
     // A change takes milliseconds and waits for one lock. Past this, something is
@@ -3370,18 +3456,32 @@ mod tests {
     /// not do is answer the second one as though it were the first, which is what
     /// the test above is about.
     #[tokio::test]
-    async fn without_a_key_the_same_change_twice_is_two_changes() {
+    async fn the_same_change_twice_makes_one_revision() {
         let (_dir, router, manager) = served();
-        call(&router, patch(r#"{"max_retries":4}"#)).await;
-        call(&router, patch(r#"{"max_retries":4}"#)).await;
+        let (first, _) = call(&router, patch(r#"{"max_retries":4}"#)).await;
+        let (second, body) = call(&router, patch(r#"{"max_retries":4}"#)).await;
 
+        assert_eq!((first, second), (StatusCode::OK, StatusCode::OK));
+        // The second one changed nothing, so it spent no revision number. Not because of
+        // the identifier, which differs without a key: because the content it would
+        // write is the content that is running (`04-command-write-path.md`). The answer
+        // names the revision holding the change either way, which is what a retry after
+        // a timeout needs to read.
+        assert!(
+            body.contains("\"revision\":2"),
+            "the second answer does not name the revision that holds the change: {body}"
+        );
         let revision = manager.generations().current().unwrap().unwrap();
-        assert_eq!(revision, 3);
+        assert_eq!(revision, 2);
         let text = String::from_utf8_lossy(
             &manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0,
         )
         .into_owned();
         assert!(text.contains("max_retries = 4"), "{text}");
+
+        // A different change is a change, and it is the next revision.
+        call(&router, patch(r#"{"max_retries":5}"#)).await;
+        assert_eq!(manager.generations().current().unwrap(), Some(3));
     }
 
     /// With `If-Match`, a retry of a change that was applied gets the first
@@ -3406,6 +3506,53 @@ mod tests {
         assert_eq!((first, second), (StatusCode::OK, StatusCode::OK));
         assert_eq!(first_body, second_body, "the retry got a different answer");
         assert_eq!(manager.generations().current().unwrap(), Some(2));
+    }
+
+    /// A keyed change is recorded even when it writes what is already there.
+    ///
+    /// A key promises exact replay, and a command that was never recorded cannot keep
+    /// that promise: after the content moved on, the same key would apply rather than
+    /// answer with the first outcome. So the no-op rule is asked for by a caller without
+    /// a key, and a keyed request spends its revision (`04-command-write-path.md`).
+    /// Found by review.
+    #[tokio::test]
+    async fn a_keyed_change_is_recorded_even_when_it_changes_nothing() {
+        let (_dir, router, manager) = served();
+        let keyed = || {
+            signed()
+                .method("PATCH")
+                .uri("/api/server")
+                .header("idempotency-key", "the-same-key")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"max_retries":4}"#))
+                .unwrap()
+        };
+
+        let (first, first_body) = call(&router, keyed()).await;
+        assert_eq!(first, StatusCode::OK);
+        assert_eq!(manager.generations().current().unwrap(), Some(2));
+
+        // The same value again, under the same key: the first outcome, from the ledger.
+        let (second, second_body) = call(&router, keyed()).await;
+        assert_eq!(second, StatusCode::OK);
+        assert_eq!(first_body, second_body, "the replay got a different answer");
+        assert_eq!(manager.generations().current().unwrap(), Some(2));
+
+        // And again after the content moved away. The ledger still answers, because the
+        // key is what the command is filed under.
+        call(&router, patch(r#"{"max_retries":9}"#)).await;
+        assert_eq!(manager.generations().current().unwrap(), Some(3));
+        let (third, third_body) = call(&router, keyed()).await;
+        assert_eq!(third, StatusCode::OK);
+        assert_eq!(
+            third_body, first_body,
+            "a replay after the content moved applied instead of answering"
+        );
+        assert_eq!(
+            manager.generations().current().unwrap(),
+            Some(3),
+            "the replay spent a revision"
+        );
     }
 
     /// One key cannot answer for two different changes. A client that reuses a key

@@ -62,6 +62,10 @@ pub enum How {
     Token,
     /// A session cookie, which a browser does send by itself.
     Session,
+    /// The kernel, about a connection on the socket. No account behind it: this is
+    /// the uid the server runs as, asking the server to do what it could do offline
+    /// (`06-config-cli.md`).
+    Local,
 }
 
 impl Caller {
@@ -91,6 +95,89 @@ impl Caller {
             Role::Admin.label()
         )))
     }
+}
+
+/// The local caller on this connection, when the accept loop accepted one.
+///
+/// An extractor rather than an argument threaded through the router, because the
+/// decision belongs to one connection and not to the process. It cannot fail: a
+/// request that arrived without one holds `None`, which is every request over a
+/// listener that is not this crate's socket and every request a test builds.
+#[derive(Debug, Clone, Copy)]
+pub struct FromSocket(pub Option<crate::Local>);
+
+impl<S> axum::extract::FromRequestParts<S> for FromSocket
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Self(parts.extensions.get::<crate::Local>().copied()))
+    }
+}
+
+/// Who is calling, when a change to the configuration may come from the socket.
+///
+/// A credential wins over the kernel's word. Somebody who sends a token means to act
+/// as that account, and answering as `uid:998` instead would put the wrong name in the
+/// audit row. So this only looks at the connection when no credential arrived at all.
+///
+/// The role is `operator`: enough to change the configuration and to roll back, and
+/// not enough to touch who exists. The command line has `ariadne accounts` for that,
+/// which takes the state root and therefore needs the server stopped. Making this an
+/// administrator would hand every local process in the service uid the accounts as
+/// well, for no workflow that needs it.
+pub fn writer_or_socket(
+    state: &ApiState,
+    headers: &HeaderMap,
+    local: FromSocket,
+    now: i64,
+) -> Result<Caller, Problem> {
+    match local.0 {
+        Some(local) if !presented(headers) => Ok(Caller {
+            id: local.actor(),
+            name: local.actor(),
+            role: Role::Operator,
+            how: How::Local,
+        }),
+        _ => writer(state, headers, now),
+    }
+}
+
+/// Who is calling, for a read that may come from the socket.
+pub fn reader_or_socket(
+    state: &ApiState,
+    headers: &HeaderMap,
+    local: FromSocket,
+    now: i64,
+) -> Result<Caller, Problem> {
+    match local.0 {
+        Some(local) if !presented(headers) => Ok(Caller {
+            id: local.actor(),
+            name: local.actor(),
+            role: Role::Operator,
+            how: How::Local,
+        }),
+        _ => reader(state, headers, now),
+    }
+}
+
+/// Whether this request carries a credential at all, readable or not.
+///
+/// The header being there is the caller's intent. A token this build cannot parse is a
+/// token somebody meant to use, and answering as `uid:998` instead would act as the
+/// wrong identity and record the wrong actor. So a malformed credential is refused by
+/// the credential path rather than passed over. Found by review.
+fn presented(headers: &HeaderMap) -> bool {
+    headers.contains_key(axum::http::header::AUTHORIZATION)
+        || headers
+            .get(axum::http::header::COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|cookies| cookies.contains(COOKIE))
 }
 
 /// Who is calling, for a request that reads.
