@@ -12,6 +12,13 @@ use rusqlite::Connection;
 
 use crate::error::StoreError;
 
+/// How long a writer waits for another writer before it gives up.
+///
+/// Long enough for a transaction that is running, and short enough that a stuck one is
+/// reported rather than waited on for ever. Every write to these databases is a few
+/// statements inside one transaction.
+pub const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// How much a database is willing to lose in a power failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Durability {
@@ -98,6 +105,16 @@ pub(crate) fn open(
         .pragma_update(None, "foreign_keys", "ON")
         .map_err(|error| StoreError::unopenable(path, &error))?;
 
+    // Wait for another writer rather than failing at once. Two processes write these
+    // databases: the server, and the command line beside it. Without this the loser of
+    // a race reads `database is locked` in the same millisecond, which is a refusal
+    // about timing rather than about anything somebody did. A write here is one small
+    // transaction, so the wait is milliseconds and the timeout is only a bound on how
+    // wrong things can be.
+    connection
+        .busy_timeout(BUSY_TIMEOUT)
+        .map_err(|error| StoreError::unopenable(path, &error))?;
+
     migrate(&connection, path, migrations)?;
     Ok(connection)
 }
@@ -135,8 +152,22 @@ fn migrate(
     for migration in migrations.iter().filter(|m| m.version > current) {
         // One transaction per migration, so an interrupted upgrade leaves the
         // database at the version it was rather than halfway to the next.
+        //
+        // `BEGIN IMMEDIATE`, and the version read again inside it. Two processes open
+        // these databases: the server, and the command line beside it. Both reading the
+        // version and then both applying the same migration is one of them failing on a
+        // table that already exists. Taking the write lock first, and looking again with
+        // it held, makes the second one find the work done. Found while making the
+        // account commands work beside a running server.
         let apply = || -> rusqlite::Result<()> {
-            connection.execute_batch("BEGIN")?;
+            connection.execute_batch("BEGIN IMMEDIATE")?;
+            let applied: Option<u32> =
+                connection.query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                    row.get(0)
+                })?;
+            if applied.unwrap_or(0) >= migration.version {
+                return connection.execute_batch("COMMIT");
+            }
             connection.execute_batch(migration.statements)?;
             connection.execute(
                 "INSERT INTO schema_version (version) VALUES (?1)",
@@ -152,6 +183,26 @@ fn migrate(
                 problem: error.to_string(),
             });
         }
+
+        // Another process can have taken the database past this build while this loop
+        // ran. Reading a schema from the future is what the check above the loop refuses,
+        // and finding the work already done must not become a way around it: an older
+        // binary would otherwise skip its own migration, see a version it does not know,
+        // and carry on. Found by review.
+        let reached: Option<u32> = connection
+            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                row.get(0)
+            })
+            .map_err(|error| StoreError::unopenable(path, &error))?;
+        let reached = reached.unwrap_or(0);
+        if reached > known {
+            return Err(StoreError::SchemaFromTheFuture {
+                path: path.to_path_buf(),
+                found: reached,
+                known,
+            });
+        }
+
         tracing::info!(
             database = %path.display(),
             version = migration.version,
