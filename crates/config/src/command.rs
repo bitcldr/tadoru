@@ -611,6 +611,75 @@ impl ConfigManager {
         self.apply_locked(command, now)
     }
 
+    /// Apply this command unless what it would write is already running.
+    ///
+    /// For a caller whose command means "make the configuration this", where writing
+    /// what is already there is not a change worth a revision number. It answers
+    /// [`CommandError::AlreadyApplied`] with the revision that holds the content, and
+    /// records nothing.
+    ///
+    /// Under the lock, which is the whole point of it being here. The command line used
+    /// to compare the text before sending, and a change from somebody else landing
+    /// between that read and that write made "unchanged" a statement about a
+    /// configuration it had never looked at. Found by review.
+    ///
+    /// Three callers do **not** want this, which is why it is asked for rather than
+    /// applied to everything. A command carrying a key the caller chose promises exact
+    /// replay, and a command that is never recorded cannot keep that promise. A rollback
+    /// promises a revision of its own, even one holding content that matches (ADR-019),
+    /// and it is the way out of a running generation this must not read. `Adopt` does
+    /// work even when the content matches, because its work is to make the config root
+    /// and the generation agree. All three were found by review or by a test.
+    pub fn submit_if_changed(&self, command: Command, now: i64) -> Result<Applied, CommandError> {
+        let _applying = self
+            .applying
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(applied) = self.already_running(&command)? {
+            return Err(CommandError::AlreadyApplied(applied));
+        }
+        self.apply_locked(command, now)
+    }
+
+    /// The revision already holding what this command would write, when there is one.
+    ///
+    /// `None` means this is a change: the content differs, there is nothing running yet,
+    /// or the payload cannot be built on what is running. Anything unreadable is a
+    /// change as well, because the ordinary path is what records the real reason: a
+    /// refusal nobody recorded is a change that silently did not happen.
+    ///
+    /// One read of the running files, used for both sides of the comparison. Reading
+    /// them twice let the second read see something the first did not. Found by review.
+    fn already_running(&self, command: &Command) -> Result<Option<Applied>, CommandError> {
+        let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
+            return Ok(None);
+        };
+        // A stale revision is a conflict rather than a no-op, and the ordinary path says
+        // so with the revision that is running.
+        if self.check_not_stale(command, Some(revision)).is_err() {
+            return Ok(None);
+        }
+        // The same check a command's file set is built on: a running generation that
+        // does not match its record is refused rather than compared against.
+        if self.verified_base(revision).is_err() {
+            return Ok(None);
+        }
+        let Ok(running) = self.current_files(Some(revision)) else {
+            return Ok(None);
+        };
+        let mut next = running.clone();
+        if apply_payload(&command.payload, &mut next, &self.roots).is_err() {
+            return Ok(None);
+        }
+        if next != running {
+            return Ok(None);
+        }
+        Ok(Some(Applied {
+            id: command.id.clone(),
+            revision,
+        }))
+    }
+
     /// Everything `submit` does, with the lock already held.
     ///
     /// The reconcile in `05-file-watcher.md` needs to read the config root,
@@ -1870,6 +1939,30 @@ impl ConfigManager {
         Ok(Some(revision))
     }
 
+    /// Every revision on disk whose content is what was recorded for it.
+    ///
+    /// For a backup taken beside a running server, which cannot hold anything still. A
+    /// generation that is being staged is on disk and not recorded yet, and one the
+    /// server refused is recorded and not intact. Neither belongs in an archive: a
+    /// restore checks a generation against its record, so carrying one that does not
+    /// match is carrying something a restore will refuse.
+    ///
+    /// Sorted, oldest first, and every one of them can be rolled back to after a
+    /// restore. A revision this leaves out is one a rollback cannot reach, which is why
+    /// the caller says how many it left.
+    pub fn verified_revisions(&self) -> Result<Vec<u64>, CommandError> {
+        let mut carried = Vec::new();
+        for revision in self.generations.revisions() {
+            let Some(recorded) = self.recorded_generation(revision)? else {
+                continue;
+            };
+            if self.generations.verify(&recorded).is_ok() {
+                carried.push(revision);
+            }
+        }
+        Ok(carried)
+    }
+
     /// What a revision was recorded as holding, from the command that made it.
     ///
     /// `None` when no command in the log claims that revision, which is a
@@ -2357,10 +2450,12 @@ mod tests {
     #[test]
     fn a_record_about_another_revision_says_nothing_about_this_one() {
         let (_dir, manager) = manager();
-        for n in 1..=2 {
+        // Two revisions with one content, which takes three commands now: the same
+        // content twice in a row is not a change and makes no second revision.
+        for (n, text) in [(1, "# same\n"), (2, "# other\n"), (3, "# same\n")] {
             manager
                 .submit(
-                    command(&format!("c{n}"), replace("server.toml", "# same\n")),
+                    command(&format!("c{n}"), replace("server.toml", text)),
                     100 + n,
                 )
                 .unwrap();
@@ -2373,14 +2468,16 @@ mod tests {
             .generation
             .expect("it recorded what it staged");
 
-        // Revision 2's row, carrying revision 1's manifest.
-        manager.control.stage(&id("c2"), &first).unwrap();
+        // Revision 3's row, carrying revision 1's manifest. The two hold the same
+        // content, so the manifest matches the directory and only the revision it is
+        // filed under says otherwise.
+        manager.control.stage(&id("c3"), &first).unwrap();
 
         let refused = manager
             .verified_current()
             .expect_err("it verified another revision's manifest");
         assert!(
-            refused.to_string().contains("no record of revision 2"),
+            refused.to_string().contains("no record of revision 3"),
             "{refused}"
         );
     }

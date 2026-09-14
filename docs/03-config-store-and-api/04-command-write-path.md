@@ -128,6 +128,32 @@ API client, hashes the key with the change instead. One key then cannot answer f
 a change it was never sent with. A retry also stays one command after the revision
 moved underneath it (`09-http-api.md`).
 
+### A caller can ask for "unless it is already running"
+
+`submit_if_changed` is `submit` with one step in front of it. Under the lock, it builds the
+file set the command will write and compares it with the file set that is running.
+Identical means the answer is "already applied", naming the revision that holds the
+content. No revision number goes on it.
+
+Under the lock is the point. A caller that compares the text before it submits compares
+what was true a moment ago. Something landing in between then makes "unchanged" a statement
+about a configuration nobody looked at. Only a caller without the lock has that problem,
+which is every client of the API. The command line holds the lock when it works offline, so
+its own comparison there is sound.
+
+Three callers must not have this, which is why it is asked for. A command carrying a key
+the caller chose promises exact replay. A command that is never recorded cannot keep that
+promise, so the API asks for this only for a request with no key. A rollback promises a
+revision of its own, whatever the content matches (ADR-019). It is also the way out of a
+running generation this must not read. `Adopt` does work for matching content too: its work
+is to make the config root and the generation agree, which a restore onto a wiped config
+root depends on.
+
+A caller sees the same answer either way, which is the revision that holds the change. A
+retry after a timeout needs exactly that. The command line compares the revision it read
+before with the revision in the answer. That comparison is how it says whether anything was
+spent.
+
 ### A stale revision is a conflict, not an overwrite
 
 A command carrying revision 7 when the current one is 9 was written against a
