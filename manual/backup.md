@@ -11,7 +11,7 @@ because a restore replaces the files the server is reading.
 ariadne backup --data-dir ./data --output ariadne-backup.tar.gz \
   --passphrase-file ./passphrase
 
-# Say what a restore will replace and what it will delete, and write nothing.
+# Say what a restore will replace and what it will delete, and replace nothing.
 # The same passphrase as the real one, or the two see different files.
 ariadne restore ariadne-backup.tar.gz --data-dir ./data \
   --passphrase-file ./passphrase
@@ -90,9 +90,13 @@ the archive's generations with the server's own reader, and it opens the control
 the credentials database. So a configuration or a schema this build cannot read is refused
 before anything is replaced.
 
-Then it says what it will replace and what it will delete, and writes nothing.
-`--yes` is what makes it write. Read the deletion list: a file in your state root that the
-archive does not have is a file the restore removes.
+Then it says what it will replace and what it will delete, and replaces nothing. `--yes`
+is what makes it write. Read the deletion list: a file in your state root that the archive
+does not have is a file the restore removes.
+
+A preview is not a read-only command. It makes the three roots if they are absent, and it
+takes the state root's lock, so a preview against an empty path leaves the directories
+behind.
 
 After it writes, the restored configuration becomes a revision of its own, which is also
 what writes your config root.

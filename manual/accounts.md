@@ -3,7 +3,7 @@
 An account is what the management API authenticates. There are three roles, an account is
 not configuration, and there is no account file: the whole of one lives in `auth.sqlite`
 inside the state root. The name, the role, the password verifier, the API tokens and the
-sessions have one lifecycle, so they live in one place (ADR-021).
+sessions have one lifecycle, so they live in one place.
 
 ## The three roles
 

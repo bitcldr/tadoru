@@ -4,9 +4,10 @@ This is the manual for running Ariadne. It says what the settings mean, what the
 do, what the HTTP API answers, and what to do about a refusal. It assumes you have a
 server to run and questions about it.
 
-This is not the design. The design tree is [../docs](../docs), written for whoever changes
-the code. It holds the decisions, what was rejected, and what each phase of the work
-adds. Two trees, two readers, and neither one pretends to be the other.
+This is not the design. The design tree of this repository is for whoever changes the code,
+and it holds the decisions, what was rejected, and what each phase of the work adds. This
+manual does not link into it. Two trees, two readers, and neither one pretends to be the
+other.
 
 ## The pages
 

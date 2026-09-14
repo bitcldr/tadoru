@@ -62,13 +62,16 @@ impl Owner {
         // committed: it is released when this connection closes.
         connection
             .execute_batch("BEGIN EXCLUSIVE")
-            .map_err(|_| StoreError::Unopenable {
-                path: path.clone(),
-                problem: "is owned by another Ariadne process. Two of them would \
-                          each write configuration generations without seeing the \
-                          other. Stop the one that is running, or use another \
-                          --data-dir"
-                    .to_string(),
+            .map_err(|error| {
+                // Contention is the only failure this turns into `Owned`. A malformed
+                // database, a read-only file system and a full disk all fail here too,
+                // and "stop the other process" is the wrong advice for every one of
+                // them. Found by review.
+                if held_by_somebody(&error) {
+                    StoreError::Owned { path: path.clone() }
+                } else {
+                    StoreError::unopenable(&path, &error)
+                }
             })?;
 
         Ok(Self {
@@ -80,6 +83,25 @@ impl Owner {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+/// Whether this error is another process holding the write lock.
+///
+/// SQLite reports contention as `SQLITE_BUSY`, and as `SQLITE_LOCKED` when the
+/// holder is a connection in this process. Everything else it can report about
+/// `BEGIN EXCLUSIVE` is a problem with the file rather than with a competitor.
+fn held_by_somebody(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ffi::ErrorCode::DatabaseBusy
+                    | rusqlite::ffi::ErrorCode::DatabaseLocked,
+                ..
+            },
+            _
+        )
+    )
 }
 
 #[cfg(test)]
@@ -94,7 +116,7 @@ mod tests {
 
         let error = Owner::take(dir.path()).expect_err("it is already owned");
         let text = error.to_string();
-        assert!(text.contains("another Ariadne process"), "{text}");
+        assert!(text.contains("is locked by another process"), "{text}");
 
         drop(owned);
         Owner::take(dir.path()).expect("it was given up");
@@ -114,8 +136,21 @@ mod tests {
         let error = Owner::take(dir.path()).expect_err("a directory is not a database");
         let text = error.to_string();
         assert!(
-            !text.contains("another Ariadne process"),
+            !text.contains("is locked by another process"),
             "a broken file was reported as a holder: {text}"
+        );
+
+        // The case above never reaches the lock: opening a directory fails first. A
+        // file of the wrong bytes opens and fails at `BEGIN EXCLUSIVE`, which is the
+        // path that used to call every failure a holder. Found by review.
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(other.path().join(FILE), b"this is not a database").unwrap();
+
+        let error = Owner::take(other.path()).expect_err("those bytes are not a database");
+        let text = error.to_string();
+        assert!(
+            !text.contains("is locked by another process"),
+            "a malformed database was reported as a holder: {text}"
         );
     }
 

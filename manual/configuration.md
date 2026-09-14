@@ -11,7 +11,7 @@ address that is already served.
 
 A hand edit and an API write can race, and one of the two can be lost. A save that lands
 between the API reading the file and replacing it overwrites what the API wrote, or the
-other way round. No rule of the file system can prevent that (ADR-014).
+other way round. No rule of the file system can prevent that.
 
 `ariadne config edit` is the way round it. It edits a copy, and it sends the revision it
 started from. A change that arrives while you are typing is refused rather than
@@ -26,7 +26,7 @@ because every setting in it is about this machine's own network.
 | ---------------- | -------------------- | ----------- | ------------------------------------------------------------- |
 | `listen`         | `["127.0.0.1:5300"]` | Addresses   | Where to answer DNS, on UDP and TCP for every entry           |
 | `metrics_listen` | `"127.0.0.1:9153"`   | One address | Where Prometheus reads, or an empty string for off            |
-| `api_listen`     | `""`                 | One address | Refused today, whatever it says. ADR-018 says why             |
+| `api_listen`     | `""`                 | One address | Refused today, whatever it says. The API keeps to its socket  |
 | `udp_workers`    | `0`                  | 0 to 256    | UDP workers, each with its own socket. Zero means one per core |
 
 An entry is an IP address, with a port after it or left out to default to 5300. Five
@@ -82,8 +82,8 @@ revision, and the running server uses it without a restart. A file that does not
 is refused, the last good configuration keeps serving, and the refusal goes in the audit
 trail. [troubleshooting.md](troubleshooting.md) shows what a refusal looks like.
 
-The command line can check a file before the server sees it, and can submit one while the
-server is stopped. [cli.md](cli.md) has both.
+The command line can check a file before the server sees it, and can submit one whether or
+not the server is running. [cli.md](cli.md) has both.
 
 ## Changing a file over the API
 
