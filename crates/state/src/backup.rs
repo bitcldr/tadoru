@@ -73,6 +73,13 @@ pub const CIPHER: &str = "xchacha20poly1305";
 pub struct Backed {
     pub archive: PathBuf,
     pub manifest: Manifest,
+    /// The revisions of the configuration in the archive, oldest first, when the
+    /// caller named which ones to try. `None` when it asked for the whole store.
+    ///
+    /// A caller cannot work this out from what it asked for. Pruning can take a
+    /// revision while the copy runs, so the archive holds fewer than the list said,
+    /// and the count an operator reads has to be this one. Found by review.
+    pub carried: Option<Vec<u64>>,
 }
 
 /// What to put in the archive.
@@ -106,7 +113,20 @@ pub enum Carry {
     /// Everything under `generations`, pointer included. For a stopped server.
     Everything,
     /// These revisions, and a pointer this writes naming `What::revision`.
-    These(Vec<u64>),
+    These(Vec<Wanted>),
+}
+
+/// One revision to carry, and the files it was recorded as holding.
+///
+/// The files come with the revision because "whole" is what the record says, not what
+/// the directory holds when a reader looks. Pruning deletes a directory file by file, so
+/// two reads of one that is going away can agree on a subset. The caller has the record,
+/// and this crate has the files. Found by review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wanted {
+    pub revision: u64,
+    /// Relative to the generation's own directory, as the manifest spells it.
+    pub files: Vec<PathBuf>,
 }
 
 /// The mode an archive is written with.
@@ -179,6 +199,8 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
 
     let mut entries = Vec::new();
     let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
+    // The revisions this archive holds, which is not always the ones the caller named.
+    let mut carried: Vec<u64> = Vec::new();
 
     // The databases first, each through SQLite rather than through a file copy.
     for (name, always) in DATABASES {
@@ -207,17 +229,20 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
                 }
             }
             Carry::These(revisions) => {
-                for revision in revisions {
-                    let directory = generations.join(revision.to_string());
-                    if !directory.exists() {
-                        // Pruned while this ran. The archive says which revisions it
-                        // carries, so one that went away is one it does not carry, and
-                        // the count the caller prints is the honest place to notice.
-                        continue;
-                    }
-                    for (relative, full) in walk(&directory, &what.state_root)? {
-                        let copy = copy_into(staging.path().join("state"), &relative, &full)?;
-                        files.push((relative, copy));
+                for wanted in revisions {
+                    match carry_generation(wanted, &what.state_root, staging.path())? {
+                        Some(copied) => {
+                            files.extend(copied);
+                            carried.push(wanted.revision);
+                        }
+                        // The copies of a revision that is left out stay in the staging
+                        // directory, which goes away with it. Nothing outside `files`
+                        // reaches the archive.
+                        None => tracing::warn!(
+                            revision = wanted.revision,
+                            "the server changed a generation while the backup ran, so the \
+                             archive does not carry that revision"
+                        ),
                     }
                 }
 
@@ -440,7 +465,80 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
     Ok(Backed {
         archive: archive.to_path_buf(),
         manifest,
+        carried: match &what.carry {
+            Carry::These(_) => Some(carried),
+            // The store as it was found, so there is no shorter list to report.
+            Carry::Everything => None,
+        },
     })
+}
+
+/// Copy one generation, or answer `None` when what is on disk is not what was recorded.
+///
+/// A generation goes into the archive whole or not at all. A generation never changes
+/// after it is written, so the one thing that happens to one beside a running server is
+/// pruning (`03-generations.md`), and pruning deletes a directory file by file. A copy
+/// that reads such a directory finds a subset, and every copy of what it found succeeds.
+/// The archive then holds a generation with a file missing. A restore checks each
+/// generation against its record and refuses the whole archive, so a race here becomes a
+/// failure on the day somebody needs the backup.
+///
+/// What "whole" means is the record, which `Wanted::files` carries. An earlier version
+/// read the directory twice and compared the two reads. Review was right that this is not
+/// enough: both reads can land between the same two deletions and agree on a subset.
+///
+/// A deletion that starts after the comparison ends one of two ways. The copy finishes
+/// from the file it opened, which is a whole generation and belongs in the archive. Or it
+/// fails, and that fails the backup with the revision named and no archive written. Either
+/// answer is safe, and the archive is written only where every recorded file of every
+/// carried revision was copied.
+fn carry_generation(
+    wanted: &Wanted,
+    state_root: &Path,
+    staging: &Path,
+) -> Result<Option<Vec<(PathBuf, PathBuf)>>, StoreError> {
+    let inside = Path::new("generations").join(wanted.revision.to_string());
+    let directory = state_root.join(&inside);
+    if !directory.exists() {
+        return Ok(None);
+    }
+
+    let found = walk(&directory, state_root).map_err(|error| {
+        StoreError::failed(
+            "reading a generation to copy it",
+            &Message(format!(
+                "{error}. The backup was reading revision {}, and a generation the server \
+                 deleted while the backup ran reads like this. No archive was written. Run \
+                 the backup again",
+                wanted.revision
+            )),
+        )
+    })?;
+    let present: std::collections::BTreeSet<&PathBuf> =
+        found.iter().map(|(relative, _)| relative).collect();
+    let recorded: Vec<PathBuf> = wanted.files.iter().map(|file| inside.join(file)).collect();
+    if present != recorded.iter().collect() {
+        return Ok(None);
+    }
+
+    let mut copied = Vec::with_capacity(found.len());
+    for (relative, full) in &found {
+        match copy_into(staging.join("state"), relative, full) {
+            Ok(copy) => copied.push((relative.clone(), copy)),
+            Err(error) => {
+                return Err(StoreError::failed(
+                    "copying a generation",
+                    &Message(format!(
+                        "{error}. The server changed revision {} while the backup copied \
+                         it, which is what pruning does beside a backup. No archive was \
+                         written. Run the backup again",
+                        wanted.revision
+                    )),
+                ));
+            }
+        }
+    }
+    Ok(Some(copied))
 }
 
 /// Copy one file into the staging directory, under its own relative path.
@@ -1405,6 +1503,102 @@ mod tests {
             version: String::from("0.1.0"),
         };
         (dir, what)
+    }
+
+    /// A generation on disk that is not what was recorded is left out of the archive.
+    ///
+    /// The record says what whole means. Pruning deletes a directory file by file, so a
+    /// reader can find the same subset twice and take it for the whole generation, and an
+    /// archive carrying that is one a restore refuses. Found by review, twice: the check
+    /// was missing, and then it compared two reads of the directory instead of the record.
+    #[test]
+    fn a_generation_that_is_not_what_was_recorded_is_not_carried() {
+        let (dir, what) = a_server();
+        let directory = what.state_root.join("generations/1");
+        std::fs::write(directory.join("node.toml"), "listen = []\n").unwrap();
+        let whole = Wanted {
+            revision: 1,
+            files: vec![PathBuf::from("node.toml"), PathBuf::from("server.toml")],
+        };
+        let staging = dir.path().join("staging");
+
+        let copied = carry_generation(&whole, &what.state_root, &staging)
+            .unwrap()
+            .expect("the directory holds what the record names");
+        assert_eq!(copied.len(), 2);
+
+        // Pruning, part way through the directory.
+        std::fs::remove_file(directory.join("node.toml")).unwrap();
+        assert!(
+            carry_generation(&whole, &what.state_root, &staging)
+                .unwrap()
+                .is_none(),
+            "a generation missing a recorded file was carried, so the archive would hold \
+             half of it and a restore would refuse the archive"
+        );
+
+        // A file the record does not name is a difference as well. A restore refuses a
+        // generation that grew a file, so carrying one is carrying a refusal.
+        std::fs::write(directory.join("node.toml"), "listen = []\n").unwrap();
+        std::fs::write(directory.join("later.toml"), "# later\n").unwrap();
+        assert!(
+            carry_generation(&whole, &what.state_root, &staging)
+                .unwrap()
+                .is_none()
+        );
+
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert!(
+            carry_generation(&whole, &what.state_root, &staging)
+                .unwrap()
+                .is_none(),
+            "a directory that is gone was carried"
+        );
+    }
+
+    /// The archive says which revisions it holds, and the caller reads that rather than
+    /// the list it asked for.
+    ///
+    /// A revision can go away between the caller checking it and the copy reaching it,
+    /// and the count an operator reads has to be about the archive. Found by review.
+    #[test]
+    fn a_revision_that_is_gone_is_not_reported_as_carried() {
+        let (dir, mut what) = a_server();
+        what.carry = Carry::These(vec![
+            Wanted {
+                revision: 1,
+                files: vec![PathBuf::from("server.toml")],
+            },
+            Wanted {
+                revision: 7,
+                files: vec![PathBuf::from("server.toml")],
+            },
+        ]);
+        let archive = dir.path().join("backup.tar.gz");
+
+        let backed = write(&what, &archive).unwrap();
+
+        assert_eq!(
+            backed.carried,
+            Some(vec![1]),
+            "it reported a revision the archive does not hold"
+        );
+        assert!(
+            backed
+                .manifest
+                .entries
+                .iter()
+                .any(|entry| entry.path == Path::new("generations/1/server.toml")),
+            "revision 1 is not in the archive"
+        );
+        assert!(
+            !backed
+                .manifest
+                .entries
+                .iter()
+                .any(|entry| entry.path.starts_with("generations/7")),
+            "it carried a revision that is not on disk"
+        );
     }
 
     /// A backup and a restore put back what was there.

@@ -31,7 +31,7 @@ pub use command::{
 pub use ariadne_core::{ChangeOrigin, CommandId};
 pub use defaults::ConfigFile;
 pub use error::ConfigError;
-pub use generation::{ConfigGeneration, FileEntry, Generations, Scope, Staged};
+pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope, Staged};
 pub use live::{Live, Snapshot};
 pub use node::{Node, Workers};
 pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
