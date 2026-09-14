@@ -8,7 +8,10 @@ benchmark baseline.
 
 ## Exit criteria
 
-- Blocklists download, compile, and refresh on an interval; ads are blocked on the LAN.
+- Blocklists download, compile, and refresh on an interval; ads are blocked on the LAN. The
+  lists this is proved against are Hagezi's `wildcard/pro-onlydomains.txt` and
+  `wildcard/pro.plus-onlydomains.txt`, which are the form the reference server consumes
+  (`01-blocklist-engine.md`).
 - Two client groups behave differently (for example a "kids" group with stricter lists
   and a "trusted" group that bypasses blocking).
 - `nas.home.arpa` and friends resolve from a local zone.
@@ -21,9 +24,9 @@ benchmark baseline.
 
 ## Features
 
-1. `01-blocklist-engine.md` - fetch source URLs, parse hosts and domain-list formats,
-   compile into a compressed in-memory set, refresh on an interval. Manual allow and
-   block entries with import and export.
+1. `01-blocklist-engine.md` - read source URLs and local files, parse the hosts and
+   domain-list formats, compile each source into one buffer of reversed names, and refresh
+   on an interval. Manual allow and block entries with import and export.
 2. `02-atomic-list-compilation.md` - compile off the serving path, validate, swap in
    atomically, keep the last known good compiled set if a fetch or parse fails
    (external review finding). Per-source provenance: fetch status, checksum, last
