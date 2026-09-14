@@ -789,3 +789,43 @@ fn queries_are_answered_while_a_backup_runs() {
     ask(&socket, &address, asked + 1).expect("the server answers after the backup");
     assert!(archive.exists(), "no archive was written");
 }
+
+/// A restore beside a running server is refused, and it says to stop the server.
+///
+/// The way out differs per command: a `config` change has a path through the running server
+/// (ADR-025) and a restore has none. One sentence for both told an operator to use an API route
+/// that does not exist. Found by reading what the command prints beside what `manual/cli.md`
+/// promises.
+#[test]
+fn a_restore_beside_a_running_server_says_to_stop_it() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (_config, runtime) = roots(dir.path());
+    let _server = start(dir.path(), &runtime);
+    let archive = dir.path().join("backup.tar.gz");
+
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &["backup", "--output", archive.to_str().expect("a path")],
+    );
+    assert!(ok, "the backup was refused: {said}");
+
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &["restore", archive.to_str().expect("a path"), "--yes"],
+    );
+    assert!(!ok, "the restore was not refused: {said}");
+    assert!(
+        said.contains("is locked by another process"),
+        "the refusal is not about the lock at all: {said}"
+    );
+    assert!(
+        said.contains("Run this again, and start the server afterwards"),
+        "the refusal does not say what to do: {said}"
+    );
+    assert!(
+        !said.contains("management API"),
+        "the refusal points at an API route that does not exist: {said}"
+    );
+}

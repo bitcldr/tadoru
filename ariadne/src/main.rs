@@ -88,8 +88,8 @@ enum Command {
     /// Read and change who has an account, from a shell.
     ///
     /// An account is not configuration (ADR-021), so these are their own commands
-    /// rather than settings in a file. They need the server stopped, and the API is
-    /// the way to change an account while it runs.
+    /// rather than settings in a file. All of them work while the server runs, because
+    /// the database orders the writers rather than a lock on the state root (ADR-026).
     Accounts {
         #[command(subcommand)]
         what: accounts::AccountCommand,

@@ -166,8 +166,8 @@ Rules:
 - A node in a cluster writes no `setup-token`, and redeems none, until it holds the
   cluster's accounts. A joining node holds none, so without that rule it writes a token.
   Whoever reads that token is an administrator the cluster never made. A node cut off
-  from its cluster keeps refusing. The way into that node is `ariadne accounts` with
-  the server stopped.
+  from its cluster keeps refusing. The way into that node is `ariadne accounts`, which
+  runs whether or not the server runs (ADR-026).
 - `setup-token` exists only while nobody can log in. If `auth.sqlite` holds no credential, a start writes
   it at mode 0600. A start keeps a usable one from an
   earlier start, and takes it away once somebody can log in (ADR-008). It is a secret in a

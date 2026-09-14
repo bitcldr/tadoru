@@ -83,6 +83,11 @@ pub fn router(state: ApiState) -> Router {
         .method_not_allowed_fallback(wrong_method)
         .with_state(state)
         .layer(tower_http::limit::RequestBodyLimitLayer::new(MAX_BODY))
+        // Two limits, because they stop different things. The layer above refuses a
+        // request whose `content-length` says too much, before a byte arrives. This one
+        // is what the `Bytes` extractors read, and axum's own default for it is 2 MiB,
+        // so without this line `MAX_BODY` was a number nothing used. Found by review.
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             REQUEST_TIMEOUT,
