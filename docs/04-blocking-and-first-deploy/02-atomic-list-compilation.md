@@ -492,8 +492,18 @@ pub fn admissible(
     limits: &Limits,
 ) -> Result<(), Refusal>;
 
-/// The compiled sets the query path reads, by source id.
-pub struct Sources(HashMap<SourceId, Arc<Compiled>>);
+/// The compiled sets the query path reads.
+///
+/// Keyed by the source id **and** the fingerprint of the settings it was compiled under, so
+/// a revision never reads a set built for settings nobody is running.
+pub struct Sources(HashMap<SourceKey, Arc<Compiled>>);
+
+/// What a group names, and what the map answers to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SourceKey {
+    pub id: SourceId,
+    pub inputs: Checksum,
+}
 ```
 
 `admissible` is a function of its arguments and nothing else, so every gate is a unit test

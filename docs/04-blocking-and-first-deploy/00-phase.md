@@ -16,8 +16,10 @@ benchmark baseline.
   and a "trusted" group that bypasses blocking).
 - `nas.home.arpa` and friends resolve from a local zone.
 - A blocked query's log entry names the group, the list, and the rule that blocked it.
-- Docker image and systemd unit exist; the binary drops privileges after binding
-  port 53.
+- Docker image and systemd unit exist, and the server never runs as root. It takes
+  `CAP_NET_BIND_SERVICE` from systemd or from the container rather than dropping privileges
+  itself, which `13-packaging-basics.md` argues and an ADR records. This criterion said
+  "drops privileges after binding port 53" until that design was written.
 - Benchmark harness runs and the first numbers are recorded in
   `docs/99-reference/benchmarks.md`.
 - Ariadne is the primary DNS server for the homelab.
@@ -66,7 +68,9 @@ benchmark baseline.
     private reverse zones to the router, so LAN hostnames resolve before Ariadne runs
     DHCP in phase 13. **Stretch:** may slip to phase 05.
 13. `13-packaging-basics.md` - Dockerfile (multi-arch amd64 and arm64), systemd unit,
-    privilege dropping, `/health` endpoint, one-line install script draft.
+    `CAP_NET_BIND_SERVICE` rather than privilege dropping, an `ariadne health` command for a
+    container health check, and a draft installer that verifies a checksum rather than a piped
+    one-liner.
 14. `14-benchmark-harness.md` - dnsperf workload, flamegraph workflow, the 100k qps
     target defined as cached UDP responses by packet size, core count, hit ratio, and
     platform.

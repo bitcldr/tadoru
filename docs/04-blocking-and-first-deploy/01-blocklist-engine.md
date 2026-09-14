@@ -271,12 +271,16 @@ thousands of `@@` rules, and a global exception from one publisher quietly turns
 malware list somebody else maintains. So `exceptions = "source"` is the default, and review
 found both this and the ordering below.
 
-Per request:
+Per request, in short:
 
-1. The operator's allow entries, and the allow entries of every source marked global. A hit
-   here ends the test, and the query is answered normally.
+1. Every allow entry that is not scoped to one source. A hit here ends the test, and the
+   query is answered normally.
 2. Each source the group uses, in the order the configuration names them. A source answers
    for itself: its own allow entries cancel its own block entries, and nothing else.
+
+`06-client-groups.md` holds the order in full, with the disable switch, the bypass list, a
+group's own entries and the patterns of `07-regex-rules.md` in their places. One order in one
+file, because two files with two orders is how they come apart.
 
 So a name blocked by a malware list and allowed by an advertising list is still blocked. A
 name allowed by the operator is answered whatever any list says.
@@ -343,10 +347,11 @@ list is what reaches the bound, and the refusal names the count and the limit.
 
 A source `id` names three things: the files its content is written to, the `block_list`
 column of a blocked query's log row, and the source in every report. So it is checked like
-a name and not like a string. Lower case letters, digits and hyphens, 40 bytes at most, and
-unique in the file. Without that check a source called `../../etc` decides where a file is
-written. The word `manual` is reserved, because a blocked query's log row uses it for an
-operator's own entry (`04-blocking-responses.md`).
+a name and not like a string. Lower case letters, digits and hyphens, 40 bytes at most,
+and unique in the file. Without that check a source called `../../etc` decides where a
+file is written. No word is reserved. A blocked query's log row says in its own column
+what kind of rule matched (`06-client-groups.md`), so a source called `manual` or `regex`
+is a source like any other.
 
 Reusing an `id` for a different list makes the old log rows ambiguous, because a row names
 the id and not the list. `02-atomic-list-compilation.md` says what a changed URL does, and
@@ -423,13 +428,22 @@ while it checks a generation. So a bad source id is a refused revision rather th
 value the refresh task defends against. The pipeline holds types that are already right.
 
 ```rust
-/// One compiled set of names, shared by every group that uses it.
-pub struct Compiled {
-    pub id: SourceId,
+/// Four sets of names, and nothing about where they came from.
+///
+/// A source has one of these, and so does a group's own list of entries
+/// (`06-client-groups.md`). Keeping the sets apart from the identity is what lets a group
+/// hold entries without pretending to be a source. Found by review.
+pub struct Rules {
     block_exact: Names,
     block_subtree: Names,
     allow_exact: Names,
     allow_subtree: Names,
+}
+
+/// One compiled source, shared by every group that uses it.
+pub struct Compiled {
+    pub id: SourceId,
+    pub rules: Rules,
     pub scope: Exceptions,
     pub counts: Counts,
 }
