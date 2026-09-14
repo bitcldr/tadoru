@@ -44,10 +44,11 @@ needs.
 
 ### The order, and why
 
-1. **Hold the state root still.** `ariadne backup` takes its owner lock, so the server
-   is not running and there is no writer to quiesce ("The quiesce is the state root's own
-   lock" below). A backup while the server runs waits for the socket in
-   `09-http-api.md`.
+1. **Hold the state root still, where that is free.** `ariadne backup` takes its owner
+   lock, so the server is not running and there is no writer to quiesce ("The quiesce is
+   the state root's own lock" below). Where a server holds the lock, the backup runs
+   beside it. It then carries the revisions it checked ("A backup beside a running
+   server" below, and ADR-027).
 2. **Copy** the active generation and the zone masters and journals.
 3. **Back up** `control` and `auth` through SQLite's online backup interface, not by
    copying the file.
@@ -286,6 +287,27 @@ carries the revisions whose content is what was recorded for them. It writes a p
 naming the revision that was running, and says how many it carried. A revision it left out
 is one a restore of that archive cannot roll back to.
 
+A revision goes in whole or not at all. Pruning deletes a directory file by file. A copy
+that starts while a delete is running therefore reads part of a generation, and every one
+of those copies succeeds. The archive then holds a generation with a file missing. A
+restore checks each generation against its record and refuses the whole archive. A race
+during the backup then becomes a failure on the day somebody needs it.
+
+So the caller says which files each revision was recorded as holding, and a directory
+holding anything else is left out. The first version of this read the directory twice and
+compared the two reads. Review was right that two reads are not enough: both can land
+between the same two deletions and agree on a subset. The record is the only answer that
+does not come from the directory being deleted.
+
+The count the command prints comes from the archive rather than from the list it asked
+for, because the two differ exactly here. Review found that as well.
+
+A deletion that starts after the comparison ends one of two ways. The copy finishes from
+the file it opened, which is a whole generation and belongs in the archive. Or the copy
+fails, and that fails the backup with the revision named and no archive written. The
+message says to run it again. Failing is right here, rather than deciding for an operator
+that a backup missing a revision is the backup they asked for.
+
 A restore still needs the server stopped, because it replaces the files a server is
 reading. And a backup checks the restore mark before it starts and again before it
 finishes. A restore that began beside it makes half of what this copied one installation
@@ -315,8 +337,11 @@ Review was right that the layout and the first version of this file disagreed.
 
 - [x] A backup beside a running server, which needed no gate (ADR-027). It takes the
       lock where that is free, carries the revisions that verify where it is not, and says
-      how many. `ariadne/tests/online_config.rs` backs up a running server, restores the
-      archive, and starts on it.
+      how many. A revision goes in whole or not at all, measured against the record. The
+      count comes from the archive rather than from the list it asked for. Beside a server it opens the store as
+      a reader, so it does not sweep the staging directory of a change that server is
+      writing. `ariadne/tests/online_config.rs` backs up a running server, restores the
+      archive, starts on it, and runs a change and queries beside a backup.
 - [x] The quiesce, which is the state root's own lock rather than a gate of its
       own. The section above says why, and what it costs.
 - [x] `ariadne backup [--output] [--include-telemetry] [--passphrase-file]`.
@@ -396,9 +421,19 @@ Review was right that the layout and the first version of this file disagreed.
 - **A prerelease suffix is not a version.** `0.2.0-alpha` and `0.2.0` are the same
   release to the check that refuses a newer archive.
 
-Two tests wait for the online backup the section above describes: queries being
-answered throughout, and a backup running alongside a configuration change. Neither
-can happen while a backup needs the server stopped.
+- **Queries are answered throughout a backup.** Ask before, during and after, and every
+  question must come back answered. The query path reads a snapshot in memory, so a
+  backup has nothing to take from it.
+- **A change lands while a backup runs**, and the archive is one a restore accepts. The
+  store is filled past the retention count first, so every change in the test prunes.
+  The changes keep going for as long as the backup runs. A refusal is an allowed outcome,
+  and it has to say to run it again and leave no archive behind. Both of these tests
+  waited for the online backup, and both are in `ariadne/tests/online_config.rs` now.
+- **A generation that is not what was recorded is not carried.** A recorded file missing,
+  a file that arrived, and the directory gone. The timing is between the copy and the
+  server, so this is a test of the rule rather than of the race.
+- **The count is the archive's.** Ask for a revision that is not on disk and assert the
+  archive says it carries the rest.
 
 ## References
 
