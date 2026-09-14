@@ -535,3 +535,257 @@ fn a_rollback_to_content_that_is_gone_names_the_directory() {
         "the refusal named no directory: {said}"
     );
 }
+
+/// The address the server in this config root answers queries on.
+fn listener(config: &Path) -> String {
+    let node = std::fs::read_to_string(config.join("node.toml")).expect("node.toml");
+    let line = node
+        .lines()
+        .find(|line| line.starts_with("listen"))
+        .expect("node.toml names a listener");
+    let opening = line.find('"').expect("a quoted address") + 1;
+    let closing = line.rfind('"').expect("a quoted address");
+    line[opening..closing].to_string()
+}
+
+/// One A query for `example.test`, as bytes on the wire.
+///
+/// Written here rather than through `dns-proto`, because what this test needs is a
+/// question the server answers and a reply that is about it. `example.test` is compiled
+/// in, so it answers with no upstream configured.
+fn a_query(id: u16) -> Vec<u8> {
+    let mut query = Vec::new();
+    query.extend_from_slice(&id.to_be_bytes());
+    // Recursion desired, one question, nothing else.
+    query.extend_from_slice(&[0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]);
+    for label in ["example", "test"] {
+        query.push(u8::try_from(label.len()).expect("a short label"));
+        query.extend_from_slice(label.as_bytes());
+    }
+    query.push(0);
+    // Type A, class IN.
+    query.extend_from_slice(&[0, 1, 0, 1]);
+    query
+}
+
+/// Ask once, and say what came back.
+fn ask(socket: &std::net::UdpSocket, address: &str, id: u16) -> Result<usize, String> {
+    socket
+        .send_to(&a_query(id), address)
+        .map_err(|error| format!("sending query {id}: {error}"))?;
+    let mut reply = [0u8; 512];
+    let (read, _) = socket
+        .recv_from(&mut reply)
+        .map_err(|error| format!("query {id} went unanswered: {error}"))?;
+    if read < 12 {
+        return Err(format!(
+            "query {id} got {read} bytes, which is not a message"
+        ));
+    }
+    if u16::from_be_bytes([reply[0], reply[1]]) != id {
+        return Err(format!("query {id} got an answer to another question"));
+    }
+    if reply[2] & 0x80 == 0 {
+        return Err(format!("query {id} got something that is not a response"));
+    }
+    let answers = u16::from_be_bytes([reply[6], reply[7]]);
+    if answers == 0 {
+        return Err(format!("query {id} got no answer record"));
+    }
+    Ok(read)
+}
+
+/// Start `ariadne backup` and leave it running.
+fn backup_of(dir: &Path, runtime: &Path, archive: &Path) -> Child {
+    Command::new(BINARY)
+        .arg("backup")
+        .arg("--output")
+        .arg(archive)
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(runtime)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the backup starts")
+}
+
+/// Apply one change through the socket, as a whole file with a comment that makes it new.
+///
+/// A comment rather than a setting, so every change is valid and every one differs.
+fn change(dir: &Path, runtime: &Path, running: &str, n: usize) -> (bool, String) {
+    let file = dir.join(format!("change{n}.toml"));
+    std::fs::write(&file, format!("{running}\n# change {n}\n")).expect("the file is written");
+    run(
+        dir,
+        runtime,
+        &[
+            "config",
+            "apply",
+            file.to_str().expect("a path"),
+            "--as-file",
+            "server.toml",
+        ],
+    )
+}
+
+/// A change lands while a backup runs, and the archive is one a restore accepts.
+///
+/// This is one of the two tests `14-backup-restore.md` said were waiting for the online
+/// backup. A change writes a new generation and prunes an old one, and the backup is
+/// copying that same directory. The archive must hold whole generations or leave them out,
+/// because a restore checks each one against its record and refuses the archive over a
+/// single missing file.
+///
+/// The store is filled past the retention count first, so every change in the loop below
+/// prunes. Without that, a change during a backup deletes nothing and the test proves
+/// nothing. Found by review of the first version of this test.
+///
+/// What this proves is that the two run together and neither breaks the other. It does
+/// not prove that pruning took a revision the backup was copying: that timing is not a
+/// test's to arrange, and the rule for it is tested in `crates/state/src/backup.rs`.
+#[test]
+fn a_change_lands_while_a_backup_runs() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (config, runtime) = roots(dir.path());
+    let server = start(dir.path(), &runtime);
+    let archive = dir.path().join("backup.tar.gz");
+    let running = std::fs::read_to_string(config.join("server.toml")).expect("server.toml");
+
+    // Twelve revisions, which is past the ten the store keeps.
+    for n in 1..=12 {
+        let (ok, said) = change(dir.path(), &runtime, &running, n);
+        assert!(ok, "filling the store was refused: {said}");
+    }
+
+    // The backup, and changes for as long as it runs. Whether the backup was still
+    // running is read **before** each change, so a change that follows a backup that
+    // already ended is not counted as one that ran beside it. Found by review of the
+    // first version of this test, which could pass with no overlap at all.
+    let mut backup = backup_of(dir.path(), &runtime, &archive);
+    let mut applied = 0;
+    let mut beside = 0;
+    let finished = loop {
+        applied += 1;
+        let running_still = backup.try_wait().expect("the backup can be waited on");
+        let (ok, said) = change(dir.path(), &runtime, &running, 12 + applied);
+        assert!(ok, "a change was refused while a backup ran: {said}");
+        match running_still {
+            Some(status) => break status,
+            None if applied > 50 => panic!("the backup did not finish"),
+            None => beside += 1,
+        }
+    };
+    assert!(
+        beside > 0,
+        "the backup ended before the first change started, so nothing ran beside it"
+    );
+    let mut said = String::new();
+    if let Some(output) = backup.stdout.as_mut() {
+        use std::io::Read as _;
+        let _ = output.read_to_string(&mut said);
+    }
+    if let Some(output) = backup.stderr.as_mut() {
+        use std::io::Read as _;
+        let _ = output.read_to_string(&mut said);
+    }
+
+    if !finished.success() {
+        // A refusal is an allowed outcome. It has to say what to do, and it must leave no
+        // archive behind for somebody to restore later.
+        assert!(
+            said.contains("again"),
+            "the backup failed without saying to run it again: {said}"
+        );
+        assert!(
+            !archive.exists(),
+            "a refused backup left an archive: {said}"
+        );
+        return;
+    }
+
+    // The archive restores, which is where a generation with a file missing fails.
+    drop(server);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let _ = std::fs::remove_file(runtime.join("api.sock"));
+    std::fs::remove_dir_all(dir.path().join("state")).expect("the state root goes");
+    std::fs::remove_dir_all(&config).expect("the config root goes");
+
+    let (ok, restored) = run(
+        dir.path(),
+        &runtime,
+        &["restore", archive.to_str().expect("a path"), "--yes"],
+    );
+    assert!(
+        ok,
+        "the archive taken beside a change does not restore: {restored}\n\
+         the backup said: {said}"
+    );
+
+    let _restarted = start(dir.path(), &runtime);
+    let (ok, shown) = run(
+        dir.path(),
+        &runtime,
+        &["config", "show", "server.max_retries"],
+    );
+    assert!(ok, "the restored server refused a read: {shown}");
+}
+
+/// Queries are answered throughout a backup.
+///
+/// The other test `14-backup-restore.md` said was waiting. A backup copies the state
+/// root, and the query path reads a snapshot in memory, so one has nothing to take from
+/// the other. This asks before, during and after, and every question must be answered.
+///
+/// The store is filled first, so the backup has eleven generations and the databases to
+/// copy. A backup that finishes before the first question inside the loop proves nothing,
+/// so the test fails on that rather than passing quietly. Found by review.
+#[test]
+fn queries_are_answered_while_a_backup_runs() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (config, runtime) = roots(dir.path());
+    let _server = start(dir.path(), &runtime);
+    let address = listener(&config);
+    let archive = dir.path().join("backup.tar.gz");
+    let running = std::fs::read_to_string(config.join("server.toml")).expect("server.toml");
+    for n in 1..=12 {
+        let (ok, said) = change(dir.path(), &runtime, &running, n);
+        assert!(ok, "filling the store was refused: {said}");
+    }
+
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("a socket to ask from");
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .expect("a read timeout");
+
+    // One before, so a failure during the backup is about the backup.
+    ask(&socket, &address, 1).expect("the server answers before the backup starts");
+
+    let mut backup = backup_of(dir.path(), &runtime, &archive);
+    let mut asked = 1u16;
+    let mut during = 0;
+    let finished = loop {
+        asked += 1;
+        ask(&socket, &address, asked).expect("the server answers while the backup runs");
+        match backup.try_wait().expect("the backup can be waited on") {
+            Some(status) => break status,
+            // A query and a wait take microseconds, and the backup copies files, so the
+            // loop is paced. Two hundred turns of it is twenty seconds.
+            None if asked > 200 => panic!("the backup did not finish"),
+            None => {
+                during += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    };
+
+    assert!(finished.success(), "the backup was refused");
+    assert!(
+        during > 0,
+        "the backup finished before the first question, so no question was asked while it \
+         ran"
+    );
+    ask(&socket, &address, asked + 1).expect("the server answers after the backup");
+    assert!(archive.exists(), "no archive was written");
+}

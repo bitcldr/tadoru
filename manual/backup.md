@@ -36,6 +36,24 @@ taken beside a running server, carrying 4 revisions of the configuration. One it
 is one a restore of this archive cannot roll back to
 ```
 
+A revision goes in whole or not at all. The server deletes old revisions as changes land,
+so a copy can start on a revision that is going away. Such a revision is left out rather
+than half carried, because a restore refuses an archive holding half of one. The count
+above is the count in the archive, and a second line names the rest:
+
+```
+2 more changed while this ran and are not in the archive. The server deletes old revisions
+as changes land, and a revision this leaves out is one a restore of this archive cannot
+roll back to
+```
+
+That is not a problem with the archive. It says the reach of a rollback after a restore of
+it is two revisions shorter.
+
+One case ends the backup instead of leaving a revision out. A revision deleted in the
+middle of being copied can stop the copy. Nothing is written then, and the message names
+the revision and says to run the backup again.
+
 Both archives restore, and both give a server that starts. The difference is how far back
 a rollback can reach afterwards.
 

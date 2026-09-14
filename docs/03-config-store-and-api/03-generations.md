@@ -155,6 +155,16 @@ record already says what the operator asked for.
 Staging under a temporary name and renaming means an interrupted stage leaves a
 directory under the staging name, which the next start deletes.
 
+That sweep belongs to whoever owns the state root. A staging directory a running
+server is writing right now looks exactly like one an interrupted run left behind.
+Deleting it makes that change fail. So opening the store says which of the two
+this process is. `Generations::prepare` takes an `Ownership`. A reader beside a
+running server opens through `ConfigManager::open_beside`, which sweeps nothing and
+records no first boot. It is a reader by intent rather than by type, and a caller
+that writes with it is writing a state root somebody else owns. A
+backup used to open the store the owner's way, and it swept. Found by a test that
+ran a change and a backup together.
+
 There is one window left, and it is deliberate. A crash **after** the rename and
 before the flip leaves a complete, checked generation carrying its number and
 nothing pointing at it. That is not damage: it is the same state as a stage that
