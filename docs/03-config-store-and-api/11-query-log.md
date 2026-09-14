@@ -198,7 +198,10 @@ it arrives. The number is here because it is the one that decides the default.
 - [ ] The `upstream` column. `Resolution::resolve` returns a message, and which
       address answered is inside its attempt loop, so naming it needs the resolver
       to report it. Every other column is filled. The per-upstream metrics answer
-      "which upstream is failing" meanwhile.
+      "which upstream is failing" meanwhile. **Phase 05** rewrites that resolver for
+      iterative resolution. Reporting which address answered belongs with that work,
+      rather than with code phase 05 replaces. The column is there and always
+      empty until then, which `manual/query-log.md` and the schema both say.
 - [x] The blocking columns, empty until phase 04, including the matched name
       and the alias chain that phase needs.
 - [x] `GET /api/queries` with a time range, a client filter and paging. A

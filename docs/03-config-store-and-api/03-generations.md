@@ -469,8 +469,10 @@ about the manifest changed.
       full disk truncates without saying so and a generation first checked at
       startup is one found broken at the worst moment.
 - [ ] Validate the whole set, including agreement between files, before the
-      flip. The per-file validation is `02-config-files.md`; agreement between
-      files needs the files that refer to each other, which arrive in phase 04.
+      flip. The per-file validation is `02-config-files.md`. **Phase 04** is where two
+      files first refer to each other: a client group in `clients.toml` names a blocklist
+      in `blocking.toml`. Two files that cannot disagree need no check between
+      them.
 - [x] `activate`: write the pointer atomically and `fsync` the directory. It
       takes a `Staged` bound to the store that made it, so a generation cannot
       be staged under one store and activated under another.
@@ -495,11 +497,11 @@ about the manifest changed.
       is the same state as a stage nobody activated.
 - [x] `reopen` turns a recorded generation into something `activate` takes, which is how
       a command left staged by the last run is finished.
-- [ ] Walking back the parent chain to the newest generation that verifies. Built once
-      and removed: serving an ancestor while the pointer named the damaged head gave
-      "what is current" two answers (see "Starting up"). It comes back only with a
-      reason that outweighs that, and a rollback covers the same recovery in one
-      command. Found by review.
+Not a task, and written here rather than left as one: walking back the parent chain to
+the newest generation that verifies. It was built once and removed. Serving an ancestor
+while the pointer named the damaged head gave "what is current" two answers (see "Starting
+up"). It comes back only with a reason that outweighs that, and a rollback covers the same
+recovery in one command. Found by review.
 - [x] Startup verifies the generation the pointer names against its record, and a
       mismatch stops the start. `ConfigManager::verified_current` answers that question,
       and the same check refuses a command whose base is that generation. Before this a
@@ -514,8 +516,12 @@ about the manifest changed.
       being treated as a first boot. Found by review.
 - [ ] Pruning keeps the newest revisions by number, not the parent chain of the active
       generation. Staged directories that were never activated can therefore crowd out
-      the ancestors the fallback above walks to. Keep the chain as well as the count.
-      Found by review.
+      the ancestors a rollback needs. Keep the chain as well as the count.
+      **No later phase covers this. It is work this phase left undone**, and what it
+      costs is rollback reach: ten refused changes are enough to take the oldest revision
+      a rollback can name, and the audit row for it stays. `prune` keeps `KEEP` by number
+      and the active one, and walking `parent_revision` is what it lacks. Found by
+      review.
 - [x] Verification refuses a file the manifest does not name, as well as checking every
       file it does. The loader reads the whole directory, so an unrecorded file was
       configuration no command adopted. Found by review.
