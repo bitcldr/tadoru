@@ -404,7 +404,7 @@ async fn create_account(
     // Optional, so the caller is authenticated before the body is read. A stranger
     // told that their content type is wrong has learned that the endpoint exists and
     // that nothing checked who they are first.
-    body: Option<Json<NewAccount>>,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
     // Changing who exists is more than changing a setting, so it takes the role that
     // says so. An operator can point this server somewhere else; only an
@@ -416,8 +416,12 @@ async fn create_account(
     if let Err(problem) = caller.may_manage_accounts() {
         return problem.into_response();
     }
-    let Some(Json(asked)) = body else {
-        return Problem::bad_request("this needs a JSON body naming the account").into_response();
+    // Read after the caller is known, and refused with a problem document that says
+    // which part of the body is wrong. It used to be an optional extractor, so every
+    // reason read as "this needs a JSON body". Found by review.
+    let asked: NewAccount = match crate::problem::json_of(&headers, &body) {
+        Ok(asked) => asked,
+        Err(problem) => return problem.into_response(),
     };
 
     let name = asked.name.trim().to_string();
@@ -439,22 +443,32 @@ async fn create_account(
     }
 
     let now = now_seconds();
-    match state.auth.create_account(
-        &name,
-        role,
-        asked.display.as_deref(),
-        None,
-        &actor(&caller),
-        now,
-    ) {
-        Ok(account) => {
+    // Off the request thread, like every write to this store. A write takes the
+    // database's write lock and waits for another writer up to
+    // `state::open::BUSY_TIMEOUT`, and the command line is a second writer now
+    // (ADR-026). A wait that long on a worker thread is a worker thread nobody else can
+    // use. The reads stay on the thread: one indexed row, and no lock to wait for.
+    // Found by review.
+    let auth = std::sync::Arc::clone(&state.auth);
+    let made = {
+        let name = name.clone();
+        let display = asked.display.clone();
+        let by = actor(&caller);
+        tokio::task::spawn_blocking(move || {
+            auth.create_account(&name, role, display.as_deref(), None, &by, now)
+        })
+        .await
+    };
+    match made {
+        Ok(Ok(account)) => {
             tracing::info!(by = %caller.name, user = %name, role = %role.label(), "an account was made");
             (StatusCode::CREATED, Json(AccountRow::from(&account))).into_response()
         }
         // A name another account holds arrives as a refusal from the store, which
         // `Problem::store` answers as a conflict. This used to match on the text of the
         // SQLite error here, and that branch is unreachable now. Found by review.
-        Err(error) => Problem::store("The account could not be made", &error).into_response(),
+        Ok(Err(error)) => Problem::store("The account could not be made", &error).into_response(),
+        Err(error) => Problem::storage("The account could not be made", error).into_response(),
     }
 }
 
@@ -486,7 +500,7 @@ async fn patch_account(
     State(state): State<ApiState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    body: Option<Json<ChangeAccount>>,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::self_service(&state, &headers, now_seconds()) {
         Ok(caller) => caller,
@@ -495,9 +509,9 @@ async fn patch_account(
     if let Err(problem) = caller.may_manage_accounts() {
         return problem.into_response();
     }
-    let Some(Json(asked)) = body else {
-        return Problem::bad_request("this needs a JSON body saying what to change")
-            .into_response();
+    let asked: ChangeAccount = match crate::problem::json_of(&headers, &body) {
+        Ok(asked) => asked,
+        Err(problem) => return problem.into_response(),
     };
 
     // Every field checked before anything is written, and then one call that writes
@@ -533,23 +547,31 @@ async fn patch_account(
         Err(problem) => return problem.into_response(),
     };
     let now = now_seconds();
-    match state
-        .auth
-        .change_account(&account.id, &change, &actor(&caller), now)
-    {
+    let auth = std::sync::Arc::clone(&state.auth);
+    let changed = {
+        let id = account.id.clone();
+        let by = actor(&caller);
+        tokio::task::spawn_blocking(move || auth.change_account(&id, &change, &by, now)).await
+    };
+    match changed {
         // The account the store read inside the transaction that changed it, rather
         // than a second read afterwards. The second read answered 404 for a change
         // that had happened, whenever somebody removed the account in between, and it
         // could answer with another request's state. Found by review.
-        Ok(state::Changed::Applied(changed)) => {
+        Ok(Ok(state::Changed::Applied(changed))) => {
             settle_setup_token(&state);
             tracing::info!(by = %caller.name, user = %changed.name, "an account changed");
             Json(AccountRow::from(&changed)).into_response()
         }
-        Ok(state::Changed::Missing) => no_such_account(&account.name).into_response(),
-        Ok(state::Changed::LastAdministrator) => last_administrator(&account.name).into_response(),
-        Ok(state::Changed::NameTaken) => name_taken().into_response(),
-        Err(error) => Problem::store("The account could not be changed", &error).into_response(),
+        Ok(Ok(state::Changed::Missing)) => no_such_account(&account.name).into_response(),
+        Ok(Ok(state::Changed::LastAdministrator)) => {
+            last_administrator(&account.name).into_response()
+        }
+        Ok(Ok(state::Changed::NameTaken)) => name_taken().into_response(),
+        Ok(Err(error)) => {
+            Problem::store("The account could not be changed", &error).into_response()
+        }
+        Err(error) => Problem::storage("The account could not be changed", error).into_response(),
     }
 }
 
@@ -598,15 +620,43 @@ async fn delete_account(
     // writes that could not share a transaction, and a failure between them left a
     // credential that came back to life when the name was reused (ADR-021).
     let now = now_seconds();
-    match state.auth.remove_account(&account.id, &actor(&caller), now) {
-        Ok(state::Removed::Applied(_)) => {
+    let auth = std::sync::Arc::clone(&state.auth);
+    let removed = {
+        let id = account.id.clone();
+        let by = actor(&caller);
+        tokio::task::spawn_blocking(move || auth.remove_account(&id, &by, now)).await
+    };
+    match removed {
+        Ok(Ok(state::Removed::Applied(_))) => {
             settle_setup_token(&state);
             tracing::info!(by = %caller.name, user = %account.name, "an account was removed");
             StatusCode::NO_CONTENT.into_response()
         }
-        Ok(state::Removed::Missing) => no_such_account(&account.name).into_response(),
-        Ok(state::Removed::LastAdministrator) => last_administrator(&account.name).into_response(),
-        Err(error) => Problem::store("The account could not be removed", &error).into_response(),
+        Ok(Ok(state::Removed::Missing)) => no_such_account(&account.name).into_response(),
+        Ok(Ok(state::Removed::LastAdministrator)) => {
+            last_administrator(&account.name).into_response()
+        }
+        Ok(Err(error)) => {
+            Problem::store("The account could not be removed", &error).into_response()
+        }
+        Err(error) => Problem::storage("The account could not be removed", error).into_response(),
+    }
+}
+
+/// End one session, off the request thread.
+///
+/// A write, so it waits for another writer like every other write to this store
+/// (ADR-026). The answer is the store's, and a blocking task that did not run is a
+/// failure to end the session rather than a session that ended.
+async fn forgetting(state: &ApiState, id: &str) -> Result<bool, state::StoreError> {
+    let auth = std::sync::Arc::clone(&state.auth);
+    let id = id.to_string();
+    match tokio::task::spawn_blocking(move || auth.forget_session(&id)).await {
+        Ok(answer) => answer,
+        Err(error) => Err(state::StoreError::Failed {
+            operation: "ending a session",
+            problem: error.to_string(),
+        }),
     }
 }
 
@@ -855,6 +905,7 @@ pub struct ChangeAccount {
     responses(
         (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:2644e6b680cedf4d73fba923"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
@@ -999,6 +1050,7 @@ async fn still_carried(
     responses(
         (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:9f31c0a7de54b18e2b7ac641"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
@@ -1049,6 +1101,7 @@ async fn patch_node(
     responses(
         (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:57bd2e94af10c8d63e0b95f2"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
@@ -1062,15 +1115,22 @@ async fn replace_server(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
-    body: String,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
+    // The file's own text. A body that is not UTF-8 is not a configuration file, and it
+    // used to answer with the framework's bare status rather than a problem document.
+    // Found by review.
+    let content = match crate::problem::text_of(&body) {
+        Ok(content) => content,
+        Err(problem) => return problem.into_response(),
+    };
     let payload = Payload::ReplaceFile {
         path: PathBuf::from(config::server::FILE),
-        content: body,
+        content,
     };
     apply(&state, &headers, payload, &caller).await
 }
@@ -1096,6 +1156,7 @@ async fn replace_server(
     responses(
         (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:c8a4f61b0d97e532ab146d80"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, or a change already refused"),
@@ -1109,15 +1170,22 @@ async fn replace_node(
     State(state): State<ApiState>,
     headers: HeaderMap,
     local: auth::FromSocket,
-    body: String,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
+    // The file's own text. A body that is not UTF-8 is not a configuration file, and it
+    // used to answer with the framework's bare status rather than a problem document.
+    // Found by review.
+    let content = match crate::problem::text_of(&body) {
+        Ok(content) => content,
+        Err(problem) => return problem.into_response(),
+    };
     let payload = Payload::ReplaceFile {
         path: PathBuf::from(config::node::FILE),
-        content: body,
+        content,
     };
     apply(&state, &headers, payload, &caller).await
 }
@@ -1166,6 +1234,7 @@ pub struct Identity {
     responses(
         (status = 200, body = Identity, description = "The first administrator now exists", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "Not the setup token, or it is spent"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A name this server will not carry, or a password too short to be one"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time"),
@@ -1176,7 +1245,7 @@ pub struct Identity {
 )]
 async fn setup(
     State(state): State<ApiState>,
-    Json(asked): Json<Setup>,
+    crate::problem::Body(asked): crate::problem::Body<Setup>,
 ) -> axum::response::Response {
     let now = now_seconds();
     let presented = ariadne_core::Secret::new(asked.token);
@@ -1375,6 +1444,7 @@ pub struct Login {
     responses(
         (status = 200, body = Identity, description = "Logged in, with the cookie set", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "Those are not credentials this server knows"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts for that name"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time"),
@@ -1383,7 +1453,7 @@ pub struct Login {
 )]
 async fn log_in(
     State(state): State<ApiState>,
-    Json(asked): Json<Login>,
+    crate::problem::Body(asked): crate::problem::Body<Login>,
 ) -> axum::response::Response {
     let now = now_seconds();
     let name = asked.user.trim().to_string();
@@ -1480,7 +1550,13 @@ async fn log_in(
         )
         .into_response();
     };
-    match state.auth.start_session(&session, expected) {
+    let started = {
+        let auth = std::sync::Arc::clone(&state.auth);
+        let session = session.clone();
+        let expected = expected.to_string();
+        tokio::task::spawn_blocking(move || auth.start_session(&session, &expected)).await
+    };
+    match started.unwrap_or(Ok(false)) {
         Ok(true) => {}
         Ok(false) => {
             return Problem::new(
@@ -1497,7 +1573,14 @@ async fn log_in(
     }
     // Housekeeping, not enforcement: the read refuses an expired session, and this
     // keeps the table from growing for ever.
-    let _ = state.auth.prune_sessions(now);
+    // The sessions that have run out, on the way past. Not worth its own request and
+    // not worth the request thread either.
+    {
+        let auth = std::sync::Arc::clone(&state.auth);
+        tokio::task::spawn_blocking(move || {
+            let _ = auth.prune_sessions(now);
+        });
+    }
 
     let cookie = format!(
         "{}={}; Path=/api; HttpOnly; SameSite=Strict; Max-Age={}",
@@ -1566,7 +1649,7 @@ async fn log_out(State(state): State<ApiState>, headers: HeaderMap) -> axum::res
     }
 
     if let Some(id) = auth::session_id(&headers)
-        && let Err(error) = state.auth.forget_session(&id)
+        && let Err(error) = forgetting(&state, &id).await
     {
         return Problem::storage("Ending the session failed", error).into_response();
     }
@@ -1792,13 +1875,18 @@ pub struct Redacted {
 async fn redact(
     State(state): State<ApiState>,
     headers: HeaderMap,
-    Json(asked): Json<Redact>,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
     // A change to what is stored, so it needs a role that changes things. Not the
     // administrator role: removing data is what an operator does with the log they
     // are responsible for.
     let caller = match auth::writer(&state, &headers, now_seconds()) {
         Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+
+    let asked: Redact = match crate::problem::json_of(&headers, &body) {
+        Ok(asked) => asked,
         Err(problem) => return problem.into_response(),
     };
 
@@ -2127,6 +2215,7 @@ pub struct NewPassword {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or the current password is wrong"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "Somebody else's password, without the role for it, or a session cookie without its forgery token"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No account with that identifier"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A password too short to be one"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time"),
@@ -2138,15 +2227,16 @@ async fn set_password(
     State(state): State<ApiState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    body: Option<Json<NewPassword>>,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
     let caller = match auth::self_service(&state, &headers, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
 
-    let Some(Json(asked)) = body else {
-        return Problem::bad_request("this needs a JSON body holding the password").into_response();
+    let asked: NewPassword = match crate::problem::json_of(&headers, &body) {
+        Ok(asked) => asked,
+        Err(problem) => return problem.into_response(),
     };
     let account = match found(&state, &id) {
         Ok(account) => account,
@@ -2356,7 +2446,7 @@ async fn list_tokens(
 async fn create_token(
     State(state): State<ApiState>,
     headers: HeaderMap,
-    body: Option<Json<NewToken>>,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
     // A token that acts as you can do no more than you can, so making one is
     // self-service rather than a configuration change. A viewer's token reads.
@@ -2364,7 +2454,17 @@ async fn create_token(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    let label = body.and_then(|Json(asked)| asked.label);
+    // A body at all is optional here: a token with no label is a token. A body that is
+    // there and unreadable is refused with a problem document rather than ignored, which
+    // is what the optional extractor did. Found by review.
+    let label = if body.is_empty() {
+        None
+    } else {
+        match crate::problem::json_of::<NewToken>(&headers, &body) {
+            Ok(asked) => asked.label,
+            Err(problem) => return problem.into_response(),
+        }
+    };
     // Checked here, because past this the store refuses it and the caller sees a failure
     // that reads like a broken database. A label is for a person to recognise a token by,
     // and this is far past what anybody types. Found by review.
@@ -2396,11 +2496,20 @@ async fn create_token(
         expires_at: None,
         spent_at: None,
     };
-    if let Err(error) = state
-        .auth
-        .put_token(&token, Some(&actor(&caller)), now_seconds())
-    {
-        return Problem::store("Writing the token failed", &error).into_response();
+    let auth = std::sync::Arc::clone(&state.auth);
+    let written = {
+        let token = token.clone();
+        let by = actor(&caller);
+        tokio::task::spawn_blocking(move || auth.put_token(&token, Some(&by), now_seconds())).await
+    };
+    match written {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            return Problem::store("Writing the token failed", &error).into_response();
+        }
+        Err(error) => {
+            return Problem::storage("Writing the token failed", error).into_response();
+        }
     }
 
     tracing::info!(user = %caller.name, id = %presented.id, "an API token was created");
@@ -2459,14 +2568,18 @@ async fn revoke_token(
         return Problem::forbidden("that token is somebody else's").into_response();
     }
 
-    match state
-        .auth
-        .forget_token(&id, Some(&actor(&caller)), now_seconds())
-    {
-        Ok(_) => {
+    let revoked = {
+        let auth = std::sync::Arc::clone(&state.auth);
+        let id = id.clone();
+        let by = actor(&caller);
+        tokio::task::spawn_blocking(move || auth.forget_token(&id, Some(&by), now_seconds())).await
+    };
+    match revoked {
+        Ok(Ok(_)) => {
             tracing::info!(user = %caller.name, %id, "an API token was revoked");
             StatusCode::NO_CONTENT.into_response()
         }
+        Ok(Err(error)) => Problem::storage("The token could not be revoked", error).into_response(),
         Err(error) => Problem::storage("The token could not be revoked", error).into_response(),
     }
 }
@@ -3506,6 +3619,88 @@ mod tests {
         assert_eq!((first, second), (StatusCode::OK, StatusCode::OK));
         assert_eq!(first_body, second_body, "the retry got a different answer");
         assert_eq!(manager.generations().current().unwrap(), Some(2));
+    }
+
+    /// A body this server cannot read answers with a problem document.
+    ///
+    /// Every failure a handler raises is `application/problem+json` (`09-http-api.md`),
+    /// and an extractor's refusal used to be the exception: a bare status and a line of
+    /// text, which a client matching on the problem type cannot use. Found by review.
+    #[tokio::test]
+    async fn an_unreadable_body_is_a_problem_document() {
+        let (_dir, router, _manager) = served();
+
+        // A route with no credential, refused by the extractor.
+        let (status, body) = call(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/session")
+                .header("content-type", "application/json")
+                .body(Body::from("{not json"))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("unreadable-body"), "{body}");
+
+        // The same route with no content type at all.
+        let (status, body) = call(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/session")
+                .body(Body::from(r#"{"user":"a","password":"b"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert!(body.contains("wrong-content-type"), "{body}");
+
+        // A route that needs a credential says 401 first, and says nothing about the
+        // body: a caller told their content type is wrong has learned the route is there.
+        let (status, body) = call(
+            &router,
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts")
+                .body(Body::from("{not json"))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(!body.contains("unreadable-body"), "{body}");
+
+        // With a credential, the same body names what is wrong with it.
+        let (status, body) = call(
+            &router,
+            signed()
+                .method("POST")
+                .uri("/api/accounts")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"bob"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body.contains("unreadable-body"), "{body}");
+        assert!(
+            body.contains("role"),
+            "the detail does not name the field: {body}"
+        );
+
+        // And a `PUT` of a file, with bytes that are not text.
+        let (status, body) = call(
+            &router,
+            signed()
+                .method("PUT")
+                .uri("/api/server")
+                .body(Body::from(vec![0xff, 0xfe, 0xfd]))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("unreadable-body"), "{body}");
     }
 
     /// A keyed change is recorded even when it writes what is already there.

@@ -35,7 +35,8 @@ What that buys is narrow, and worth stating. Every route, parameter, field and s
 page lists is one this build declares, because the handlers are where the list comes from.
 The words next to them are the doc comments of those handlers, so they are as true as the
 comments are. Nothing machine-checks a description against what a handler does, and
-nothing proves a handler declared every answer it can give.
+nothing proves a handler declared every answer it can give. A script has walked every
+route against its handler once, and found 54 answers that were missing.
 
 A generated page says so at the top. Do not edit it by hand, and do not let a formatter
 touch it. A plain test run fails on an edit rather than undoing it, and the fix belongs in
