@@ -55,7 +55,8 @@ There are three ways out, and the message names them.
 # Which revisions are on disk. The pointer names the one that was being served.
 ls ./data/state/generations
 
-# Run revision 4's content again, as a new revision. Needs the server stopped.
+# Run revision 4's content again, as a new revision. It works either way: through the
+# server when one is running, and under the lock when none is.
 ariadne config rollback 4
 ```
 
@@ -104,10 +105,20 @@ document:
 
 ## The command line refuses
 
-`config apply`, `config edit`, `config rollback`, `accounts`, `backup` and `restore` take
-the state root's own lock, so they are refused while the server runs. The message says so
-and names the way in, which is the API. [cli.md](cli.md) has the table of which command
-needs what.
+`accounts`, `backup` and `restore` take the state root's own lock, so they are refused
+while the server runs. The message says so and names the way in, which is the API.
+[cli.md](cli.md) has the table of which command needs what.
+
+The `config` commands are not in that list any more. They ask the socket and send the
+change to the server. Two answers from one of them are worth knowing.
+
+"This change was written against revision 4, and revision 5 is running" means somebody
+else changed the configuration while you were typing. Your work is kept, at the path the
+message names.
+
+"Cannot tell whether a server is answering here" means the socket is there and this
+command cannot reach it. That is usually a group you are not in. The socket is mode 0660,
+owned by the service group.
 
 ## Nothing resolves
 

@@ -1,8 +1,10 @@
 # Backup and restore
 
 One archive holds the state root: the generation store, the databases, the secrets, and a
-manifest with a checksum for every file. Both commands need the server stopped, because
-they take the state root's own lock.
+manifest with a checksum for every file.
+
+`ariadne backup` works whether or not the server is running. A restore needs it stopped,
+because a restore replaces the files the server is reading.
 
 ```bash
 # Write an archive. The passphrase encrypts the secrets and is not stored.
@@ -18,6 +20,24 @@ ariadne restore ariadne-backup.tar.gz --data-dir ./data \
 ariadne restore ariadne-backup.tar.gz --data-dir ./data \
   --passphrase-file ./passphrase --yes
 ```
+
+## A backup beside a running server
+
+Nothing has to stop. Each database is copied through SQLite's own backup interface, which
+is consistent against a live one, and a generation never changes after it is written.
+
+There is one difference from a backup taken with the server stopped, and the output says
+it. With the server stopped the archive carries every revision on disk. With it running, the
+archive carries the revisions whose content is what was recorded for them. A revision can
+be half written at the moment the copy passes it, and such a revision is left out. The line reads like this:
+
+```
+taken beside a running server, carrying 4 revisions of the configuration. One it left out
+is one a restore of this archive cannot roll back to
+```
+
+Both archives restore, and both give a server that starts. The difference is how far back
+a rollback can reach afterwards.
 
 ## What is in the archive, and what is not
 

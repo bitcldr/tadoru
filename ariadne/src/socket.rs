@@ -1,0 +1,257 @@
+//! Talking to a running server over its own socket.
+//!
+//! `ariadne config apply` cannot take the state root's lock while a server holds it, so
+//! it asks that server instead. The socket is the only way in: the API is not on a port
+//! (ADR-018), and the kernel tells the server which uid connected, which is what proves
+//! this command (ADR-025).
+//!
+//! What lives here is the client and nothing else. Which command uses it, and what it
+//! sends, is `cli.rs`. See `docs/03-config-store-and-api/06-config-cli.md`.
+
+use std::path::{Path, PathBuf};
+
+use http_body_util::BodyExt as _;
+
+/// The name the API listens on, inside the runtime directory.
+const SOCKET: &str = "api.sock";
+
+/// How long one request may take.
+///
+/// Longer than the server's own write timeout, which answers that a change did not
+/// settle rather than hanging. This is for the case the server does not answer at all:
+/// a command that waits for ever is worse than one that says it gave up. Found by
+/// review.
+const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Where a caller's request went and what came back.
+#[derive(Debug)]
+pub struct Answer {
+    pub status: u16,
+    /// The revision this read was of, from the entity tag, when it carried one.
+    pub revision: Option<String>,
+    pub body: String,
+}
+
+impl Answer {
+    /// Whether the server did what was asked.
+    pub fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    /// The `detail` of a problem document, or the whole body when it is not one.
+    ///
+    /// A person reading a refusal wants the sentence about their request, not the
+    /// JSON around it.
+    pub fn problem(&self) -> String {
+        serde_json::from_str::<serde_json::Value>(&self.body)
+            .ok()
+            .and_then(|document| {
+                let detail = document.get("detail")?.as_str()?.to_string();
+                Some(detail)
+            })
+            .unwrap_or_else(|| self.body.trim().to_string())
+    }
+}
+
+/// A server that is answering on the socket in this runtime directory.
+#[derive(Debug, Clone)]
+pub struct Running {
+    path: PathBuf,
+}
+
+impl Running {
+    /// The server on this socket, or `None` when nobody is answering there.
+    ///
+    /// Only two failures mean nobody: the name is not there, and nothing is listening
+    /// on it. Anything else, `EACCES` included, means a server this cannot reach rather
+    /// than a server that is not running, and treating that as absence would send the
+    /// command to take a lock it must not take. Found by review.
+    pub async fn on(runtime_dir: &Path) -> Result<Option<Self>, String> {
+        let path = runtime_dir.join(SOCKET);
+        match tokio::net::UnixStream::connect(&path).await {
+            Ok(_) => Ok(Some(Self { path })),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(format!(
+                "{}: cannot tell whether a server is answering here: {error}",
+                path.display()
+            )),
+        }
+    }
+
+    /// Read something, with the revision it was read at.
+    pub async fn read(&self, route: &str) -> Result<Answer, String> {
+        self.send("GET", route, None, None).await
+    }
+
+    /// Change something.
+    ///
+    /// `against` is the revision the change was written against, which becomes
+    /// `If-Match`. Sending none means "whatever is current", which is what
+    /// `ariadne config apply` means by design (`06-config-cli.md`).
+    ///
+    /// No `Idempotency-Key` goes with it, and that is deliberate. A key derived from the
+    /// change has no time in it, so a change back to something the file said before
+    /// carries the key of that older command and the server answers "already applied"
+    /// without applying anything: set A, set B, set A again, and the third one silently
+    /// does nothing. Without a key the server derives the identifier from the change and
+    /// the revision that is running, which is the same rule and has the time in it. A
+    /// bare retry against an unmoved revision is still one command
+    /// (`09-http-api.md`). Found by review, after the first version sent a key.
+    pub async fn change(
+        &self,
+        method: &str,
+        route: &str,
+        body: &str,
+        against: Option<&str>,
+    ) -> Result<Answer, String> {
+        self.send(method, route, Some(body), against).await
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        route: &str,
+        body: Option<&str>,
+        against: Option<&str>,
+    ) -> Result<Answer, String> {
+        match tokio::time::timeout(DEADLINE, self.sending(method, route, body, against)).await {
+            Ok(answer) => answer,
+            Err(_) => Err(format!(
+                "{}: no answer in {} seconds. The change may or may not have been \
+                 applied, and `ariadne config show` says which",
+                self.path.display(),
+                DEADLINE.as_secs()
+            )),
+        }
+    }
+
+    async fn sending(
+        &self,
+        method: &str,
+        route: &str,
+        body: Option<&str>,
+        against: Option<&str>,
+    ) -> Result<Answer, String> {
+        let stream = tokio::net::UnixStream::connect(&self.path)
+            .await
+            .map_err(|error| format!("{}: {error}", self.path.display()))?;
+        let io = hyper_util::rt::TokioIo::new(stream);
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(io)
+            .await
+            .map_err(|error| format!("{}: {error}", self.path.display()))?;
+        // The connection has to be driven while the request is in flight, and it ends
+        // when the request does.
+        let pump = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+
+        // The authority is a name nothing resolves. HTTP asks for one, the socket
+        // decides where the bytes go, and `localhost` is what the manual shows.
+        let mut request = hyper::Request::builder()
+            .method(method)
+            .uri(format!("http://localhost{route}"))
+            .header(hyper::header::HOST, "localhost")
+            // Every read here is a read of a file's text. Without this the answer is
+            // the settings as JSON, which no caller here can send back to `PUT`, and
+            // the unchanged check never matched. Found by running it.
+            .header(hyper::header::ACCEPT, "text/plain");
+        if body.is_some() {
+            request = request.header(hyper::header::CONTENT_TYPE, content_type(route));
+        }
+        if let Some(against) = against {
+            request = request.header(hyper::header::IF_MATCH, format!("\"{against}\""));
+        }
+        let request = request
+            .body(body.unwrap_or_default().to_string())
+            .map_err(|error| format!("this request cannot be built: {error}"))?;
+
+        let response = sender
+            .send_request(request)
+            .await
+            .map_err(|error| format!("{}: {error}", self.path.display()))?;
+        let status = response.status().as_u16();
+        let revision = response
+            .headers()
+            .get(hyper::header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(|tag| tag.trim_matches('"').to_string());
+        let collected = response.into_body().collect().await.map_err(|error| {
+            format!(
+                "{}: the answer could not be read: {error}",
+                self.path.display()
+            )
+        })?;
+        let body = String::from_utf8_lossy(&collected.to_bytes()).into_owned();
+        pump.abort();
+        Ok(Answer {
+            status,
+            revision,
+            body,
+        })
+    }
+}
+
+/// What a body of this kind is.
+///
+/// `PUT` of a configuration file carries the file's own text, and everything else here
+/// carries JSON.
+fn content_type(route: &str) -> &'static str {
+    if route == "/api/server" || route == "/api/node" {
+        "text/plain"
+    } else {
+        "application/json"
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// Nobody there is not an error, and an unreachable socket is.
+    #[tokio::test]
+    async fn an_empty_runtime_directory_has_no_server() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(Running::on(dir.path()).await.unwrap().is_none());
+    }
+
+    /// A name that is there with nothing listening is nobody too.
+    #[tokio::test]
+    async fn a_dead_socket_has_no_server() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(SOCKET), b"not a socket").unwrap();
+        // A file that is not a socket refuses the connection with `ENOTSOCK` or
+        // `ECONNREFUSED` depending on the platform, and either way this is not a
+        // server. The test asserts it does not panic and does not claim a server.
+        let found = Running::on(dir.path()).await;
+        assert!(found.is_err() || found.unwrap().is_none());
+    }
+
+    /// A problem document reads as its sentence, and anything else as itself.
+    #[test]
+    fn a_refusal_reads_as_its_detail() {
+        let answer = Answer {
+            status: 422,
+            revision: None,
+            body:
+                r#"{"type":"/problems/invalid-configuration","detail":"500 is outside 1 to 100"}"#
+                    .to_string(),
+        };
+        assert_eq!(answer.problem(), "500 is outside 1 to 100");
+        assert!(!answer.ok());
+
+        let bare = Answer {
+            status: 500,
+            revision: None,
+            body: "something else\n".to_string(),
+        };
+        assert_eq!(bare.problem(), "something else");
+    }
+}

@@ -199,7 +199,7 @@ land there) but not to `bootstrap.toml`.
 
 ## Write ownership
 
-One writer per file, always:
+One writer per file, with one exception at the end of this section:
 
 | Data               | Sole writer                                                               |
 | ------------------ | ------------------------------------------------------------------------- |
@@ -211,8 +211,16 @@ One writer per file, always:
 | `control.sqlite`   | the command applier                                                       |
 
 In a cluster the primary decides an account change, and each node's auth manager
-applies the command that carries it (ADR-023). One writer per file still holds: the
-node's own auth manager is the only thing that writes that node's `auth.sqlite`.
+applies the command that carries it (ADR-023). One writer per file still holds inside a
+node: the node's own auth manager is the only thing that writes that node's
+`auth.sqlite`.
+
+The exception is `auth.sqlite` and two processes on one machine. `ariadne accounts` writes
+it beside a running server, because an account change is a few statements and the database
+orders them: every write takes the write lock for its whole transaction, and a writer waits
+for another writer rather than failing (ADR-026). So this file has one writer at a time
+rather than one writer. Every other file in this table has one writer. The state root's
+lock keeps the configuration write path, a backup and a restore to themselves.
 
 ## Backup and restore
 

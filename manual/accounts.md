@@ -88,18 +88,18 @@ The routes take the account's identifier rather than its name, because a name mo
 identifier never does. `GET /api/accounts` answers with both, so a person works by name and
 a program works by identifier.
 
-With the server stopped, use `ariadne accounts`. [cli.md](cli.md) has every subcommand and
-flag.
+Or use `ariadne accounts`, which works whether or not the server is running.
+[cli.md](cli.md) has every subcommand and flag.
 
 ## Locked out
 
 The last administrator who can log in is not demoted, not removed, and not left without a
 usable password. There is no file to repair that from.
 
-If you are locked out anyway, there are two ways back. Stop the server and use
+If you are locked out anyway, there are two ways back. Use
 `ariadne accounts password <name> --password-file ./passphrase`, which needs no current
-password. Or, for a server nobody can administer at all, let a start write a setup token
-and redeem it.
+password, no credential, and no stopped server. Or, for a server nobody can administer at
+all, let a start write a setup token and redeem it.
 
 A state root from an earlier build does not open, and that is the other way to lose the
 accounts. This project has no release, so such a root is a development one: `auth.sqlite`

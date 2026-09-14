@@ -24,8 +24,13 @@ use config::{ConfigManager, Owner, Payload, Roots};
 pub enum ConfigCommand {
     /// Check a file and say what is wrong, changing nothing.
     Validate {
-        /// The file to check. Its name decides how it is read, so a copy has to
-        /// keep the name: `server.toml`, not `server.toml.new`.
+        /// The file to check, as a path or as a config file's name.
+        ///
+        /// Its name decides how it is read, so a copy has to keep the name:
+        /// `server.toml`, not `server.toml.new`. A bare name that is not in the
+        /// current directory is looked for in the config root, which is what makes
+        /// `ariadne config validate server.toml` mean the same file as
+        /// `ariadne config edit server.toml`.
         file: PathBuf,
         /// Print the outcome as JSON, for a script.
         #[arg(long)]
@@ -144,7 +149,30 @@ fn backup(
     version: &str,
 ) -> Result<(), String> {
     config::make_roots(roots).map_err(|error| error.to_string())?;
-    let _claim = claim(roots)?;
+
+    // The lock when nothing holds it, and no lock when a server does. A backup does not
+    // change anything, so it does not need the state root to itself: the databases are
+    // copied through SQLite's own backup interface, which is consistent against a live
+    // one, and a generation directory never changes after it is written (ADR-027).
+    //
+    // With the lock, this carries the whole generation store. Without it, it carries the
+    // revisions it checked, because nothing is holding the store still.
+    let (_claim, online) = match state::Owner::take(&roots.state.path) {
+        Ok(claim) => (Some(claim), false),
+        Err(refused) => {
+            // A server answering on the socket is what makes the refusal expected. Any
+            // other reason for it is a reason to stop: a state root this cannot lock and
+            // cannot explain is not one to read.
+            match answering(roots)? {
+                Some(_) => (None, true),
+                None => {
+                    return Err(format!(
+                        "{refused}\nthis found no server on the socket, so                      something else holds the state root"
+                    ));
+                }
+            }
+        }
+    };
 
     // Not from a state root that is part one installation and part another. An
     // archive of a mixture carries the mixture and leaves the warning behind, and it
@@ -186,14 +214,63 @@ fn backup(
         ))
     });
 
+    // Which generations this archive carries. With the lock, all of them. Without it,
+    // the ones whose content is what was recorded for them: a generation being staged
+    // right now is not recorded yet, and one the server refused does not match, and a
+    // restore refuses either of those anyway.
+    let carry = if online {
+        let checked = manager
+            .verified_revisions()
+            .map_err(|error| error.to_string())?;
+        state::backup::Carry::These(checked)
+    } else {
+        state::backup::Carry::Everything
+    };
+    let counted = match &carry {
+        state::backup::Carry::These(revisions) => Some(revisions.len()),
+        state::backup::Carry::Everything => None,
+    };
+
     let what = state::backup::What {
         state_root: roots.state.path.clone(),
+        carry,
         telemetry,
         passphrase,
         revision,
         version: version.to_string(),
     };
     let backed = state::backup::write(&what, &archive).map_err(|error| error.to_string())?;
+
+    // The revision this archive says it carries has to be in it. Pruning never deletes the
+    // generation the pointer names, and this one stopped being that the moment a change
+    // landed, so ten more changes during one backup can take it. An archive whose pointer
+    // names a generation it does not carry is one a restore refuses, and a refusal now is
+    // better than a refusal on the day somebody needs it.
+    let carried_the_pointer = backed.manifest.entries.iter().any(|entry| {
+        entry
+            .path
+            .starts_with(std::path::Path::new("generations").join(revision.to_string()))
+    });
+    if !carried_the_pointer {
+        let _ = std::fs::remove_file(&archive);
+        return Err(format!(
+            "revision {revision} was the one running when this started, and it is no \
+             longer on disk, so the archive would carry a pointer to nothing. The archive \
+             was deleted. Run it again"
+        ));
+    }
+
+    // A mark that appeared while this ran means a restore started beside it, and half of
+    // what this copied can be from before that restore and half from after. Found by
+    // review, about the first version of the online path.
+    if state::backup::unfinished(&roots.state.path) {
+        let _ = std::fs::remove_file(&archive);
+        return Err(String::from(
+            "a restore of this state root started while this backup ran, so what it \
+             copied is part of one installation and part of another. The archive was \
+             deleted. Finish the restore and run this again",
+        ));
+    }
 
     println!("wrote {}", backed.archive.display());
     println!(
@@ -207,6 +284,18 @@ fn backup(
             .filter(|entry| entry.encrypted)
             .count()
     );
+    if let Some(carried) = counted {
+        let plural = if carried == 1 {
+            "revision"
+        } else {
+            "revisions"
+        };
+        println!(
+            "taken beside a running server, carrying {carried} {plural} of the \
+             configuration. One it left out is one a restore of this archive cannot roll \
+             back to"
+        );
+    }
     if backed.manifest.encryption.is_some() {
         println!(
             "the secrets are encrypted with the passphrase you gave. It is not stored, \
@@ -338,6 +427,13 @@ fn restore(
     match manager.submit(command, now) {
         Ok(applied) => println!(
             "the restored configuration is revision {}, recorded as {id}",
+            applied.revision
+        ),
+        // The archive holds the configuration that is already running, so there is
+        // nothing to record and no revision to spend. A restore onto the machine the
+        // archive came from is the ordinary way to meet this.
+        Err(config::CommandError::AlreadyApplied(applied)) => println!(
+            "the restored configuration is what revision {} already holds",
             applied.revision
         ),
         Err(error) => {
@@ -537,12 +633,27 @@ fn read_passphrase(file: Option<&Path>) -> Result<Option<ariadne_core::Secret>, 
 /// A failure is a message on standard error and a non-zero code, because these
 /// run in a shell and in a deployment script.
 pub fn run(command: ConfigCommand, roots: &Roots) -> std::process::ExitCode {
+    // The socket is asked about only by the commands that would use it. `validate`
+    // reads one file and `show` reads the generation, and neither should stop because a
+    // socket cannot be reached. Found by review.
     let outcome = match command {
-        ConfigCommand::Validate { file, json } => validate(&file, json),
+        ConfigCommand::Validate { file, json } => validate(&file, roots, json),
         ConfigCommand::Show { setting, json } => show(roots, setting.as_deref(), json).into(),
-        ConfigCommand::Apply { file, as_file } => apply(roots, &file, as_file.as_deref()).into(),
-        ConfigCommand::Edit { file } => edit(roots, &file).into(),
-        ConfigCommand::Rollback { revision } => rollback(roots, revision).into(),
+        ConfigCommand::Apply { file, as_file } => match answering(roots) {
+            Ok(Some(server)) => apply_online(&server, &file, as_file.as_deref()).into(),
+            Ok(None) => apply(roots, &file, as_file.as_deref()).into(),
+            Err(problem) => Outcome::Failed(problem),
+        },
+        ConfigCommand::Edit { file } => match answering(roots) {
+            Ok(Some(server)) => edit_online(roots, &server, &file).into(),
+            Ok(None) => edit(roots, &file).into(),
+            Err(problem) => Outcome::Failed(problem),
+        },
+        ConfigCommand::Rollback { revision } => match answering(roots) {
+            Ok(Some(server)) => rollback_online(&server, revision).into(),
+            Ok(None) => rollback(roots, revision).into(),
+            Err(problem) => Outcome::Failed(problem),
+        },
     };
 
     match outcome {
@@ -555,12 +666,268 @@ pub fn run(command: ConfigCommand, roots: &Roots) -> std::process::ExitCode {
     }
 }
 
+/// The server on this runtime directory, when one is answering.
+fn answering(roots: &Roots) -> Result<Option<crate::socket::Running>, String> {
+    // One thread and one connection. A command line has no runtime of its own, and
+    // building one for a single request is cheaper than making every caller async.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("this needs a runtime to reach the socket: {error}"))?;
+    runtime.block_on(crate::socket::Running::on(&roots.runtime.path))
+}
+
+/// Run one request against a server, on a runtime of its own.
+fn asking<T>(work: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("this needs a runtime to reach the socket: {error}"))?;
+    runtime.block_on(work)
+}
+
+/// `apply`, against a server that is running.
+///
+/// The same meaning as offline: make this file the configuration, whatever is current.
+/// So no `If-Match` goes with it, which is what `06-config-cli.md` decided and what
+/// makes a deployment script's rerun land rather than conflict with an unrelated
+/// change.
+fn apply_online(
+    server: &crate::socket::Running,
+    from: &str,
+    as_file: Option<&str>,
+) -> Result<(), String> {
+    let (name, text) = read_submission(from, as_file)?;
+    config::check_file(Path::new(&name), &text).map_err(|error| error.to_string())?;
+    let route = route_of(&name)?;
+
+    // The revision before this change, which is what tells the two outcomes apart
+    // afterwards. It never decides whether to send: a comparison of the text here would
+    // be a comparison of what was true a moment ago, and another writer landing in
+    // between would make "unchanged" a lie about a configuration this never looked at.
+    // The server decides that under its own lock. Found by review.
+    let before = asking(server.read(route))?.revision;
+
+    let answer = asking(server.change("PUT", route, &text, None))?;
+    said(&name, before.as_deref(), &answer)
+}
+
+/// `edit`, against a server that is running.
+///
+/// The text comes from the server, the editing happens on a copy, and the change goes
+/// back with the revision it started from. A change that landed while somebody was
+/// typing therefore refuses rather than replacing it, which is what `edit` means and
+/// what `If-Match` is for.
+///
+/// The copy is never the file in the config root. An edit there is an edit the watcher
+/// turns into its own revision, and then two writers are racing over one file.
+fn edit_online(roots: &Roots, server: &crate::socket::Running, name: &str) -> Result<(), String> {
+    let editor = std::env::var("EDITOR")
+        .or_else(|_| std::env::var("VISUAL"))
+        .map_err(|_| "set $EDITOR to the editor to open".to_string())?;
+    let route = route_of(name)?;
+
+    let current = asking(server.read(route))?;
+    if !current.ok() {
+        return Err(format!(
+            "the server refused to read {name}: {}",
+            current.problem()
+        ));
+    }
+    // Without the revision this read was of, the write that follows would be
+    // unconditional, and `edit` is the command that refuses a change which arrived while
+    // somebody was typing. The server always sends it, so its absence is a server this
+    // command does not understand. Found by review.
+    let against = current.revision.clone().ok_or_else(|| {
+        format!("the server answered {name} with no revision, so a safe edit is not possible")
+    })?;
+    let scratch = new_scratch(&roots.runtime.path, name, current.body.as_bytes())?;
+
+    // Two attempts, the same as offline: the first refusal goes in front of the
+    // editor again with the text still in it, and the second keeps the file.
+    let mut attempt = 0;
+    let text = loop {
+        attempt += 1;
+        open_editor(&editor, &scratch).map_err(|problem| {
+            format!(
+                "{problem}\nwhat is in the editor is at {}",
+                scratch.display()
+            )
+        })?;
+        let text = std::fs::read_to_string(&scratch)
+            .map_err(|error| format!("{}: {error}", scratch.display()))?;
+        if text == current.body {
+            let _ = std::fs::remove_file(&scratch);
+            println!("{name} is unchanged");
+            return Ok(());
+        }
+        match config::check_file(Path::new(name), &text) {
+            Ok(()) => break text,
+            Err(problem) if attempt < 2 => eprintln!("{problem}"),
+            Err(problem) => {
+                return Err(format!(
+                    "{problem}\nwhat you typed is at {}",
+                    scratch.display()
+                ));
+            }
+        }
+    };
+
+    // The typing is kept whatever happens next, and every way out names where it is. A
+    // failure to reach the server at all used to lose the path. Found by review.
+    let kept = |problem: String| format!("{problem}\nwhat you typed is at {}", scratch.display());
+    let answer = asking(server.change("PUT", route, &text, Some(&against))).map_err(kept)?;
+    if !answer.ok() {
+        return Err(kept(answer.problem()));
+    }
+    said(name, Some(&against), &answer).map_err(kept)?;
+    let _ = std::fs::remove_file(&scratch);
+    Ok(())
+}
+
+/// `rollback`, against a server that is running.
+fn rollback_online(server: &crate::socket::Running, revision: u64) -> Result<(), String> {
+    let route = format!("/api/revisions/{revision}/rollback");
+    let answer = asking(server.change("POST", &route, "", None))?;
+    if !answer.ok() {
+        return Err(answer.problem());
+    }
+    // A 200 with no revision in it is not a rollback this command can confirm. Printing
+    // the body and exiting zero said "done" about an answer nobody had read. Found by
+    // review.
+    let Some(applied) = revision_of(&answer.body) else {
+        return Err(format!(
+            "the server answered {} and said nothing about a revision, so this cannot \
+             say whether the rollback happened: {}",
+            answer.status,
+            answer.body.trim()
+        ));
+    };
+    println!("revision {applied} holds what revision {revision} held");
+    Ok(())
+}
+
+/// What the server said about a change, as the line the offline path prints.
+///
+/// The answer names the revision that holds the change, whether this attempt made it or
+/// found it already there. So `before` is what tells the two apart: a revision no newer
+/// than the one this command read is a revision it did not make, which is what the
+/// offline path calls unchanged.
+///
+/// An answer with no revision in it is not a success this command can confirm, so it is
+/// a failure with the body in it. Found by review.
+fn said(name: &str, before: Option<&str>, answer: &crate::socket::Answer) -> Result<(), String> {
+    if !answer.ok() {
+        return Err(answer.problem());
+    }
+    let Some(revision) = revision_of(&answer.body) else {
+        return Err(format!(
+            "the server answered {} and said nothing about a revision, so this cannot \
+             say whether the change was applied. `ariadne config show` says what is \
+             running: {}",
+            answer.status,
+            answer.body.trim()
+        ));
+    };
+    let made_nothing = before
+        .and_then(|before| before.parse::<u64>().ok())
+        .is_some_and(|before| revision <= before);
+    if made_nothing {
+        println!("{name} is unchanged");
+    } else {
+        println!("revision {revision}");
+    }
+    Ok(())
+}
+
+/// The revision in an `Applied` answer.
+fn revision_of(body: &str) -> Option<u64> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()?
+        .get("revision")?
+        .as_u64()
+}
+
+/// Which route carries a file of this name.
+fn route_of(name: &str) -> Result<&'static str, String> {
+    match name {
+        config::server::FILE => Ok("/api/server"),
+        config::node::FILE => Ok("/api/node"),
+        other => Err(format!(
+            "a running server takes {} and {} over its socket, and not {other}. Stop the \
+             server to change a file it does not serve yet",
+            config::node::FILE,
+            config::server::FILE
+        )),
+    }
+}
+
+/// The name and the text a submission carries, from a path or from standard input.
+fn read_submission(from: &str, as_file: Option<&str>) -> Result<(String, String), String> {
+    if from == "-" {
+        let name = as_file
+            .ok_or("reading standard input needs --as-file to say which config file it is")?;
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .map_err(|error| format!("standard input: {error}"))?;
+        return Ok((name.to_string(), text));
+    }
+    let path = Path::new(from);
+    let name = as_file.map(ToString::to_string).unwrap_or_else(|| {
+        path.file_name().map_or_else(
+            || from.to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    });
+    let text = std::fs::read_to_string(path).map_err(|error| format!("{from}: {error}"))?;
+    Ok((name, text))
+}
+
+/// Which file a name or a path means.
+///
+/// A path is a path. A bare name that is not in the current directory is the config file
+/// of that name, which is what `edit` and `show` already mean by one. Typing
+/// `ariadne config validate server.toml` outside the config root used to answer "No such
+/// file or directory" while `ariadne config edit server.toml` worked. Found by the
+/// maintainer.
+fn found(file: &Path, roots: &Roots) -> Result<PathBuf, String> {
+    if file.exists() {
+        return Ok(file.to_path_buf());
+    }
+    // A name, not a path: one component and no directory in front of it.
+    let bare = file
+        .parent()
+        .is_none_or(|parent| parent.as_os_str().is_empty());
+    if bare {
+        let in_root = roots.config.path.join(file);
+        if in_root.exists() {
+            return Ok(in_root);
+        }
+        return Err(format!(
+            "{} is neither here nor in the config root at {}",
+            file.display(),
+            roots.config.path.display()
+        ));
+    }
+    // The operating system's own words for it, which is what somebody typing a path
+    // expects to read.
+    match std::fs::metadata(file) {
+        Err(error) => Err(format!("{}: {error}", file.display())),
+        Ok(_) => Ok(file.to_path_buf()),
+    }
+}
+
 /// Check one file, and change nothing.
 ///
 /// No lock and no state root: this is the one to run in a pipeline before a
 /// deployment, and it must work when the server is not installed yet.
-fn validate(file: &Path, json: bool) -> Outcome {
-    let text = match std::fs::read_to_string(file) {
+fn validate(file: &Path, roots: &Roots, json: bool) -> Outcome {
+    let file = match found(file, roots) {
+        Ok(file) => file,
+        Err(problem) => return Outcome::Failed(problem),
+    };
+    let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
         Err(error) => return Outcome::Failed(format!("{}: {error}", file.display())),
     };
@@ -569,7 +936,7 @@ fn validate(file: &Path, json: bool) -> Outcome {
     // A name this build does not check reads as valid otherwise, because nothing looked
     // at it. That is a false pass in a deployment pipeline, which is the place this
     // command is for. Found by review.
-    if !config::checks_file(file) {
+    if !config::checks_file(&file) {
         let known = config::checked_files().join(" or ");
         let problem = format!("this build checks {known}, and not a file called this");
         if json {
@@ -583,7 +950,7 @@ fn validate(file: &Path, json: bool) -> Outcome {
         return Outcome::Failed(format!("{name}: {problem}"));
     }
 
-    match config::check_file(file, &text) {
+    match config::check_file(&file, &text) {
         Ok(()) => {
             if json {
                 println!("{{{},\"valid\":true}}", json_field("file", &name));
@@ -737,25 +1104,7 @@ fn apply(roots: &Roots, from: &str, as_file: Option<&str>) -> Result<(), String>
     // review.
     let claim = claim(roots)?;
 
-    let (name, text) = if from == "-" {
-        let name = as_file
-            .ok_or("reading standard input needs --as-file to say which config file it is")?;
-        let mut text = String::new();
-        std::io::stdin()
-            .read_to_string(&mut text)
-            .map_err(|error| format!("standard input: {error}"))?;
-        (name.to_string(), text)
-    } else {
-        let path = Path::new(from);
-        let name = as_file.map(ToString::to_string).unwrap_or_else(|| {
-            path.file_name().map_or_else(
-                || from.to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            )
-        });
-        let text = std::fs::read_to_string(path).map_err(|error| format!("{from}: {error}"))?;
-        (name, text)
-    };
+    let (name, text) = read_submission(from, as_file)?;
 
     // Checked here as well as by the write path. The write path refuses a bad
     // change and records the refusal; saying so before a revision number is spent
@@ -1114,6 +1463,7 @@ mod tests {
         let (dir, roots) = adopted();
         let archive = dir.path().join("backup.tar.gz");
         let what = state::backup::What {
+            carry: state::backup::Carry::Everything,
             state_root: roots.state.path.clone(),
             telemetry: false,
             passphrase: None,
@@ -1173,7 +1523,7 @@ mod tests {
         let file = dir.path().join("server.toml");
         std::fs::write(&file, "max_retries = 900\n").unwrap();
 
-        let problem = validate(&file, false)
+        let problem = validate(&file, &Roots::platform_defaults(), false)
             .problem()
             .expect("900 is outside the range");
         assert!(problem.contains("max_retries"), "{problem}");
@@ -1186,7 +1536,9 @@ mod tests {
 
         std::fs::write(&file, "max_retries = 3\n").unwrap();
         assert!(
-            validate(&file, false).problem().is_none(),
+            validate(&file, &Roots::platform_defaults(), false)
+                .problem()
+                .is_none(),
             "3 is inside the range"
         );
     }
@@ -1204,7 +1556,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("notes.txt");
         std::fs::write(&file, "this is not TOML at all: [[[\n").unwrap();
-        let problem = validate(&file, false).problem().unwrap_or_default();
+        let problem = validate(&file, &Roots::platform_defaults(), false)
+            .problem()
+            .unwrap_or_default();
         assert!(
             problem.contains("server.toml"),
             "the refusal has to name the files this build checks: {problem}"
@@ -1213,7 +1567,52 @@ mod tests {
         // The same file under a name this build knows is checked, and fails on content.
         let named = dir.path().join("server.toml");
         std::fs::write(&named, "this is not TOML at all: [[[\n").unwrap();
-        assert!(validate(&named, false).problem().is_some());
+        assert!(
+            validate(&named, &Roots::platform_defaults(), false)
+                .problem()
+                .is_some()
+        );
+    }
+
+    /// A bare name means the config file of that name, the same as `edit` means.
+    ///
+    /// `ariadne config validate server.toml` outside the config root used to answer "No
+    /// such file or directory" while `ariadne config edit server.toml` worked. Found by
+    /// the maintainer.
+    #[test]
+    fn validate_takes_a_name_as_well_as_a_path() {
+        let (dir, roots) = adopted();
+
+        // The name alone, with nothing of that name in the current directory.
+        assert!(
+            validate(Path::new("server.toml"), &roots, false)
+                .problem()
+                .is_none(),
+            "a bare name did not reach the config root"
+        );
+
+        // A path still means that path, and a bad one says so.
+        let missing = dir.path().join("nowhere/server.toml");
+        let problem = validate(&missing, &roots, false)
+            .problem()
+            .unwrap_or_default();
+        assert!(problem.contains("nowhere"), "{problem}");
+
+        // A name that is nowhere says both places it looked.
+        let problem = validate(Path::new("blocking.toml"), &roots, false)
+            .problem()
+            .unwrap_or_default();
+        assert!(
+            problem.contains("config root") && problem.contains("blocking.toml"),
+            "{problem}"
+        );
+
+        // And a file in the current directory still wins, so a pipeline that checks the
+        // copy it just wrote is unaffected.
+        let here = dir.path().join("server.toml");
+        std::fs::write(&here, "max_retries = 99\n").unwrap();
+        let problem = validate(&here, &roots, false).problem().unwrap_or_default();
+        assert!(problem.contains("max_retries"), "{problem}");
     }
 
     /// A setting nobody wrote still prints the value the server is using, because
