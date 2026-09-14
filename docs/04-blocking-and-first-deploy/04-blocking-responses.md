@@ -46,11 +46,17 @@ exist.
 | Mode       | A                      | AAAA                   | ANY                    | AXFR or IXFR | Any other type  |
 | ---------- | ---------------------- | ---------------------- | ---------------------- | ------------ | --------------- |
 | `zero`     | `0.0.0.0`              | `::`                   | Both addresses         | REFUSED      | An empty answer |
+| `nodata`   | An empty answer        | An empty answer        | An empty answer        | REFUSED      | An empty answer |
 | `nxdomain` | NXDOMAIN               | NXDOMAIN               | NXDOMAIN               | REFUSED      | NXDOMAIN        |
 | `address`  | The address configured | The address configured | The addresses configured | REFUSED    | An empty answer |
 
 `zero` is the default. It is what Pi-hole and AdGuard answer by default, and it is the one
 that keeps a client talking to this server.
+
+`nodata` answers nothing for every type, including the address types. It is the fourth mode
+because a Pi-hole rule can ask for it (`;reply=NODATA`), and mapping that onto `zero` would answer
+`0.0.0.0` where the operator's old server answered nothing. Review found that in
+`07-regex-rules.md`.
 
 A zone transfer is refused rather than answered. This server holds no zone for a blocked
 name, so it has nothing to transfer. REFUSED is what a server says about a transfer it does
@@ -243,7 +249,8 @@ The columns exist and are empty until this phase
 | `source`      | `blocked`                                                        |
 | `policy`      | `applied`, `bypassed` or `disabled`, the column this feature adds |
 | `block_group` | `default` until `06-client-groups.md` builds groups              |
-| `block_list`  | The source id that matched, or `manual` for an operator's own entry |
+| `block_origin` | `source`, `baseline`, `group`, `regex`, `canary` or `private-relay` |
+| `block_list`  | The source id, where the origin is a source. Empty otherwise      |
 | `block_rule`  | The rule this server compiled, as `name` or `*.name`             |
 | `block_name`  | The name that matched, where it is not the name asked for        |
 
@@ -252,8 +259,9 @@ compiled sets keep normalized names, so `0.0.0.0 Ads.Example.COM` and `||ads.exa
 both read back as `*.ads.example.com`. Review found the first draft promising the publisher's
 own spelling, which nothing on disk can give.
 
-The source id `manual` is reserved, so an operator's own entry and a source called `manual`
-cannot be confused. `01-blocklist-engine.md` refuses it as a source id.
+`block_origin` is a typed column rather than a word inside `block_list`. A source called
+`manual` collides with a word, and `block_list` was built to mean "which list matched"
+(`06-client-groups.md`). Review found both, and two columns are the answer.
 
 `block_name` stays empty in this feature. It is for `08-cname-cloaking.md`, where the name that
 matched is further along an alias chain.
@@ -281,6 +289,8 @@ this feature turns a `Blocked` decision into an answer.
 pub enum Blocked {
     /// The null address for A and AAAA, and NODATA for everything else.
     Zero,
+    /// NODATA for every type, which a Pi-hole rule can ask for.
+    NoData,
     /// NXDOMAIN for every type.
     NxDomain,
     /// This address for its own family, and NODATA for the other.

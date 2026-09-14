@@ -1,0 +1,309 @@
+# Client Identity
+
+## What
+
+Who asked. This feature turns what a transport knows about a query into a named client. So
+a policy can be about a machine rather than about the whole network.
+
+An identity has two halves that never mix. The observed half is what this server saw: the
+source address of the packet, and the listener it arrived on. The asserted half is what
+somebody claims: an EDNS Client Subnet option, a PROXY protocol header, or a MAC address
+from a DHCP lease. Only the observed half exists in this phase. The asserted half has a
+place in the model and no contents yet, which is the point of designing it now.
+
+Selectors today are an address, a subnet, and an interface. `06-client-groups.md` maps the
+named client to a group, and the group carries the policy.
+
+## Why
+
+Per-client policy is the feature homelab users care most about, and ADR-015 puts it in the
+core rather than in the plugin system. A house wants the children's tablet on a strict
+list, the television blocked hard, and the work laptop left alone. All three ask from one
+network.
+
+The two halves matter more than the selectors. An address in a packet is a fact this
+server observed. An address in an EDNS option is a claim by whoever sent the packet. A
+claim is usable only where the sender is trusted to make it. Conflating the two is how a
+policy becomes a thing any client can choose for itself: a laptop that asserts the
+television's subnet gets the television's rules, or worse, asserts the work laptop's and
+gets none.
+
+Phase 05 brings trusted inbound EDNS Client Subnet, phase 08 brings the PROXY protocol,
+and phase 13 brings MAC addresses from the lease table. Each one adds a field to a model
+that already separates observed from asserted, rather than a rewrite of a model that does
+not.
+
+## Spec
+
+The relevant document for the asserted half is [RFC
+7871](https://datatracker.ietf.org/doc/html/rfc7871), EDNS Client Subnet. Nothing here
+implements it, and its section 11 is the reason this model separates a claim from an
+observation.
+
+### An identity has three provenances
+
+```rust
+/// Who asked, as far as this server knows.
+pub struct Identity {
+    /// What the transport saw. Always present.
+    pub observed: Observed,
+    /// What a trusted party claimed in the request. Empty in phase 04.
+    pub delegated: Delegated,
+    /// What another store says about the observed address. Empty in phase 04.
+    pub derived: Derived,
+}
+
+pub struct Observed {
+    /// The source address and port of the packet.
+    pub client: SocketAddr,
+    /// The local address the packet was sent to, which names the listener.
+    pub arrived_on: SocketAddr,
+    pub transport: Transport,
+}
+```
+
+Three rather than two, and review is the reason. An EDNS Client Subnet option is a claim inside
+the request, and the sender either is or is not trusted to make it. A MAC address from a DHCP
+lease is neither: nobody claimed it in the request, and this server looked it up from a store
+of its own. Those are different kinds of evidence with different failure modes, so they are
+different fields.
+
+| Provenance  | Comes from                          | Arrives with            |
+| ----------- | ----------------------------------- | ----------------------- |
+| `observed`  | The packet and the socket            | This phase              |
+| `delegated` | An EDNS Client Subnet option, a PROXY protocol header | Phase 05, phase 08 |
+| `derived`   | The DHCP lease table                 | Phase 13                |
+
+`Delegated` and `Derived` are structs with no fields in this phase. They are in the type so
+that the reader who adds one has to say which kind it is.
+
+`Transport` moves from `pipeline` to `core` with this change. `Observed` lives in `core`,
+and a crate below the pipeline cannot name a type inside it. `QueryContext` gains
+`arrived_on`, which every transport already knows.
+
+### The three selectors
+
+`clients.toml` names a client and the selectors that pick it out.
+
+```toml
+[[client]]
+name = "kids-tablet"
+addresses = ["192.168.1.42"]
+
+[[client]]
+name = "guest-network"
+subnets = ["192.168.20.0/24", "2001:db8:20::/64"]
+
+[[client]]
+name = "iot"
+arrived_on = ["10.0.5.53"]
+```
+
+| Selector     | Matches                                                        |
+| ------------ | -------------------------------------------------------------- |
+| `addresses`  | One source address, of either family                            |
+| `subnets`    | A source address inside a prefix                                |
+| `arrived_on` | A query sent to one of this server's own listening addresses     |
+
+The third selector names an address this server listens on rather than an interface. ADR-015
+says "interface", and review was right that this server cannot honestly say which interface a
+packet came in on. What it knows is the address the packet was sent to, which is the listener
+that received it. A machine on the guest link asks the guest address, so the selector says what
+the operator means.
+
+Three consequences, each stated rather than discovered:
+
+- A wildcard listener has no such address to report. A query to a socket bound to every address
+  needs packet information from the kernel to say which address it arrived on, which this phase
+  does not read. So `arrived_on` selects only against the addresses `node.toml` names one at a
+  time.
+- A link-local IPv6 address is refused as a selector. It is ambiguous without a zone, and a
+  policy about an ambiguous address is a policy nobody can read.
+- `clients.toml` is a shared file and a listening address belongs to one machine
+  (`00-project/05-storage-layout.md`). In a cluster, a rule about `10.0.5.53` applies on
+  whichever node holds that address. That is what an operator means on one machine. Phase 12 is
+  where a per-node override belongs.
+
+Nothing here selects by port. A source port is a number the operating system picked, and a
+policy about it is a policy about nothing.
+
+### Which selector wins
+
+A query can match more than one client. The order is fixed rather than by declaration:
+
+1. An exact address.
+2. The longest matching subnet, by prefix length.
+3. An `arrived_on` address.
+4. The name `default`, which every unmatched query gets.
+
+Most specific first, and nothing about the order of a file. A file where moving two blocks
+changes the policy is a file nobody can review.
+
+A `/0` subnet is refused. It matches every address, so it defeats every `arrived_on` selector
+in the order above, and "every client" is what the `default` client already means. Review found
+that hole, and refusing the prefix closes it where somebody writes it.
+
+The order is only total where no two clients can match one query at the same rank. That takes
+six refusals, and a revision that breaks any of them is refused with both clients named:
+
+- Two clients naming one address.
+- Two clients naming subnets that are canonically equal, so `192.168.1.0/24` twice, however
+  each is spelled.
+- Two clients naming one `arrived_on` address.
+- A client naming an address that is also a whole subnet another client names, such as
+  `10.0.0.1` and `10.0.0.1/32`.
+- Two clients with one name.
+- A client named `default`, which is the name of the fallback rather than a client to declare.
+
+Review found five of those missing. It was right that the lookup tables below work only
+because they hold one client per key.
+
+### What a stable identity is, and what is not
+
+An address is a stable identity on a home network with DHCP reservations, and it is not stable
+otherwise.
+
+IPv6 makes that sharper. A phone with privacy extensions
+([RFC 8981](https://datatracker.ietf.org/doc/html/rfc8981)) changes its address every day and
+keeps its prefix. So a `/64` selector is what catches that phone tomorrow.
+
+What a `/64` selects is the link rather than the phone. Every device on that link is in
+it, so the selector answers "the guest network" and not "the tablet". Review found the
+first draft calling it a client identity, which it is not. Per-device policy over IPv6
+needs a stable address, from a DHCPv6 reservation or a static one. Phase 13 is where the
+lease table makes a device identity out of what the network already knows.
+
+### The two empty halves, and the shape of the door
+
+A delegated identity needs three things: the claim, the claimant, and a rule that says the
+claimant is trusted for that claim. The model carries the first two, and phase 04 has no source
+for either.
+
+What matters now is that nothing reads an EDNS Client Subnet option into `Observed`. A future
+reader puts it in `Delegated` with the address that sent it, and the policy decides whether that
+sender is trusted. That rule is phase 05's, and RFC 7871 section 11 says why it has to exist.
+
+A derived identity needs one thing more: a store to look it up in, and a statement about
+how stale an answer from it is allowed to be. A lease that expired an hour ago is not
+evidence about the machine at that address now. Phase 13 owns that, and it owns it in
+`Derived` rather than in `Observed`. So a reader never mistakes a lookup for a fact about
+the packet.
+
+### What the log carries, and what a privacy setting clears
+
+The query log's `client` column holds the source address, subject to `store_clients`
+(`03-config-store-and-api/12-privacy-levels.md`). This feature adds the client's name
+beside it, in a `client_name` column. A name is what an operator reads, and an address is
+what they have to look up.
+
+`store_clients = false` clears more than the address. It clears the client name, the group
+name in `block_group`, and any provenance that names a group. A group called `work-laptop`
+identifies one machine as surely as its address does. A setting that removes the address
+and leaves that behind removes nothing. Review found the first draft leaving exactly that
+gap. It also found that the writer redacts `client` and `name` today, and writes every
+other column as it comes.
+
+So the rule is one sentence: with `store_clients = false`, no column names a client or a group.
+`06-client-groups.md` carries the same rule for the columns it fills.
+
+## Design
+
+Three crates, and the split is the dependency rule.
+
+`core` holds `Identity`, `Observed`, `Delegated`, `Derived` and `Transport`. Every crate above
+speaks them, and `Transport` moves here from `pipeline` for that reason.
+
+`config` holds the checked configuration: the selectors as they were written, and the table
+built while a generation is checked. Nothing in `config` names a type inside `pipeline`.
+
+`pipeline` holds the runtime policy it builds from a published snapshot, which is how
+`03-config-store-and-api/07-hot-reload.md` already works. The binary is where a checked
+configuration becomes a running policy.
+
+```rust
+/// The clients of one revision, ready to answer "who is this".
+pub struct Clients {
+    /// Exact addresses, which is the common case on a home network.
+    exact: HashMap<IpAddr, ClientId>,
+    /// Prefixes, longest first, so the first match is the most specific.
+    subnets: Vec<(IpNet, ClientId)>,
+    /// The listening addresses a client claims.
+    arrived_on: HashMap<IpAddr, ClientId>,
+    names: Vec<ClientName>,
+}
+
+impl Clients {
+    /// Who asked, or the default client.
+    pub fn of(&self, observed: &Observed) -> ClientId;
+}
+```
+
+Each table holds one client per key, which the six refusals above are what guarantee. A
+`HashMap` for the two exact cases and a sorted `Vec` for the prefixes. A home network has tens
+of entries, so the scan over prefixes is a handful of comparisons and needs no tree. The
+revision sorts that `Vec` by prefix length as it is built, which is where the cost belongs.
+
+`ClientId` is an index into `names` rather than a name, so the query path carries a number and
+the log carries what the number means.
+
+`Clients` is part of the published configuration snapshot. A request also loads the compiled
+source content, which the refresh task owns (`02-atomic-list-compilation.md`), so a request
+holds two guards rather than one. Those two cannot disagree about a revision, because the
+content is keyed by the source and its settings rather than by a revision number.
+
+## Tasks
+
+- [ ] `Identity`, `Observed`, `Delegated` and `Derived` in `core`, with the last two empty and
+      documented as the doors phases 05, 08 and 13 come through.
+- [ ] `Transport` moved from `pipeline` to `core`, and every user updated.
+- [ ] `arrived_on` in `QueryContext`, and every transport filling it.
+- [ ] `clients.toml` in `config`: `[[client]]` with `name`, `addresses`, `subnets` and
+      `arrived_on`, each with its row in `manual/configuration.md`.
+- [ ] `Clients` and `Clients::of`, with the fixed precedence and the default client.
+- [ ] The six refusals that make the order total, each naming both clients: one address twice,
+      two canonically equal subnets, one `arrived_on` address twice, an address that is also a
+      whole subnet, one client name twice, and a client called `default`.
+- [ ] A `/0` subnet selector is refused, and a link-local `arrived_on` address is refused.
+- [ ] The `client_name` column on `telemetry.sqlite`, as an append-only migration.
+- [ ] `store_clients = false` clears the address, the client name, the group name and every
+      group-owned provenance column. The writer's redaction covers each new column, and a test
+      holds it to that.
+- [ ] `manual/clients.md`: the selectors, the precedence, the refusals, and why an IPv6 device
+      needs a stable address. A new page goes in both README tables.
+
+## Testing
+
+- **Each selector matches what it says.** An address, an address inside a subnet, and a query
+  sent to a listening address a client claims.
+- **Precedence holds.** A machine covered by an exact address, a `/24` and an `arrived_on`
+  address lands on the exact address. Remove that, and it lands on the `/24`.
+- **The longest prefix wins.** A `/28` inside a `/24` takes the `/28`, whichever order the file
+  names them in.
+- **Order in the file changes nothing.** Two revisions with the blocks swapped answer the same
+  client for the same query.
+- **Each of the six refusals refuses**, and each message names both clients.
+- **A `/0` subnet is refused**, and so is a link-local `arrived_on` address.
+- **An unmatched query is the default client**, including one from a family the file never
+  mentions.
+- **An IPv6 privacy address matches its `/64`.** Two addresses from one prefix land on one
+  client, which is the link rather than the device.
+- **A query to an address no client claims falls through** to the source selectors and then to
+  the default client.
+- **An EDNS Client Subnet option changes nothing** in this phase. A query carrying one is the
+  client its packet came from, and the option is not read into `Observed`.
+- **With `store_clients = false` no column names a client or a group.** The address, the client
+  name, `block_group` and every group-owned column are empty, and the test reads the row rather
+  than the code.
+
+## References
+
+- `06-client-groups.md` - what a named client is for.
+- `04-blocking-responses.md` - the `bypass` list, which is this model's smallest form.
+- `03-config-store-and-api/07-hot-reload.md` - the snapshot the client table travels in.
+- `03-config-store-and-api/12-privacy-levels.md` - why no name is stored.
+- `00-project/02-decisions.md` - ADR-015 (per-client policy is core), ADR-004 (the cache stays
+  policy-neutral).
+- [RFC 7871](https://datatracker.ietf.org/doc/html/rfc7871) - EDNS Client Subnet, and section
+  11 on trusting a claim.
+- [RFC 8981](https://datatracker.ietf.org/doc/html/rfc8981) - the IPv6 privacy addresses that
+  make a `/64` the stable selector.
