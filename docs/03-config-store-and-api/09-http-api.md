@@ -337,12 +337,15 @@ history must not delay a configuration change.
       can reuse (ADR-018).
 - [ ] The resource groups above, `GET` for each. `server`, `node`, `accounts`,
       `revisions`, `queries` and `health` are served, with `setup`, `session` and
-      `tokens` from `10-auth-tokens.md`. `blocking`, `clients` and `zones` need the
-      files phases 04 and 05 add, and `stats` is `13-stats.md`.
+      `tokens` from `10-auth-tokens.md`. **Phase 04** brings `blocking` and `clients`,
+      and **phase 09** brings `zones`. A route for a file that does not exist would
+      answer about nothing.
 - [ ] `POST` to a collection to create, `DELETE` to remove, both as commands
       (needs a collection, and the first is `/zones` in phase 04).
 - [ ] A multi-file change becomes one `Batch` and one revision. The write path
-      carries `Batch`, and no endpoint changes two files yet.
+      carries `Batch` already, and no endpoint changes two files. **Phase 04** brings
+      the first one: `POST /api/zones` writes a `zone.toml` and a records file together
+      or not at all.
 - [x] `PUT` and `PATCH` turning into `Set` and `ReplaceFile` commands.
 - [x] `If-Match` as the revision, and 409 with the current one on a conflict.
 - [x] `Idempotency-Key` as the command identifier.
@@ -359,11 +362,14 @@ history must not delay a configuration change.
       `#[utoipa::path]` block against its handler and found 54 missing answers. Most
       were 500 from a store failure, and 429 from the per-credential attempt limit.
       Review found the first one, and the script found the rest.
-- [ ] A rejection from an extractor answers `application/problem+json` too. A body that
-      is not JSON, and a content type a route does not take, are refused by axum with a
-      bare status and a text body. A client that matches on the problem type gets
-      neither. It needs a body extractor of ours around `Json`, which is a change to
-      every handler that takes a body.
+- [x] A rejection from a body extractor answers `application/problem+json` too. A route
+      with no credential uses an extractor of ours around `Json`, and a route that needs
+      one reads the bytes after it knows who is calling: a caller told their content type
+      is wrong has otherwise learned that the route exists and that nothing checked them
+      first. A body that is not JSON, one JSON this route cannot use, a missing content
+      type, and a `PUT` body that is not text each answer with a problem document naming
+      the part that is wrong. The size limit and the timeout are still the framework's
+      bare statuses, because no extractor of ours sees them, and the manual says so.
 - [ ] `X-Forwarded-For` honoured only from configured proxy addresses. It needs
       the TCP listener, and ADR-018 holds that until the encrypted transports of
       phase 08 can give it TLS. Nothing reaches the socket through a proxy.

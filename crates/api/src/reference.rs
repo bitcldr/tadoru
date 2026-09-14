@@ -734,15 +734,14 @@ A program sends `$A`. A browser sends the cookie, and then every change also nee
 Four routes answer without credentials: `GET /api/health`, `GET /api/openapi.json`,
 `POST /api/setup` and `POST /api/session`. Everything else answers 401 without one.
 
-Every failure a handler raises is a problem document (RFC 9457), as
-`application/problem+json`. A failure about a file also names the setting and the line.
-A request that never reaches a handler gets no problem document. Four of those answer
-with a bare status from the framework:
+Every failure is a problem document (RFC 9457), as `application/problem+json`. That
+includes a body this server cannot read: one that is not JSON, one whose JSON a route
+cannot use, a missing content type, and a `PUT` body that is not text. A failure about a
+file also names the setting and the line.
 
-- a body that is not JSON,
-- a content type this route does not take,
-- a body past the size limit,
-- a request that outlives the timeout.
+Two answers are the framework's own, with a bare status and no problem document. A body
+past the size limit is one, and a request that outlives the timeout is the other. Neither
+reaches a handler.
 
 Two kinds of example need a value of yours before they answer as printed. A path
 parameter carries a value of the shape a real one has, and it names nothing on your
