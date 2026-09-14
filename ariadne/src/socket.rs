@@ -38,18 +38,38 @@ impl Answer {
         (200..300).contains(&self.status)
     }
 
-    /// The `detail` of a problem document, or the whole body when it is not one.
+    /// A problem document as one sentence, or the whole body when it is not one.
     ///
     /// A person reading a refusal wants the sentence about their request, not the
     /// JSON around it.
+    ///
+    /// The file, the setting and the line come first when the document carries them,
+    /// in the shape the same refusal has with no server running. Before this the
+    /// online answer was the `detail` alone, so a refusal about a file said what was
+    /// wrong and not which file, and a rollback to a revision whose content is gone
+    /// read as `No such file or directory (os error 2)`. Found by review.
     pub fn problem(&self) -> String {
-        serde_json::from_str::<serde_json::Value>(&self.body)
-            .ok()
-            .and_then(|document| {
-                let detail = document.get("detail")?.as_str()?.to_string();
-                Some(detail)
-            })
-            .unwrap_or_else(|| self.body.trim().to_string())
+        let Ok(document) = serde_json::from_str::<serde_json::Value>(&self.body) else {
+            return self.body.trim().to_string();
+        };
+        let Some(detail) = document.get("detail").and_then(serde_json::Value::as_str) else {
+            return self.body.trim().to_string();
+        };
+
+        let mut named = String::new();
+        if let Some(file) = document.get("file").and_then(serde_json::Value::as_str) {
+            named.push_str(file);
+            if let Some(setting) = document.get("setting").and_then(serde_json::Value::as_str) {
+                named.push_str(", setting ");
+                named.push_str(setting);
+            }
+            if let Some(line) = document.get("line").and_then(serde_json::Value::as_u64) {
+                named.push_str(&format!(", line {line}"));
+            }
+            named.push_str(": ");
+        }
+        named.push_str(detail);
+        named
     }
 }
 
@@ -235,17 +255,44 @@ mod tests {
     }
 
     /// A problem document reads as its sentence, and anything else as itself.
+    ///
+    /// The sentence names the file, the setting and the line the document carries, in
+    /// the shape the same refusal has with no server running. A refusal that says what
+    /// is wrong and not where sends a person looking through every file.
     #[test]
     fn a_refusal_reads_as_its_detail() {
         let answer = Answer {
             status: 422,
             revision: None,
-            body:
-                r#"{"type":"/problems/invalid-configuration","detail":"500 is outside 1 to 100"}"#
+            body: r#"{"type":"/problems/invalid-configuration","detail":"500 is outside 1 to 100","file":"/var/lib/ariadne/config/server.toml","setting":"latency_alpha","line":7}"#
                     .to_string(),
         };
-        assert_eq!(answer.problem(), "500 is outside 1 to 100");
+        assert_eq!(
+            answer.problem(),
+            "/var/lib/ariadne/config/server.toml, setting latency_alpha, line 7: \
+             500 is outside 1 to 100"
+        );
         assert!(!answer.ok());
+
+        // A file and nothing else, which is what a refusal about a missing generation
+        // carries.
+        let gone = Answer {
+            status: 422,
+            revision: None,
+            body: r#"{"detail":"No such file or directory (os error 2)","file":"/var/lib/ariadne/state/generations/4"}"#.to_string(),
+        };
+        assert_eq!(
+            gone.problem(),
+            "/var/lib/ariadne/state/generations/4: No such file or directory (os error 2)"
+        );
+
+        // A refusal about no file reads as its sentence alone.
+        let plain = Answer {
+            status: 409,
+            revision: None,
+            body: r#"{"detail":"revision 5 is running"}"#.to_string(),
+        };
+        assert_eq!(plain.problem(), "revision 5 is running");
 
         let bare = Answer {
             status: 500,
