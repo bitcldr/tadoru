@@ -11,7 +11,7 @@
 //!
 //! See `docs/03-config-store-and-api/03-generations.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -523,12 +523,27 @@ impl Generations {
         revisions.sort_unstable();
         revisions
     }
-    /// Delete all but the newest [`KEEP`], and never the active one.
+
+    /// Delete all but the newest [`KEEP`], the active one, and `ancestors`.
     ///
-    /// The active generation survives however old it is. Staging does not
-    /// activate, so the pointer can name a revision far below the newest, and
-    /// pruning by age alone would delete what is running.
-    pub fn prune(&self) -> Result<(), ConfigError> {
+    /// Three rules, because each one protects what the others do not.
+    ///
+    /// The count bounds the directory. The active generation survives however
+    /// old it is, because staging does not activate, so the pointer can name a
+    /// revision far below the newest, and pruning by number alone would delete
+    /// what is running.
+    ///
+    /// `ancestors` are revisions the active generation was built from, and only
+    /// the caller knows them. A parent is in the **record** of a generation,
+    /// which the command log holds, and this store holds directories. Without
+    /// them the count counted every number a change took, including the numbers
+    /// of the changes that were refused, so ten refusals pushed every revision
+    /// the server had run past the cutoff and a rollback could reach none of
+    /// them. Found by review.
+    ///
+    /// A revision named here that is not on disk costs nothing, so the caller
+    /// walks the chain without checking the directories.
+    pub fn prune(&self, ancestors: &BTreeSet<u64>) -> Result<(), ConfigError> {
         // Not `unwrap_or(None)`. A pointer that cannot be read means the active
         // revision is unknown, and pruning without knowing it can delete what is
         // running. Found by review.
@@ -539,7 +554,7 @@ impl Generations {
         };
 
         for revision in &revisions[..cutoff] {
-            if Some(*revision) == active {
+            if Some(*revision) == active || ancestors.contains(revision) {
                 continue;
             }
             let path = self.directory(*revision);
@@ -1025,14 +1040,50 @@ mod tests {
         assert_eq!(shared[0].path, PathBuf::from("server.toml"));
     }
 
+    /// The count on its own, with no ancestors named.
     #[test]
     fn pruning_keeps_the_newest_ten() {
         let (_dir, store) = store();
         make(&store, 15);
-        store.prune().unwrap();
+        store.prune(&BTreeSet::new()).unwrap();
 
         assert_eq!(store.revisions(), (6..=15).collect::<Vec<_>>());
         assert_eq!(store.current().unwrap(), Some(15));
+    }
+
+    /// A revision the caller names as an ancestor of the running generation is
+    /// kept, whatever the count says.
+    ///
+    /// The numbers a refused change takes are what makes this matter. Ten of them
+    /// used to be enough to take every revision a rollback could name, because
+    /// the count cannot tell a number that was activated from a number that was
+    /// allocated and thrown away. Found by review.
+    #[test]
+    fn pruning_keeps_the_ancestors_the_caller_names() {
+        let (_dir, store) = store();
+        make(&store, 3);
+
+        // Twelve more numbers, staged and never activated.
+        for revision in 4..=15 {
+            store
+                .stage(revision, Some(revision - 1), &files("staged"), Vec::new())
+                .unwrap();
+        }
+
+        let ancestors: BTreeSet<u64> = [1, 2].into_iter().collect();
+        store.prune(&ancestors).unwrap();
+
+        for revision in [1, 2, 3] {
+            assert!(
+                store.directory(revision).is_dir(),
+                "pruning deleted revision {revision}, which a rollback could reach"
+            );
+        }
+        assert!(
+            !store.directory(4).is_dir(),
+            "nothing was pruned, so the count is not bounding the directory"
+        );
+        assert_eq!(store.current().unwrap(), Some(3));
     }
 
     /// Delete all but the newest [`KEEP`], and never the active one.
@@ -1055,7 +1106,7 @@ mod tests {
                 .unwrap();
         }
 
-        store.prune().unwrap();
+        store.prune(&BTreeSet::new()).unwrap();
 
         assert!(
             store.directory(2).is_dir(),
@@ -1276,7 +1327,7 @@ mod tests {
         let error = store.current().expect_err("that is not a revision");
         assert!(error.to_string().contains("not a revision"), "{error}");
         assert!(
-            store.prune().is_err(),
+            store.prune(&BTreeSet::new()).is_err(),
             "it pruned without knowing what was running"
         );
     }

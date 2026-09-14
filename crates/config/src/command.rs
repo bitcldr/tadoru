@@ -13,6 +13,7 @@
 //!
 //! See `docs/03-config-store-and-api/04-command-write-path.md`.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -22,7 +23,7 @@ use state::{ControlStore, Recorded, StoreError};
 
 use crate::atomic;
 use crate::error::ConfigError;
-use crate::generation::{ConfigGeneration, FileSet, Generations, Scope};
+use crate::generation::{ConfigGeneration, FileSet, Generations, KEEP, Scope};
 use crate::live::{Live, Snapshot};
 use crate::projected::{Projection, Record};
 use crate::roots::Roots;
@@ -782,7 +783,7 @@ impl ConfigManager {
                     ),
                 }
 
-                let _ = self.generations.prune();
+                self.prune(generation.revision);
                 Ok(Applied {
                     id: command.id.clone(),
                     revision,
@@ -1539,7 +1540,7 @@ fn verify_against(
     // A file that is **missing** is left to the loop below, which names it. The
     // first version of this compared counts and then guessed at "a file", which
     // told an operator the opposite of what was wrong. Found by review.
-    let named: std::collections::BTreeSet<_> = generation
+    let named: BTreeSet<_> = generation
         .manifest
         .iter()
         .map(|entry| &entry.path)
@@ -1867,6 +1868,11 @@ impl ConfigManager {
         if let Some(revision) = self.generations.current().map_err(CommandError::Invalid)?
             && let Some(generation) = self.recorded_generation(revision)?
         {
+            // Recovery activates, so recovery prunes. Only the ordinary path pruned
+            // before this, so a run of crashes past the pointer flip left every
+            // generation each of them wrote. Found by review.
+            self.prune(revision);
+
             // No usable record with a generation running means the record was
             // lost. Every file that is there then looks like somebody's and
             // every file that is absent looks like nothing, so a projection
@@ -1992,6 +1998,77 @@ impl ConfigManager {
         Ok(Some(generation))
     }
 
+    /// Delete the old generations, keeping the count and the parent chain of the
+    /// revision that is running.
+    ///
+    /// Nothing here fails the caller. The pointer has moved and the change is
+    /// running, so a directory that was not deleted costs kilobytes and the next
+    /// change tries again. Every way of not knowing what to keep ends the same way,
+    /// which is that nothing is deleted this time.
+    fn prune(&self, active: u64) {
+        match self.ancestors(active) {
+            Ok(Chain::Whole(ancestors)) => {
+                if let Err(error) = self.generations.prune(&ancestors) {
+                    tracing::warn!(%error, "could not delete the old generations");
+                }
+            }
+            Ok(Chain::Broken) => tracing::warn!(
+                revision = active,
+                "the parent chain of the running generation stops before it reaches \
+                 the first revision, so which generations a rollback can reach is \
+                 unknown and none was deleted"
+            ),
+            Err(error) => tracing::warn!(
+                %error,
+                "could not read the parent chain of the running generation, so no \
+                 old generation was deleted"
+            ),
+        }
+    }
+
+    /// The revisions the running generation was built from, at most [`KEEP`] of them.
+    ///
+    /// The walk is here and the count is in `Generations`, because a parent is in the
+    /// record of a generation and the record is in the command log. The store holds
+    /// directories, and a directory does not say what it came from.
+    ///
+    /// Capped, because the chain reaches back to the first revision and keeping all of
+    /// it is the growth pruning exists to stop. The cap is the same number as the count,
+    /// so a rollback reaches the [`KEEP`] generations before the one running, whatever
+    /// else took a number.
+    ///
+    /// A chain that stops early is [`Chain::Broken`] rather than a shorter set, and the
+    /// caller then deletes nothing. A partial chain says nothing about what is below
+    /// where it stopped, and pruning on it deletes the reach this walk exists to keep.
+    /// Found by review, which was right that a short answer here fails open.
+    ///
+    /// A parent is allocated before its child, so every step is a smaller number. A
+    /// record naming a parent that is not smaller is a record this server did not write,
+    /// and taking it as broken is also what makes the walk end. A record naming a
+    /// smaller revision that is not the real parent reads like a right one, and this
+    /// follows it: the record is the only thing that says what a generation came from.
+    fn ancestors(&self, active: u64) -> Result<Chain, CommandError> {
+        let mut chain = BTreeSet::new();
+        let mut at = active;
+        loop {
+            let Some(recorded) = self.recorded_generation(at)? else {
+                return Ok(Chain::Broken);
+            };
+            // No parent is the first revision, which is a chain that is all there.
+            let Some(parent) = recorded.parent_revision else {
+                return Ok(Chain::Whole(chain));
+            };
+            if parent >= at {
+                return Ok(Chain::Broken);
+            }
+            chain.insert(parent);
+            if chain.len() == KEEP {
+                return Ok(Chain::Whole(chain));
+            }
+            at = parent;
+        }
+    }
+
     /// Activate what a command staged, unless something newer is running.
     ///
     /// Everything that can go wrong here is returned rather than logged, so
@@ -2043,6 +2120,20 @@ impl ConfigManager {
         self.generations.activate(staged)?;
         Ok(Finished::Activated)
     }
+}
+
+/// The parent chain of the running generation, as far as it can be read.
+///
+/// Two states rather than a set, so a caller cannot take a chain that stopped early
+/// for a chain that is all there. The two mean opposite things for pruning: a whole
+/// chain says which generations a rollback can reach, and a broken one says nobody
+/// knows. Found by review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Chain {
+    /// Every ancestor back to the first revision, or the newest `KEEP` of them.
+    Whole(BTreeSet<u64>),
+    /// The walk stopped at a record this server cannot use.
+    Broken,
 }
 
 /// What recovery did with one staged command.
@@ -2560,6 +2651,199 @@ mod tests {
         assert_eq!(applied.revision, 3);
         assert_eq!(running(&manager, "server.toml"), "# the first\n");
         assert_eq!(manager.verified_current().unwrap(), Some(3));
+    }
+
+    /// A change that took a number, staged, and was refused.
+    ///
+    /// A number is allocated before a change is staged, so a refusal past the staging
+    /// step leaves a numbered directory nothing ran. That is what used to crowd the
+    /// ancestors a rollback needs out of the store.
+    fn refused_stage(manager: &ConfigManager, name: &str) -> u64 {
+        let refused = id(name);
+        let files = manager.files_in(&manager.roots.config.path).unwrap();
+        let state::Outcome::Recorded(revision) = manager
+            .control
+            .record(&refused, &api(), "refused", 100)
+            .unwrap()
+        else {
+            panic!("a fresh identifier is recorded");
+        };
+        // The parent a refused command records is whatever is running, which is not
+        // the number below its own when the change before it was refused as well.
+        let parent = manager.generations.current().unwrap();
+        manager
+            .generations
+            .stage(revision, parent, &files, Vec::new())
+            .unwrap();
+        manager
+            .control
+            .set_state(&refused, CommandState::Failed, Some("refused"), 100)
+            .unwrap();
+        revision
+    }
+
+    /// Three changes that were applied, and `refusals` that were not.
+    fn ran_and_refused(refusals: usize) -> (tempfile::TempDir, ConfigManager) {
+        let (dir, manager) = manager();
+        for n in 1..=3 {
+            manager
+                .submit(
+                    command(
+                        &format!("c{n}"),
+                        replace("server.toml", &format!("# {n}\n")),
+                    ),
+                    100 + n,
+                )
+                .unwrap();
+        }
+        for n in 1..=refusals {
+            refused_stage(&manager, &format!("r{n}"));
+        }
+        (dir, manager)
+    }
+
+    /// Pruning keeps the revisions the server ran, not the newest numbers.
+    ///
+    /// Pruning by number alone counted the numbers the refused changes took, so twelve
+    /// of them deleted every generation a rollback could name while the audit row for
+    /// each one stayed. The parent chain is what tells a number that ran from a number
+    /// that was allocated. Found by review.
+    #[test]
+    fn pruning_keeps_the_generations_the_server_ran() {
+        let (_dir, manager) = ran_and_refused(12);
+
+        // The fourth change that is applied, which is what prunes.
+        let applied = manager
+            .submit(command("c4", replace("server.toml", "# 4\n")), 200)
+            .unwrap();
+        assert_eq!(
+            applied.revision, 16,
+            "the refusals took the numbers between"
+        );
+
+        for revision in [1, 2, 3, 16] {
+            assert!(
+                manager.generations.directory(revision).is_dir(),
+                "pruning deleted revision {revision}, which the server ran"
+            );
+        }
+        assert!(
+            !manager.generations.directory(4).is_dir(),
+            "nothing was pruned, so the count is not bounding the directory"
+        );
+
+        // Which is the point of keeping them: revision 1 can still be rolled back to.
+        manager
+            .submit(command("c5", Payload::Rollback { to: 1 }), 300)
+            .expect("revision 1 is still on disk and still verifies");
+        assert_eq!(running(&manager, "server.toml"), "# 1\n");
+    }
+
+    /// The chain is capped at `KEEP`, so the store stays bounded.
+    ///
+    /// An uncapped chain reaches the first revision, and keeping all of it is the
+    /// growth pruning exists to stop. The count keeps the newest ten and the chain
+    /// keeps ten ancestors, and the two overlap by all but one.
+    #[test]
+    fn pruning_bounds_the_store_at_eleven_generations() {
+        let (_dir, manager) = manager();
+        for n in 1..=25 {
+            manager
+                .submit(
+                    command(
+                        &format!("c{n}"),
+                        replace("server.toml", &format!("# {n}\n")),
+                    ),
+                    100 + n,
+                )
+                .unwrap();
+        }
+
+        assert_eq!(
+            manager.generations.revisions(),
+            (15..=25).collect::<Vec<u64>>(),
+            "the store is not the active revision plus ten ancestors"
+        );
+    }
+
+    /// A chain that cannot be walked stops pruning rather than pruning on the part of
+    /// it that could be read.
+    ///
+    /// A partial chain says nothing about what is below where it stopped, so pruning on
+    /// it deletes the reach the walk exists to keep. Growth while a record is unusable
+    /// is kilobytes, and the log says what happened. Found by review.
+    ///
+    /// Both ways a record stops the walk, because the code paths differ: one record
+    /// names a parent that is not a smaller number, and one says nothing about the
+    /// revision it is filed under.
+    #[test]
+    fn a_broken_parent_chain_stops_pruning() {
+        // A parent is allocated before its child, so only a record this server did not
+        // write says a revision is its own parent. A record naming another revision says
+        // nothing about this one, which `recorded_generation` already refuses.
+        for break_it in [
+            |generation: &mut ConfigGeneration| generation.parent_revision = Some(2),
+            |generation: &mut ConfigGeneration| generation.revision = 9,
+        ] {
+            let (_dir, manager) = ran_and_refused(12);
+            let mut broken = manager
+                .recorded_generation(2)
+                .unwrap()
+                .expect("revision 2 is recorded");
+            break_it(&mut broken);
+            manager
+                .control
+                .stage(&id("c2"), &broken.to_bytes().unwrap())
+                .unwrap();
+
+            manager
+                .submit(command("c4", replace("server.toml", "# 4\n")), 200)
+                .unwrap();
+
+            assert!(
+                manager.generations.directory(4).is_dir(),
+                "it pruned on a chain it could not walk to the end"
+            );
+            assert_eq!(
+                manager.generations.revisions().len(),
+                16,
+                "something was deleted while the reach of a rollback was unknown"
+            );
+        }
+    }
+
+    /// A rollback past the content that is kept is refused, and names what is missing.
+    ///
+    /// `manual/cli.md` says a rollback reaches the last ten revisions the server ran, so
+    /// the answer beyond that has to be one a person can read. The audit row stays, so
+    /// the log offers a revision whose files are gone.
+    #[test]
+    fn a_rollback_to_content_that_is_gone_names_the_directory() {
+        let (_dir, manager) = manager();
+        for n in 1..=2 {
+            manager
+                .submit(
+                    command(
+                        &format!("c{n}"),
+                        replace("server.toml", &format!("# {n}\n")),
+                    ),
+                    100 + n,
+                )
+                .unwrap();
+        }
+        let gone = manager.generations.directory(1);
+        std::fs::remove_dir_all(&gone).unwrap();
+
+        let error = manager
+            .submit(command("c3", Payload::Rollback { to: 1 }), 300)
+            .expect_err("revision 1's content is gone");
+        let text = error.to_string();
+        assert!(text.contains(&gone.display().to_string()), "{text}");
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(2),
+            "the refusal moved the pointer"
+        );
     }
 
     /// The identifier is what makes a retry safe.
@@ -4506,7 +4790,7 @@ impl ConfigManager {
         let mut written = usable.unwrap_or_default();
 
         let mut projected = Projected::default();
-        let mut wanted = std::collections::BTreeSet::new();
+        let mut wanted = BTreeSet::new();
         // The bytes this projection leaves in each file, for the rebuild at the
         // end. Built as they are written rather than read back afterwards: a
         // save landing between the last write and a re-read would be recorded as
