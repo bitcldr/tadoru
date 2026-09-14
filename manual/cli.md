@@ -107,6 +107,12 @@ backwards. The history keeps going forwards, so it loses nothing about which rev
 (ADR-019). It is also the way out of a damaged generation, which
 [troubleshooting.md](troubleshooting.md) covers.
 
+It reaches the ten revisions before the one running now. Their content stays on disk, and
+each change deletes what is older than that. The history is longer than the content, because
+the audit row for a change outlives its files. `GET /api/revisions` lists the history, and
+a rollback to a revision whose content is gone is refused with the name of the missing
+directory.
+
 `apply` means "make this file the configuration", whatever is current, so a change that
 landed since you read the file is replaced. `edit` is the stricter one: it sends the
 revision it started from, and a change that arrived while you were typing is refused with

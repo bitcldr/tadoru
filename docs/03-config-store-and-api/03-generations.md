@@ -322,10 +322,55 @@ because they are about revision 5. Review found it.
 
 ### What is kept
 
-The last N generations, N defaulting to 10, and never the active one however
-old. A generation is the whole file set, which is kilobytes; keeping ten is
-nothing and keeping all of them is unbounded growth from a directory nobody
-watches.
+Three rules, and each one keeps what the others do not:
+
+- The last N generations by number, N defaulting to 10. This is what bounds the
+  directory. A generation is the whole file set, which is kilobytes; keeping ten
+  is nothing and keeping all of them is unbounded growth from a directory nobody
+  watches.
+- The active one, however old. Staging does not activate, so the pointer can name
+  a revision far below the newest. Pruning by number alone then deletes what is
+  running.
+- The active generation's last N ancestors, walked back through
+  `parent_revision`. A number is allocated before the change is staged, so a
+  change that is refused takes a number. A run that stops between the stage and
+  the flip leaves that number's directory behind. The count cannot tell those
+  numbers from the revisions that ran. Ten of them used to delete every
+  generation a rollback can name, and the audit row for each one stayed. The
+  chain is where "this one ran" is written down. Review found it.
+
+The chain is capped at the same N. It reaches back to the first revision, and
+keeping all of it is the growth the first rule exists to stop. So a rollback
+reaches the ten generations before the one running, whatever else took a number.
+The running one is not a rollback target, because a rollback to what is already
+running is refused. On a server where nothing is refused the count and the chain
+are the same ten, and the store holds eleven directories. Where every number
+between was refused they share nothing, and the store holds twenty-one.
+
+A chain that stops before the first revision keeps everything. The walk reads one
+record per step, and a record it cannot use ends it: no row, no manifest, a
+manifest about another revision, or a parent that is not a smaller number. What is
+below the break is then unknown, and pruning on the part that was readable deletes
+the reach the walk exists to keep. So the answer is two states rather than a
+shorter set, and the broken one deletes nothing and says so in the log. Review
+found this, and it was right that a short answer fails open.
+
+What that catches is a record this server did not write. A record naming a smaller
+revision that is not the real parent reads exactly like a right one, and the walk
+follows it. Nothing here can tell the two apart, because the record is the only
+thing that says what a generation came from. Review raised it, and the answer is
+that a second copy of the same fact has the same problem.
+
+The walk is in the write path and the count is in the generation store. A parent
+is in the **record** of a generation, which `control.sqlite` holds, and the store
+holds directories. A directory does not say what it came from.
+
+Pruning runs after a change is applied, and after recovery activates what the last
+run left staged. Recovery has to prune as well, or a run of crashes past the
+pointer flip keeps every generation each of them wrote. A delete that fails is a
+warning rather than a failure: the change is running, the directory costs
+kilobytes, and the next change tries again. The bound is therefore what pruning
+aims at rather than what the disk guarantees.
 
 ### Starting up
 
@@ -514,14 +559,17 @@ recovery in one command. Found by review.
       back as an edit. Found by review.
 - [x] A pointer that is gone with generations still on disk stops the start, rather than
       being treated as a first boot. Found by review.
-- [ ] Pruning keeps the newest revisions by number, not the parent chain of the active
-      generation. Staged directories that were never activated can therefore crowd out
-      the ancestors a rollback needs. Keep the chain as well as the count.
-      **No later phase covers this. It is work this phase left undone**, and what it
-      costs is rollback reach: ten refused changes are enough to take the oldest revision
-      a rollback can name, and the audit row for it stays. `prune` keeps `KEEP` by number
-      and the active one, and walking `parent_revision` is what it lacks. Found by
-      review.
+- [x] Pruning keeps the parent chain of the active generation as well as the newest
+      revisions by number. Before this it kept the count and the active one alone, so
+      staged directories that were never activated crowded out the ancestors a rollback
+      needs: ten refused changes took the oldest revision a rollback can name, and the
+      audit row for it stayed. `ConfigManager::ancestors` walks `parent_revision` and
+      `Generations::prune` takes the chain, because a parent is in the record and the
+      store holds directories. The walk stops at `KEEP`, so the store holds eleven
+      directories on a server where nothing is refused. A chain that breaks answers
+      `Chain::Broken` and deletes nothing, and recovery prunes as well as the write
+      path. Found by review, three times: the rule was missing, a partial chain failed
+      open, and recovery pruned nothing.
 - [x] Verification refuses a file the manifest does not name, as well as checking every
       file it does. The loader reads the whole directory, so an unrecorded file was
       configuration no command adopted. Found by review.
@@ -550,6 +598,14 @@ recovery in one command. Found by review.
   one, then assert it survives the pruning. Staged and activated are different
   states, so this is reachable without writing the pointer by hand: a rollback
   cannot produce it, because a rollback moves the number forward.
+- **Retention keeps the chain a rollback needs.** Apply three changes, refuse twelve
+  more after they staged, apply a fourth change, and assert the three ancestors are
+  still on disk and can be rolled back to. Assert that something was pruned as well,
+  or the test passes on a store that keeps everything.
+- **Retention is bounded.** Apply 25 changes and assert the store holds the active
+  revision and ten ancestors, which is what says the chain is capped.
+- **A chain that breaks keeps everything.** Write a record whose parent is itself,
+  apply a change, and assert nothing was deleted.
 - **A missing pointer is a first boot only when there is nothing else**, and a pointer
   naming a directory that is not there stops the start.
 - **The config root follows the generation.** Activate, and assert the files on
