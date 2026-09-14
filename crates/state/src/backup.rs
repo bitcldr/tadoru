@@ -80,6 +80,8 @@ pub struct Backed {
 pub struct What {
     /// The state root, holding the generations and the databases.
     pub state_root: PathBuf,
+    /// Which generations to carry.
+    pub carry: Carry,
     /// Include the query log. Off by default: it is the one an operator sometimes
     /// wants and never needs.
     pub telemetry: bool,
@@ -89,6 +91,22 @@ pub struct What {
     pub revision: u64,
     /// The version writing it.
     pub version: String,
+}
+
+/// Which generations an archive carries.
+///
+/// Two answers, because a backup runs in two situations. With the server stopped this
+/// holds the state root's lock, nothing is being written, and the whole store is worth
+/// carrying. Beside a running server nothing holds still: a generation can be half
+/// staged, and pruning can take an old one away mid-copy. So the caller names the
+/// revisions it checked, and the archive carries those and says the pointer names the
+/// one that was running (ADR-027).
+#[derive(Debug, Clone)]
+pub enum Carry {
+    /// Everything under `generations`, pointer included. For a stopped server.
+    Everything,
+    /// These revisions, and a pointer this writes naming `What::revision`.
+    These(Vec<u64>),
 }
 
 /// The mode an archive is written with.
@@ -181,9 +199,41 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
     // an editor (ADR-014). Found by review.
     let generations = what.state_root.join("generations");
     if generations.exists() {
-        for (relative, full) in walk(&generations, &what.state_root)? {
-            let copy = copy_into(staging.path().join("state"), &relative, &full)?;
-            files.push((relative, copy));
+        match &what.carry {
+            Carry::Everything => {
+                for (relative, full) in walk(&generations, &what.state_root)? {
+                    let copy = copy_into(staging.path().join("state"), &relative, &full)?;
+                    files.push((relative, copy));
+                }
+            }
+            Carry::These(revisions) => {
+                for revision in revisions {
+                    let directory = generations.join(revision.to_string());
+                    if !directory.exists() {
+                        // Pruned while this ran. The archive says which revisions it
+                        // carries, so one that went away is one it does not carry, and
+                        // the count the caller prints is the honest place to notice.
+                        continue;
+                    }
+                    for (relative, full) in walk(&directory, &what.state_root)? {
+                        let copy = copy_into(staging.path().join("state"), &relative, &full)?;
+                        files.push((relative, copy));
+                    }
+                }
+
+                // The pointer this archive means, rather than the file on disk. That file
+                // can already name a revision this archive does not carry, because the
+                // server keeps working while a backup runs.
+                let pointer = staging.path().join("state").join("generations/current");
+                if let Some(parent) = pointer.parent() {
+                    std::fs::create_dir_all(parent).map_err(|error| {
+                        StoreError::failed("making a place for the pointer", &error)
+                    })?;
+                }
+                std::fs::write(&pointer, format!("{}\n", what.revision))
+                    .map_err(|error| StoreError::failed("writing the pointer", &error))?;
+                files.push((PathBuf::from("generations/current"), pointer));
+            }
         }
     }
 
@@ -1347,6 +1397,7 @@ mod tests {
         drop(store);
 
         let what = What {
+            carry: Carry::Everything,
             state_root,
             telemetry: false,
             passphrase: Some(ariadne_core::Secret::new("a long enough passphrase")),

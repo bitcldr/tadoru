@@ -11,9 +11,11 @@ address that is already served.
 
 A hand edit and an API write can race, and one of the two can be lost. A save that lands
 between the API reading the file and replacing it overwrites what the API wrote, or the
-other way round. No rule of the file system can prevent that (ADR-014). Use one way for
-one file. `ariadne config edit` and `ariadne config apply` take the lock the API takes, so
-they cannot race it, and [cli.md](cli.md) has both.
+other way round. No rule of the file system can prevent that (ADR-014).
+
+`ariadne config edit` is the way round it. It edits a copy, and it sends the revision it
+started from. A change that arrives while you are typing is refused rather than
+replaced. [cli.md](cli.md) has it, and it works whether or not the server is running.
 
 ## `node.toml`: what this machine does
 
@@ -130,3 +132,7 @@ are their own operations, and they use neither `If-Match` nor an idempotency key
   about a setting names the file, the setting and the line.
 - Every change is a revision. `GET /api/revisions` says what was applied, what was refused
   and why, and which account asked.
+- A change that writes what is already there is not a change. The answer names the
+  revision that already holds it, and no new revision is made. That covers a `PUT` and a
+  `PATCH` sent without an idempotency key, and `ariadne config apply`. A rollback always
+  makes a revision, and a request with a key is answered by that key.

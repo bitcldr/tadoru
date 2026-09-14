@@ -126,6 +126,29 @@ one command, and both are told it is applied. That is the answer both asked for.
 What the same change twice **cannot** do is answer the second caller with the
 first caller's revision after the configuration moved on.
 
+### A configuration read answers two ways
+
+`GET /api/server` and `GET /api/node` answer with the settings as JSON, and with the
+file's own text for `Accept: text/plain`. The text is what `PUT` takes back, comments and
+all, so an editor has somewhere to start. A JSON object cannot carry a comment, and a
+round trip through one deletes every line somebody wrote above a setting.
+
+The text comes from the generation that is running rather than from the config root. The
+config root is an editable checkout, so it can hold an edit nobody adopted (ADR-013).
+
+### A caller on the socket can be the kernel's word
+
+Every route wants a credential, and the configuration and revisions routes take one more
+thing: the peer credential of the connection. `SO_PEERCRED` says which uid connected, the
+server accepts its own uid and root, and that caller acts as an operator. It is for
+`ariadne config apply` against a running server, which cannot take the state root's lock
+while the server holds it.
+
+A credential wins over the kernel's word. Somebody who sends a token means to act as that
+account, and answering as `uid:998` puts the wrong name in the audit row. A credential
+that is there and unreadable is refused rather than passed over, for the same reason.
+ADR-025 says what this path refuses and what it does not carry.
+
 ### The socket comes first
 
 The default listener is a Unix domain socket in the runtime directory, mode

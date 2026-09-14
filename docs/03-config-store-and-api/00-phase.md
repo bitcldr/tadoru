@@ -19,21 +19,24 @@ persistence hacks.
       2026-09-08: a first boot under `--data-dir` writes `node.toml` and
       `server.toml` and serves on the defaults in them, and a second boot
       changes nothing.
-- [ ] `ariadne config edit server.toml` opens an editor, validates on save, and
-      applies without a restart. Half met, and the tick was wrong. The editor is
-      `$EDITOR`, and a file that does not validate is refused with the line. But the
-      command takes the state root's own lock, so it works with the server stopped
-      and is refused while it runs. Submitting through the socket is the open task in
-      `06-config-cli.md`. Found by review.
+- [x] `ariadne config edit server.toml` opens an editor, validates on save, and
+      applies without a restart. Met 2026-09-13, after one earlier tick that was wrong.
+      Against a running server the command reads the file's text over the socket and opens
+      `$EDITOR` on a copy. It validates what is saved and sends it back, with the
+      revision it started from (ADR-025). A change that lands while somebody types is
+      refused, and the typing is kept. With no server running the
+      command still does the work itself under the state root's lock.
 - [x] A hand edit made with `vim` over SSH is detected, validated, applied, and
       appears in the audit log with origin `filesystem`. Met 2026-09-09 by
       `05-file-watcher.md` and `07-hot-reload.md`: the edit becomes a revision and
       the running server answers with it, with no restart.
-- [ ] An invalid or truncated config file does **not** take DNS down: the last
+- [x] An invalid or truncated config file does **not** take DNS down: the last
       known good snapshot keeps serving, the failure appears in logs and on
-      `/health`. Today a bad file stops a **start**, which is the right answer
-      before anything is running and not this criterion, which is about a
-      server already serving.
+      `/health`. Met 2026-09-13, and verified rather than reasoned about. Truncating
+      `server.toml` mid-array on a running server left `dig` answering. The log carried
+      the refusal and repeated it every thirty seconds, and `/health` answered with
+      `last_failure` naming the file, the line and the problem. A bad file still stops a
+      **start**, which is the right answer before anything is running.
 - [x] All settings readable and writable via `/api` with a published OpenAPI
       schema. Met 2026-09-09 for the files that exist, which are `node.toml` and
       `server.toml`. The endpoints for `blocking`, `clients` and `zones` arrive with
@@ -70,8 +73,10 @@ persistence hacks.
 5. `05-file-watcher.md` - `notify` with debouncing and rename awareness; events are
    hints, content hashes are truth; periodic reconcile; never substitute defaults for
    a damaged existing file.
-6. `06-config-cli.md` - `ariadne config edit|apply|show|validate`, taking the config
-   manager lock so hand editing has a conflict-free path (ADR-014).
+6. `06-config-cli.md` - `ariadne config edit|apply|show|validate|rollback`. With no
+   server running it takes the config manager lock, so hand editing has a conflict-free
+   path (ADR-014). With one running it sends the change over the socket, and the kernel
+   says which uid asked (ADR-025).
 7. `07-hot-reload.md` - snapshot builder, `arc_swap` publish, `watch` notification,
    listener reconciliation. Binding happens before the generation is published, so
    there is no rollback to get right.
@@ -130,8 +135,10 @@ reasoning and the open tasks.
 5. **The file watcher.** An edit made with an editor becomes a command. Events are
    hints and content hashes are the truth, and a file that will not parse is left
    alone rather than replaced with a default.
-6. **The command line.** `ariadne config validate|show|apply|edit`, taking the state
-   root's lock so a hand edit has a path that cannot race the server.
+6. **The command line.** `ariadne config validate|show|apply|edit|rollback`, two ways
+   round. With no server running it takes the state root's lock and does the work
+   itself. With one running it asks that server over the socket, and the kernel's peer
+   credential is what proves it (ADR-025).
 7. **Hot reload.** Preflight, commit, publish, in that order and under one lock. A
    listener is bound before the generation becomes current, so there is no rollback
    to get right.

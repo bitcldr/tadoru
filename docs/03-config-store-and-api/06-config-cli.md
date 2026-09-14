@@ -19,8 +19,12 @@ the server and puts you back in the editor with the message.
 
 The second is that two editors on one file lose each other's work. Nothing in a
 plain `vim /etc/ariadne/server.toml` says somebody else is editing it, or that
-the API is about to write it. `edit` takes the config manager's lock for the
-whole session, so the conflict is prevented rather than detected afterwards.
+the API is about to write it. `edit` answers that two ways, and which one depends on
+whether a server is running. With none, it holds the config manager's lock for the whole
+session, and a second session is refused. With a server running, it carries the revision
+it started from. A change that arrived while somebody was typing is then refused, with the
+revision that moved (ADR-025). Held or carried, the conflict is answered rather than
+discovered afterwards.
 
 Neither cost is a reason to forbid the direct edit. Both are reasons to offer
 something better for the people who want it.
@@ -48,15 +52,16 @@ that no longer matches its record, so the API is not there to roll back with
 
 An account is not configuration (ADR-021). It has no file to validate, no generation
 to show, and no revision to apply. `ariadne accounts list|add|role|password|remove`
-writes to `auth.sqlite` through the same owner lock these four take. So it needs the
-server stopped in the same way.
+writes to `auth.sqlite`, and it takes no lock: the state root's lock is about generations,
+which are files and one pointer, and a database orders its own writers. So these work
+beside a running server, and the four `config` commands are the ones with two paths.
 
 It exists for two moments. One is a first account on a machine where the API is not
 reachable yet. The other is a server nobody can log into, where this is the way back
 in. That used to be a hand edit of `users.toml`, and there is no such file now. The everyday way to change
 an account is the API, which works while the server runs.
 
-### `edit` in order
+### `edit` in order, with no server running
 
 1. Take the config manager's lock. Refuse quickly when somebody else has it,
    naming who.
@@ -129,10 +134,12 @@ That distinction matters for `show`: with a server running, the running
 configuration is what the server has in memory, and reading the files would show
 what is on disk, which is the same thing except in the seconds after an edit.
 
-## What was built, and what waits for the API
+## What was built
 
-Everything here works with the server stopped. Talking to a **running** server
-needs its socket, which is `09-http-api.md`, so a change while the server runs is
+Everything here works with the server stopped, and `apply`, `edit` and `rollback` also
+work with one running: they send the change over the socket, and the kernel's peer
+credential is what proves them (ADR-025). The paragraph below is what the first version
+did, before that path existed. A change while the server ran was
 refused with a message saying to stop it or to edit the file and let the watcher
 pick the edit up. `show` and `validate` work either way, because neither writes.
 
@@ -180,29 +187,74 @@ change that arrived during that is worth refusing. A script that wants the
 stricter behaviour has `edit` with a non-interactive editor, or a revision check
 of its own.
 
+## Two paths, and how one is chosen
+
+The state root belongs to one process. So there are two ways to make a change here, and
+which one runs depends on whether a server is answering on the socket.
+
+Offline, this command opens a `ConfigManager` of its own, takes the lock, and submits.
+That is the original path, and it runs on a stopped server. It is also the only way to
+reach a generation that a start refused.
+
+Online, the change goes to the server. `apply` sends `PUT` with the file's text and no
+`If-Match`. `edit` reads the text with `Accept: text/plain` and opens `$EDITOR` on a copy
+beside the runtime directory. It then sends the same `PUT`, with the revision it started
+from. `rollback` posts to the rollback route. None of them sends an idempotency key,
+because the server derives the identifier from the change and the revision that is
+running, which is the rule that keeps a change back to an older value a change of its own
+(ADR-025). Sending no key is also what asks the server for "unless it is already
+running", so an `apply` of unchanged text says so instead of spending a revision
+(`04-command-write-path.md`).
+
+The choice is made once, before anything is read or written, by connecting to the socket.
+Three answers and three meanings. A connection means a server is there, and the change
+goes to it. `ENOENT` or `ECONNREFUSED` means nobody is there, and this command does the
+work itself. Anything else, `EACCES` included, means a server this cannot reach, and the
+command refuses: falling back there would take a lock somebody holds.
+
+What proves the command to the server is the kernel, not a secret. The uid on the other
+end of the socket arrives with the connection, and the server accepts two of them: its
+own, and root. That uid can already do all of this offline, so this grants nothing new. It
+also keeps the workflow free of a token somebody has to make first. ADR-025 has the whole
+argument, including what it refuses and the two limits it carries.
+
 ## Tasks
 
 - [x] `ariadne config` subcommand group under `clap`. The root flags are global,
       so `--data-dir` reads the same before or after the subcommand.
 - [x] `validate <file>`: parse, validate, print the message, change nothing. No
-      state root, so it runs where the server is not installed.
+      state root, so it runs where the server is not installed. The argument is a path or
+      a config file's name, and a bare name that is not in the current directory is read
+      from the config root. `validate server.toml` outside that root used to fail while
+      `edit server.toml` worked, which is a difference nobody could see a reason for.
+      Found by the maintainer.
 - [x] `show [setting]`: the running configuration, whole or one dotted path, read
       from the active generation rather than from the config root.
 - [x] `apply <file>` and `apply -`: submit as `ReplaceFile`. Text that matches
       what is running says so instead of spending a revision number.
 - [x] `edit <file>`: claim, copy, `$EDITOR`, validate, submit, release.
 - [x] Reopen the editor after a validation failure, keeping the text.
-- [ ] Hold the config manager's lock over the socket, released when the
-      connection drops (needs the API in `09-http-api.md`).
+- Dropped: hold the config manager's lock over the socket, released when the
+      connection drops. A lock held for the length of an editor session stops every
+      other writer, the watcher included, for as long as the editor stays open.
+      `If-Match` gives `edit` the same protection and holds nothing (ADR-025).
 - [x] Offline: open a `ConfigManager` here and submit through it, never writing
       a file directly.
 - [x] Refuse to run offline while a server holds the state root.
 - [x] Keep the temporary file when a submission fails, and say where it is.
-- [ ] Talk to a running server over the Unix socket (needs `09-http-api.md`).
+- [x] Talk to a running server over the Unix socket. `apply`, `edit` and `rollback`
+      ask the socket first and do the work themselves when nobody answers there. The
+      kernel's peer credential is what proves the command, and the uid goes in the audit
+      row (ADR-025).
 - [x] `--json` on `show` and `validate`, for scripts.
-- [x] `ariadne accounts list|add|role|password|remove`, under the same owner lock. A
-      password comes from a file rather than from an argument, because an argument is
-      in the process list and in the shell's history.
+- [x] `ariadne accounts list|add|role|password|remove`, with no lock at all. The state
+      root's lock is about configuration generations, which are files and a pointer that
+      only one writer can flip. An account is a few statements in `auth.sqlite`, and
+      SQLite orders those: each write takes the database's write lock for its whole
+      transaction and waits its turn. So these commands work beside a running server, and
+      the last-administrator guard holds because its read and its write are one
+      transaction. A password comes from a file rather than from an argument, because an
+      argument is in the process list and in the shell's history.
 - [x] The command line refuses to demote or remove the last administrator who can
       log in, the same as the API. There is no file to repair that from.
 - [x] `rollback <revision>`, which runs an older revision's content again as a new
@@ -218,9 +270,16 @@ of its own.
 - **`edit` with an editor that changes nothing** makes no revision.
 - **`edit` with an editor that writes something invalid** reopens once, and
   leaves the file when the second attempt also fails.
-- **Two `edit` sessions**: the second is refused, naming the first.
-- **A killed editor releases the lock**, because the connection dropped, and the
-  next session takes it without anything to clean up.
+- **Two `edit` sessions with no server running**: the second is refused, naming the
+  first.
+- **A killed editor releases the lock**, because the process ended, and the next session
+  takes it without anything to clean up.
+- **`edit` against a running server, with a change landing in between**: refused with the
+  revision that moved, and the typing is kept at a named path.
+- **`apply` against a running server**: the change becomes a revision, and the same text
+  again says so rather than making a second one.
+- **The same commands with no server**: they take the lock and do the work themselves,
+  which is what `ariadne/tests/online_config.rs` asserts alongside the other two.
 - **Offline goes through the manager.** Apply a change with no server running,
   and assert a new revision, an audit row, and the generation directory.
 - **Offline is refused while a server is running**, naming the socket.

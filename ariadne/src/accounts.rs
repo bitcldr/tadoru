@@ -73,15 +73,29 @@ pub fn run(command: AccountCommand, roots: &Roots, now: i64) -> std::process::Ex
 
 fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Result<(), String> {
     config::make_roots(roots).map_err(|error| error.to_string())?;
-    // The same lock every other writer takes, so this cannot run beside the server
-    // (`06-config-cli.md`).
-    let _claim = state::Owner::take(&roots.state.path).map_err(|error| {
-        format!(
-            "{error}\nthis needs the state root to itself. Use the management API \
-             while the server runs, or stop the server first"
-        )
-    })?;
+
+    // No lock, for a read or for a write. These commands work beside a running server.
+    //
+    // The state root's lock exists because two processes writing configuration
+    // generations would each stage directories and flip one pointer without seeing the
+    // other, and no database serializes that. An account is not configuration (ADR-021):
+    // a change to one is a few statements in `auth.sqlite`, and SQLite is what orders
+    // them. Every write here takes the write lock for its whole transaction, checks what
+    // it needs inside that transaction, and waits its turn when the server is writing
+    // (`state::open::BUSY_TIMEOUT`).
+    //
+    // So the rule that this needed the server stopped was a rule about the wrong thing.
+    // The last-administrator guard is the one invariant that a second writer could have
+    // broken, and it holds because the read and the write are one transaction. Found by
+    // the maintainer.
     let store = AuthStore::open(&roots.state.path).map_err(|error| error.to_string())?;
+
+    // The token goes when somebody can administer, whichever command got them there.
+    let settle = |outcome: Result<(), String>| -> Result<(), String> {
+        outcome?;
+        settle_setup_token(&store, roots);
+        Ok(())
+    };
 
     match command {
         AccountCommand::List => list(&store),
@@ -90,19 +104,19 @@ fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Result<(), St
             role,
             password_file,
             display,
-        } => add(
+        } => settle(add(
             &store,
             &name,
             &role,
             password_file.as_deref(),
             display.as_deref(),
             now,
-        ),
-        AccountCommand::Role { name, role } => change_role(&store, &name, &role, now),
+        )),
+        AccountCommand::Role { name, role } => settle(change_role(&store, &name, &role, now)),
         AccountCommand::Password {
             name,
             password_file,
-        } => set_password(&store, &name, &password_file, now),
+        } => settle(set_password(&store, &name, &password_file, now)),
         AccountCommand::Remove { name } => remove(&store, &name, now),
     }
 }
@@ -181,6 +195,32 @@ fn add(
     Ok(())
 }
 
+/// Take the setup token away once somebody can administer this server.
+///
+/// A start with no administrator writes a token, and redeeming it makes one (ADR-008).
+/// Making one here does the same job, so the token has nothing left to do, and a secret
+/// with nothing left to do is a secret to remove. The API's setup route already does this
+/// after it redeems one.
+///
+/// It became reachable when these commands stopped needing the server stopped: the token
+/// a start wrote could sit in the state root, still redeemable, after somebody made an
+/// administrator beside the running server. Found by review.
+fn settle_setup_token(store: &AuthStore, roots: &Roots) {
+    let usable = store.accounts().is_ok_and(|accounts| {
+        accounts
+            .iter()
+            .any(|account| account.role.may_manage_accounts() && account.can_log_in())
+    });
+    if !usable {
+        return;
+    }
+    if let Err(error) = api::setup::forget(&roots.state.path, store) {
+        // Said rather than returned: the account is made, and a token that outlives it is
+        // worth an operator's attention rather than a failed command.
+        eprintln!("ariadne accounts: the setup token could not be removed: {error}");
+    }
+}
+
 fn change_role(store: &AuthStore, name: &str, role: &str, now: i64) -> Result<(), String> {
     let role = role_named(role)?;
     let account = found(store, name)?;
@@ -197,7 +237,23 @@ fn change_role(store: &AuthStore, name: &str, role: &str, now: i64) -> Result<()
         .change_account(&account.id, &change, &by_the_command_line(), now)
         .map_err(|error| error.to_string())?
     {
-        state::Changed::Applied(_) => println!("{name} has the {} role now", role.label()),
+        // The account the store changed, by the name it has now. A name is resolved
+        // once, before the write, so a rename that landed in between means this reached
+        // the account that had the name. Saying which account it was is what makes that
+        // visible instead of silent. The API acts by identifier for the same reason
+        // (ADR-021, ADR-026). Found by review.
+        state::Changed::Applied(account) => {
+            if account.name == name {
+                println!("{name} has the {} role now", role.label());
+            } else {
+                println!(
+                    "the account that was called {name} is called {} now, and it has the \
+                     {} role",
+                    account.name,
+                    role.label()
+                );
+            }
+        }
         state::Changed::Missing => return Err(no_such_account(name)),
         state::Changed::LastAdministrator => return Err(last_administrator(name)),
         state::Changed::NameTaken => {
@@ -213,11 +269,23 @@ fn set_password(store: &AuthStore, name: &str, file: &Path, now: i64) -> Result<
     let verifier = ariadne_core::hash_password(&password)
         .map_err(|error| format!("that password could not be hashed: {error}"))?;
 
-    // No expected verifier: this is the recovery path, and whoever runs it holds the
-    // state root rather than the password. The sessions opened with the old one go with
-    // it, in the same transaction.
+    // The verifier this read, so a password the API replaced in between is not written
+    // over. Passing nothing here was safe while this command held the state root to
+    // itself, and it stopped being safe when it let go of it: the server could set a
+    // password between the read above and the write below, and this would replace it
+    // without either side knowing. Found by review.
+    //
+    // An account with no password yet has nothing to expect, so two first passwords race
+    // and the last one wins. Both callers wrote the same intent, and neither replaced
+    // anything.
     match store
-        .set_password(&account.id, &verifier, None, &by_the_command_line(), now)
+        .set_password(
+            &account.id,
+            &verifier,
+            account.verifier.as_deref(),
+            &by_the_command_line(),
+            now,
+        )
         .map_err(|error| error.to_string())?
     {
         state::Replaced::Applied => {
@@ -225,7 +293,10 @@ fn set_password(store: &AuthStore, name: &str, file: &Path, now: i64) -> Result<
         }
         state::Replaced::Missing => return Err(no_such_account(name)),
         state::Replaced::Moved => {
-            return Err(String::from("that password was changed while this ran"));
+            return Err(format!(
+                "somebody changed {name}'s password while this ran, so nothing was \
+                 written. Run it again"
+            ));
         }
     }
     Ok(())
@@ -237,8 +308,18 @@ fn remove(store: &AuthStore, name: &str, now: i64) -> Result<(), String> {
         .remove_account(&account.id, &by_the_command_line(), now)
         .map_err(|error| error.to_string())?
     {
-        state::Removed::Applied(_) => {
-            println!("{name} is gone, with their tokens and their sessions");
+        // By the name it had when it went, which is not always the name that was typed:
+        // see the note in `change_role`.
+        state::Removed::Applied(account) => {
+            if account.name == name {
+                println!("{name} is gone, with their tokens and their sessions");
+            } else {
+                println!(
+                    "the account that was called {name} is gone, and it was called {} by \
+                     then, with its tokens and its sessions",
+                    account.name
+                );
+            }
         }
         state::Removed::Missing => return Err(no_such_account(name)),
         state::Removed::LastAdministrator => return Err(last_administrator(name)),
