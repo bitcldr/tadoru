@@ -95,13 +95,12 @@ Every failure a handler raises is a problem document, as `application/problem+js
 carries a stable `type`, a `title` that is the same for every failure of that kind, and a
 `detail` about this one. [api.md](api.md) lists the answers each route gives.
 
-Four requests never reach a handler, and those answer with a bare status and no problem
-document:
+A body this server cannot read is a problem document too: one that is not JSON, one whose
+JSON the route cannot use, a missing content type, and a `PUT` body that is not text. Each
+names the part that is wrong.
 
-- a body that is not JSON,
-- a content type a route does not take,
-- a body past the size limit,
-- a request that outlives the timeout.
+Two answers are the framework's own, with a bare status and no problem document. A body
+past the size limit is one, and a request that outlives the timeout is the other.
 
 ## The command line refuses
 

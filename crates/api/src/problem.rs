@@ -227,6 +227,132 @@ impl From<&CommandError> for Problem {
     }
 }
 
+/// A JSON body, refused with a problem document.
+///
+/// `axum::Json` refuses a body its own way: a bare status and a line of text. A client
+/// that matches on the problem type gets neither, and this API says every failure a
+/// handler raises is a problem document (`09-http-api.md`). So the extractor is ours, and
+/// it is a thin one: `Json` still does the work, and this turns its refusal into the shape
+/// the rest of the API answers with.
+///
+/// For a route that needs no credential. A route that needs one reads the body after it
+/// knows who is calling, with [`json_of`], because a caller told their content type is
+/// wrong has learned that the route exists and that nothing checked them first.
+#[derive(Debug)]
+pub struct Body<T>(pub T);
+
+impl<T, S> axum::extract::FromRequest<S> for Body<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = Problem;
+
+    async fn from_request(
+        request: axum::extract::Request,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        match axum::Json::<T>::from_request(request, state).await {
+            Ok(axum::Json(value)) => Ok(Self(value)),
+            Err(refused) => Err(Problem::from(&refused)),
+        }
+    }
+}
+
+impl From<&axum::extract::rejection::JsonRejection> for Problem {
+    /// What a body this server cannot read answers with.
+    ///
+    /// Four reasons and three statuses, which are the ones `Json` distinguishes. The
+    /// detail is the rejection's own sentence, because it names the field or the byte.
+    fn from(refused: &axum::extract::rejection::JsonRejection) -> Self {
+        use axum::extract::rejection::JsonRejection;
+
+        match refused {
+            JsonRejection::JsonDataError(inner) => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unreadable-body",
+                "The body is JSON this route cannot use",
+                inner.body_text(),
+            ),
+            JsonRejection::JsonSyntaxError(inner) => Self::new(
+                StatusCode::BAD_REQUEST,
+                "unreadable-body",
+                "The body is not JSON",
+                inner.body_text(),
+            ),
+            JsonRejection::MissingJsonContentType(inner) => Self::new(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "wrong-content-type",
+                "This route takes application/json",
+                inner.body_text(),
+            ),
+            other => Self::new(
+                StatusCode::BAD_REQUEST,
+                "unreadable-body",
+                "The body could not be read",
+                other.body_text(),
+            ),
+        }
+    }
+}
+
+/// One JSON body, read after the caller is known.
+///
+/// The same answers [`Body`] gives, for a handler that took the bytes so it could
+/// authenticate first. A route that needs a credential says 401 before it says anything
+/// about a body.
+pub fn json_of<T: serde::de::DeserializeOwned>(
+    headers: &axum::http::HeaderMap,
+    body: &[u8],
+) -> Result<T, Problem> {
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|kind| {
+            let kind = kind.split(';').next().unwrap_or_default().trim();
+            kind == "application/json" || kind.ends_with("+json")
+        });
+    if !json {
+        return Err(Problem::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "wrong-content-type",
+            "This route takes application/json",
+            "send `content-type: application/json` with the body",
+        ));
+    }
+    serde_json::from_slice(body).map_err(|error| {
+        // A missing field, a wrong type, or a syntax error, with the line and column
+        // serde reports. A caller fixing a body needs to know which part of it.
+        let status = if error.is_syntax() || error.is_eof() {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::UNPROCESSABLE_ENTITY
+        };
+        Problem::new(
+            status,
+            "unreadable-body",
+            "The body is not one this route can use",
+            error.to_string(),
+        )
+    })
+}
+
+/// One text body, read the same way.
+///
+/// `PUT` of a configuration file takes the file's own text. A body that is not UTF-8 is
+/// not a file this server can write, and it used to answer with the framework's bare
+/// status.
+pub fn text_of(body: &[u8]) -> Result<String, Problem> {
+    String::from_utf8(body.to_vec()).map_err(|error| {
+        Problem::new(
+            StatusCode::BAD_REQUEST,
+            "unreadable-body",
+            "The body is not text",
+            format!("a configuration file is UTF-8, and this is not: {error}"),
+        )
+    })
+}
+
 impl IntoResponse for Problem {
     fn into_response(self) -> Response {
         let status = self.status();
