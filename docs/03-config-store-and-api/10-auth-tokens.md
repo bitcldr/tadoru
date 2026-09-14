@@ -25,6 +25,13 @@ No RFC. ADR-008 decides the setup token flow. ADR-021 decides that an account is
 one object in one store, and ADR-012 rule 5 still decides that no secret is ever
 configuration.
 
+Two things prove a caller here, and a third arrived with the command line. A bearer
+token acts as the account that made it. A session cookie acts as the account that logged
+in, and a change with one echoes the session's forgery token. Neither is what
+`ariadne config apply` sends: on the socket, the kernel says which uid connected, and the
+server accepts its own uid as an operator for the configuration routes (ADR-025). That
+path has no account behind it and no secret in it, and the audit row records the uid.
+
 ### An account is one object, in one store
 
 `auth.sqlite` holds the whole of it: the name somebody logs in with, the role, the
@@ -324,8 +331,8 @@ credential exists left a server whose last administrator was demoted with no way
 in. Found by review.
 
 The way back has changed. There is no `users.toml` to hand-edit. It is
-`ariadne accounts` with the server stopped, or the setup token that a start writes
-for a server nobody can administer.
+`ariadne accounts`, which needs no credential and no stopped server, or the setup token
+that a start writes for a server nobody can administer.
 
 ### Each operation has its own outcome
 
@@ -473,6 +480,11 @@ browser automatically, and a bearer token is not.
       TLS, which arrives with the transports in phase 08. On a socket, or on
       plain HTTP, that flag stops the cookie from being sent at all.
 - [x] Cross-site request forgery protection for cookie-authenticated requests.
+- [ ] Move the account writes off the request thread. Reading one row on the thread is
+      deliberate, and writing was too while one process wrote `auth.sqlite`. A second
+      writer arrived with ADR-026, and a writer waits for another writer now. So a write on
+      a worker thread can hold that thread for as long as `state::open::BUSY_TIMEOUT`. The
+      hashing already goes to `spawn_blocking`, and these belong with it. Found by review.
 - [ ] Rate limit failed attempts per address. Counted per identifier instead: the
       only listener is a socket, and a socket has no address. The per-address form
       arrives with the TCP listener (`09-http-api.md`).

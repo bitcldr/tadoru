@@ -6,6 +6,7 @@
 mod accounts;
 mod cli;
 mod listeners;
+mod socket;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -148,11 +149,14 @@ fn main() -> std::process::ExitCode {
     // The server's structured log would put a timestamp and a level in front of
     // every line somebody typed a command to read.
     if let Some(Command::Config { what }) = args.command.clone() {
-        // `validate` reads one file and nothing else, so it runs before the roots
-        // are worked out. A damaged `bootstrap.toml` used to stop it, which is the
-        // opposite of what a command for checking files is for. Found by review.
+        // `validate` reads one file, so it runs before `bootstrap.toml` is read. A
+        // damaged bootstrap file used to stop it, which is the opposite of what a
+        // command for checking files is for. Found by review.
+        //
+        // The flags still decide the roots, because `validate server.toml` means the
+        // config file of that name and `--data-dir` is what says where that is.
         if let cli::ConfigCommand::Validate { .. } = what {
-            return cli::run(what, &Roots::platform_defaults());
+            return cli::run(what, &Roots::resolve(&args.roots(), &Bootstrap::default()));
         }
 
         let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {

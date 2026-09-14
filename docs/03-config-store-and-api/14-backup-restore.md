@@ -271,10 +271,25 @@ the order the rest of this phase already has: the owner lock, then the manager's
 mutex, then a SQLite transaction. A deadlock between a backup and a command cannot
 happen, because the two cannot both be running.
 
-The cost is real and it is stated here rather than discovered: a backup needs the
-server stopped. The gate was for an online backup, taken while
-the server answers queries. It arrives with whatever needs it. The exit criterion of
-this phase is a round trip, and a round trip does not need one.
+The cost was real and it was stated here rather than discovered: a backup needed the
+server stopped. That is no longer the rule, and it needed no gate either (ADR-027).
+
+`ariadne backup` takes the lock where nothing holds it, and runs without it where a
+server does. What it needs is not stillness but two facts that were already true. Each database
+goes through SQLite's own backup interface, which is consistent against a live one. And a
+generation directory never changes after it is written, because a change makes a new
+directory and flips a pointer.
+
+What the lock did give was the whole store at one moment. Without it, a generation can be
+half staged and pruning can take an old one away while the copy runs. So an online backup
+carries the revisions whose content is what was recorded for them. It writes a pointer
+naming the revision that was running, and says how many it carried. A revision it left out
+is one a restore of that archive cannot roll back to.
+
+A restore still needs the server stopped, because it replaces the files a server is
+reading. And a backup checks the restore mark before it starts and again before it
+finishes. A restore that began beside it makes half of what this copied one installation
+and half another, so the archive is deleted rather than kept.
 
 ### Encryption
 
@@ -298,6 +313,10 @@ Review was right that the layout and the first version of this file disagreed.
 
 ## Tasks
 
+- [x] A backup beside a running server, which needed no gate (ADR-027). It takes the
+      lock where that is free, carries the revisions that verify where it is not, and says
+      how many. `ariadne/tests/online_config.rs` backs up a running server, restores the
+      archive, and starts on it.
 - [x] The quiesce, which is the state root's own lock rather than a gate of its
       own. The section above says why, and what it costs.
 - [x] `ariadne backup [--output] [--include-telemetry] [--passphrase-file]`.

@@ -435,7 +435,8 @@ set up. Two rounds of review had already found defects that all came from it.
   - Accounts are not hand-editable. When nobody can log in, `ariadne accounts` is
     the way in, and it needs the server stopped, the same as `ariadne config apply`.
     The setup token still covers a server with no administrator who can log in
-    (ADR-008).
+    (ADR-008). **Superseded by ADR-025 and ADR-026:** neither command needs the server
+    stopped now.
   - A state root from an earlier build keeps no accounts. The schema makes the new
     tables and drops the old ones without carrying rows: a credential is half an
     account, and the role that went with it was in a file the migration cannot read.
@@ -603,3 +604,168 @@ belongs.
   - The root `README.md` becomes the front door to both trees rather than to `docs/`.
   - Reversing this means one tree again, and moving `manual/` back under `docs/` with
     `reference::PAGE` and every link changed. Nothing else depends on the split.
+
+## ADR-025: The command line proves itself with the kernel's word on the socket (supersedes part of ADR-014)
+
+Decided 2026-09-13, to close the phase 03 exit criterion that `ariadne config edit` works
+while the server runs.
+
+- **Context:** One process owns the state root, so a command that takes the lock is
+  refused while a server holds it (`owner.rs`). That left `config apply` and
+  `config edit` working only with the server stopped, which is the opposite of the
+  workflow they exist for: somebody reaches a running homelab server over SSH and
+  changes one setting. The API can do it, and the API wants a credential on every
+  route, so the question was what proves the command line. Three answers were on the
+  table. A bearer token from a file or an environment variable keeps one authentication
+  model, and makes the simplest local workflow need a secret first. Trusting anybody who
+  can open the socket makes the socket's mode the whole boundary. Review refused that
+  once already: a management interface any local process can call is a management
+  interface with no authentication. Or the kernel can say who connected.
+- **Decision:**
+  1. The API accepts the kernel's peer credential on the socket, for the configuration
+     routes and the revisions routes and for nothing else. `SO_PEERCRED` is not
+     something a caller can claim. It never appears in a header, and the accept loop
+     decides it before a handler ever sees one.
+  2. Two uids count: the uid the server runs as, and root. That uid already owns the
+     state root and the lock that guards it, so it can make every one of these changes
+     offline. Authenticating it over the socket grants it nothing it did not have. The
+     rest of the service group gets nothing, and still logs in.
+  3. The role is `operator`, not `admin`. It changes the configuration and rolls back.
+     It does not touch who exists, which stays with `ariadne accounts` and the state
+     root's own lock.
+  4. The audit row records `uid:998` rather than a name. Turning a uid into a person
+     needs the password database, and a management interface that reads that to write an
+     audit row is a management interface with a new failure mode.
+  5. `config apply` and `config rollback` send no `If-Match`, because `apply` means
+     "make this the configuration, whatever is current" (`06-config-cli.md`).
+     `config edit` sends the revision it started from, so a change that arrived while
+     somebody was typing is refused rather than replaced.
+  6. The command line sends no `Idempotency-Key`. The server derives the identifier
+     from the change and the revision that is running. That rule makes a bare retry one
+     command, and it keeps a later change back to an older value a change of its own. A
+     key derived from the change alone has no time in it: set A, set B, set A again, and
+     the third one carries the first one's key. It is then answered as already applied,
+     without applying anything. The first version of this sent such a key, and review
+     caught it.
+- **Supersedes part of ADR-014:** that decision said `config edit` takes the config
+  manager's lock. It still does with no server running. Against a running server it
+  holds nothing and sends the revision instead. ADR-014's reasoning holds. There is no
+  compare-and-swap for a file, so the answer is a lock or an ordered write path, and
+  `If-Match` is the second of those. The older plan was a lock held for the length of
+  somebody's editor session. That lock stops every other writer, the watcher included,
+  for as long as an editor stays open.
+- **Consequences:**
+  - `GET /api/server` and `GET /api/node` answer with the file's own text for
+    `Accept: text/plain`. An editor needs the comments, and a JSON object has none.
+  - A change that writes what is already running spends no revision number. The write
+    path answers that under its own lock, for a caller that asks
+    (`04-command-write-path.md`). The API asks for a request with no key, and the command
+    line asks for an offline apply. The first version compared the text in the command line
+    before sending. Review found that a change from somebody else landing in between made
+    the answer a statement about a configuration nobody had looked at.
+  - The command decides between the two paths by asking the socket first. Nobody
+    answering means it does the work itself. A socket it cannot reach is a refusal
+    rather than an absence, because a fallback there takes a lock the server holds.
+  - Two limits are written down rather than hidden. A binary that runs with the service
+    uid authenticates as that uid, whatever real user started it, which is what a
+    set-user-ID binary does everywhere. A process that hands its connected socket to
+    another process hands the decision with it, the same way a leaked token travels.
+    Review named both.
+  - A container that shares the runtime directory without the state root gains a write
+    path it does not have offline. Nothing ships such an arrangement, and the packaging
+    in phase 04 keeps the socket beside the state root.
+  - When a TCP listener arrives with TLS (ADR-018), this path does not travel with it.
+    The kernel has nothing to say about a caller on a network address.
+
+## ADR-026: An account change needs no lock on the state root (supersedes part of ADR-021)
+
+Decided 2026-09-13, after the maintainer asked why adding an account needed the server
+stopped.
+
+- **Context:** Every `ariadne accounts` subcommand took the state root's exclusive lock,
+  so all five were refused while a server was running. The refusal spoke of two writers
+  each writing configuration generations without seeing the other. That is true of a
+  configuration change, and not of an account. A configuration change stages a directory
+  and flips one pointer, and no database orders that for us. An account change is a few
+  statements in `auth.sqlite`, and ordering statements is what a database does. The lock
+  was there because one function took it for all five subcommands.
+- **Decision:**
+  1. No `ariadne accounts` subcommand takes the state root's lock. All five work beside a
+     running server.
+  2. SQLite is what serializes them. Every write to `auth.sqlite` takes the database's
+     write lock for its whole transaction with `BEGIN IMMEDIATE`, so a read that decides
+     a write cannot be split by another writer. The last-administrator guard is the
+     invariant that needed this, and it is inside the transaction that removes or demotes.
+  3. Every store connection waits for another writer rather than failing at once, up to
+     `state::open::BUSY_TIMEOUT`. Without it the loser of a race reads "database is
+     locked" in the same millisecond. That is a refusal about timing rather than about
+     anything somebody did.
+  4. A migration takes the write lock first and reads the version again with it held, so
+     two processes opening a fresh database do not both apply the same migration. Finding
+     the work already done is not a way past the version check. A database beyond what
+     this build knows is refused, whichever process took it there.
+  5. A write that reads first passes what it read. `ariadne accounts password` sends the
+     verifier it saw, so a password the API replaced in between is not written over.
+  6. The state root's lock keeps every other job it had: the configuration write path, a
+     backup and a restore.
+- **Supersedes part of ADR-021:** the sentence that said `ariadne accounts` needs the
+  server stopped, the same as `ariadne config apply`. Neither is true now. ADR-025 gave
+  `config apply` a path through the running server, and this gives the account commands a
+  path of their own.
+- **Consequences:**
+  - `05-storage-layout.md` said one writer per file, always. For `auth.sqlite` that is now
+    one writer at a time rather than one writer: the server and the command line both
+    write it, and the database orders them.
+  - The command line resolves a name to an identifier before it writes, and the write acts
+    on that identifier. A rename that lands in between means the change reaches the
+    account that had the name. The API acts by identifier for this reason (ADR-021), and
+    the command line prints the account it changed.
+  - Two writers can now meet, so a refusal can be about timing. `password` says the
+    password moved and asks for another run, rather than replacing what it did not read.
+  - An older binary and a newer one must not share a state root. That was already true,
+    and two writers make it easier to reach: the older one now refuses on a schema it does
+    not know rather than writing under it.
+
+## ADR-027: A backup runs beside a running server (supersedes part of 14-backup-restore.md)
+
+Decided 2026-09-13, because the maintainer did not want to stop the server to take a
+backup.
+
+- **Context:** `ariadne backup` took the state root's lock, so it was refused while a
+  server was running. That lock was reused as the quiesce: with the server stopped nothing
+  is writing, so there is nothing to hold still. The cost was written down at the time and
+  is what somebody meets: a backup of a homelab DNS server meant a gap in DNS. Most of an
+  online backup already worked. Each database is copied through SQLite's own backup
+  interface, which is consistent against a live one. And a generation directory never
+  changes after it is written, because a change makes a new one and flips a pointer
+  (ADR-013).
+- **Decision:**
+  1. `ariadne backup` takes the state root's lock where nothing holds it, and runs
+     without it where a server does. Neither the lock nor a server on the socket is a
+     refusal: a state root this cannot lock and cannot explain is not one to read.
+  2. With the lock, the archive carries the whole generation store, which is what it
+     always did.
+  3. Without it, the archive carries the revisions whose content is what was recorded for
+     them, and a pointer this writes naming the revision that was running. A generation
+     being staged is on disk and not recorded, and one that was refused does not match its
+     record. A restore refuses either, so carrying one is carrying a refusal.
+  4. The count goes in the output. A revision the archive left out is a revision a restore
+     of that archive cannot roll back to, and an operator reads that rather than
+     discovering it later.
+  5. A restore still needs the server stopped. It replaces the files a server is reading,
+     which is a different thing from copying them.
+  6. A backup checks the restore mark before it starts and again before it finishes. A
+     restore that began beside it makes half of what it copied one installation and half
+     another, and the archive is deleted rather than kept.
+- **Consequences:**
+  - An archive taken online holds a control database that can know a revision the archive
+    does not carry. A start reads the pointer, which names a revision that is there, so it
+    serves. A rollback to the missing one is refused with the message that says the
+    generation is not there.
+  - Two backups can run at once now, and neither writes anything, so nothing breaks.
+  - The archive is a little weaker than the offline one, and the difference is the
+    generations it left out. Both restore.
+  - `14-backup-restore.md` said a backup needs the server stopped, and its section on the
+    quiesce said the gate for an online backup arrives with whatever needs it. This is
+    that, and it needed no gate. The lock is taken where it is free and skipped where it
+    is held.
