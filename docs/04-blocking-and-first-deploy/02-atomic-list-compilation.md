@@ -231,6 +231,9 @@ fetched      seconds since the epoch                    i64
 body         blake3 of the body as fetched              32 bytes
 counts       lines, rules, duplicates, ignored,         6 x u32
              unsupported, invalid
+unread       the shapes inside `unsupported`:            7 x u32
+             modifier, regex, wildcard, leading dot,
+             cosmetic, url, other
 declared     the count the header declared, or zero     u32
 expires      the expiry the header declared, in          u32
              minutes, or zero
@@ -250,6 +253,10 @@ normalization rules and the compiler version. A change to any of those means the
 set is not what this build produces. The artifact is then ignored, and the body is compiled
 again with no fetch. Without the fingerprint, a change to the reader is invisible and the
 old set keeps serving. Review found that as well.
+
+The `unread` counts are the breakdown `03-abp-syntax.md` needs. One number called
+`unsupported` cannot answer "nine modifier rules and 22 regular expressions", and that is the
+answer an operator wants when a list stops working.
 
 The `title` and `listver` fields are the publisher's own words about the file, taken from
 the header. Hagezi's pro list gives its title as `HaGeZi's Multi PRO` and its version as
