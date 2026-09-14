@@ -56,15 +56,14 @@ A program sends `$A`. A browser sends the cookie, and then every change also nee
 Four routes answer without credentials: `GET /api/health`, `GET /api/openapi.json`,
 `POST /api/setup` and `POST /api/session`. Everything else answers 401 without one.
 
-Every failure a handler raises is a problem document (RFC 9457), as
-`application/problem+json`. A failure about a file also names the setting and the line.
-A request that never reaches a handler gets no problem document. Four of those answer
-with a bare status from the framework:
+Every failure is a problem document (RFC 9457), as `application/problem+json`. That
+includes a body this server cannot read: one that is not JSON, one whose JSON a route
+cannot use, a missing content type, and a `PUT` body that is not text. A failure about a
+file also names the setting and the line.
 
-- a body that is not JSON,
-- a content type this route does not take,
-- a body past the size limit,
-- a request that outlives the timeout.
+Two answers are the framework's own, with a bare status and no problem document. A body
+past the size limit is one, and a request that outlives the timeout is the other. Neither
+reaches a handler.
 
 Two kinds of example need a value of yours before they answer as printed. A path
 parameter carries a value of the shape a real one has, and it names nothing on your
@@ -171,6 +170,7 @@ Open: no credentials, because this is where credentials are presented.
 | 200 | [`Identity`](#schema-identity) as `application/json` | Logged in, with the cookie set |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body this cannot read |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | Those are not credentials this server knows |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts for that name |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time |
@@ -209,6 +209,7 @@ Open: no credentials, because the token is the credential and it works once.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body this cannot read |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | Not the setup token, or it is spent |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | An account with that name already exists |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A name this server will not carry, or a password too short to be one |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
@@ -290,6 +291,7 @@ Role: `operator` or `admin`.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, or a change already refused |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown |
@@ -328,6 +330,7 @@ Role: `operator` or `admin`.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, or a change already refused |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed |
@@ -425,6 +428,7 @@ Role: `operator` or `admin`.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, or a change already refused |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown |
@@ -463,6 +467,7 @@ Role: `operator` or `admin`.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, or a change already refused |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed |
@@ -781,6 +786,7 @@ Role: your own, whatever your role, or anybody's with `admin`.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or the current password is wrong |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | Somebody else's password, without the role for it, or a session cookie without its forgery token |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | No account with that identifier |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A password too short to be one |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |

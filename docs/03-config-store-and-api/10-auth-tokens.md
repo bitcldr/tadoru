@@ -480,14 +480,17 @@ browser automatically, and a bearer token is not.
       TLS, which arrives with the transports in phase 08. On a socket, or on
       plain HTTP, that flag stops the cookie from being sent at all.
 - [x] Cross-site request forgery protection for cookie-authenticated requests.
-- [ ] Move the account writes off the request thread. Reading one row on the thread is
-      deliberate, and writing was too while one process wrote `auth.sqlite`. A second
-      writer arrived with ADR-026, and a writer waits for another writer now. So a write on
-      a worker thread can hold that thread for as long as `state::open::BUSY_TIMEOUT`. The
-      hashing already goes to `spawn_blocking`, and these belong with it. Found by review.
+- [x] Every account write goes to `spawn_blocking`, and every read stays on the request
+      thread. Reading is one indexed row with no lock to wait for. Writing takes the
+      database's write lock and waits for another writer up to
+      `state::open::BUSY_TIMEOUT`, which is a wait a worker thread must not hold, and the
+      command line is a second writer now (ADR-026). Making an account, changing one,
+      removing one, a password, a token written or revoked, a session started or ended,
+      and the pruning of expired sessions: all of them. Found by review.
 - [ ] Rate limit failed attempts per address. Counted per identifier instead: the
-      only listener is a socket, and a socket has no address. The per-address form
-      arrives with the TCP listener (`09-http-api.md`).
+      only listener is a socket, and a socket has no address. **Phase 08** brings the
+      TCP listener that gives a caller an address, because ADR-018 holds one back until
+      the encrypted transports can give it TLS. Until then there is no address to count.
 - [x] A `Secret` type that redacts itself in `Debug` and `Display`.
 - [ ] A node that joins a cluster takes an authentication snapshot before its
       management API answers, and later account changes arrive as ordered secret
