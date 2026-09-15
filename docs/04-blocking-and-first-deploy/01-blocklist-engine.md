@@ -52,6 +52,12 @@ symbolic link anywhere along it. Phase 03 left both checks for the first setting
 names a path, and this is that setting
 (`03-config-store-and-api/02-config-files.md`).
 
+Those checks run where the generation is checked, and the body is read later on the timer. So
+the reader checks the path again when it opens the file, and the task below says so. A link
+made between the two is the case that needs it. What neither check sees is a hard link inside
+the root to a file outside it: nothing cheap tells one from an ordinary file, and making one
+needs the write access that would let somebody edit the list itself.
+
 A file source is read on the same timer as a URL source. Its modification time and size
 take the place of the entity tag, so a file that has not changed costs a `stat` call.
 
@@ -588,24 +594,33 @@ request allocates only where it prints the rule for the log row.
       the paragraphs above say why a structure that wins every lookup is not the one that
       ships. `crates/blocklist/benches/matcher.rs` reads a real list where
       `ARIADNE_BENCH_LIST` names one.
-- [ ] `blocking.toml` in `config`: sources with `url` or `path`, `subtree`, `exceptions`,
+- [x] `blocking.toml` in `config`: sources with `url` or `path`, `subtree`, `exceptions`,
       the manual entries, and the `id` rules. Every setting arrives with its row in
-      `manual/configuration.md`, which a test holds it to.
-- [ ] The path checks phase 03 deferred: no escape from the config root, and no symbolic
-      link, for a `path` source.
-- [ ] The bounds phase 03 deferred: the size of a configuration file and the number of
-      entries in a list, with the refusal naming both numbers.
-- [ ] Compile the manual entries while the generation is checked, and carry them in the
-      published snapshot.
+      `manual/configuration.md`, which a test holds it to. The file is optional, so a
+      generation written before it existed still starts.
+- [x] The path checks phase 03 deferred: no escape from the config root, and no symbolic
+      link, for a `path` source. Both, because a link inside the root can point anywhere, so
+      the shape of a path proves nothing by itself. Every step is checked rather than the
+      last one, and a file that is not there yet is a fetch that fails later rather than a
+      revision nobody can commit.
+- [x] The bounds phase 03 deferred: the size of a configuration file and the number of
+      entries in a list, with the refusal naming both numbers. One file holds 4 mebibytes,
+      one file names 64 sources, and each of the two entry lists holds 10,000.
+- [x] Compile the manual entries while the generation is checked, and carry them in the
+      published snapshot. `Snapshot::new` takes them, so a revision cannot be published with
+      blocking that is silently the default.
 - [ ] The blocking test in `pipeline`, after the protocol checks and before the cache, with
       the log row carrying `block_list` and `block_rule`.
 - [ ] The HTTPS client: TLS through rustls with the platform trust store, https only, three
       redirects at most, gzip with the limit on the decoded stream, and the timeout.
 - [ ] A `path` source read on the same timer, with size and modification time in place of
-      the entity tag.
+      the entity tag. It checks the path again as it opens the file: the check in `config`
+      runs when the revision is made, and a symbolic link can arrive after that.
 - [ ] `ariadne blocklist import` and `export` for the manual entries, all or nothing,
       through the write path, with their rows in `manual/cli.md`.
-- [ ] A fuzz target for `read_line`, with seeds from the real formats.
+- [x] A fuzz target for `read_line`, with seeds from the real formats. It holds the reader
+      to answering every line, and to a name that reads back as itself and keys the way it is
+      stored. 4.8 million runs found no crash, and the target is in both CI fuzz matrices.
 - [ ] A test that reads the four real files this feature is built against: Hagezi's
       `wildcard/pro-onlydomains.txt` and `wildcard/pro.txt`, and OISD's `domainswild2` and
       `domainswild`. The bodies are fixtures in the repository rather than a network call in

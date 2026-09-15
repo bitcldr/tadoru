@@ -96,12 +96,65 @@ pub struct Server {
     pub retention_days: Option<u32>,
 }
 
+/// `blocking.toml`: the lists this server blocks from, and the names an operator decided
+/// about.
+///
+/// Entries rather than settings, so this file carries no scalar of its own. Each list is a
+/// TOML array of tables: `[[source]]`, `[[block]]` and `[[allow]]`.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Blocking {
+    /// The lists to block from, in the order they are tried.
+    #[serde(rename = "source", skip_serializing_if = "Option::is_none")]
+    pub source: Option<Vec<Source>>,
+    /// Names this operator blocks whatever the lists say.
+    #[serde(rename = "block", skip_serializing_if = "Option::is_none")]
+    pub block: Option<Vec<Entry>>,
+    /// Names this operator allows whatever the lists say.
+    #[serde(rename = "allow", skip_serializing_if = "Option::is_none")]
+    pub allow: Option<Vec<Entry>>,
+}
+
+/// One `[[source]]`: a published list, named by an id, at a URL or at a path.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    /// What to call this source. Lower case letters, digits and hyphens, 40 bytes at most,
+    /// and unique in the file. It names the files the content is written to and the
+    /// `block_list` column of a blocked query's row, so it is checked like a name.
+    pub id: Option<String>,
+    /// Where to fetch it. `https` only: a blocklist over plain HTTP is a list anybody on
+    /// the path can edit. One of `url` or `path`, never both.
+    pub url: Option<String>,
+    /// A file to read instead, relative to the config root. No leading `/`, no `..`, and no
+    /// symbolic link anywhere along it.
+    pub path: Option<String>,
+    /// Whether a plain name in this list covers the names under it. On by default, which is
+    /// what both publishers mean by their plain-domain files.
+    pub subtree: Option<bool>,
+    /// Whose blocks this source's own allow rules cancel: `source` for its own, which is the
+    /// default, or `global` for every source.
+    pub exceptions: Option<String>,
+}
+
+/// One `[[block]]` or `[[allow]]`: a name an operator decided about.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    /// The name. It covers the names under it, the same as a plain name in a source with
+    /// `subtree` on.
+    pub name: Option<String>,
+    /// Why, for the person reading the file in a year. Nothing reads it, and it goes in the
+    /// audit row of the change that added it.
+    pub note: Option<String>,
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
-    /// Every setting these two files carry, as the names a TOML file spells.
+    /// Every setting one of the two files of settings carries, as TOML spells it.
     fn settings<T: serde::Serialize>(file: &T) -> Vec<String> {
         let value = serde_json::to_value(file).unwrap();
         value
@@ -110,6 +163,52 @@ mod tests {
             .keys()
             .cloned()
             .collect()
+    }
+
+    /// Every key an entry in `blocking.toml` can carry.
+    ///
+    /// That file holds entries rather than settings, so its keys are the fields of a
+    /// `[[source]]` and of an entry rather than top-level names. One example with every
+    /// field set is what enumerates them, so a field added here without a row in the manual
+    /// fails the build the same way a setting does.
+    fn blocking_keys() -> Vec<String> {
+        let example = Blocking {
+            source: Some(vec![Source {
+                id: Some(String::from("id")),
+                url: Some(String::from("url")),
+                path: Some(String::from("path")),
+                subtree: Some(true),
+                exceptions: Some(String::from("source")),
+            }]),
+            block: Some(vec![Entry {
+                name: Some(String::from("name")),
+                note: Some(String::from("note")),
+            }]),
+            allow: Some(vec![Entry {
+                name: Some(String::from("name")),
+                note: Some(String::from("note")),
+            }]),
+        };
+        let value = serde_json::to_value(&example).unwrap();
+        let mut out = Vec::new();
+        let object = value.as_object().expect("a file is an object");
+        for (table, entries) in object {
+            out.push(table.clone());
+            let Some(entries) = entries.as_array() else {
+                continue;
+            };
+            for entry in entries {
+                let Some(fields) = entry.as_object() else {
+                    continue;
+                };
+                for field in fields.keys() {
+                    if !out.contains(field) {
+                        out.push(field.clone());
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Every setting with the default the server uses, written the way TOML writes it.
@@ -132,7 +231,35 @@ mod tests {
                 out.push((setting, value.to_string()));
             }
         }
+        out.extend(blocking_defaults());
         out
+    }
+
+    /// The two defaults a `[[source]]` has, read out of a source that sets neither.
+    ///
+    /// `blocking.toml` has no top-level settings, so the loop above finds none of these. The
+    /// manual states them in its table, and a default changed in the code and left alone
+    /// there is a row somebody plans against. Found by review.
+    fn blocking_defaults() -> Vec<(String, String)> {
+        let text = "[[source]]\nid = \"one\"\nurl = \"https://example.com/l\"\n";
+        let raw: Blocking = toml::from_str(text).expect("valid TOML");
+        let checked = crate::Blocking::validate(raw, std::path::Path::new("blocking.toml"))
+            .expect("a source with neither field set");
+        let back = Blocking::from(&checked);
+        let source = back.source.expect("one source");
+        let first = source.first().expect("one source");
+        vec![
+            (
+                String::from("subtree"),
+                toml::Value::try_from(first.subtree).unwrap().to_string(),
+            ),
+            (
+                String::from("exceptions"),
+                toml::Value::try_from(first.exceptions.clone())
+                    .unwrap()
+                    .to_string(),
+            ),
+        ]
     }
 
     /// The manual names every setting, and names nothing that is not one.
@@ -154,6 +281,7 @@ mod tests {
         for setting in settings(&Node::default())
             .into_iter()
             .chain(settings(&Server::default()))
+            .chain(blocking_keys())
         {
             // In a table cell, as code. A mention in prose is not a row.
             if !text.contains(&format!("| `{setting}`")) {
@@ -169,6 +297,7 @@ mod tests {
         let known: Vec<String> = settings(&Node::default())
             .into_iter()
             .chain(settings(&Server::default()))
+            .chain(blocking_keys())
             .collect();
         for line in text.lines().filter(|line| line.starts_with("| `")) {
             let setting = line

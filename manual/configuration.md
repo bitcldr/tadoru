@@ -75,6 +75,94 @@ choosing one.
 `store_names`, `store_clients` and `retention_days` are about the query log.
 [query-log.md](query-log.md) says what they do to the rows you already have.
 
+## `blocking.toml`: the lists this server blocks from
+
+This file is shared, and it holds entries rather than settings. A fresh install ships it
+empty, so nothing is blocked until you name a list. Deleting the file is the same as an
+empty one.
+
+This build reads the file and checks it. It refuses a revision that names a source or a name
+it cannot use, and the refusal says which one. Fetching the lists and testing a query against
+them arrive with the rest of the blocking work, so a source you name here changes no answer
+yet.
+
+A source is a list somebody publishes. It needs an id you choose and one place to read
+from:
+
+```toml
+[[source]]
+id = "hagezi-pro"
+url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt"
+
+[[source]]
+id = "ours"
+path = "blocklists/ours.txt"
+subtree = false
+exceptions = "global"
+```
+
+| Key            | Default    | Range                   | What it does                                          |
+| -------------- | ---------- | ----------------------- | ----------------------------------------------------- |
+| `source`       |            | Up to 64 entries        | One `[[source]]` per list, tried in the order written  |
+| `id`           |            | Lower case, digits, `-` | What to call it, 40 bytes at most                     |
+| `url`          |            | An `https` address      | Where to fetch it. Plain `http` is refused            |
+| `path`         |            | Inside the config root  | A file to read instead of a URL                       |
+| `subtree`      | `true`     | On or off               | Whether a plain name in it covers the names under it  |
+| `exceptions`   | `"source"` | `source` or `global`    | Whose blocks this list's own allow rules cancel       |
+
+An id names two things: the files this server writes the compiled list to, and the column a
+blocked query's row carries. So two sources cannot share one.
+
+A `url` is `https` only. A list over plain HTTP is a list anybody on the path can edit, and
+what they edit is which names this server refuses to answer. A `path` is relative to the
+config root, with no leading slash, no `..`, and no symbolic link along it. A source names a
+`url` or a `path`, never both.
+
+`subtree` on means an entry for `example.com` blocks `example.com` and
+`subdomain.example.com`, and does not block `thiseexample.com`. That is what both publishers
+mean by their plain-domain files. A list whose entries mean the exact name and nothing else
+wants `subtree = false`.
+
+`exceptions = "source"` keeps a list's own allow rules inside that list. `global` lets them
+cancel every source. Give that to a publisher you trust with the whole policy. Otherwise an
+advertising list that allows a name turns off a malware list somebody else maintains.
+
+Your own entries go in the same file, and they beat every list:
+
+```toml
+[[block]]
+name = "ads.example.net"
+note = "the smart television"
+
+[[allow]]
+name = "clicks.example.com"
+note = "the shop we buy from sends order mail through this"
+```
+
+| Key      | Default | Range                 | What it does                                            |
+| -------- | ------- | --------------------- | ------------------------------------------------------- |
+| `block`  |         | Up to 10000 entries   | Names you block whatever the lists say                  |
+| `allow`  |         | Up to 10000 entries   | Names you allow whatever the lists say                  |
+| `name`   |         | A name                | The name, which covers the names under it               |
+| `note`   |         | Text                  | Why, for whoever reads the file in a year               |
+
+An allow entry of yours cancels every block, from every list. You looked at the name and
+decided. Nothing reads a note. The audit trail keeps the change that added it, so the note is
+in the history with the rest of the file.
+
+A file this server cannot use is refused, and the last good configuration keeps serving. What
+is refused: an id that is not lower case letters, digits and hyphens, two sources with one id,
+a source with both `url` and `path` or with neither, a plain `http` url, a url with a
+credential in it, a path that leaves the config root or goes through a symbolic link, an
+`exceptions` that is not one of the two words, a name this server cannot look up, and a count
+past one of the limits above. Each refusal names the source or the entry.
+[troubleshooting.md](troubleshooting.md) has what to do about one.
+
+A `path` source is read from the config root, so the list is part of every revision and every
+backup, and it counts against the 4 mebibytes one configuration file holds. A list somebody
+else publishes belongs at a `url`, and a `path` is for the handful of names you keep
+yourself.
+
 ## Changing a file by hand
 
 Edit it, save it, and the watcher notices. A file that validates becomes the next

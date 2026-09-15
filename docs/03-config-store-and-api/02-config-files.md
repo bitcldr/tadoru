@@ -328,16 +328,16 @@ that can be called to write, however convenient it would be.
       that writes a file. Both halves are built: the write path edits, and a `PATCH`
       of one setting keeps the comments and the layout around it, which a live server
       was watched doing.
-- [ ] Bound what a file can contain: its size and the number of entries in each
+- [x] Bound what a file can contain: its size and the number of entries in each
       list. There are no includes in this format, so that part of the sentence is gone.
-      **Phase 04**, with the blocklists: the files this phase reads hold a handful of
-      settings each, and the first file with thousands of entries in it is a blocklist
-      source list. Nothing enforces a bound today, so a file large enough to matter is
-      read whole.
-- [ ] Refuse a symbolic link and a path that leaves the config root. The root
-      itself is checked in `01-storage-roots.md`, and a path inside it is not, because
-      no setting names a path yet. **Phase 04** is where one does, when a blocklist
-      source can be a file, and the check belongs with the setting that needs it.
+      Done in phase 04 with `blocking.toml`, which is the first file with thousands of
+      entries in it. One file holds 4 mebibytes, and the counts per list are in
+      `04-blocking-and-first-deploy/01-blocklist-engine.md`. The whole-set bounds were
+      already here, and one file could be all of them on its own.
+- [x] Refuse a symbolic link and a path that leaves the config root. The root
+      itself is checked in `01-storage-roots.md`, and a path inside it was not, because
+      no setting named a path. Done in phase 04 with a `path` source, and the check sits
+      with that setting in `crates/config/src/blocking.rs`.
 
 ### What these tests still do not check
 

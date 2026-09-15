@@ -27,29 +27,34 @@
 pub enum ConfigFile {
     Node,
     Server,
+    Blocking,
 }
 
 impl ConfigFile {
     /// Every file a first boot writes, in the order they are written.
-    pub const ALL: &'static [Self] = &[Self::Node, Self::Server];
+    pub const ALL: &'static [Self] = &[Self::Node, Self::Server, Self::Blocking];
 
     /// The name inside the config root.
     pub fn name(self) -> &'static str {
         match self {
             Self::Node => "node.toml",
             Self::Server => "server.toml",
+            Self::Blocking => "blocking.toml",
         }
     }
 
     /// Whether this file's contents are settings whose names this build knows.
     ///
-    /// Both of today's files are. `blocking.toml`, `clients.toml` and the zone
-    /// files will not be: they hold entries an operator names, so they ship with no
-    /// settings at all and their prose documents the shape of one instead. The tests
-    /// below need to know which kind a file is, or they demand a documented default
+    /// `node.toml` and `server.toml` are. `blocking.toml` is not, and neither will
+    /// `clients.toml` or the zone files be: they hold entries an operator names, so they
+    /// ship with no settings at all and their prose documents the shape of one instead. The
+    /// tests below need to know which kind a file is, or they demand a documented default
     /// for a setting that does not exist.
     pub const fn names_its_settings(self) -> bool {
-        true
+        match self {
+            Self::Node | Self::Server => true,
+            Self::Blocking => false,
+        }
     }
 
     /// The documented default content.
@@ -57,6 +62,7 @@ impl ConfigFile {
         match self {
             Self::Node => NODE,
             Self::Server => SERVER,
+            Self::Blocking => BLOCKING,
         }
     }
 }
@@ -230,6 +236,94 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: removed.
 
 # store_clients = true
+
+#: }}}
+"#;
+
+const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
+#:
+#: Shared. In a cluster every node runs the same copy of this file, because a
+#: blocklist is policy rather than a fact about one machine.
+#:
+#: This file holds entries rather than settings, so it ships empty: a fresh
+#: install blocks nothing until you name a list here. Every entry below is an
+#: example inside this prose, not a setting that is commented out.
+#:
+#: What this build does with the file: it reads it, checks every entry, and
+#: refuses a revision that names a source or a name it cannot use. Fetching the
+#: lists and testing a query against them arrive with the rest of the blocking
+#: work, so naming a source here changes no answer yet.
+
+#: Sources {{{
+
+#: A source is a list somebody publishes. Each one is a table, and it needs an
+#: id and one place to read from:
+#:
+#:     [[source]]
+#:     id = "hagezi-pro"
+#:     url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt"
+#:
+#:     [[source]]
+#:     id = "oisd-small"
+#:     url = "https://small.oisd.nl/domainswild2"
+#:
+#: The id is yours to choose. Lower case letters, digits and hyphens, 40 bytes at
+#: most, and no two sources share one: it names the files this server writes the
+#: compiled list to, and the column a blocked query's log row carries.
+#:
+#: The url is https only. A list over plain HTTP is a list anybody on the path can
+#: edit, and what they can edit is which names this server refuses to answer.
+#:
+#: A source can name a file instead, relative to this directory. No leading
+#: slash, no `..`, and no symbolic link along the way:
+#:
+#:     [[source]]
+#:     id = "ours"
+#:     path = "blocklists/ours.txt"
+#:
+#: Two more keys are optional per source. Both have a default that is right for
+#: the lists above.
+#:
+#:     subtree = true
+#:
+#: Whether a plain name in the list covers the names under it. On by default,
+#: which is what both publishers mean: an entry for example.com blocks
+#: example.com and subdomain.example.com, and does not block thiseexample.com.
+#: Set it to false for a list whose entries mean the exact name and nothing else.
+#:
+#:     exceptions = "source"
+#:
+#: Whose blocks this list's own allow rules cancel. "source" is the default and
+#: cancels its own blocks only. "global" cancels every source's, which is a thing
+#: to give a publisher you trust with the whole policy: an advertising list that
+#: allows a name would otherwise turn off a malware list somebody else maintains.
+#:
+#: This server carries 64 sources at most.
+
+#: }}}
+
+#: Your own entries {{{
+
+#: Names you block whatever the lists say:
+#:
+#:     [[block]]
+#:     name = "ads.example.net"
+#:     note = "the smart television"
+#:
+#: Names you allow whatever the lists say:
+#:
+#:     [[allow]]
+#:     name = "clicks.example.com"
+#:     note = "the shop we buy from sends order mail through this"
+#:
+#: An entry covers the names under it, the same as a plain name in a source. An
+#: allow entry here beats every block, from every list, because you looked at the
+#: name and decided.
+#:
+#: The note is for whoever reads this file in a year. Nothing reads it, and it
+#: goes in the audit trail of the change that added it.
+#:
+#: Each of the two lists holds 10000 entries at most.
 
 #: }}}
 "#;
@@ -451,6 +545,49 @@ mod tests {
             );
             assert!(opened > 0, "{} has no sections", file.name());
         }
+    }
+
+    /// `blocking.toml`'s prose states the two counts the code enforces, each beside the thing
+    /// it counts.
+    ///
+    /// The range test above works on settings, and this file has none. The numbers are still
+    /// numbers somebody reads and plans against, so a limit changed in the code and left
+    /// alone here fails the build. The sentence is matched rather than the bare number:
+    /// looking for `64` anywhere passed a file that had swapped the two limits.
+    #[test]
+    fn the_blocking_prose_states_its_limits() {
+        let text = ConfigFile::Blocking.default_text();
+        let sources = format!("carries {} sources", crate::blocking::MAX_SOURCES);
+        let entries = format!("holds {} entries", crate::blocking::MAX_ENTRIES);
+        for said in [&sources, &entries] {
+            assert!(
+                text.contains(said.as_str()),
+                "blocking.toml never says \"{said}\""
+            );
+        }
+    }
+
+    /// The examples in `blocking.toml` are examples this build accepts.
+    ///
+    /// A file whose prose shows a source that would be refused teaches somebody to write a
+    /// revision the server will not take. The examples are indented inside `#:` prose, so
+    /// they are gathered and parsed here.
+    #[test]
+    fn every_example_in_blocking_is_one_this_build_accepts() {
+        let mut text = String::new();
+        for line in ConfigFile::Blocking.default_text().lines() {
+            if let Some(rest) = line.strip_prefix("#:     ") {
+                text.push_str(rest);
+                text.push('\n');
+            }
+        }
+        assert!(text.contains("[[source]]"), "no example was gathered");
+
+        let raw: crate::raw::Blocking =
+            toml::from_str(&text).unwrap_or_else(|error| panic!("{error}\n{text}"));
+        let checked = crate::Blocking::validate(raw, Path::new("blocking.toml"))
+            .unwrap_or_else(|error| panic!("{error}\n{text}"));
+        assert!(!checked.sources().is_empty(), "the examples name no source");
     }
 
     /// Two files cannot share a name, or the second would overwrite the first.

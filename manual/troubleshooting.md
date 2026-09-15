@@ -22,6 +22,33 @@ Over the API the same refusal is a 422 with a problem document, and the document
 file, the setting and the line. `ariadne config validate <file>` gives you the same answer
 before the server sees the file.
 
+## A blocklist this server will not take
+
+`blocking.toml` holds entries rather than settings. So a refusal names the source or the
+entry rather than a setting and a line:
+
+```
+ariadne: ./data/config/blocking.toml, setting id: ../../etc is not an id: it holds the byte 0x2e, and an id holds lower case letters, digits and -
+```
+
+The refusals you meet:
+
+| The file says                             | Why it is refused                                        |
+| ----------------------------------------- | -------------------------------------------------------- |
+| An id with a dot, a slash or a capital     | An id names files and a log column, so it is a plain word |
+| Two sources with one id                    | An id names one list, so a log row names one list          |
+| `url` and `path` together, or neither      | A source has one body                                     |
+| `url = "http://..."`                       | A list over plain HTTP is a list anybody can edit         |
+| A url with a user or a password in it      | Configuration replicates and is backed up, and holds no secrets |
+| `path = "../list.txt"` or an absolute path | A source path stays inside the config root                |
+| A path through a symbolic link             | A link inside the root can point anywhere                 |
+| A name with two dots, a space or no ASCII  | It is not a name this server can look up                  |
+| More than 64 sources, or 10000 entries     | The counts are bounded, and the message names both numbers |
+
+A refused hand edit leaves the last good configuration serving. The watcher repeats the
+refusal every half minute until the file is fixed. `ariadne config validate blocking.toml`
+gives the same answer before the server sees it.
+
 ## Two rules that cannot both hold
 
 `upstream_timeout_ms` must not outlive `resolution_deadline_ms`, and `minimum_ttl` must not
