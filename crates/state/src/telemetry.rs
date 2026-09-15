@@ -823,9 +823,19 @@ impl TelemetryStore {
     /// What the API says when a privacy setting is turned off: the change stops new
     /// rows carrying it, and this is how many old ones still do
     /// (`12-privacy-levels.md`). A count over an index, on the reader's connection.
+    /// Every column the redaction clears counts, not the question name alone. A row can
+    /// carry a rule and no name: an older build wrote one, or a redaction was interrupted.
+    /// Counting `name` by itself reported zero for a database that still holds names, which
+    /// is the wrong direction for a privacy answer to be wrong in. Found by review.
     pub fn carrying(&self, column: Column) -> Result<u64, StoreError> {
         let statement = match column {
-            Column::Name => "SELECT COUNT(*) FROM queries WHERE name IS NOT NULL",
+            Column::Name => {
+                "SELECT COUNT(*) FROM queries
+                  WHERE name IS NOT NULL
+                     OR block_rule IS NOT NULL
+                     OR block_name IS NOT NULL
+                     OR chain IS NOT NULL"
+            }
             Column::Client => "SELECT COUNT(*) FROM queries WHERE client IS NOT NULL",
         };
         let reader = self.reader()?;
@@ -1188,8 +1198,18 @@ fn redact_column(
 ) -> Result<usize, StoreError> {
     // One transaction, so the rows and the record of the redaction cannot disagree
     // about whether it happened.
+    // Clearing the name clears every column that holds one. The rule a block matched, the name
+    // a chain matched and the chain itself are all names, and leaving them behind left the value
+    // an operator asked to be gone readable in another column. Found by review.
     let statement = match column {
-        Column::Name => "UPDATE queries SET name = NULL WHERE name IS NOT NULL",
+        Column::Name => {
+            "UPDATE queries
+                SET name = NULL, block_rule = NULL, block_name = NULL, chain = NULL
+              WHERE name IS NOT NULL
+                 OR block_rule IS NOT NULL
+                 OR block_name IS NOT NULL
+                 OR chain IS NOT NULL"
+        }
         Column::Client => "UPDATE queries SET client = NULL WHERE client IS NOT NULL",
     };
     connection
@@ -1330,9 +1350,18 @@ fn write_batch(
                 row.dnssec,
                 row.block_group,
                 row.block_list,
-                row.block_rule,
-                row.block_name,
-                row.chain,
+                // A rule is a name and so is the name a chain matched, so both follow the same
+                // switch as `name`. Filtering `name` alone let a blocked query that started
+                // before the setting changed write the name it matched. Found by review.
+                row.block_rule
+                    .as_deref()
+                    .filter(|_| privacy.allows(Column::Name)),
+                row.block_name
+                    .as_deref()
+                    .filter(|_| privacy.allows(Column::Name)),
+                row.chain
+                    .as_deref()
+                    .filter(|_| privacy.allows(Column::Name)),
             ])?;
         }
         Ok(())
@@ -2033,6 +2062,44 @@ mod tests {
         };
         telemetry.store.reload(tighter, true, true);
         assert_eq!(telemetry.store.retention(), tighter);
+    }
+
+    /// The count of what is still stored covers every name-bearing column.
+    ///
+    /// A row can hold a rule and no question name: an older build wrote it, or a redaction
+    /// stopped half way. Counting `name` by itself told an operator that nothing is stored
+    /// while a name was still there, which is the wrong way for a privacy answer to be wrong.
+    /// Found by review.
+    #[test]
+    fn what_is_still_stored_counts_every_name_bearing_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        telemetry.log.record(QueryRow {
+            name: None,
+            block_rule: Some(String::from("*.ads.example.com")),
+            block_list: Some(String::from("ours")),
+            ..QueryRow::new(1000, 1, 0, Source::Blocked)
+        });
+        telemetry.log.record(QueryRow {
+            name: None,
+            chain: Some(String::from("[\"alias.example.test.\"]")),
+            ..QueryRow::new(2000, 1, 0, Source::Forwarded)
+        });
+        wait_for_rows(&telemetry.store.reader().unwrap(), 2);
+
+        assert_eq!(
+            telemetry.store.carrying(Column::Name).unwrap(),
+            2,
+            "a rule and an alias chain are names, and neither row has a question name"
+        );
+
+        // And the redaction takes them, so the count goes to zero rather than staying at two
+        // for a column nothing clears.
+        telemetry
+            .log
+            .redact(Column::Name, false, "alice", 3000)
+            .unwrap();
+        assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 0);
     }
 
     /// A redaction clears the column in the rows already written, leaves the rows,

@@ -4,7 +4,6 @@
 //! wires the crates together, and runs. See `docs/00-project/01-architecture.md`.
 
 mod accounts;
-mod blocklists;
 mod cli;
 mod listeners;
 mod socket;
@@ -314,7 +313,13 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         TtlLimits::default(),
         cache::Cache::DEFAULT_BYTES,
     ));
-    let mut service = DnsService::new().with_cache(Arc::clone(&cache));
+    // The compiled blocklists, written by the refresh task and read by every query. Empty
+    // until a source is fetched, and a server with no source reads it and blocks nothing
+    // (`02-atomic-list-compilation.md`).
+    let compiled = Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty()));
+    let mut service = DnsService::new()
+        .with_cache(Arc::clone(&cache))
+        .with_sources(Arc::clone(&compiled));
     if let Some(telemetry) = &telemetry {
         service = service.with_query_log(telemetry.log.clone());
     }
@@ -546,11 +551,14 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let outcome = runtime.block_on(run(
-        &live,
-        &manager,
-        &auth,
-        queries.clone(),
-        telemetry.as_ref().map(|telemetry| telemetry.log.clone()),
+        Serving {
+            live: &live,
+            manager: &manager,
+            auth: &auth,
+            queries: queries.clone(),
+            query_log: telemetry.as_ref().map(|telemetry| telemetry.log.clone()),
+            compiled: &compiled,
+        },
         &roots.runtime.path,
         stopping,
     ));
@@ -616,8 +624,20 @@ fn build_forwarding(settings: &config::Server) -> Forwarding {
 }
 
 /// What the pipeline runs, from what a generation says.
-fn build_settings(settings: &config::Server) -> pipeline::Settings {
+fn build_settings(settings: &config::Server, blocking: &config::Blocking) -> pipeline::Settings {
     pipeline::Settings {
+        // What this revision blocks. The operator's own entries travel here compiled, and the
+        // sources are named with the fingerprint of the settings they were named under, so a
+        // request never reads a set built for settings nobody is running
+        // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+        blocking: pipeline::Blocking {
+            entries: std::sync::Arc::new(blocking.entries().clone()),
+            sources: blocking
+                .sources()
+                .iter()
+                .map(|source| blocklist::SourceKey::new(source.id().clone(), source.inputs()))
+                .collect(),
+        },
         // Applied where the row is made, so what is not written cannot leak
         // (`12-privacy-levels.md`).
         store_names: settings.store_names(),
@@ -700,17 +720,12 @@ impl Reload {
     fn commit(&self, snapshot: &config::Snapshot) {
         let settings = &snapshot.server;
 
-        // The pipeline before the cache. A query that starts now uses the new
-        // upstreams, and the bounds that apply to what it stores are the new
-        // ones as well. The other order leaves a moment where a query fetched
-        // under the old upstreams is stored under the new bounds.
-        self.service
-            .reload(snapshot.revision, build_settings(settings));
-        let (limits, bytes) = cache_policy(settings);
-        self.cache.reload(limits, bytes);
-
-        // How long the log keeps a row, from the next pruning pass on
-        // (`11-query-log.md`).
+        // The log's privacy first, before anything else reads the new generation. A query
+        // that started under the old policy carries what that policy allowed, and it can
+        // finish at any moment during this function. The writer is the last thing before the
+        // disk, so tightening it first is what stops that query's name reaching a row
+        // (`11-query-log.md`, `12-privacy-levels.md`). The other order left a window that
+        // wrote a name after `store_names` went false. Found by review.
         if let Some(queries) = &self.queries {
             queries.reload(
                 retention(settings),
@@ -718,6 +733,17 @@ impl Reload {
                 settings.store_clients(),
             );
         }
+
+        // The pipeline before the cache. A query that starts now uses the new
+        // upstreams, and the bounds that apply to what it stores are the new
+        // ones as well. The other order leaves a moment where a query fetched
+        // under the old upstreams is stored under the new bounds.
+        self.service.reload(
+            snapshot.revision,
+            build_settings(settings, &snapshot.blocking),
+        );
+        let (limits, bytes) = cache_policy(settings);
+        self.cache.reload(limits, bytes);
 
         self.listeners.commit(snapshot, &self.service);
 
@@ -771,15 +797,33 @@ impl Reload {
 /// that a change is one ordered step rather than a task waking up later
 /// (`07-hot-reload.md`). What is left for this to do is report the failure that
 /// ends the process.
-async fn run(
-    live: &Arc<config::Live>,
-    manager: &Arc<config::ConfigManager>,
-    auth: &Arc<state::AuthStore>,
+/// What one running server holds.
+///
+/// One value rather than six parameters. They are all the shared state a server serves with,
+/// and a function taking them one by one grows a parameter every time the server gains a part.
+struct Serving<'a> {
+    live: &'a Arc<config::Live>,
+    manager: &'a Arc<config::ConfigManager>,
+    auth: &'a Arc<state::AuthStore>,
     queries: Option<Arc<state::TelemetryStore>>,
     query_log: Option<state::QueryLog>,
+    /// The compiled blocklists, which the refresh task writes and the query path reads.
+    compiled: &'a Arc<arc_swap::ArcSwap<blocklist::Sources>>,
+}
+
+async fn run(
+    serving: Serving<'_>,
     runtime_dir: &std::path::Path,
     mut stopping: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let Serving {
+        live,
+        manager,
+        auth,
+        queries,
+        query_log,
+        compiled,
+    } = serving;
     let snapshot = live.snapshot();
     let listen = snapshot
         .node
@@ -824,7 +868,7 @@ async fn run(
     // A machine with no usable certificate store fetches nothing over HTTPS, and it can still
     // read a file source in its own config root. So the fetcher is optional rather than a gate
     // on the whole task. Found by review.
-    let fetcher = match blocklists::Fetcher::new(env!("CARGO_PKG_VERSION")) {
+    let fetcher = match blocklist_sources::Fetcher::new(env!("CARGO_PKG_VERSION")) {
         Ok(fetcher) => Some(fetcher),
         Err(why) => {
             tracing::warn!(reason = %why, "no blocklist source can be fetched over https");
@@ -835,7 +879,12 @@ async fn run(
         {
             let live = Arc::clone(live);
             let roots = manager.roots().clone();
-            let refreshing = tokio::spawn(blocklists::keep_current(live, roots, fetcher));
+            let refreshing = tokio::spawn(blocklist_sources::keep_current(
+                live,
+                roots,
+                fetcher,
+                Arc::clone(compiled),
+            ));
             // Watched rather than forgotten. A task nobody joins can panic without a word,
             // and "the blocklists stopped refreshing" is a thing an operator has to be able
             // to find in the log.

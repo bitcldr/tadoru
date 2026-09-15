@@ -97,11 +97,11 @@ and a policy change taking effect on the next query rather than at the next expi
 
 ### What the log row carries
 
-| Column         | Holds                                                               |
-| -------------- | ------------------------------------------------------------------- |
+| Column         | Holds                                                                |
+| -------------- | -------------------------------------------------------------------- |
 | `block_name`   | The name in the chain that matched                                   |
-| `chain`        | The whole chain as JSON, in order, starting with the question's name  |
-| `block_origin` | What kind of rule matched, the same as any other block                |
+| `chain`        | The whole chain as JSON, in order, starting with the question's name |
+| `block_origin` | What kind of rule matched, the same as any other block               |
 | `block_list`   | The source id, where a source matched                                |
 
 `block_name` is empty for a block on the question's own name, which is how a row says which of

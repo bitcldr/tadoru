@@ -12,7 +12,13 @@ you asked for.
 
 When the query arrived, which client asked, what was asked for, what was answered, how
 long this server took, and where the answer came from. The source is `cache`, `forwarded`,
-`local` or `blocked`. No row says `blocked` yet, because this build blocks nothing.
+`local` or `blocked`.
+
+A blocked row carries three more things: the list that holds the rule, the rule as this server
+compiled it, and the group whose policy applied. The list is empty for one of your own entries
+in `blocking.toml`, because that rule is yours rather than a list's. The group is `default`
+until there is more than one. With `store_names` off, the rule is left out as well as the name:
+a rule is a name, and a server told not to store one must not store the other.
 
 There is a column for the upstream that answered, and nothing fills it in yet. The reply
 does not carry which address gave it, and reporting that is still to be built.

@@ -1721,14 +1721,25 @@ pub struct Query {
     pub answers: u32,
     /// How long this server took, in microseconds, from arrival to answer.
     pub elapsed_us: u64,
-    /// `cache`, `forwarded`, `local` or `blocked`. No row says `blocked` in this build,
-    /// which blocks nothing yet.
+    /// `cache`, `forwarded`, `local` or `blocked`.
     pub source: String,
     /// Which upstream answered. Always absent today: the reply does not carry which
     /// address gave it, and reporting that is an open task in the query log's own
     /// design (`11-query-log.md`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
+    /// Which group's policy applied to a blocked query. `default` until there is more than one
+    /// group (`06-client-groups.md`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_group: Option<String>,
+    /// The source that holds the rule that blocked it. Absent for an operator's own entry,
+    /// because that rule belongs to no list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_list: Option<String>,
+    /// The rule as this server compiled it, which is `name` or `*.name`. A rule is a name, so it
+    /// is absent for a row written with `store_names` off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_rule: Option<String>,
 }
 
 /// What a range query answered, and whether it is the whole answer.
@@ -1826,6 +1837,9 @@ async fn queries(
                     elapsed_us: row.elapsed_us,
                     source: row.source.label().to_string(),
                     upstream: row.upstream,
+                    block_group: row.block_group,
+                    block_list: row.block_list,
+                    block_rule: row.block_rule,
                 })
                 .collect(),
             dropped_in_range: answered.dropped_in_range,
@@ -1865,8 +1879,8 @@ pub struct Redacted {
 
 /// Clear a column in the rows already written.
 ///
-/// Turning a privacy setting off stops new rows carrying a value
-/// (`12-privacy-levels.md`). This clears the rows that are already there. It is written
+/// Turning a privacy setting off stops new rows carrying a value (`12-privacy-levels.md`).
+/// This clears the rows that are already there. It is written
 /// down in the query log's own record, because clearing a column is a thing somebody
 /// did.
 ///

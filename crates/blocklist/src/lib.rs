@@ -2,9 +2,9 @@
 //! name against.
 //!
 //! This crate is pure. It holds the checked types, the line reader, the compiler, the
-//! matcher and the decision. No HTTP, no filesystem, no timer, and no async: the refresh
-//! task lives in the binary crate, beside the configuration watcher, so that the crates the
-//! request path depends on carry no socket.
+//! matcher and the decision. No HTTP, no filesystem, no timer, and no async: the fetch and
+//! the refresh task are `blocklist-sources`, which nothing on the request path depends on, so
+//! the crates a query goes through carry no socket (ADR-029).
 //!
 //! It never panics on input, which is the rule `dns-proto` follows for the same reason. A
 //! source is a megabyte of text from a host somebody else runs.
@@ -32,7 +32,8 @@ mod name;
 mod set;
 
 pub use compile::{
-    Compiled, Compiler, Counts, Decision, Exceptions, IdProblem, Matched, Rules, SourceId,
+    Checksum, Compiled, Compiler, Counts, Decision, Exceptions, IdProblem, Matched, READER_VERSION,
+    Rules, SourceId, SourceKey, Sources,
 };
 pub use line::{Format, Invalid, Line, MAX_LINE, Reading, read_each, read_line};
 pub use name::{Key, Labels, Name, NameProblem, labels, text_of};
@@ -144,6 +145,7 @@ mod tests {
             rules,
             scope,
             counts,
+            inputs: Checksum::default(),
         }
     }
 

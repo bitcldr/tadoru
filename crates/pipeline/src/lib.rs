@@ -33,8 +33,8 @@ use state::telemetry::Source;
 pub use resolver::Upstream;
 
 use dns_proto::{
-    Class, Edns, MAX_MESSAGE_LEN, Message, MessageKind, Name, Opcode, RData, Rcode, Record,
-    RecordType, Ttl,
+    Class, Edns, MAX_MESSAGE_LEN, Message, MessageKind, Name, Opcode, Question, RData, Rcode,
+    Record, RecordType, Ttl,
 };
 
 /// How the query reached us.
@@ -120,6 +120,12 @@ pub struct DnsService {
     /// server answers either way: losing the log is not worth losing DNS
     /// (`08-state-stores.md`).
     queries: Option<state::QueryLog>,
+    /// The compiled blocklists, which the refresh task owns and swaps.
+    ///
+    /// Its own pointer rather than part of the policy, because the two change for different
+    /// reasons: the policy changes when a revision does, and this changes when a source is
+    /// fetched. A request reads both once (`02-atomic-list-compilation.md`).
+    sources: Arc<ArcSwap<blocklist::Sources>>,
 }
 
 /// The settings a generation gives the query path.
@@ -141,6 +147,25 @@ pub struct Settings {
     pub store_names: bool,
     /// Whether a row may carry the address that asked.
     pub store_clients: bool,
+    /// What this revision blocks.
+    pub blocking: Blocking,
+}
+
+/// What a revision says about blocking.
+///
+/// The operator's own entries travel here, compiled, because they are configuration
+/// (`01-blocklist-engine.md`). The sources are named rather than carried: the sets themselves
+/// are in the refresh task's map, and this says which of them this revision asked for and what
+/// settings it asked for them under.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Blocking {
+    /// The operator's own block and allow entries, which beat every list.
+    pub entries: Arc<blocklist::Rules>,
+    /// The sources this revision names, in the order it names them. A key is the id and the
+    /// fingerprint of the settings the source was named under, so a set compiled under other
+    /// settings is a set this revision cannot find
+    /// (`02-atomic-list-compilation.md`).
+    pub sources: Vec<blocklist::SourceKey>,
 }
 
 impl Default for Settings {
@@ -151,6 +176,7 @@ impl Default for Settings {
             forwarding: Forwarding::to(Vec::new()),
             store_names: true,
             store_clients: true,
+            blocking: Blocking::default(),
         }
     }
 }
@@ -303,7 +329,18 @@ impl DnsService {
                 asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             })),
             queries: None,
+            sources: Arc::new(ArcSwap::from_pointee(blocklist::Sources::empty())),
         }
+    }
+
+    /// Read the compiled blocklists from this pointer.
+    ///
+    /// The refresh task owns the other end of it. A server with no task, which is every test
+    /// that does not ask for one, reads an empty map and blocks nothing.
+    #[must_use]
+    pub fn with_sources(mut self, sources: Arc<ArcSwap<blocklist::Sources>>) -> Self {
+        self.sources = sources;
+        self
     }
 
     /// How long a resolution failure is remembered when nothing says otherwise.
@@ -509,6 +546,7 @@ impl DnsService {
         // What the row needs from the answer, taken before the answer's records are
         // moved into the response.
         let (source, upstream) = (answer.source, answer.upstream.clone());
+        let blocked = answer.blocked.clone();
 
         let mut response = Message::response_to(&request, ctx.max_udp_payload);
         response.set_rcode(answer.rcode);
@@ -575,18 +613,24 @@ impl DnsService {
             // answer, whatever the answer it replaced came from. Recording the
             // original source there said a cache hit produced a SERVFAIL. Found by
             // review.
-            let (source, upstream) = if replaced {
-                (Source::Local, None)
-            } else {
-                (source, upstream)
+            let outcome = match replaced {
+                true => Outcome {
+                    source: Source::Local,
+                    upstream: None,
+                    blocked: None,
+                },
+                false => Outcome {
+                    source,
+                    upstream,
+                    blocked,
+                },
             };
             log.record(row_for(
                 &request,
                 &response,
                 &ctx,
                 &policy.settings,
-                source,
-                upstream,
+                outcome,
                 waited,
             ));
         }
@@ -654,6 +698,20 @@ impl DnsService {
             return Answer::code(Rcode::NOTIMP);
         }
 
+        // The blocking test, after the checks above and before the cache below. Two things
+        // follow from that place (`01-blocklist-engine.md`). A blocked name never reaches an
+        // upstream, which is the privacy half of blocking: with the test after the cache, the
+        // first query for every blocked name still tells a stranger's resolver what somebody's
+        // television asks for. And the cache stays policy-neutral (ADR-004), because a
+        // blocking decision is neither stored nor part of a key.
+        //
+        // A dynamic update or a two-question message never reaches here, because the checks
+        // above answer those. A blocked answer to one of them is a protocol error dressed as
+        // policy.
+        if let Some(blocked) = self.blocked(question, policy) {
+            return blocked;
+        }
+
         let (Some(name), Some(big)) = (test_zone_name(), big_zone_name()) else {
             return Answer::code(Rcode::SERVFAIL);
         };
@@ -703,6 +761,50 @@ impl DnsService {
     /// `now` is when the query arrived, so an answer's remaining time to live
     /// is measured from the moment the client started waiting rather than from
     /// the moment this function reached it.
+    /// What the blocklists say about this question, where they say anything.
+    ///
+    /// One read of the compiled sets and one key, whatever the answer. The key is built once
+    /// and passed to every set, so a server with five sources reverses the name once
+    /// (`01-blocklist-engine.md`).
+    fn blocked<'a>(&self, question: &Question<'a>, policy: &Arc<Policy>) -> Option<Answer<'a>> {
+        let blocking = &policy.settings.blocking;
+        if blocking.entries.is_empty() && blocking.sources.is_empty() {
+            return None;
+        }
+
+        // The labels of the name asked for, lower-cased as the key is built. A name this cannot
+        // key is a name no rule can be about.
+        let key = blocklist::Key::new(question.name.labels())?;
+
+        let held = self.sources.load();
+        // The sets this revision asked for, in the order it named them, looked up by the key
+        // that carries the fingerprint. A set compiled under other settings answers to another
+        // key, so this finds nothing rather than the wrong thing
+        // (`02-atomic-list-compilation.md`).
+        //
+        // An iterator rather than a collected `Vec`: this runs on every query, and the
+        // allocation bought nothing. Found by review.
+        let named = blocking
+            .sources
+            .iter()
+            .filter_map(|key| held.get(key))
+            .map(std::sync::Arc::as_ref);
+
+        // Whether anything is worth rendering into strings. A log that is off has nothing to do
+        // with them, and a blocked answer is a hot path on a home network. Found by review.
+        let record = self.queries.is_some();
+        // And whether the rule in particular is, which is a name.
+        let name = policy.settings.store_names;
+        match blocklist::decide(&blocking.entries, named, &key) {
+            blocklist::Decision::Blocked(matched) => {
+                Some(Answer::blocked(question, &matched, record, name))
+            }
+            // Allowed by a rule and unlisted are the same answer here: the query goes on the
+            // way it would have without any list.
+            blocklist::Decision::Allowed(_) | blocklist::Decision::Unlisted => None,
+        }
+    }
+
     async fn resolve(
         &self,
         forwarder: &Arc<Forwarder>,
@@ -830,6 +932,7 @@ impl DnsService {
             denial: None,
             failed: false,
             authoritative: false,
+            blocked: None,
         })
     }
 
@@ -961,6 +1064,7 @@ impl Forwarder {
                     // Never. We are repeating somebody else's answer, and AA
                     // would claim this server owns the zone.
                     authoritative: false,
+                    blocked: None,
                 }
             }
             Err(error) => {
@@ -974,6 +1078,19 @@ impl Forwarder {
     }
 }
 
+/// What the log needs from an answer, taken before the answer is taken apart.
+///
+/// One value rather than three parameters, because the three are one thing: what this query
+/// turned out to be.
+#[derive(Debug, Clone)]
+struct Outcome {
+    source: Source,
+    /// Which upstream answered, when one did.
+    upstream: Option<String>,
+    /// Which rule blocked it, when one did.
+    blocked: Option<Blocked>,
+}
+
 /// One answered query, as the log records it.
 ///
 /// The redaction happens here, where the row is made, and not on the way out:
@@ -984,10 +1101,14 @@ fn row_for(
     response: &Message<'_>,
     ctx: &QueryContext,
     settings: &Settings,
-    source: Source,
-    upstream: Option<String>,
+    outcome: Outcome,
     waited: Duration,
 ) -> state::QueryRow {
+    let Outcome {
+        source,
+        upstream,
+        blocked,
+    } = outcome;
     let question = request.questions.first();
     // When the query **arrived**, which is what a range query asks about. The clock
     // is read here and the wait is taken off it, because a slow query recorded at
@@ -1004,6 +1125,14 @@ fn row_for(
         answers: u32::try_from(response.answers.len()).unwrap_or(u32::MAX),
         elapsed_us: u64::try_from(waited.as_micros()).unwrap_or(u64::MAX),
         upstream,
+        // Which list and which rule, for the operator asking why a name was blocked. The rule
+        // is a name, so it follows `store_names`: a server told not to store the name asked
+        // for must not store the name that matched it either (`12-privacy-levels.md`).
+        block_list: blocked.as_ref().and_then(|blocked| blocked.list.clone()),
+        block_rule: blocked.as_ref().and_then(|blocked| blocked.rule.clone()),
+        // One group today, and it is the one every client is in
+        // (`04-blocking-responses.md`).
+        block_group: blocked.as_ref().map(|_| String::from("default")),
         ..state::QueryRow::new(
             arrived,
             question.map_or(0, |question| question.qtype.value()),
@@ -1056,7 +1185,45 @@ struct Answer<'a> {
     /// RFC 2308 section 5 says needs that record.
     authorities: Vec<Record<'a>>,
     authoritative: bool,
+    /// Which rule blocked it, for the log row. `None` for every answer that no rule decided.
+    blocked: Option<Blocked>,
 }
+
+/// What a blocked answer tells the query log.
+///
+/// The list and the rule, and nothing about the group. Whoever asks gets the answer, so a group
+/// name in it tells a device in the house which policy the house put it under
+/// (`04-blocking-responses.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Blocked {
+    /// The source that holds the rule, or `None` for the operator's own entry.
+    list: Option<String>,
+    /// The rule as this server compiled it, which is `name` or `*.name`. `None` where names are
+    /// not stored: a rule is a name, and the list and the group are not. Suppressing all three
+    /// took away two columns that carry no name. Found by review.
+    rule: Option<String>,
+}
+
+/// One record of a blocked answer, with the short lifetime a blocked answer has.
+///
+/// Two seconds, which is what Pi-hole uses and for the same reason: an operator adds an allow
+/// entry, and a client holding a five minute answer keeps failing for five minutes. The cost is
+/// one query per client per two seconds for a name that stays blocked, and a blocked answer is
+/// built from memory (`04-blocking-responses.md`).
+fn blocked_record<'a>(question: &Question<'a>, rdata: RData<'a>) -> Record<'a> {
+    Record {
+        name: question.name.clone(),
+        class: Class::IN,
+        ttl: BLOCKED_TTL,
+        rdata,
+    }
+}
+
+/// How long a blocked answer lives.
+const BLOCKED_TTL: Ttl = match Ttl::new(2) {
+    Some(ttl) => ttl,
+    None => Ttl::ZERO,
+};
 
 impl<'a> Answer<'a> {
     fn code(rcode: Rcode) -> Self {
@@ -1071,6 +1238,78 @@ impl<'a> Answer<'a> {
             failed: false,
             authorities: Vec::new(),
             authoritative: false,
+            blocked: None,
+        }
+    }
+
+    /// The answer for a name a rule blocks.
+    ///
+    /// The null address by default, which is `0.0.0.0` for A and `::` for AAAA, and an empty
+    /// answer for every other type (`04-blocking-responses.md`). It is what Pi-hole and AdGuard
+    /// answer, and it is the shape that keeps a client talking to this server: NXDOMAIN reads
+    /// as a broken resolver to a browser with an encrypted resolver of its own, which then goes
+    /// looking for another. The other three modes are that feature's own work.
+    ///
+    /// A zone transfer is refused. This server holds no zone for a blocked name, so it has
+    /// nothing to transfer.
+    ///
+    /// Three flags and one absence, each with a reason. The AA bit is clear, because this
+    /// server holds no zone for the name and setting it claims otherwise. No SOA goes in the
+    /// authority section, because a SOA is what lets a client cache a negative answer, and a
+    /// cached block is what makes unblocking slow. Nothing is cacheable here, so the cache
+    /// stays policy-neutral (ADR-004).
+    fn blocked(
+        question: &Question<'a>,
+        matched: &blocklist::Matched<'_>,
+        record: bool,
+        name: bool,
+    ) -> Self {
+        // The strings for the log row, and only where a row will carry them. Rendering them for
+        // every blocked answer allocated on a path that answers from memory. Found by review.
+        let blocked = record.then(|| Blocked {
+            list: matched.id.map(|id| id.as_str().to_string()),
+            rule: name.then(|| matched.rule()),
+        });
+        let records = match question.qtype {
+            RecordType::AXFR | RecordType::IXFR => {
+                return Self {
+                    source: Source::Blocked,
+                    // A refused transfer is still a blocked query, so its row says which rule
+                    // refused it. The early return used to drop that. Found by review.
+                    blocked,
+                    ..Self::code(Rcode::REFUSED)
+                };
+            }
+            RecordType::A => vec![blocked_record(
+                question,
+                RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            )],
+            RecordType::AAAA => vec![blocked_record(
+                question,
+                RData::Aaaa(std::net::Ipv6Addr::UNSPECIFIED),
+            )],
+            RecordType::ANY => vec![
+                blocked_record(question, RData::A(std::net::Ipv4Addr::UNSPECIFIED)),
+                blocked_record(question, RData::Aaaa(std::net::Ipv6Addr::UNSPECIFIED)),
+            ],
+            // Every other type gets an empty answer: NOERROR with no records, which RFC 2308
+            // section 2.2 calls NODATA. A blocked MX query answering an address is a mail
+            // server that is not one.
+            _ => Vec::new(),
+        };
+
+        Self {
+            rcode: Rcode::NOERROR,
+            records,
+            source: Source::Blocked,
+            upstream: None,
+            cacheable: Vec::new(),
+            denial: None,
+            failed: false,
+            authorities: Vec::new(),
+            // Not authoritative. This server holds no zone for the name.
+            authoritative: false,
+            blocked,
         }
     }
 
@@ -1087,6 +1326,7 @@ impl<'a> Answer<'a> {
             failed: false,
             authorities: Vec::new(),
             authoritative: true,
+            blocked: None,
         }
     }
 }
@@ -1362,6 +1602,504 @@ mod tests {
         assert_eq!(message.rcode(), Rcode::NOERROR);
         assert_eq!(message.answers.len(), 1);
         assert_eq!(message.questions, Message::parse(&query).unwrap().questions);
+    }
+
+    /// A service whose blocklists hold these names, as one source and the operator's own
+    /// entries.
+    fn blocking(source: &[&str], own_block: &[&str], own_allow: &[&str]) -> DnsService {
+        let compile = |names: &[&str], block: bool| {
+            let mut compiler = blocklist::Compiler::new(blocklist::Reading::default());
+            for name in names {
+                let name = blocklist::Name::new(name.as_bytes()).expect("a name");
+                let line = match block {
+                    true => blocklist::Line::Block {
+                        name,
+                        subtree: true,
+                    },
+                    false => blocklist::Line::Allow {
+                        name,
+                        subtree: true,
+                    },
+                };
+                compiler.add(line).expect("room for it");
+            }
+            compiler.finish()
+        };
+
+        // The operator's own entries, block and allow together in one set.
+        let mut own = blocklist::Compiler::new(blocklist::Reading::default());
+        for name in own_block {
+            own.add(blocklist::Line::Block {
+                name: blocklist::Name::new(name.as_bytes()).expect("a name"),
+                subtree: true,
+            })
+            .expect("room for it");
+        }
+        for name in own_allow {
+            own.add(blocklist::Line::Allow {
+                name: blocklist::Name::new(name.as_bytes()).expect("a name"),
+                subtree: true,
+            })
+            .expect("room for it");
+        }
+        let (entries, _) = own.finish();
+
+        let id = blocklist::SourceId::new("ours").expect("an id");
+        let inputs = blocklist::Checksum::new([7u8; 32]);
+        let (rules, counts) = compile(source, true);
+        let compiled = blocklist::Compiled {
+            id: id.clone(),
+            rules,
+            scope: blocklist::Exceptions::Source,
+            counts,
+            inputs,
+        };
+        let held = Arc::new(ArcSwap::from_pointee(
+            blocklist::Sources::empty().with(Arc::new(compiled)),
+        ));
+
+        let service = DnsService::new().with_sources(held);
+        service.reload(
+            1,
+            Settings {
+                blocking: Blocking {
+                    entries: Arc::new(entries),
+                    sources: vec![blocklist::SourceKey::new(id, inputs)],
+                },
+                ..Settings::default()
+            },
+        );
+        service
+    }
+
+    /// One answer from a service, with the bytes it wrote.
+    async fn answer_from(service: &DnsService, query: &[u8]) -> Message<'static> {
+        let mut out = Vec::new();
+        let outcome = service
+            .handle(query, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(outcome, Response::Answered, "it answered nothing");
+        Message::parse(&out)
+            .expect("a response this server wrote")
+            .into_owned()
+    }
+
+    /// A name a source blocks answers with the null address, and so does a name under it.
+    #[tokio::test]
+    async fn a_blocked_name_answers_the_null_address() {
+        let service = blocking(&["ads.example.com"], &[], &[]);
+
+        let message = answer_from(
+            &service,
+            &query_for(b"\x03ads\x07example\x03com\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(message.answers.len(), 1);
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED)
+        );
+        assert_eq!(
+            message.answers[0].ttl.seconds(),
+            2,
+            "a blocked answer lives two seconds, so unblocking is not slow. The literal is the \
+             point: comparing against the constant passes whatever the constant says"
+        );
+        assert!(
+            !message.flags.authoritative(),
+            "this server holds no zone for a blocked name"
+        );
+        assert!(
+            message.authorities.is_empty(),
+            "a SOA is what lets a client cache a block"
+        );
+        assert_eq!(
+            message.questions,
+            Message::parse(&query_for(b"\x03ads\x07example\x03com\x00", RecordType::A))
+                .unwrap()
+                .questions,
+            "a client matches an answer on the question it asked"
+        );
+
+        // The same for an answer with no records, which is where a SOA would be the thing a
+        // client caches. Asserting it only on a positive answer proved less than it looked.
+        let empty = answer_from(
+            &service,
+            &query_for(b"\x03ads\x07example\x03com\x00", RecordType::MX),
+        )
+        .await;
+        assert!(empty.answers.is_empty());
+        assert!(
+            empty.authorities.is_empty(),
+            "a negative blocked answer carries no SOA either, so nothing caches it"
+        );
+
+        // The subtree rule, which is what a plain name in a published list means.
+        let under = answer_from(
+            &service,
+            &query_for(b"\x03img\x03ads\x07example\x03com\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(under.answers.len(), 1);
+    }
+
+    /// The name that a prefix test would block wrongly. Its reversed form has the rule as a
+    /// byte prefix, and only the label boundary keeps it out.
+    #[tokio::test]
+    async fn a_name_beside_a_blocked_one_is_not_blocked() {
+        let service = blocking(&["ads.example.com"], &[], &[]);
+        let message = answer_from(
+            &service,
+            &query_for(b"\x06adsnot\x07example\x03com\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(
+            message.rcode(),
+            Rcode::NXDOMAIN,
+            "with no forwarder it is NXDOMAIN, which is what an unblocked name gets here"
+        );
+        assert!(message.answers.is_empty());
+    }
+
+    /// Every type a blocked name is asked for, and what each one answers.
+    #[tokio::test]
+    async fn a_blocked_name_answers_by_type() {
+        let service = blocking(&["ads.example.com"], &[], &[]);
+        let name = b"\x03ads\x07example\x03com\x00";
+
+        let aaaa = answer_from(&service, &query_for(name, RecordType::AAAA)).await;
+        assert_eq!(
+            aaaa.answers[0].rdata,
+            RData::Aaaa(std::net::Ipv6Addr::UNSPECIFIED)
+        );
+
+        let any = answer_from(&service, &query_for(name, RecordType::ANY)).await;
+        assert_eq!(any.answers.len(), 2, "ANY gets both addresses");
+
+        // Every other type is an empty answer: NOERROR with no records, which RFC 2308
+        // section 2.2 calls NODATA. A blocked MX answering an address is a mail server that is
+        // not one.
+        let mx = answer_from(&service, &query_for(name, RecordType::MX)).await;
+        assert_eq!(mx.rcode(), Rcode::NOERROR);
+        assert!(mx.answers.is_empty());
+
+        // A zone transfer is refused. This server holds no zone for the name.
+        let axfr = answer_from(&service, &query_for(name, RecordType::AXFR)).await;
+        assert_eq!(axfr.rcode(), Rcode::REFUSED);
+        assert!(axfr.answers.is_empty());
+
+        let ixfr = answer_from(&service, &query_for(name, RecordType::IXFR)).await;
+        assert_eq!(
+            ixfr.rcode(),
+            Rcode::REFUSED,
+            "the incremental transfer is refused on the same ground as the full one"
+        );
+    }
+
+    /// A refused transfer is still a blocked query, so its row names the rule.
+    ///
+    /// The response code alone cannot see this. The early return that writes the refusal
+    /// dropped the row metadata once, and every assertion on the message still passed.
+    /// Found by review, which is why this test reads the answer rather than the bytes.
+    #[test]
+    fn a_refused_transfer_names_the_rule_it_broke_on() {
+        let id = blocklist::SourceId::new("ours").expect("an id");
+        for qtype in [RecordType::AXFR, RecordType::IXFR] {
+            let query = query_for(b"\x03ads\x07example\x03com\x00", qtype);
+            let message = Message::parse(&query).expect("a query").into_owned();
+            let matched = blocklist::Matched {
+                id: Some(&id),
+                name: b"\x03com\x07example\x03ads",
+                subtree: true,
+            };
+
+            let answer = Answer::blocked(&message.questions[0], &matched, true, true);
+            assert_eq!(answer.rcode, Rcode::REFUSED);
+            assert_eq!(
+                answer.source,
+                Source::Blocked,
+                "the row says what decided it"
+            );
+            assert_eq!(
+                answer.blocked,
+                Some(Blocked {
+                    list: Some("ours".to_string()),
+                    rule: Some("*.ads.example.com".to_string()),
+                }),
+                "a refused transfer's row names the list and the rule"
+            );
+
+            // And with names off, the rule goes and the list stays.
+            let quiet = Answer::blocked(&message.questions[0], &matched, true, false);
+            assert_eq!(
+                quiet.blocked,
+                Some(Blocked {
+                    list: Some("ours".to_string()),
+                    rule: None,
+                })
+            );
+        }
+    }
+
+    /// The operator's own entries beat every list, in both directions.
+    #[tokio::test]
+    async fn the_operators_own_entries_win() {
+        let service = blocking(
+            &["ads.example.com"],
+            &["mine.example.net"],
+            &["good.ads.example.com"],
+        );
+
+        // A name the operator blocked, which no list holds.
+        let mine = answer_from(
+            &service,
+            &query_for(b"\x04mine\x07example\x03net\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(mine.answers.len(), 1);
+        assert_eq!(
+            mine.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED)
+        );
+
+        // A name the operator allowed, under one a list blocks. It is not blocked, so it takes
+        // the path any other name takes.
+        let good = answer_from(
+            &service,
+            &query_for(b"\x04good\x03ads\x07example\x03com\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(good.rcode(), Rcode::NXDOMAIN);
+        assert!(good.answers.is_empty());
+    }
+
+    /// A set compiled under settings this revision does not name is not read. Without that, a
+    /// request between a revision and the next pass answers by a policy nobody is running.
+    #[tokio::test]
+    async fn a_set_compiled_under_other_settings_is_not_read() {
+        let service = blocking(&["ads.example.com"], &[], &[]);
+        // The same source id, and a fingerprint the revision does not name.
+        let id = blocklist::SourceId::new("ours").expect("an id");
+        service.reload(
+            2,
+            Settings {
+                blocking: Blocking {
+                    entries: Arc::new(blocklist::Rules::empty()),
+                    sources: vec![blocklist::SourceKey::new(
+                        id,
+                        blocklist::Checksum::new([9u8; 32]),
+                    )],
+                },
+                ..Settings::default()
+            },
+        );
+
+        let message = answer_from(
+            &service,
+            &query_for(b"\x03ads\x07example\x03com\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(
+            message.rcode(),
+            Rcode::NXDOMAIN,
+            "a set built for other settings answered a request"
+        );
+    }
+
+    /// A two-question message is a format error, and a blocked name in it changes nothing. A
+    /// blocked answer to a message this server cannot answer is a protocol error dressed as
+    /// policy.
+    #[tokio::test]
+    async fn a_two_question_message_is_still_a_format_error() {
+        let service = blocking(&["ads.example.com"], &[], &[]);
+        let mut query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
+        // Say there are two questions, and append the same one again.
+        query[4] = 0;
+        query[5] = 2;
+        let question = query[12..].to_vec();
+        query.extend_from_slice(&question);
+
+        let message = answer_from(&service, &query).await;
+        assert_eq!(message.rcode(), Rcode::FORMERR);
+        assert!(message.answers.is_empty());
+    }
+
+    /// A blocked name never reaches an upstream, which is the privacy half of blocking: with the
+    /// test after the cache, the first query for every blocked name still tells a stranger's
+    /// resolver what somebody's television asks for.
+    ///
+    /// The upstream counts what it was asked, because a test that only reads the answer passes
+    /// against a server that asks upstream and then throws the answer away. Found by review.
+    #[tokio::test]
+    async fn a_blocked_name_never_reaches_an_upstream() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 9]).await;
+        let service = blocking(&["ads.example.com"], &[], &[]);
+        service.reload(
+            1,
+            Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                blocking: service.policy.load().settings.blocking.clone(),
+                ..Settings::default()
+            },
+        );
+
+        let blocked = answer_from(
+            &service,
+            &query_for(b"\x03ads\x07example\x03com\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(
+            blocked.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED)
+        );
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            0,
+            "a blocked name was asked upstream"
+        );
+
+        // Every type, not the A question alone. An empty answer and a refusal are answers
+        // this server made up too, so neither can be a question somebody else saw.
+        for qtype in [
+            RecordType::AAAA,
+            RecordType::ANY,
+            RecordType::MX,
+            RecordType::AXFR,
+            RecordType::IXFR,
+        ] {
+            answer_from(
+                &service,
+                &query_for(b"\x03ads\x07example\x03com\x00", qtype),
+            )
+            .await;
+        }
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            0,
+            "some type of question about a blocked name reached an upstream"
+        );
+
+        // And a name nobody blocked does reach it, so the counter is counting.
+        answer_from(
+            &service,
+            &query_for(b"\x07example\x03com\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+    }
+
+    /// A name this server holds a record for is blocked before the record is read.
+    ///
+    /// The local zone is tested after blocking, so a rule wins over an answer this server
+    /// owns. The test the placement needs is this one: with the order reversed, the local
+    /// answer goes out and no rule is ever consulted. Found by review.
+    #[tokio::test]
+    async fn a_blocked_name_beats_this_server_own_zone() {
+        // `example.test` is the name this build answers itself.
+        let service = blocking(&["example.test"], &[], &[]);
+        let message = answer_from(
+            &service,
+            &query_for(b"\x07example\x04test\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "the local zone answered a name a rule blocks"
+        );
+        assert!(
+            !message.flags.authoritative(),
+            "a blocked answer claims no zone, and the local answer does"
+        );
+    }
+
+    /// A name already in the cache is blocked before the cache is read.
+    ///
+    /// The reverse of `the_cache_does_not_learn_a_block`: that one proves a block never
+    /// enters the cache, and this one proves a cached answer never leaves it for a name a
+    /// rule now blocks. With the test after the cache lookup, adding a list does nothing for
+    /// every name the house asked for in the last hour. Found by review.
+    #[tokio::test]
+    async fn a_cached_answer_does_not_beat_a_rule() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 9]).await;
+        let service = blocking(&["ads.example.com"], &[], &[]);
+        let lists = service.policy.load().settings.blocking.clone();
+
+        // First with nothing blocked, so the real answer lands in the cache.
+        service.reload(
+            1,
+            Settings {
+                forwarding: Forwarding::to(vec![upstream.clone()]),
+                ..Settings::default()
+            },
+        );
+        let query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
+        let real = answer_from(&service, &query).await;
+        assert_eq!(real.answers[0].rdata, RData::A([203, 0, 113, 9].into()));
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+
+        // Then with the list, which is what an operator adding a source looks like.
+        service.reload(
+            2,
+            Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                blocking: lists,
+                ..Settings::default()
+            },
+        );
+        let after = answer_from(&service, &query).await;
+        assert_eq!(
+            after.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "the cache answered a name a rule blocks"
+        );
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the blocked query went out to an upstream"
+        );
+    }
+
+    /// The cache learns nothing from a blocked answer, which is what keeps it policy-neutral
+    /// (ADR-004). Asking as a blocked server and then as one with no lists must give the real
+    /// answer rather than the block again.
+    #[tokio::test]
+    async fn the_cache_does_not_learn_a_block() {
+        let upstream = fake_upstream([203, 0, 113, 9]).await;
+        let service = blocking(&["ads.example.com"], &[], &[]);
+        service.reload(
+            1,
+            Settings {
+                forwarding: Forwarding::to(vec![upstream.clone()]),
+                blocking: service.policy.load().settings.blocking.clone(),
+                ..Settings::default()
+            },
+        );
+
+        let query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
+        let blocked = answer_from(&service, &query).await;
+        assert_eq!(
+            blocked.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "the first answer was not the block"
+        );
+
+        // The same service with the lists taken away, which is what an allow entry or a
+        // removed source looks like to the query path.
+        service.reload(
+            2,
+            Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                ..Settings::default()
+            },
+        );
+        let after = answer_from(&service, &query).await;
+        assert_eq!(
+            after.answers[0].rdata,
+            RData::A([203, 0, 113, 9].into()),
+            "the cache answered with a block it had learned"
+        );
     }
 
     /// A fake upstream in the test process, so forwarding can be tested
@@ -3118,6 +3856,75 @@ mod tests {
         let telemetry = state::TelemetryStore::open(state_root, retention).expect("a query log");
         telemetry.store.reload(retention, true, true);
         telemetry
+    }
+
+    /// A blocked query becomes a row that names the list and the rule, all the way to the
+    /// database.
+    ///
+    /// The unit test above reads the answer. This reads what an operator reads, which is a row
+    /// the writer put on disk, so it covers the row builder and the privacy filter as well.
+    /// A refused transfer is in it because that answer takes its own path out of the blocking
+    /// code and dropped the metadata once. Found by review.
+    #[tokio::test]
+    async fn a_blocked_query_becomes_a_row_naming_the_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service =
+            blocking(&["ads.example.com"], &[], &[]).with_query_log(telemetry.log.clone());
+        let lists = service.policy.load().settings.blocking.clone();
+
+        for qtype in [RecordType::A, RecordType::AXFR] {
+            answer_from(
+                &service,
+                &query_for(b"\x03ads\x07example\x03com\x00", qtype),
+            )
+            .await;
+        }
+
+        let rows = wait_for_rows(&telemetry.store, 2);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!(row.source, state::telemetry::Source::Blocked);
+            assert_eq!(row.block_group.as_deref(), Some("default"));
+            assert_eq!(row.block_list.as_deref(), Some("ours"));
+            assert_eq!(
+                row.block_rule.as_deref(),
+                Some("*.ads.example.com"),
+                "the row of a {} question does not name the rule",
+                row.qtype
+            );
+        }
+        assert!(
+            rows.iter().any(|row| row.qtype == RecordType::AXFR.value()),
+            "the refused transfer wrote no row"
+        );
+
+        // With names off, the rule goes and the list and the group stay: neither is a name.
+        telemetry
+            .store
+            .reload(state::telemetry::Retention::default(), false, true);
+        service.reload(
+            2,
+            Settings {
+                store_names: false,
+                blocking: lists,
+                ..Settings::default()
+            },
+        );
+        answer_from(
+            &service,
+            &query_for(b"\x03ads\x07example\x03com\x00", RecordType::A),
+        )
+        .await;
+
+        let rows = wait_for_rows(&telemetry.store, 3);
+        let quiet = rows
+            .iter()
+            .find(|row| row.block_rule.is_none())
+            .expect("a row written with names off");
+        assert_eq!(quiet.name, None);
+        assert_eq!(quiet.block_list.as_deref(), Some("ours"));
+        assert_eq!(quiet.block_group.as_deref(), Some("default"));
     }
 
     /// The rows the log holds, read the way the API reads them.
