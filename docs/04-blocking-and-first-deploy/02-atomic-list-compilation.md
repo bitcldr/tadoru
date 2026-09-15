@@ -46,10 +46,13 @@ the same. The source keeps the content it has, and its attempt record says what 
 
 1. **Fetch.** Conditional where a compatible artifact exists, and unconditional otherwise.
    The timeout, the redirect rule and the decoded byte limit are `01-blocklist-engine.md`. A
-   304 answer says the body on disk is current. Where the artifact was compiled under the
-   settings this revision names, the pass ends there with nothing to do. Where it was not,
-   the pass goes on from step 2 with the stored body and makes no request. Review found
-   that: a 304 after a change to the reader is work to do rather than work avoided.
+   304 answer says the body on disk is current, and the pass ends there with nothing to read.
+   Where the artifact on disk was compiled under settings this revision does not name, there is
+   no request at all: the pass starts at step 2 with the stored body. Review found that a 304
+   after a change to the reader is work to do rather than work avoided, and found the order it
+   has to happen in. The decision is made **before** the fetch, because a fingerprint that does
+   not match takes the validators away, so no 304 would ever come back and the stored body would
+   never be reached.
 2. **Read.** Every line through `read_line`, which produces names and the six counts.
 3. **Cheap gates.** The counts alone refuse a body that is not a list. This runs before the
    compile, so an HTML error page never reaches a sort.
@@ -59,9 +62,14 @@ the same. The source keeps the content it has, and its attempt record says what 
 6. **Publish.** Write the body, write the artifact, and then swap the pointer the query path
    reads.
 
-Step 6 is in that order for the reason a generation is staged before the pointer moves. A
-restart part way through finds the old pair of files or the new one. It never finds a set
-that no file describes.
+Step 6 is in that order because the artifact is the commit point and the body beside it is a
+cache. A restart part way through finds the old artifact, and the new body beside it is dropped
+for not being the one that artifact names. So it never serves a set no gate saw, and the cost of a
+crash is one fetch.
+
+What was built keeps the artifact usable where the body is missing or does not match, which this
+file did not say. The first version refused the pair, and that threw away working content because
+the cache beside it was half written. Review found it.
 
 ### The gates
 
@@ -179,7 +187,9 @@ reads is the number this server acts on.
 ### Validators belong to the content that was accepted
 
 The artifact carries the entity tag and the `Last-Modified` of the body it was compiled
-from. A conditional request sends those, and only those.
+from. A conditional request sends those, and only those, and only where the URL the record names is
+the URL the configuration names now. A validator belongs to a resource, so sending one to another
+address asks whether that address holds a body it has never seen.
 
 A refused body's validators are never stored as the artifact's own. Storing them makes the
 next 304 mean "you already have this", which is a lie about content this server refused. The
@@ -194,16 +204,27 @@ that.
 
 | File                          | Holds                                          |
 | ----------------------------- | ---------------------------------------------- |
-| `blocklists/<source-id>.body` | The body as fetched, still compressed          |
+| `blocklists/<source-id>.body` | The body, as this server read it               |
 | `blocklists/<source-id>.bin`  | The compiled set, and the content-bound record |
 | `blocklists/attempts.toml`    | The attempt state of every source              |
 
 The body is kept, which reverses the first draft of this file. Review was right that
 throwing it away turns every change to the reader into a network dependency. It also
 conflicts with the promise in `00-project/05-storage-layout.md` about what a lost
-blocklist costs. A compressed body is a few megabytes against 50 for the compiled form.
+blocklist costs. A body is a few megabytes against 50 for the compiled form.
 Keeping it buys three things. A reader change recompiles with no fetch. A 304 answer is
 enough after a format bump. And a source that goes offline for good is still readable.
+
+What was built keeps the body **decoded** rather than as it was transferred, which this file
+planned the other way. Three reasons, and the first is the one that decided it. The duplicate
+publisher gate compares one source's body checksum with another's, and two publishers of one list
+compress differently, so a checksum over the transferred bytes compares compression rather than
+content. The second is that a stored body needs no decoder on the way back in, which is one fewer
+way a start fails. The third is that the fetch decodes as it reads, with the limit on the decoded
+stream, so keeping the transferred bytes as well means holding both in memory during a fetch. The
+cost is disk: about 4 megabytes against 1.6 for a normal list, and 46 against 7 for the biggest
+feed on offer. The `encoding` field stays in the format and is empty, so a later build that keeps
+the transferred bytes has somewhere to say what they were encoded with.
 
 The artifact is the commit point, and the body beside it is a cache. The artifact names the
 checksum of the body it was compiled from, so the two are either a matched pair or they are
@@ -557,26 +578,46 @@ with no filesystem and no server.
 
 ## Tasks
 
-- [ ] The artifact encoder and decoder, with the inputs fingerprint, the trailing checksum,
-      the bounded read, and a refusal for trailing bytes.
-- [ ] The three new paths in `00-project/05-storage-layout.md`, with scope, cost and secrecy
-      per row.
-- [ ] The durable artifact write, which returns the flush error rather than warning. Note the
-      difference beside `config::atomic::write`.
+- [x] The artifact encoder and decoder, with the inputs fingerprint, the trailing checksum,
+      the bounded read, and a refusal for trailing bytes. It is `blocklist::artifact`, which is
+      pure: bytes in and bytes out, and `blocklist-sources` is what puts them on a disk. The
+      checksum is verified before a length inside is believed, and then the shape is checked
+      anyway, because a checksum says the file is one this server wrote and says nothing about a
+      bug this server had. The shape checks are every offset inside the buffer, the offsets
+      ascending, the last one equal to the buffer length, every entry a run of length-prefixed
+      labels that ends where the entry ends, and the entries in the order a binary search needs.
+      The last of those is not in the list above: a set in another order is not a crash, it is a
+      name that stops being blocked, which is worse to find out about.
+- [x] The three new paths in `00-project/05-storage-layout.md`, with scope, cost and secrecy
+      per row. `attempts.toml` has its row and not its writer yet, which is the task below it.
+- [x] The durable artifact write, which returns the flush error rather than warning. It is
+      `store::publish`: a temporary file, a flush, a rename, and a flush of the directory whose
+      failure is returned. The difference from `config::atomic::write` is beside it. For a config
+      file, readers can see the rename already, so failing after it lies about what happened. Here
+      the only reader is this server after a restart, and the error is what the record and the log
+      carry. The pass still makes the set current in memory: a full disk is not a reason to stop
+      blocking a body that was read and gated, and the cost is one fetch at the next start.
+      Review argued that the pass should keep the old set instead, and that is the one finding of
+      its round I did not take.
 - [ ] The pass in `blocklist-sources`: fetch, read, cheap gates, compile, content gates,
-      publish, with an `Outcome` per source. (The fetch, the read, the compile, the two gates
-      that need only the counts and the `Outcome` are in
-      `crates/blocklist-sources/src/refresh.rs`, and so is the publish that makes a set
-      current. What is left is the artifact and the content gates that need a history.)
+      publish, with an `Outcome` per source. (The fetch, the read, the compile, the two gates that
+      need only the counts, the `Outcome`, the publish that makes a set current and the publish
+      that writes the pair to disk are in `crates/blocklist-sources/src/refresh.rs`. What is left
+      is the content gates that need a history: the continuity share, the declared count and the
+      duplicate publisher.)
 - [ ] `admissible`: the decoded size, the invalid share, the floor, the continuity overlap,
       the declared count and the compiled size, each with its numbers. Per-source overrides
       for the thresholds.
 - [ ] The header reader: the declared count, the declared expiry, the title and the version,
       from both spellings the publishers use. A header without them is not a refusal.
 - [ ] The duplicate publisher warning, by body checksum.
-- [ ] Validators: the accepted entity tag and `Last-Modified` in the artifact, the refused
-      checksum in the attempt record, and an unconditional fetch where no compatible artifact
-      exists.
+- [x] Validators: the accepted entity tag and `Last-Modified` in the artifact, and an
+      unconditional fetch where no compatible artifact exists. A record's validators are sent only
+      where the URL they came from is the URL now configured, because a validator belongs to a
+      resource. A stored body compiled under other settings is read again with no request, decided
+      before the fetch rather than after a 304. A 304 answer ends the pass and republishes the set
+      on disk, which matters where the map has no entry for that source yet. (The refused body's
+      checksum waits for `attempts.toml`, which is its own task below.)
 - [ ] The expiry rule: a declared expiry shortens this source's interval down to
       `min_refresh_minutes`, a longer one changes nothing, and `refresh_hours` on the source
       wins over both. The record carries the declared number beside the one in use.
@@ -585,8 +626,14 @@ with no filesystem and no server.
       the revision names at the end of every pass, and a pass checks both the key and the origin
       before it publishes. It is a `BTreeMap` rather than a hash map, so `keys()` answers in one
       order and a record of a pass reads the same twice.
-- [ ] Start-up: load, serve, and an immediate unjittered pass with backoff for every source
-      that did not load.
+- [x] Start-up: load, serve, and an immediate unjittered pass with backoff for every source that
+      did not load. A start publishes every artifact whose fingerprint the running revision names
+      **before it binds a listener**, so a restart blocks from the first query rather than after a
+      fetch of every source. The first version loaded inside the refresh task, which starts after
+      the listeners: the first queries of every restart met no blocklists at all. Review found it. A pair compiled under other settings is left to the pass,
+      which compiles its body again with no request. The backoff is the fixed half minute the
+      retry interval already carried rather than a growing one, because a source that is down
+      stays down for hours and a homelab gains nothing from the arithmetic.
 - [ ] The blocking line in `/api/health`, degraded while an enabled source is empty.
 - [ ] One pass at a time, sources sequential, the compile on a blocking thread, and a manual
       refresh refused while a pass runs.
@@ -603,8 +650,13 @@ with no filesystem and no server.
 - [ ] `ariadne blocklist status`, `refresh` and `accept`, through the socket where a server is
       running and under the lock where none is, with their rows in `manual/cli.md`.
 - [ ] The five metrics.
-- [ ] A fuzz target for the artifact decoder, including files whose trailing checksum is
-      right and whose lengths are wrong.
+- [x] A fuzz target for the artifact decoder, including files whose trailing checksum is
+      right and whose lengths are wrong. Half the inputs are sealed with a correct checksum
+      before they are decoded, because otherwise nothing gets past the first check and the
+      fuzzer never reaches a length field. It also holds a set that loaded to what the matcher
+      needs, and holds the encoder and the decoder to each other. 30.8 million runs found no
+      crash, and it is in both CI fuzz matrices. Its seeds are written by the encoder:
+      `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p blocklist seeds`.
 - [ ] `manual/blocking.md` gains the refusals and the way past the continuity gate.
       `manual/troubleshooting.md` gains the refusals an operator meets.
 

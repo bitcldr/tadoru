@@ -19,11 +19,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use blocklist::{Compiled, Compiler, Counts, Rules, Sources};
+use blocklist::{Compiled, Compiler, Counts, Rules, Sources, artifact};
 use config::blocking::{Origin, Source};
 use config::{Live, Roots};
 
 use crate::fetch::{Asking, Fetched, Fetcher, Problem};
+use crate::store;
 
 /// How long to wait before trying a source that did not arrive.
 ///
@@ -90,6 +91,85 @@ pub enum Outcome {
     Unreachable(String),
 }
 
+/// Publish what is already on disk, so a start blocks before it fetches anything.
+///
+/// Only a pair whose fingerprint is the one this revision names. A set compiled under other
+/// settings is not the set this revision asked for, so it waits for the pass to compile the body
+/// again (`02-atomic-list-compilation.md`).
+///
+/// A source with nothing usable is left to the pass that follows. Nothing here is an error: a
+/// first start has nothing on disk, and that is the ordinary case rather than a fault.
+pub async fn load(roots: &Roots, sources: &[Source], held: &Arc<ArcSwap<Sources>>) {
+    for source in sources {
+        let state = roots.state.path.clone();
+        let id = source.id().clone();
+        let read = tokio::task::spawn_blocking(move || store::held(&state, &id)).await;
+        let found = match read {
+            Ok(Ok(found)) => found,
+            Ok(Err(missing)) => {
+                if missing.worth_saying() {
+                    tracing::warn!(
+                        source = source.id().as_str(),
+                        reason = %missing,
+                        "a blocklist source's stored content was not used"
+                    );
+                }
+                continue;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    source = source.id().as_str(),
+                    reason = %error,
+                    "reading a blocklist source from disk did not finish"
+                );
+                continue;
+            }
+        };
+        if found.artifact.inputs != source.inputs() {
+            tracing::info!(
+                source = source.id().as_str(),
+                "the stored blocklist was compiled under other settings, so it is read again"
+            );
+            continue;
+        }
+
+        let counts = found.artifact.counts;
+        let compiled = found.artifact.compiled(source.exceptions());
+        held.store(Arc::new(held.load().with(Arc::new(compiled))));
+        tracing::info!(
+            source = source.id().as_str(),
+            rules = counts.rules,
+            "a blocklist source was served from disk"
+        );
+    }
+}
+
+/// Where the bytes of this pass came from.
+///
+/// Three doors and not two. A stored body is the case a 304 answer opens after a change to the
+/// reader: the body on disk is current, and the compiled set beside it was made under settings
+/// this build is no longer running (`02-atomic-list-compilation.md`).
+enum Arrived {
+    /// A body that arrived over the network, with what the origin said about it.
+    Body {
+        bytes: Vec<u8>,
+        etag: Option<String>,
+        modified: Option<String>,
+        /// The URL that answered, which is the last hop rather than the one asked for.
+        from: String,
+    },
+    /// A body read out of the config root, with the size and time that stand in for a validator.
+    File {
+        bytes: Vec<u8>,
+        local: artifact::Local,
+    },
+    /// The body already on disk, with the record it came with.
+    Stored {
+        bytes: Vec<u8>,
+        record: artifact::Record,
+    },
+}
+
 /// Run a pass for every source the current revision names, then wait, forever.
 ///
 /// The first pass is immediate and unjittered: an operator who names a list wants to know now
@@ -100,6 +180,10 @@ pub async fn keep_current(
     fetcher: Option<Fetcher>,
     held: Arc<ArcSwap<Sources>>,
 ) {
+    // What is on disk was loaded before the listeners were bound, by the caller. Doing it here
+    // would be a window: this task starts after the listeners, so the first queries of every
+    // restart would meet no blocklists (`02-atomic-list-compilation.md`). Found by review.
+
     // A change to the configuration wakes this, so a source somebody just named is fetched now
     // rather than at the next interval. Without it, naming a list and watching nothing happen
     // for a day is the first thing an operator meets.
@@ -131,7 +215,10 @@ pub async fn keep_current(
             // key no revision asks for. A pass that started before a change would otherwise
             // publish a set that revision never wanted, and re-adding the source later would
             // hand out that stale content. Found by review.
-            if let Outcome::Read(_) = &outcome
+            // A pass that read a body, and a pass whose origin said the body here is current.
+            // The second one publishes what is already on disk, which matters where the map has
+            // no entry for this source yet. Found by review.
+            if matches!(&outcome, Outcome::Read(_) | Outcome::Unchanged)
                 && let Some(compiled) = compiled.take()
             {
                 let key = blocklist::SourceKey::of(&compiled);
@@ -207,7 +294,76 @@ pub async fn pass(
     source: &Source,
     roots: &Roots,
 ) -> (Outcome, Option<Compiled>) {
-    let body = match source.origin() {
+    // What this source has on disk. Reading it is a file of tens of megabytes and a hash over it,
+    // so it happens on a blocking thread rather than on the runtime's own.
+    let state = roots.state.path.clone();
+    let want = source.id().clone();
+    let held = match tokio::task::spawn_blocking(move || store::held(&state, &want)).await {
+        Ok(Ok(held)) => Some(held),
+        Ok(Err(missing)) => {
+            if missing.worth_saying() {
+                tracing::warn!(
+                    source = source.id().as_str(),
+                    reason = %missing,
+                    "a blocklist source's stored content was not used"
+                );
+            }
+            None
+        }
+        Err(error) => {
+            tracing::warn!(
+                source = source.id().as_str(),
+                reason = %error,
+                "reading a blocklist source from disk did not finish"
+            );
+            None
+        }
+    };
+
+    // A record is only worth its validators where the URL it came from is the URL now
+    // configured. A validator belongs to a resource, and sending one to a different address asks
+    // whether that address holds a body it has never seen.
+    let named = match source.origin() {
+        Origin::Url(url) => url.clone(),
+        Origin::Path(path) => path.to_string_lossy().into_owned(),
+    };
+    let same_place = held
+        .as_ref()
+        .is_some_and(|held| held.artifact.record.url == named);
+    let compiled_now = held
+        .as_ref()
+        .is_some_and(|held| held.artifact.inputs == source.inputs());
+
+    // A body on disk that was compiled under other settings is work to do here, and no request at
+    // all: the bytes are the bytes, and what changed is this build's reader. A URL source only,
+    // because reading a local file again is cheap and it can have changed.
+    //
+    // This has to happen before the fetch rather than after a 304, which is how the first version
+    // had it. With another fingerprint the validators are not sent, so no 304 comes back, so that
+    // branch was unreachable and every reader change fetched every source again. Found by review.
+    let stored = match (source.origin(), &held) {
+        (Origin::Url(_), Some(held)) if !compiled_now && same_place => held.body.clone(),
+        _ => None,
+    };
+    if let Some(body) = stored {
+        return read_and_publish(
+            source,
+            roots,
+            Arrived::Stored {
+                bytes: body,
+                record: held.map(|held| held.artifact.record).unwrap_or_default(),
+            },
+            named,
+        )
+        .await;
+    }
+
+    let validators = held
+        .as_ref()
+        .filter(|_| compiled_now && same_place)
+        .map(|held| &held.artifact.record);
+
+    let fetched = match source.origin() {
         Origin::Url(url) => {
             let Some(fetcher) = fetcher else {
                 return (
@@ -220,16 +376,34 @@ pub async fn pass(
             };
             let asking = Asking {
                 url: url.clone(),
-                // The validators arrive with the artifact that remembers them
-                // (`02-atomic-list-compilation.md`). Until then every pass is unconditional.
-                etag: None,
-                modified: None,
+                etag: validators.and_then(|record| record.etag.clone()),
+                modified: validators.and_then(|record| record.modified.clone()),
                 limit: MAX_SOURCE_BYTES,
                 timeout: FETCH_TIMEOUT,
             };
             match fetcher.fetch(&asking).await {
-                Ok(Fetched::Body { bytes, .. }) => bytes,
-                Ok(Fetched::NotModified) => return (Outcome::Unchanged, None),
+                Ok(Fetched::Body {
+                    bytes,
+                    etag,
+                    modified,
+                    from,
+                }) => Arrived::Body {
+                    bytes,
+                    etag,
+                    modified,
+                    from,
+                },
+                // The body on disk is current, and the validators were only sent where the set
+                // beside it was compiled under these settings. So there is nothing to read.
+                //
+                // The set comes back anyway rather than nothing. A source whose artifact loaded
+                // and whose entry is not in the map, because it was re-added or because a load
+                // failed once, would otherwise stay empty for as long as the origin keeps saying
+                // 304. Found by review.
+                Ok(Fetched::NotModified) => {
+                    let compiled = held.map(|held| held.artifact.compiled(source.exceptions()));
+                    return (Outcome::Unchanged, compiled);
+                }
                 Err(Problem::TooLarge { bytes, limit }) => {
                     return (
                         Outcome::Refused(format!(
@@ -249,7 +423,7 @@ pub async fn pass(
             match tokio::task::spawn_blocking(move || read_source(&root, &inside, MAX_SOURCE_BYTES))
                 .await
             {
-                Ok(Ok(bytes)) => bytes,
+                Ok(Ok((bytes, local))) => Arrived::File { bytes, local },
                 // The same answers a fetch gives, so a file past the limit is refused rather
                 // than reported as a file that could not be reached. Found by review.
                 Ok(Err(Problem::TooLarge { bytes, limit })) => {
@@ -271,6 +445,55 @@ pub async fn pass(
         }
     };
 
+    read_and_publish(source, roots, fetched, named).await
+}
+
+/// Read a body, gate it, compile it, and write the pair.
+///
+/// The second half of a pass, and its own function because two doors reach it: a body that
+/// arrived, and a body already on disk that this build has to compile again.
+async fn read_and_publish(
+    source: &Source,
+    roots: &Roots,
+    arrived: Arrived,
+    named: String,
+) -> (Outcome, Option<Compiled>) {
+    // The bytes to read, and what the record beside them will say. A stored body keeps the record
+    // it already had: it is the same body, and its validators still belong to it.
+    let (body, mut record) = match arrived {
+        Arrived::Body {
+            bytes,
+            etag,
+            modified,
+            from,
+        } => {
+            let record = artifact::Record {
+                url: from,
+                etag,
+                modified,
+                // The body is stored as this server read it, which is decoded. A later build that
+                // keeps the transferred bytes writes what they were encoded with here.
+                encoding: None,
+                local: None,
+                fetched: unix_time(),
+                body: blocklist::Checksum::new(*blake3::hash(&bytes).as_bytes()),
+                ..artifact::Record::default()
+            };
+            (bytes, record)
+        }
+        Arrived::File { bytes, local } => {
+            let record = artifact::Record {
+                url: named.clone(),
+                local: Some(local),
+                fetched: unix_time(),
+                body: blocklist::Checksum::new(*blake3::hash(&bytes).as_bytes()),
+                ..artifact::Record::default()
+            };
+            (bytes, record)
+        }
+        Arrived::Stored { bytes, record } => (bytes, record),
+    };
+
     // The read and the compile are on a blocking thread. Two million names is a sort that
     // takes seconds, and this runs beside the query path.
     //
@@ -280,9 +503,13 @@ pub async fn pass(
     // never going to be used. Found by review.
     let reading = source.reading();
     let origin = source.origin().clone();
+    // One copy of the bytes, read on one thread and written on another. A blocklist body is
+    // megabytes, so cloning it to hand to the writer is a copy nobody needs.
+    let body = Arc::new(body);
+    let reading_body = Arc::clone(&body);
     let read = tokio::task::spawn_blocking(move || {
         let mut compiler = Compiler::new(reading);
-        compiler.read_body(&body)?;
+        compiler.read_body(&reading_body)?;
         if let Err(why) = a_list(&compiler.counts()) {
             return Ok(Err(why));
         }
@@ -317,7 +544,50 @@ pub async fn pass(
         // set its own revision asked for (`02-atomic-list-compilation.md`).
         inputs: source.inputs(),
     };
+    record.unread = artifact::Unread::default();
+
+    // The body first and the artifact second, both durable, and only after the gates passed. The
+    // artifact is the commit point, so a crash between them leaves the old artifact serving
+    // (`02-atomic-list-compilation.md`).
+    //
+    // A write that fails does not stop the set becoming current in memory. Review argued the
+    // other way: that returning the error and then publishing anyway contradicts the reason for
+    // returning it. What the error is for is the record and the log, not the decision. A full disk
+    // is not a reason to stop blocking what this pass just read and gated, and the cost of
+    // publishing anyway is one fetch at the next start, because nothing usable is on disk. The
+    // memory and the disk disagree until then, and the warning below is what says so.
+    let state = roots.state.path.clone();
+    let stored = compiled.clone();
+    let written =
+        tokio::task::spawn_blocking(move || store::publish(&state, &stored, &record, &body)).await;
+    match written {
+        Ok(Ok(_)) => {}
+        Ok(Err(problem)) => tracing::warn!(
+            source = source.id().as_str(),
+            reason = %problem,
+            "a blocklist source was read and not written to disk, so the next start fetches it \
+             again"
+        ),
+        Err(error) => tracing::warn!(
+            source = source.id().as_str(),
+            reason = %error,
+            "writing a blocklist source to disk did not finish"
+        ),
+    }
+
     (Outcome::Read(counts), Some(compiled))
+}
+
+/// Seconds since the epoch, for the record of when a body was read.
+///
+/// A clock before 1970 gives zero rather than a panic. A wrong time in a record is better than a
+/// refresh task that stops.
+fn unix_time() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
 /// The cheap gate: whether this body reads as a list at all.
@@ -394,9 +664,29 @@ fn read_source(
     root: &std::path::Path,
     inside: &std::path::Path,
     limit: u64,
-) -> Result<Vec<u8>, Problem> {
+) -> Result<(Vec<u8>, artifact::Local), Problem> {
     let file = open_inside(root, inside)?;
-    read_open(file, root.join(inside).as_path(), limit)
+    let whole = root.join(inside);
+
+    // The size and the modification time of the file that was opened, not of the path. A file
+    // has no entity tag, so these are what a later pass compares to decide whether to read it
+    // again (`02-atomic-list-compilation.md`). They come off the handle, so they describe the
+    // bytes about to be read rather than whatever the path names now.
+    let found = file.metadata().map_err(|error| {
+        Problem::Unreachable(format!("{} does not read: {error}", whole.display()))
+    })?;
+    let local = artifact::Local {
+        bytes: found.len(),
+        modified: found
+            .modified()
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|since| i64::try_from(since.as_secs()).ok())
+            .unwrap_or_default(),
+    };
+
+    let bytes = read_open(file, whole.as_path(), limit)?;
+    Ok((bytes, local))
 }
 
 /// The file this path names, opened without following a link at any step.
@@ -730,7 +1020,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("ours.txt"), "ads.example.com\n").unwrap();
         assert_eq!(
-            read_source(dir.path(), std::path::Path::new("ours.txt"), 1024).unwrap(),
+            read_source(dir.path(), std::path::Path::new("ours.txt"), 1024)
+                .unwrap()
+                .0,
             b"ads.example.com\n".to_vec()
         );
 
@@ -808,6 +1100,82 @@ mod tests {
         );
     }
 
+    /// A pass writes the pair, and a start after it serves that content with no fetch.
+    ///
+    /// This is the whole point of the artifact: an upgrade or a restart blocks from the first
+    /// millisecond rather than after a fetch of every source. The source here is a file, so the
+    /// test needs no network, and the second half deletes the file to prove the content came off
+    /// the disk rather than out of the config root again.
+    #[tokio::test]
+    async fn a_pass_writes_the_pair_and_a_start_serves_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("config");
+        std::fs::create_dir_all(root.join("blocklists")).unwrap();
+        let names: String = (0..200).map(|at| format!("n{at}.example.com\n")).collect();
+        std::fs::write(root.join("blocklists/ours.txt"), &names).unwrap();
+        std::fs::write(
+            root.join("blocking.toml"),
+            "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
+        )
+        .unwrap();
+
+        let decided = |at: std::path::PathBuf| config::Decided {
+            path: at,
+            source: config::Source::Flag,
+        };
+        let roots = Roots {
+            config: decided(root.clone()),
+            state: decided(dir.path().join("state")),
+            runtime: decided(dir.path().join("run")),
+        };
+        let blocking =
+            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
+        let source = blocking.sources().first().expect("the source").clone();
+
+        // The pass, which reads the file and writes the pair.
+        let (outcome, compiled) = pass(None, &source, &roots).await;
+        assert!(matches!(outcome, Outcome::Read(_)), "{outcome:?}");
+        let compiled = compiled.expect("a compiled set");
+
+        let paths = store::Paths::of(&roots.state.path, source.id());
+        assert!(paths.body.exists(), "the body was not written");
+        assert!(paths.artifact.exists(), "the artifact was not written");
+
+        // The file in the config root goes, the way it would if somebody moved it. What is on
+        // disk in the state root is what a start serves.
+        std::fs::remove_file(root.join("blocklists/ours.txt")).unwrap();
+        let found = store::held(&roots.state.path, source.id()).expect("a matched pair");
+        assert_eq!(found.body, Some(names.into_bytes()));
+        assert_eq!(found.artifact.inputs, source.inputs());
+        assert_eq!(found.artifact.rules, compiled.rules);
+        assert_eq!(found.artifact.record.url, "blocklists/ours.txt");
+        assert!(
+            found
+                .artifact
+                .record
+                .local
+                .is_some_and(|local| local.bytes > 0),
+            "a file source records its size and time, which are what it has instead of an \
+             entity tag"
+        );
+        assert!(found.artifact.record.fetched > 0);
+
+        // And that pair is what a start publishes, under the id the configuration names. A start
+        // does this before it binds a listener, so the sources come from the generation rather
+        // than from anything published yet.
+        let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
+        load(&roots, blocking.sources(), &sources).await;
+
+        let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
+        let serving = sources.load();
+        let set = serving.get(&key).expect("the set the revision names");
+        assert_eq!(set.counts.rules, 200);
+        assert!(matches!(
+            set.decide(&blocklist::Key::new([b"n7".as_slice(), b"example", b"com"]).unwrap()),
+            blocklist::Decision::Blocked(_)
+        ));
+    }
+
     /// A link that arrived after the revision was made is refused as the file is read, at the
     /// last step of the path and at a directory on the way. The first version of this test
     /// made no link at all, so it passed against code that could not catch one. Found by
@@ -837,7 +1205,9 @@ mod tests {
         std::fs::create_dir(root.join("real")).unwrap();
         std::fs::write(root.join("real/ours.txt"), "ads.example.com\n").unwrap();
         assert_eq!(
-            read_source(root, std::path::Path::new("real/ours.txt"), 1024).unwrap(),
+            read_source(root, std::path::Path::new("real/ours.txt"), 1024)
+                .unwrap()
+                .0,
             b"ads.example.com\n".to_vec()
         );
     }
@@ -873,14 +1243,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("ours.txt"), "ads.example.com\n").unwrap();
         assert_eq!(
-            read_source(dir.path(), std::path::Path::new("./ours.txt"), 1024).unwrap(),
+            read_source(dir.path(), std::path::Path::new("./ours.txt"), 1024)
+                .unwrap()
+                .0,
             b"ads.example.com\n".to_vec()
         );
 
         std::fs::create_dir(dir.path().join("lists")).unwrap();
         std::fs::write(dir.path().join("lists/theirs.txt"), "more.example.net\n").unwrap();
         assert_eq!(
-            read_source(dir.path(), std::path::Path::new("lists/./theirs.txt"), 1024).unwrap(),
+            read_source(dir.path(), std::path::Path::new("lists/./theirs.txt"), 1024)
+                .unwrap()
+                .0,
             b"more.example.net\n".to_vec()
         );
     }
@@ -900,7 +1274,9 @@ mod tests {
         std::fs::hard_link(&target, dir.path().join("ours.txt")).unwrap();
 
         assert_eq!(
-            read_source(dir.path(), std::path::Path::new("ours.txt"), 1024).unwrap(),
+            read_source(dir.path(), std::path::Path::new("ours.txt"), 1024)
+                .unwrap()
+                .0,
             b"ads.example.com\n".to_vec(),
             "a hard link is the file, and the walk cannot see a second name for it"
         );
