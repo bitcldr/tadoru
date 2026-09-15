@@ -195,8 +195,11 @@ cargo run                # run the server
 
 Verify with all three of `cargo test`, `cargo clippy --all-targets`, and
 `cargo fmt --all -- --check` before considering a change finished. CI runs the
-same three on every push, plus a one-minute smoke fuzz per target; a longer run
-per target is scheduled nightly (`.github/workflows/`).
+same three on every push, plus a one-minute smoke fuzz per target
+(`.github/workflows/`). Two jobs are scheduled nightly instead: a longer fuzz run
+per target, and a fetch of the four published blocklists that holds the reader to
+them (`crates/blocklist/tests/lists/README.md`). A nightly job fails because a
+publisher changed something, so it does not run on a push.
 
 Fuzzing needs nightly and runs from the crate that owns the target:
 `crates/dns-proto/` for the wire format, `crates/pipeline/` for the request

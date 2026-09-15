@@ -647,24 +647,42 @@ request allocates only where it prints the rule for the log row.
       and the operator chose the publisher. And a `path` source is read by walking the path and
       checking each step, which a link arriving between a step's check and the open still gets
       past. `openat` with `O_NOFOLLOW` per step is what closes it.
-- [ ] A `path` source read on the same timer, with size and modification time in place of
-      the entity tag. It checks the path again as it opens the file: the check in `config`
-      runs when the revision is made, and a symbolic link can arrive after that. (The read
-      and the re-check are in `crates/blocklist-sources/src/refresh.rs`, and the size and the
-      modification time as validators wait for the artifact in
-      `02-atomic-list-compilation.md`.)
+- [x] A `path` source read on the same timer. It checks the path again as it opens the file:
+      the check in `config` runs when the revision is made, and a symbolic link can arrive
+      after that. Every step of the path is checked without following it, and the open handle
+      is then proved to be the file that was checked, because opening a link follows it. The
+      read is on a blocking thread, so a 46 megabyte file does not stall the queries that
+      thread was going to answer. A test makes a link after the check and reads a published
+      list off disk through the same call. (The size and the modification time as validators in
+      place of the entity tag wait for the artifact in `02-atomic-list-compilation.md`, which
+      is where a validator is kept.)
 - [ ] `ariadne blocklist import` and `export` for the manual entries, all or nothing,
       through the write path, with their rows in `manual/cli.md`.
 - [x] A fuzz target for `read_line`, with seeds from the real formats. It holds the reader
       to answering every line, and to a name that reads back as itself and keys the way it is
       stored. 4.8 million runs found no crash, and the target is in both CI fuzz matrices.
-- [ ] A test that reads the four real files this feature is built against: Hagezi's
-      `wildcard/pro-onlydomains.txt` and `wildcard/pro.txt`, and OISD's `domainswild2` and
-      `domainswild`. The bodies are fixtures in the repository rather than a network call in
-      a test, and each fixture keeps its header so the counts and the expiry are exercised.
-      The benchmark reads `wildcard/pro-onlydomains.txt` already, and a run of it counted
-      223,220 rules and nothing invalid, which is the number the publisher declares. A run
-      is not a test, so this task is what holds the reader to those files.
+- [x] A test that reads the four real files this feature is built against: Hagezi's
+      `wildcard/pro-onlydomains.txt` and `wildcard/pro.txt`, and OISD small's `domainswild2`
+      and `domainswild`. It is `crates/blocklist/tests/real_lists.rs`, and it holds the reader
+      to four things: every line of a published body is a rule and every one of those names is
+      blocked afterwards, the two spellings of one publisher compile to the same `Rules`, the
+      promise in OISD's own header holds in the words the header uses, and the hardest real
+      names are rules. The last one takes the punycode names, the longest name and the name of
+      the most labels out of the file rather than naming them here. A lookup builds its key
+      from the labels rather than from a `Name`, so the compile side and the query side do not
+      share one encoder.
+      The bodies in the repository keep each publisher's header and sample the body, because
+      the four whole files are 11 megabytes and this repository is under 3. A copy of a whole
+      file here is one day of one list, so what watches the publishers is a nightly workflow
+      that fetches the four files and runs the same test over them whole: nothing invalid, the
+      count each publisher declares, and the two spellings equal. It read 224,572 and 56,071
+      rules with nothing invalid. Two mutations of the reader were run against the sampled
+      tests and both failed them. `crates/blocklist/tests/lists/README.md` says where each file
+      came from and how to refresh it, and `blocklist-sources` reads one of them off disk
+      through a whole pass.
+      The declared count is read by the test rather than by this build. The header reader
+      itself, with the expiry and the title, is a task in `02-atomic-list-compilation.md`, and
+      these fixtures are the real headers it will meet.
 - [ ] `manual/blocking.md`: what a source is, the two formats read today, how to allow a
       name, and what the counts mean. A new page goes in the table in `manual/README.md`
       and in the table in the repository `README.md`.

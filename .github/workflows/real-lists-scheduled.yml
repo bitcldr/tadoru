@@ -1,0 +1,45 @@
+name: Scheduled real blocklists
+
+# The samples in `crates/blocklist/tests/lists/` run on every push. They cannot see a line a
+# publisher added yesterday, and neither can a copy of a whole file in the repository, because
+# a copy is one day of one list. So this job fetches the four published files and holds the
+# reader to them: nothing invalid, nothing unsupported, and the count each publisher declares
+# in its own header.
+#
+# A failure here is a publisher who changed a format, not a broken commit. It runs nightly and
+# it does not run on a push, so nobody's push fails because a list moved.
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+jobs:
+  real-lists:
+    name: read the published lists
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The four files the design names (`docs/04-blocking-and-first-deploy/01-blocklist-engine.md`).
+      # `--fail` so a 404 or a 503 stops the job here rather than making the test say the list
+      # is empty.
+      - name: Fetch the lists
+        run: |
+          set -euo pipefail
+          mkdir -p lists
+          hagezi=https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard
+          curl -sS --fail --retry 3 -o lists/hagezi-pro.txt "$hagezi/pro.txt"
+          curl -sS --fail --retry 3 -o lists/hagezi-pro-onlydomains.txt \
+            "$hagezi/pro-onlydomains.txt"
+          curl -sS --fail --retry 3 -o lists/oisd-domainswild.txt https://small.oisd.nl/domainswild
+          curl -sS --fail --retry 3 -o lists/oisd-domainswild2.txt \
+            https://small.oisd.nl/domainswild2
+          wc -l lists/*
+
+      - name: Read them
+        env:
+          ARIADNE_REAL_LISTS: lists
+        run: cargo test -p blocklist --test real_lists -- --ignored --nocapture

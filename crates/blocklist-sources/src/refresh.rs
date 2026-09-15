@@ -669,6 +669,69 @@ mod tests {
         assert!(read_source(dir.path(), std::path::Path::new("nowhere.txt"), 1024).is_err());
     }
 
+    /// A published list, read from a file inside the config root, through the whole pass.
+    ///
+    /// Not `read_source` on its own: the configuration is a `blocking.toml` this test writes,
+    /// the source is the one `config` checked out of it, and `pass` is what the refresh loop
+    /// calls per source. So the outcome, the gates and the compiled set are the ones a running
+    /// server would get. The body is one of the four published files the reader is held to
+    /// (`../blocklist/tests/lists/README.md`), so the numbers the gates see are a real list's.
+    /// Found by review of a test that called the read and stopped there.
+    #[tokio::test]
+    async fn a_published_list_read_from_disk_passes_the_whole_pass() {
+        let published = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../blocklist/tests/lists/oisd-domainswild2.txt");
+        let body = std::fs::read(&published).expect("the fixture");
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("config");
+        std::fs::create_dir_all(root.join("blocklists")).unwrap();
+        std::fs::write(root.join("blocklists/ours.txt"), &body).unwrap();
+        std::fs::write(
+            root.join("blocking.toml"),
+            "[[source]]\nid = \"oisd-small\"\npath = \"blocklists/ours.txt\"\n",
+        )
+        .unwrap();
+
+        let decided = |at: std::path::PathBuf| config::Decided {
+            path: at,
+            source: config::Source::Flag,
+        };
+        let roots = Roots {
+            config: decided(root.clone()),
+            state: decided(dir.path().join("state")),
+            runtime: decided(dir.path().join("run")),
+        };
+        let blocking =
+            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
+        let source = blocking.sources().first().expect("the source");
+
+        let (outcome, compiled) = pass(None, source, &roots).await;
+        let Outcome::Read(counts) = &outcome else {
+            panic!("a published list did not read: {outcome:?}");
+        };
+        assert_eq!(counts.invalid, 0, "a published body holds no invalid line");
+        assert_eq!(counts.unsupported, 0);
+        assert!(counts.rules > 1000, "{} rules", counts.rules);
+
+        // And the set it compiled blocks a name the file names, under the id the configuration
+        // gave it.
+        let compiled = compiled.expect("a compiled set");
+        assert_eq!(compiled.id.as_str(), "oisd-small");
+        let first = String::from_utf8(
+            body.split(|byte| *byte == b'\n')
+                .find(|line| !line.is_empty() && !line.starts_with(b"#"))
+                .expect("a name in the body")
+                .to_vec(),
+        )
+        .expect("text");
+        let key = blocklist::Key::new(first.split('.').map(str::as_bytes)).expect("a key");
+        assert!(
+            matches!(compiled.decide(&key), blocklist::Decision::Blocked(_)),
+            "the compiled set does not block {first}"
+        );
+    }
+
     /// A link that arrived after the revision was made is refused as the file is read, at the
     /// last step of the path and at a directory on the way. The first version of this test
     /// made no link at all, so it passed against code that could not catch one. Found by
@@ -701,6 +764,40 @@ mod tests {
             read_source(root, std::path::Path::new("real/ours.txt"), 1024).unwrap(),
             b"ads.example.com\n".to_vec()
         );
+    }
+
+    /// Two files are not one file, whichever of them the path named.
+    ///
+    /// This is the guard for the moment between the check on the path and the open: a file
+    /// swapped in there passes the link check and is a different file by the time it is read.
+    /// A test cannot schedule that swap, so it holds the comparison itself instead. Without
+    /// this the guard is code no test has ever run. Found by review.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_changed_under_the_open_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("named.txt"), "ads.example.com\n").unwrap();
+        std::fs::write(dir.path().join("other.txt"), "somebody.else\n").unwrap();
+        let named = std::fs::symlink_metadata(dir.path().join("named.txt")).unwrap();
+        let other = std::fs::File::open(dir.path().join("other.txt"))
+            .unwrap()
+            .metadata()
+            .unwrap();
+
+        let said = same_file(&named, &other, std::path::Path::new("named.txt"))
+            .expect_err("two files are not one");
+        assert!(
+            said.to_string()
+                .contains("changed while it was being opened"),
+            "{said}"
+        );
+
+        // And the same file compares as itself, so the guard is not refusing everything.
+        let again = std::fs::File::open(dir.path().join("named.txt"))
+            .unwrap()
+            .metadata()
+            .unwrap();
+        assert!(same_file(&named, &again, std::path::Path::new("named.txt")).is_ok());
     }
 
     /// The jitter is inside the tenth it promises.
