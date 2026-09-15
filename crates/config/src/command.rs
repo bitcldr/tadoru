@@ -324,7 +324,12 @@ impl ConfigManager {
     pub fn snapshot_of(&self, revision: u64) -> Result<Snapshot, CommandError> {
         let files = self.files_of(revision)?;
         let checked = validate(&files, &self.roots)?;
-        Ok(Snapshot::new(revision, checked.node, checked.server))
+        Ok(Snapshot::new(
+            revision,
+            checked.node,
+            checked.server,
+            checked.blocking,
+        ))
     }
 
     /// On a first boot, take the config root as the starting point.
@@ -870,7 +875,7 @@ impl ConfigManager {
         // generation current with the previous snapshot serving, so the running
         // revision and the reported one disagreed (`07-hot-reload.md`).
         let checked = validate(&files, &self.roots)?;
-        let snapshot = Snapshot::new(revision, checked.node, checked.server);
+        let snapshot = Snapshot::new(revision, checked.node, checked.server, checked.blocking);
 
         // What cannot be published, checked before anything moves. A listener
         // that cannot bind is a fact about the machine, and it fails here rather
@@ -1030,6 +1035,9 @@ const MAX_FILES: usize = 10_000;
 /// anything that hurts.
 const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
+/// How large one file in it may be, from the crate root so every reader uses one number.
+use crate::MAX_FILE_BYTES;
+
 /// Read a directory tree into a file set.
 ///
 /// Bounded in depth, count and bytes, because this reads a directory a person
@@ -1112,6 +1120,18 @@ fn collect_into(
                 format!("holds more than {MAX_FILES} files"),
             ));
         }
+        // Before the read below, from the size the directory entry already knows. One file
+        // past the bound was read into memory whole and refused afterwards.
+        if metadata.len() > MAX_FILE_BYTES {
+            return Err(ConfigError::invalid(
+                &path,
+                "configuration",
+                format!(
+                    "is {} bytes, and one configuration file holds {MAX_FILE_BYTES}",
+                    metadata.len()
+                ),
+            ));
+        }
         *total = total.saturating_add(metadata.len());
         if *total > MAX_TOTAL_BYTES {
             return Err(ConfigError::invalid(
@@ -1124,11 +1144,34 @@ fn collect_into(
         let Ok(relative) = path.strip_prefix(root) else {
             continue;
         };
-        let contents =
-            std::fs::read(&path).map_err(|error| ConfigError::unreadable(&path, &error))?;
+        // Bounded as it reads, not only by the size above. A file that grows between the two
+        // is the race that makes a metadata check on its own a suggestion.
+        let contents = read_bounded(&path, MAX_FILE_BYTES)?;
         files.insert(relative.to_path_buf(), (contents, scope_of(relative)));
     }
     Ok(())
+}
+
+/// One file, refused past `limit` rather than read past it.
+///
+/// One byte more than the limit is read, so a file exactly at the limit is accepted and one
+/// over it is refused with the difference known.
+fn read_bounded(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, ConfigError> {
+    use std::io::Read as _;
+
+    let file = std::fs::File::open(path).map_err(|error| ConfigError::unreadable(path, &error))?;
+    let mut contents = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut contents)
+        .map_err(|error| ConfigError::unreadable(path, &error))?;
+    if contents.len() as u64 > limit {
+        return Err(ConfigError::invalid(
+            path,
+            "configuration",
+            format!("is larger than {limit} bytes, which is what one configuration file holds"),
+        ));
+    }
+    Ok(contents)
 }
 
 /// Which side of the cluster boundary a file is on.
@@ -1196,6 +1239,20 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
                 format!("would be more than {MAX_DEPTH} directories deep"),
             )));
         }
+        // One file's own size, as well as the total. Phase 03 left this for the first file
+        // that can hold thousands of entries, which is `blocking.toml`
+        // (`03-config-store-and-api/02-config-files.md`). Without it one file could be the
+        // whole 64 megabytes on its own, and every generation check would read it.
+        if contents.len() as u64 > MAX_FILE_BYTES {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &roots.config.path.join(path),
+                "configuration",
+                format!(
+                    "would be {} bytes, and one configuration file holds {MAX_FILE_BYTES}",
+                    contents.len()
+                ),
+            )));
+        }
         total = total.saturating_add(contents.len() as u64);
         if total > MAX_TOTAL_BYTES {
             return Err(CommandError::Invalid(ConfigError::invalid(
@@ -1212,6 +1269,9 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     // for.
     let mut node = None;
     let mut server = None;
+    // Absent is not an error. A generation written before this build has no `blocking.toml`,
+    // and it has to start: no sources and no entries block nothing.
+    let mut blocking = crate::Blocking::default();
 
     for (path, (contents, _)) in files {
         let Some(name) = path.to_str() else { continue };
@@ -1219,7 +1279,11 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
             Ok(text) => text,
             // Not text, so not TOML. Only the files that must parse are
             // refused for it; anything else is not this crate's to judge.
-            Err(_) if name == crate::node::FILE || name == crate::server::FILE => {
+            Err(_)
+                if name == crate::node::FILE
+                    || name == crate::server::FILE
+                    || name == crate::blocking::FILE =>
+            {
                 return Err(CommandError::Invalid(ConfigError::invalid(
                     &roots.config.path.join(path),
                     "content",
@@ -1238,6 +1302,10 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
             let raw: crate::raw::Server = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
             server = Some(crate::server::Server::validate(raw, &full)?);
+        } else if name == crate::blocking::FILE {
+            let raw: crate::raw::Blocking = toml::from_str(text)
+                .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
+            blocking = crate::Blocking::validate(raw, &full)?;
         }
     }
 
@@ -1255,6 +1323,7 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     Ok(crate::Config {
         node: node.ok_or_else(|| missing_file(crate::node::FILE))?,
         server: server.ok_or_else(|| missing_file(crate::server::FILE))?,
+        blocking,
     })
 }
 
@@ -2156,7 +2225,12 @@ impl ConfigManager {
         if let Some(preflight) = &self.preflight {
             let files = self.generations.files(generation.revision)?;
             let checked = validate(&files, &self.roots)?;
-            let snapshot = Snapshot::new(generation.revision, checked.node, checked.server);
+            let snapshot = Snapshot::new(
+                generation.revision,
+                checked.node,
+                checked.server,
+                checked.blocking,
+            );
             if let Err(problem) = preflight(&snapshot) {
                 return Ok(Finished::Unservable(problem));
             }
@@ -3607,18 +3681,37 @@ mod tests {
             .expect_err("that is deeper than the reader goes");
         assert!(error.to_string().contains("deep"), "{error}");
 
-        // Larger than the reader holds.
+        // Larger than one file holds. `blocking.toml` is the file that can carry thousands
+        // of entries, so one file has its own bound as well as the set
+        // (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
         let error = manager
             .submit(
                 command(
-                    "huge",
+                    "big",
                     Payload::CreateFile {
                         path: PathBuf::from("big.toml"),
-                        content: "x".repeat(MAX_TOTAL_BYTES as usize + 1),
+                        content: "x".repeat(MAX_FILE_BYTES as usize + 1),
                     },
                 ),
                 200,
             )
+            .expect_err("that is larger than one file holds");
+        assert!(
+            error.to_string().contains("one configuration file holds"),
+            "{error}"
+        );
+
+        // And larger than the reader holds in total, from files that each fit. One batch, so
+        // this is one command that is refused rather than a run of commands that commit.
+        let each = "x".repeat(MAX_FILE_BYTES as usize);
+        let parts = (0..=(MAX_TOTAL_BYTES / MAX_FILE_BYTES))
+            .map(|at| Payload::CreateFile {
+                path: PathBuf::from(format!("part-{at}.toml")),
+                content: each.clone(),
+            })
+            .collect();
+        let error = manager
+            .submit(command("parts", Payload::Batch(parts)), 300)
             .expect_err("that is larger than the reader holds");
         assert!(error.to_string().contains("larger than"), "{error}");
 

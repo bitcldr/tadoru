@@ -174,6 +174,14 @@ pub struct Rules {
     allow_subtree: Names,
 }
 
+impl Default for Rules {
+    /// Rules about nothing. The same as `empty`, for a caller that holds a `Rules` in a
+    /// type of its own and derives its default.
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
 impl Rules {
     /// Rules about nothing, which is what a source with no entries compiles to.
     pub fn empty() -> Self {

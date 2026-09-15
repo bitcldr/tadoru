@@ -7,6 +7,7 @@
 //! See `docs/03-config-store-and-api/`.
 
 pub mod atomic;
+pub mod blocking;
 pub mod check;
 pub mod command;
 pub mod defaults;
@@ -29,6 +30,7 @@ pub use command::{
 // Re-exported so a caller that builds a command does not need `ariadne-core`
 // for one enum. There stays one definition of it.
 pub use ariadne_core::{ChangeOrigin, CommandId};
+pub use blocking::Blocking;
 pub use defaults::ConfigFile;
 pub use error::ConfigError;
 pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope, Staged};
@@ -49,6 +51,17 @@ pub const CONFIG_FILE_MODE: u32 = 0o640;
 
 /// The mode a directory this crate creates is given.
 pub const DIRECTORY_MODE: u32 = 0o750;
+
+/// How large one configuration file may be.
+///
+/// A configuration file is text somebody edits. `blocking.toml` is the one that can hold
+/// thousands of entries, and 10,000 allow entries with their notes is under a megabyte. Four
+/// mebibytes is room for that and a bound on what every generation check has to parse. Phase
+/// 03 left the bound for the first file that could reach it
+/// (`03-config-store-and-api/02-config-files.md`).
+///
+/// The whole set has its own bound, which is larger. One file could be all of it before this.
+pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Make the roots, write any config file that is missing, and say what happened.
 ///
@@ -104,6 +117,7 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
     Ok(Config {
         node: Node::read(&roots.config.path.join(node::FILE))?,
         server: Server::read(&roots.config.path.join(server::FILE))?,
+        blocking: Blocking::read(&roots.config.path.join(blocking::FILE))?,
     })
 }
 
@@ -117,12 +131,12 @@ pub fn checks_file(path: &Path) -> bool {
     let name = path
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    matches!(name.as_str(), node::FILE | server::FILE)
+    matches!(name.as_str(), node::FILE | server::FILE | blocking::FILE)
 }
 
 /// The files this build checks, for a message that names them.
-pub fn checked_files() -> [&'static str; 2] {
-    [node::FILE, server::FILE]
+pub fn checked_files() -> [&'static str; 3] {
+    [node::FILE, server::FILE, blocking::FILE]
 }
 
 /// Check one config file's text, the way the write path checks it.
@@ -148,6 +162,11 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
             let raw: raw::Server = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
             Server::validate(raw, path)?;
+        }
+        blocking::FILE => {
+            let raw: raw::Blocking = toml::from_str(text)
+                .map_err(|error| ConfigError::unparsable(path, &error, text))?;
+            Blocking::validate(raw, path)?;
         }
         _ => {}
     }
@@ -217,6 +236,7 @@ fn toml_text(value: &toml::Value) -> String {
 pub struct Config {
     pub node: Node,
     pub server: Server,
+    pub blocking: Blocking,
 }
 
 /// What `prepare` did.

@@ -19,6 +19,10 @@ tracing.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 ariadne-core.workspace = true
+# `blocking.toml` becomes the checked types of `blocklist` while a generation is checked,
+# so a bad source id is a refused revision rather than a value the refresh task defends
+# against (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+blocklist.workspace = true
 state.workspace = true
 notify.workspace = true
 # The published snapshot (`07-hot-reload.md`): one pointer the query path reads
