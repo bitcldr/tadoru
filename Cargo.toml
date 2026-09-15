@@ -84,6 +84,25 @@ criterion = { version = "0.8", default-features = false, features = [
   "cargo_bench_support",
 ] }
 
+# TLS for fetching a blocklist over HTTPS (ADR-001 names rustls). `ring` rather than the
+# default provider, because ADR-001 names ring for crypto primitives. `tokio-rustls` is the
+# stream, and the platform's own trust store is what a homelab with a private root needs
+# (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+rustls = { version = "0.23", default-features = false, features = [
+  "ring",
+  "std",
+  "tls12",
+  "logging",
+] }
+tokio-rustls = { version = "0.26", default-features = false, features = [
+  "ring",
+  "tls12",
+] }
+rustls-native-certs = "0.8"
+# A certificate for the tests of that fetch, which need a server they can trust. Development
+# only.
+rcgen = "0.14"
+
 # Filesystem events, so an edit made with an editor is noticed. Events are
 # hints: what decides is the hash of what is on disk when we look
 # (`docs/03-config-store-and-api/05-file-watcher.md`).

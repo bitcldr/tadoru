@@ -82,9 +82,24 @@ empty, so nothing is blocked until you name a list. Deleting the file is the sam
 empty one.
 
 This build reads the file and checks it. It refuses a revision that names a source or a name
-it cannot use, and the refusal says which one. Fetching the lists and testing a query against
-them arrive with the rest of the blocking work, so a source you name here changes no answer
-yet.
+it cannot use, and the refusal says which one. It also reads every source it names: once when
+the server starts, once whenever you change this file, and then about once a day. The log says
+what each one held:
+
+```
+INFO read a blocklist source source="hagezi-pro" lines=223233 rules=223220 duplicates=0 ignored=13 unsupported=0 invalid=0
+```
+
+Compare `rules` with the count the publisher declares in their own header. The day between
+passes carries up to a tenth of itself as jitter, so every server does not ask its publisher at
+the same moment. A source that did not arrive is tried again in half a minute rather than
+tomorrow.
+
+A source that cannot be fetched, or that holds too little to be a list, is a warning rather
+than a stop, and the server keeps answering. A machine whose certificate store this build
+cannot read fetches nothing over HTTPS, and it still reads a `path` source. Testing a query
+against those names arrives with the rest of the blocking work, so a source you name here
+changes no answer yet.
 
 A source is a list somebody publishes. It needs an id you choose and one place to read
 from:
