@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use blocklist::{Compiled, Compiler, Counts, Rules, Sources, artifact};
+use blocklist::{Compiled, Compiler, Counts, Rules, Sources, artifact, gate};
 use config::blocking::{Origin, Source};
 use config::{Live, Roots};
 
@@ -56,37 +56,30 @@ pub const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 /// How long one fetch may take.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The fewest rules a published source may compile to.
-///
-/// An empty body, or a maintenance page, compiles into a set that blocks nothing and says
-/// nothing. A published list of fewer than a hundred names is one this gate would rather
-/// refuse than serve, and `02-atomic-list-compilation.md` makes the number a setting per
-/// source for the publisher who really does list forty names.
-pub const MIN_RULES: u32 = 100;
-
-/// The fewest rules a file source may compile to.
-///
-/// A file in the config root is a list the operator wrote, and three names they typed are
-/// three names they meant. The gate above is about a publisher whose body arrived empty, which
-/// is not a thing a local file does. What a local file does do is get truncated, so zero rules
-/// is still refused. Found by running the server against a file of one name.
-pub const MIN_RULES_FROM_A_FILE: u32 = 1;
-
-/// The most of a body's candidate lines that may be invalid, as a percentage.
-///
-/// An HTML error page from a proxy reads as thousands of invalid lines. A candidate line is
-/// one that is neither blank nor a comment.
-pub const MAX_INVALID_PERCENT: u32 = 20;
-
 /// What one pass did with one source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// The body was read and compiled, and this is what it held.
-    Read(Counts),
+    ///
+    /// The checksum is the body's, so a pass can see two sources holding one list. Two names for
+    /// one list counts its names twice in every report, which is a mistake and not a hazard
+    /// (`02-atomic-list-compilation.md`).
+    Read {
+        counts: Counts,
+        body: blocklist::Checksum,
+    },
     /// The origin says the body this server has is current. Nothing was read.
-    Unchanged,
+    ///
+    /// It carries the checksum of the body on disk, so two sources that both answer 304 for ever
+    /// are still seen as two names for one list. Only a pass that read something counted before,
+    /// and a stable duplicate never reads anything. Found by review.
+    Unchanged { body: Option<blocklist::Checksum> },
     /// The body arrived and is not a list this server will use.
-    Refused(String),
+    ///
+    /// The gate's own value rather than its message. The attempt record and the API both carry the
+    /// numbers, and turning them into a sentence here would leave nothing to carry
+    /// (`02-atomic-list-compilation.md`). Found by review.
+    Refused(gate::Refusal),
     /// The source could not be reached at all.
     Unreachable(String),
 }
@@ -199,8 +192,19 @@ pub async fn keep_current(
             tracing::debug!("no blocklist source is configured, so there is nothing to fetch");
         }
         let mut waiting = INTERVAL;
+        // One list under two names counts its names twice in every report an operator reads. It is
+        // a mistake rather than a hazard, so it is a warning and the pass carries on
+        // (`02-atomic-list-compilation.md`). The comparison is over the sources of one pass,
+        // because that is when every checksum is fresh.
+        let mut bodies: std::collections::BTreeMap<blocklist::Checksum, String> =
+            std::collections::BTreeMap::new();
         for source in &sources {
-            let (outcome, mut compiled) = pass(fetcher.as_ref(), source, &roots).await;
+            // What this source is serving now, under the key this revision names. It is what the
+            // continuity gate compares a new body against.
+            let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
+            let serving = held.load().get(&key).map(|set| set.rules.clone());
+            let (outcome, mut compiled) =
+                pass(fetcher.as_ref(), source, &roots, serving.as_ref()).await;
             // A source that did not arrive is tried again soon rather than tomorrow. The first
             // pass of a boot often runs before the network is up, and waiting a day for that is
             // a server that blocks nothing all day (`02-atomic-list-compilation.md`).
@@ -218,7 +222,7 @@ pub async fn keep_current(
             // A pass that read a body, and a pass whose origin said the body here is current.
             // The second one publishes what is already on disk, which matters where the map has
             // no entry for this source yet. Found by review.
-            if matches!(&outcome, Outcome::Read(_) | Outcome::Unchanged)
+            if matches!(&outcome, Outcome::Read { .. } | Outcome::Unchanged { .. })
                 && let Some(compiled) = compiled.take()
             {
                 let key = blocklist::SourceKey::of(&compiled);
@@ -238,6 +242,27 @@ pub async fn keep_current(
                         "a source finished after the configuration moved on, so nothing was \
                          published for it"
                     ),
+                }
+            }
+            // Every pass that knows what body this source holds, whether it read one or was told
+            // the one on disk is current. Only a pass that read something counted before, and a
+            // pair of stable duplicates never reads anything. Found by review.
+            let checksum = match &outcome {
+                Outcome::Read { body, .. } => Some(*body),
+                Outcome::Unchanged { body } => *body,
+                Outcome::Refused(_) | Outcome::Unreachable(_) => None,
+            };
+            if let Some(body) = &checksum {
+                match bodies.get(body) {
+                    Some(first) => tracing::warn!(
+                        source = source.id().as_str(),
+                        same_as = first.as_str(),
+                        checksum = %body,
+                        "two blocklist sources hold the same body, so their names are counted twice"
+                    ),
+                    None => {
+                        bodies.insert(*body, source.id().as_str().to_string());
+                    }
                 }
             }
             say(source, &outcome);
@@ -293,6 +318,7 @@ pub async fn pass(
     fetcher: Option<&Fetcher>,
     source: &Source,
     roots: &Roots,
+    serving: Option<&Rules>,
 ) -> (Outcome, Option<Compiled>) {
     // What this source has on disk. Reading it is a file of tens of megabytes and a hash over it,
     // so it happens on a blocking thread rather than on the runtime's own.
@@ -346,6 +372,8 @@ pub async fn pass(
         _ => None,
     };
     if let Some(body) = stored {
+        // No baseline for the continuity gate: the set on disk was compiled under other settings,
+        // so its rules are not comparable with the ones this body is about to become.
         return read_and_publish(
             source,
             roots,
@@ -354,6 +382,7 @@ pub async fn pass(
                 record: held.map(|held| held.artifact.record).unwrap_or_default(),
             },
             named,
+            None,
         )
         .await;
     }
@@ -362,6 +391,20 @@ pub async fn pass(
         .as_ref()
         .filter(|_| compiled_now && same_place)
         .map(|held| &held.artifact.record);
+
+    // What the continuity gate compares against, which is the set this source is **serving**. The
+    // caller looks it up under this revision's own key, so it was compiled under these settings: a
+    // set built under other rules would read as every rule changed, and an operator who flipped
+    // `subtree` would have every source refused.
+    //
+    // What is on disk is the fallback rather than the first choice. A write that failed leaves an
+    // older artifact there while the newer set serves, and comparing against the older one lets two
+    // bodies in a row each keep half of it while sharing nothing with each other. Found by review.
+    let baseline = serving.cloned().or_else(|| {
+        held.as_ref()
+            .filter(|_| compiled_now)
+            .map(|held| held.artifact.rules.clone())
+    });
 
     let fetched = match source.origin() {
         Origin::Url(url) => {
@@ -401,14 +444,13 @@ pub async fn pass(
                 // failed once, would otherwise stay empty for as long as the origin keeps saying
                 // 304. Found by review.
                 Ok(Fetched::NotModified) => {
+                    let body = held.as_ref().map(|held| held.artifact.record.body);
                     let compiled = held.map(|held| held.artifact.compiled(source.exceptions()));
-                    return (Outcome::Unchanged, compiled);
+                    return (Outcome::Unchanged { body }, compiled);
                 }
                 Err(Problem::TooLarge { bytes, limit }) => {
                     return (
-                        Outcome::Refused(format!(
-                            "the body is more than {limit} bytes decoded, and this read {bytes}"
-                        )),
+                        Outcome::Refused(gate::Refusal::TooLarge { bytes, limit }),
                         None,
                     );
                 }
@@ -428,9 +470,7 @@ pub async fn pass(
                 // than reported as a file that could not be reached. Found by review.
                 Ok(Err(Problem::TooLarge { bytes, limit })) => {
                     return (
-                        Outcome::Refused(format!(
-                            "the file is more than {limit} bytes, and this read {bytes}"
-                        )),
+                        Outcome::Refused(gate::Refusal::TooLarge { bytes, limit }),
                         None,
                     );
                 }
@@ -445,7 +485,19 @@ pub async fn pass(
         }
     };
 
-    read_and_publish(source, roots, fetched, named).await
+    read_and_publish(source, roots, fetched, named, baseline).await
+}
+
+/// What a source of this kind is allowed to be.
+///
+/// A file in the config root differs from a published list in one number: the floor. Three names
+/// somebody typed are three names they meant, and a published body of three names is a body that
+/// arrived broken (`02-atomic-list-compilation.md`).
+fn limits_for(origin: &Origin) -> gate::Limits {
+    match origin {
+        Origin::Url(_) => gate::Limits::published(),
+        Origin::Path(_) => gate::Limits::from_a_file(),
+    }
 }
 
 /// Read a body, gate it, compile it, and write the pair.
@@ -457,6 +509,7 @@ async fn read_and_publish(
     roots: &Roots,
     arrived: Arrived,
     named: String,
+    current: Option<Rules>,
 ) -> (Outcome, Option<Compiled>) {
     // The bytes to read, and what the record beside them will say. A stored body keeps the record
     // it already had: it is the same body, and its validators still belong to it.
@@ -501,16 +554,27 @@ async fn read_and_publish(
     // `02-atomic-list-compilation.md` sets, and the reason is that an HTML error page must not
     // reach a sort. Running it after `finish` paid for the compile of every body that was
     // never going to be used. Found by review.
+    // What the publisher says about their own file. It goes in the record an operator reads, and
+    // the count is a gate (`02-atomic-list-compilation.md`).
+    let declared = blocklist::header::read(&body);
+    record.declared = declared.declared;
+    record.expires = declared.expires;
+    record.title = declared.title.clone();
+    record.listver = declared.version.clone();
+
     let reading = source.reading();
     let origin = source.origin().clone();
     // One copy of the bytes, read on one thread and written on another. A blocklist body is
     // megabytes, so cloning it to hand to the writer is a copy nobody needs.
     let body = Arc::new(body);
     let reading_body = Arc::clone(&body);
+    let limits = limits_for(&origin);
+    let size = u64::try_from(body.len()).unwrap_or(u64::MAX);
     let read = tokio::task::spawn_blocking(move || {
         let mut compiler = Compiler::new(reading);
         compiler.read_body(&reading_body)?;
-        if let Err(why) = a_list(&compiler.counts()) {
+        // The cheap gates, on the counts, before the sort.
+        if let Err(why) = gate::readable(&compiler.counts(), size, &limits) {
             return Ok(Err(why));
         }
         let (rules, counts) = compiler.finish();
@@ -521,20 +585,24 @@ async fn read_and_publish(
     let (rules, counts) = match read {
         Ok(Ok(Ok(read))) => read,
         Ok(Ok(Err(why))) => return (Outcome::Refused(why), None),
-        Ok(Err(error)) => return (Outcome::Refused(error.to_string()), None),
+        // A set that outgrew what a `u32` addresses. A gate refuses a source long before this, so
+        // it is the same answer said the way the type can.
+        Ok(Err(error)) => {
+            return (
+                Outcome::Unreachable(format!("this build could not compile the body: {error}")),
+                None,
+            );
+        }
         // A panic in the reader is a defect in this build, not a source that could not be
         // reached. Saying so is what makes it findable. Found by review.
         Err(error) => {
             return (
-                Outcome::Refused(format!("this build could not read the body: {error}")),
+                Outcome::Unreachable(format!("this build could not read the body: {error}")),
                 None,
             );
         }
     };
 
-    if let Err(why) = enough(&counts, &rules, &origin) {
-        return (Outcome::Refused(why), None);
-    }
     let compiled = Compiled {
         id: source.id().clone(),
         rules,
@@ -545,6 +613,24 @@ async fn read_and_publish(
         inputs: source.inputs(),
     };
     record.unread = artifact::Unread::default();
+
+    // The body's own checksum, kept before the record goes to the writer. It is what says two
+    // sources hold one list.
+    let checksum = record.body;
+
+    // The gates that need the compiled set, and the two that need what this source is serving
+    // now: how many of its rules the new body still holds, and how far below the publisher's own
+    // count it reads. A refused body changes nothing, so the source keeps what it had.
+    if let Err(why) = gate::admissible(
+        &counts,
+        &compiled,
+        current.as_ref(),
+        record.declared,
+        size,
+        &limits,
+    ) {
+        return (Outcome::Refused(why), None);
+    }
 
     // The body first and the artifact second, both durable, and only after the gates passed. The
     // artifact is the commit point, so a crash between them leaves the old artifact serving
@@ -575,7 +661,13 @@ async fn read_and_publish(
         ),
     }
 
-    (Outcome::Read(counts), Some(compiled))
+    (
+        Outcome::Read {
+            counts,
+            body: checksum,
+        },
+        Some(compiled),
+    )
 }
 
 /// Seconds since the epoch, for the record of when a body was read.
@@ -588,50 +680,6 @@ fn unix_time() -> i64 {
         .map_or(0, |since| {
             i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
         })
-}
-
-/// The cheap gate: whether this body reads as a list at all.
-///
-/// It runs on the counts before the sets are sorted, so an HTML error page is refused without
-/// being compiled. A candidate line is one that was meant to be a rule, so a file of comments
-/// does not divide by nothing.
-pub fn a_list(counts: &Counts) -> Result<(), String> {
-    if counts.candidates == 0 {
-        return Ok(());
-    }
-    // Multiplied rather than divided. `21 * 100 / 101` is 20, so a fifth and a bit passed a
-    // gate set at a fifth. Found by review.
-    let over = u64::from(counts.invalid) * 100
-        > u64::from(counts.candidates) * u64::from(MAX_INVALID_PERCENT);
-    if over {
-        return Err(format!(
-            "{} of its {} rule lines are not names, and a list is allowed \
-             {MAX_INVALID_PERCENT} percent",
-            counts.invalid, counts.candidates
-        ));
-    }
-    Ok(())
-}
-
-/// The floor: whether this body holds enough block rules to be worth having.
-///
-/// It needs the compiled sets, because what counts is unique block rules rather than lines. A
-/// source of nothing but allow rules blocks nothing, and counting every rule let one pass.
-/// Found by review.
-pub fn enough(counts: &Counts, rules: &Rules, origin: &Origin) -> Result<(), String> {
-    let floor = match origin {
-        Origin::Url(_) => MIN_RULES,
-        Origin::Path(_) => MIN_RULES_FROM_A_FILE,
-    };
-    let blocks = u32::try_from(rules.block_rules()).unwrap_or(u32::MAX);
-    if blocks < floor {
-        return Err(format!(
-            "it holds {blocks} block rules out of {} rules, and the fewest this source is \
-             allowed is {floor}",
-            counts.rules
-        ));
-    }
-    Ok(())
 }
 
 /// One file source, read from inside the config root.
@@ -865,7 +913,7 @@ fn next(waiting: Duration) -> Duration {
 fn say(source: &Source, outcome: &Outcome) {
     let id = source.id().as_str();
     match outcome {
-        Outcome::Read(counts) => tracing::info!(
+        Outcome::Read { counts, .. } => tracing::info!(
             source = id,
             lines = counts.lines,
             rules = counts.rules,
@@ -875,7 +923,7 @@ fn say(source: &Source, outcome: &Outcome) {
             invalid = counts.invalid,
             "read a blocklist source"
         ),
-        Outcome::Unchanged => {
+        Outcome::Unchanged { .. } => {
             tracing::debug!(source = id, "the source has not changed");
         }
         // "keeps what it had" is what this says once a compiled set is kept
@@ -883,8 +931,8 @@ fn say(source: &Source, outcome: &Outcome) {
         // claim it. Found by review.
         Outcome::Refused(why) => tracing::warn!(
             source = id,
-            reason = why.as_str(),
-            "a blocklist source was refused"
+            reason = %why,
+            "a blocklist source was refused, so it keeps the content it had"
         ),
         Outcome::Unreachable(why) => tracing::warn!(
             source = id,
@@ -899,46 +947,6 @@ fn say(source: &Source, outcome: &Outcome) {
 mod tests {
     use super::*;
 
-    fn counts(lines: u32, candidates: u32, rules: u32, invalid: u32) -> Counts {
-        Counts {
-            lines,
-            candidates,
-            rules,
-            duplicates: 0,
-            ignored: lines.saturating_sub(candidates),
-            unsupported: 0,
-            invalid,
-        }
-    }
-
-    /// One set of block rules, for the floor gate to count.
-    fn blocks(names: &[&str]) -> Rules {
-        let mut compiler = blocklist::Compiler::new(blocklist::Reading::default());
-        for name in names {
-            compiler
-                .add(blocklist::Line::Block {
-                    name: blocklist::Name::new(name.as_bytes()).expect("a name"),
-                    subtree: true,
-                })
-                .expect("room for it");
-        }
-        compiler.finish().0
-    }
-
-    /// One set of allow rules and nothing else, which blocks nothing.
-    fn allows(names: &[&str]) -> Rules {
-        let mut compiler = blocklist::Compiler::new(blocklist::Reading::default());
-        for name in names {
-            compiler
-                .add(blocklist::Line::Allow {
-                    name: blocklist::Name::new(name.as_bytes()).expect("a name"),
-                    subtree: true,
-                })
-                .expect("room for it");
-        }
-        compiler.finish().0
-    }
-
     fn published() -> Origin {
         Origin::Url(String::from("https://example.com/l"))
     }
@@ -947,71 +955,156 @@ mod tests {
         Origin::Path(std::path::PathBuf::from("blocklists/ours.txt"))
     }
 
-    /// A real list reads as a list, and holds enough to be worth having.
+    /// A source of only allow rules blocks nothing, whatever its rule count says.
+    ///
+    /// The gates themselves are unit-tested in `blocklist::gate`, which is where they live: they
+    /// are a function of their arguments and nothing else. What is left here is that this crate
+    /// calls them with the right arguments, which a pass over a real body is what shows.
     #[test]
-    fn a_real_list_passes_the_gates() {
-        let counts = counts(223_233, 223_220, 223_220, 0);
-        assert!(a_list(&counts).is_ok());
-        let names: Vec<String> = (0..200).map(|at| format!("n{at}.example.com")).collect();
-        let rules = blocks(&names.iter().map(String::as_str).collect::<Vec<_>>());
-        assert!(enough(&counts, &rules, &published()).is_ok());
+    fn the_limits_a_source_is_held_to_follow_its_kind() {
+        assert_eq!(limits_for(&published()).rules, gate::Limits::RULES);
+        assert_eq!(
+            limits_for(&ours()).rules,
+            gate::Limits::RULES_FROM_A_FILE,
+            "a file in the config root is what somebody typed"
+        );
     }
 
-    /// An HTML error page reads as invalid lines, and the share is what says so.
-    #[test]
-    fn a_body_that_is_not_a_list_is_refused() {
-        let said = a_list(&counts(1000, 1000, 200, 800)).expect_err("not a list");
-        assert!(said.contains("800"), "{said}");
-        assert!(said.contains(&MAX_INVALID_PERCENT.to_string()), "{said}");
+    /// A body far short of the count its own header declares is refused, with both numbers.
+    ///
+    /// The sampled fixture is that shape already: a published header over a sample of the body
+    /// (`../blocklist/tests/lists/README.md`). So this gate meets a real file rather than one a
+    /// test made up, and the shape is the one a download cut short by a proxy has.
+    #[tokio::test]
+    async fn a_body_short_of_what_its_header_declares_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("config");
+        std::fs::create_dir_all(root.join("blocklists")).unwrap();
+        let published = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../blocklist/tests/lists/oisd-domainswild2.txt");
+        std::fs::copy(&published, root.join("blocklists/ours.txt")).unwrap();
+        std::fs::write(
+            root.join("blocking.toml"),
+            "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
+        )
+        .unwrap();
+
+        let decided = |at: std::path::PathBuf| config::Decided {
+            path: at,
+            source: config::Source::Flag,
+        };
+        let roots = Roots {
+            config: decided(root.clone()),
+            state: decided(dir.path().join("state")),
+            runtime: decided(dir.path().join("run")),
+        };
+        let blocking =
+            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
+        let source = blocking.sources().first().expect("the source").clone();
+
+        // A good body first, so this proves the refusal keeps what was there rather than starting
+        // from nothing. Found by review of a test that began with an empty state root.
+        let good: String = (0..500).map(|at| format!("n{at}.example.com\n")).collect();
+        std::fs::write(root.join("blocklists/ours.txt"), &good).unwrap();
+        let (first, held_now) = pass(None, &source, &roots, None).await;
+        assert!(matches!(first, Outcome::Read { .. }), "{first:?}");
+        let serving = held_now.expect("a compiled set").rules;
+        let paths = store::Paths::of(&roots.state.path, source.id());
+        let artifact_before = std::fs::read(&paths.artifact).expect("the artifact");
+
+        // Then the sample, whose header declares the whole published file's count.
+        std::fs::copy(&published, root.join("blocklists/ours.txt")).unwrap();
+        let (outcome, compiled) = pass(None, &source, &roots, Some(&serving)).await;
+        let Outcome::Refused(why) = &outcome else {
+            panic!("a sample of a published body was not refused: {outcome:?}");
+        };
+        // The gate's own value, so the numbers are there to read rather than words to parse.
+        assert!(
+            matches!(
+                why,
+                gate::Refusal::Drifted {
+                    declared: 56_071,
+                    limit: 5,
+                    ..
+                }
+            ),
+            "{why:?}"
+        );
+        assert!(why.to_string().contains("percent short"), "{why}");
+        assert!(compiled.is_none(), "a refused body became a set anyway");
+
+        // What was on disk before is still there, byte for byte, so the source keeps what it had.
+        assert_eq!(
+            std::fs::read(&paths.artifact).expect("the artifact"),
+            artifact_before,
+            "a refused body replaced the artifact"
+        );
+        assert_eq!(
+            std::fs::read(&paths.body).expect("the body"),
+            good.into_bytes(),
+            "a refused body replaced the body beside it"
+        );
     }
 
-    /// The share is a fifth, not a fifth rounded down. Dividing let 20.79 percent through.
-    #[test]
-    fn the_invalid_share_is_not_rounded_in_a_publisher_s_favour() {
-        // 21 of 101 is 20.79 percent, which is more than 20.
-        let said = a_list(&counts(101, 101, 80, 21)).expect_err("past the share");
-        assert!(said.contains("21"), "{said}");
-        // 20 of 100 is exactly the share, which is allowed.
-        assert!(a_list(&counts(100, 100, 80, 20)).is_ok());
-    }
+    /// What a publisher declares about their own file lands in the record.
+    ///
+    /// The title and the version are what an operator reads in a report, and the expiry is what
+    /// shortens this source's interval. All three come off the header of a real file.
+    #[tokio::test]
+    async fn what_the_header_declares_lands_in_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("config");
+        std::fs::create_dir_all(root.join("blocklists")).unwrap();
+        let published = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../blocklist/tests/lists/hagezi-pro-onlydomains.txt");
+        let whole = std::fs::read_to_string(&published).expect("the fixture");
+        // Without the count line, for the reason the test above gives.
+        let body: Vec<u8> = whole
+            .lines()
+            .filter(|line| !line.starts_with("# Number of entries:"))
+            .flat_map(|line| [line.as_bytes(), b"\n"].concat())
+            .collect();
+        std::fs::write(root.join("blocklists/ours.txt"), &body).unwrap();
+        std::fs::write(
+            root.join("blocking.toml"),
+            "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
+        )
+        .unwrap();
 
-    /// A published body that holds almost nothing compiles into a set that blocks nothing.
-    #[test]
-    fn a_published_body_with_too_few_rules_is_refused() {
-        let counts = counts(10, 10, 10, 0);
-        let rules = blocks(&["a.example.com"]);
-        let said = enough(&counts, &rules, &published()).expect_err("too few");
-        assert!(said.contains(&MIN_RULES.to_string()), "{said}");
-    }
+        let decided = |at: std::path::PathBuf| config::Decided {
+            path: at,
+            source: config::Source::Flag,
+        };
+        let roots = Roots {
+            config: decided(root.clone()),
+            state: decided(dir.path().join("state")),
+            runtime: decided(dir.path().join("run")),
+        };
+        let blocking =
+            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
+        let source = blocking.sources().first().expect("the source").clone();
 
-    /// A source of nothing but allow rules blocks nothing, whatever its rule count says.
-    #[test]
-    fn a_source_of_only_allow_rules_is_refused() {
-        let names: Vec<String> = (0..200).map(|at| format!("n{at}.example.com")).collect();
-        let rules = allows(&names.iter().map(String::as_str).collect::<Vec<_>>());
-        let counts = counts(200, 200, 200, 0);
-        let said = enough(&counts, &rules, &published()).expect_err("it blocks nothing");
-        assert!(said.contains("0 block rules"), "{said}");
-    }
+        let (outcome, _) = pass(None, &source, &roots, None).await;
+        assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
 
-    /// A file the operator wrote is not held to a publisher's floor. Three names they typed
-    /// are three names they meant, and only an empty file is a mistake.
-    #[test]
-    fn a_file_source_holds_as_few_names_as_the_operator_wrote() {
-        let wrote = counts(3, 3, 3, 0);
-        assert!(enough(&wrote, &blocks(&["a.example.com"]), &ours()).is_ok());
-        let empty = counts(2, 0, 0, 0);
-        let said = enough(&empty, &blocks(&[]), &ours()).expect_err("nothing at all");
-        assert!(said.contains("0 block rules"), "{said}");
-    }
-
-    /// A file of comments does not divide by nothing.
-    #[test]
-    fn a_body_of_comments_divides_by_nothing_and_reaches_the_floor() {
-        let counts = counts(500, 0, 0, 0);
-        assert!(a_list(&counts).is_ok(), "no candidate line is no share");
-        let said = enough(&counts, &blocks(&[]), &published()).expect_err("no rules");
-        assert!(said.contains("0 block rules"), "{said}");
+        let found = store::held(&roots.state.path, source.id()).expect("a pair");
+        assert_eq!(
+            found.artifact.record.title.as_deref(),
+            Some("HaGeZi's Multi PRO - extended protection (recommended)")
+        );
+        assert_eq!(
+            found.artifact.record.listver.as_deref(),
+            Some("2026.0915.0823.41")
+        );
+        assert_eq!(
+            found.artifact.record.expires,
+            Some(8 * 60),
+            "eight hours, as the header writes it"
+        );
+        assert_eq!(
+            found.artifact.record.declared, None,
+            "the line was taken out"
+        );
     }
 
     /// A path source is read with the same bound a fetch has.
@@ -1049,7 +1142,16 @@ mod tests {
     async fn a_published_list_read_from_disk_passes_the_whole_pass() {
         let published = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../blocklist/tests/lists/oisd-domainswild2.txt");
-        let body = std::fs::read(&published).expect("the fixture");
+        // The fixture's header declares the whole published file's count over a sample of its body
+        // (`../blocklist/tests/lists/README.md`), so the declared count gate refuses it as it
+        // stands. That is the gate working, and it has its own test below. Here the count line goes,
+        // so what this measures is the rest of the pass.
+        let whole = std::fs::read_to_string(&published).expect("the fixture");
+        let body: Vec<u8> = whole
+            .lines()
+            .filter(|line| !line.starts_with("# Entries:"))
+            .flat_map(|line| [line.as_bytes(), b"\n"].concat())
+            .collect();
 
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("config");
@@ -1074,8 +1176,8 @@ mod tests {
             config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
         let source = blocking.sources().first().expect("the source");
 
-        let (outcome, compiled) = pass(None, source, &roots).await;
-        let Outcome::Read(counts) = &outcome else {
+        let (outcome, compiled) = pass(None, source, &roots, None).await;
+        let Outcome::Read { counts, .. } = &outcome else {
             panic!("a published list did not read: {outcome:?}");
         };
         assert_eq!(counts.invalid, 0, "a published body holds no invalid line");
@@ -1133,8 +1235,8 @@ mod tests {
         let source = blocking.sources().first().expect("the source").clone();
 
         // The pass, which reads the file and writes the pair.
-        let (outcome, compiled) = pass(None, &source, &roots).await;
-        assert!(matches!(outcome, Outcome::Read(_)), "{outcome:?}");
+        let (outcome, compiled) = pass(None, &source, &roots, None).await;
+        assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
         let compiled = compiled.expect("a compiled set");
 
         let paths = store::Paths::of(&roots.state.path, source.id());

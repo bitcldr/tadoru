@@ -605,12 +605,36 @@ with no filesystem and no server.
       that writes the pair to disk are in `crates/blocklist-sources/src/refresh.rs`. What is left
       is the content gates that need a history: the continuity share, the declared count and the
       duplicate publisher.)
-- [ ] `admissible`: the decoded size, the invalid share, the floor, the continuity overlap,
-      the declared count and the compiled size, each with its numbers. Per-source overrides
-      for the thresholds.
-- [ ] The header reader: the declared count, the declared expiry, the title and the version,
-      from both spellings the publishers use. A header without them is not a refusal.
-- [ ] The duplicate publisher warning, by body checksum.
+- [ ] `admissible`: the decoded size, the invalid share, the floor, the continuity overlap, the
+      declared count and the compiled size, each with its numbers. **Per-source overrides for the
+      thresholds are what is left**: they are keys in `blocking.toml`, so they need the rows in
+      `manual/configuration.md` that a test holds the page to.
+      The six gates themselves are built. They are `blocklist::gate`, which is pure, so every gate
+      is a unit test with no filesystem and no server. `Limits` carries the six numbers and
+      `Refusal` carries what each refusal found beside what it allows, so the record and the API
+      have the numbers rather than a sentence. The continuity gate compares the rules set by set
+      through one merge over two sorted arrays, so a body that replaced every name and one that
+      turned every subtree rule into an exact one are both refused, and both are tested. It
+      compares against the set that is **serving** rather than the one on disk, because a write
+      that failed leaves an older artifact there and two bodies in a row could each keep half of it
+      while sharing nothing with each other. It is skipped where nothing comparable is serving,
+      which is a fresh state root, a fingerprint an operator changed, and a build whose reader
+      version moved: each of those gets one pass with no continuity check, because there is nothing
+      to compare against. Only the operator can cause the second and the third.
+      The declared count is measured against the candidate lines rather than the rules, so a
+      publisher's own duplicates do not read as a body that lost something. Two floors differ by
+      kind already: a published list keeps 100 and a file in the config root keeps 1.
+- [x] The header reader: the declared count, the declared expiry, the title and the version, from
+      both spellings the publishers use. A header without them is not a refusal. It is
+      `blocklist::header`, and it reads only the comments before the first rule: a `# Entries:`
+      line further down is a comment somebody wrote, and reading one would let a body change what
+      a gate compares against. The expiry is read as minutes from a number and a unit, and a unit
+      this build does not know declares nothing rather than a guess. A title with a control byte in
+      it is dropped, because it goes into a log line and a report. Every header of the four real
+      fixtures is a test, and the count each publisher declares is the count this build reads.
+- [x] The duplicate publisher warning, by body checksum. Over the sources of one pass, which is
+      when every checksum is fresh, and it names the source that held the body first. The checksum
+      travels on the outcome of a pass, so nothing re-reads a file to answer it.
 - [x] Validators: the accepted entity tag and `Last-Modified` in the artifact, and an
       unconditional fetch where no compatible artifact exists. A record's validators are sent only
       where the URL they came from is the URL now configured, because a validator belongs to a
