@@ -67,6 +67,32 @@ impl Names {
         (0..self.len()).filter_map(|at| self.get(at))
     }
 
+    /// How many names are in both sets.
+    ///
+    /// One merge over two sorted arrays, so it costs one pass over each rather than a search per
+    /// name. The continuity gate is what needs it: how many of the rules a source had are still in
+    /// the body that just arrived (`02-atomic-list-compilation.md`).
+    pub fn overlap(&self, other: &Self) -> usize {
+        let mut found = 0;
+        let mut here = 0;
+        let mut there = 0;
+        while here < self.len() && there < other.len() {
+            let (Some(one), Some(two)) = (self.get(here), other.get(there)) else {
+                break;
+            };
+            match one.cmp(two) {
+                core::cmp::Ordering::Equal => {
+                    found += 1;
+                    here += 1;
+                    there += 1;
+                }
+                core::cmp::Ordering::Less => here += 1,
+                core::cmp::Ordering::Greater => there += 1,
+            }
+        }
+        found
+    }
+
     /// The bytes and the offsets, for the artifact that writes them to a file.
     ///
     /// `pub(crate)` because a caller outside this crate has no use for them: the shape is this

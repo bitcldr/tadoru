@@ -28,6 +28,8 @@
 
 pub mod artifact;
 mod compile;
+pub mod gate;
+pub mod header;
 mod line;
 mod name;
 mod set;
