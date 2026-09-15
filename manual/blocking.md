@@ -117,10 +117,34 @@ a list this server reads whole. A publisher declaring 224,572 entries beside a `
 223,000 is a list this server reads only part of. That is worth a report.
 
 `invalid` of a few lines in a big list is normal: a publisher sometimes ships a line with a
-space in it. `invalid` in the thousands is not a list at all. Two gates refuse a body like
-that. One in five lines invalid is too many, and fewer than 100 block rules is too few. An
-error page from a publisher's own web server fails both. A source refused that way keeps
-what it had, and the log says the numbers.
+space in it. `invalid` in the thousands is not a list at all.
+
+Six gates decide whether a new body is worth serving, and a body that fails one keeps what the
+source had. The log line names the numbers, so you can see which gate and by how much:
+
+| The gate               | Refuses a body that                                                    |
+| ---------------------- | ---------------------------------------------------------------------- |
+| Size                   | Holds more than 64 mebibytes of text                                   |
+| Not a list             | Has more than one rule line in five that is not a name                 |
+| Floor                  | Compiles to fewer than 100 block rules. A file of your own needs 1      |
+| Declared count         | Arrives with more than 5 percent fewer rule lines than its header declares |
+| Continuity             | Keeps fewer than half the rules the source had before                   |
+| Compiled size          | Compiles to more than 256 mebibytes                                     |
+
+A rule line is any line the reader was meant to make a rule of, so a comment and a blank line
+count towards neither side of that share. A hosts line naming three names is three rule lines.
+
+An error page from a publisher's web server fails the second gate, and usually the third as well.
+A download a proxy cut short fails the fourth, which is the one the others let through. A
+publisher who cleaned their list fails the fifth, and the way past that is coming with the rest of
+the blocking work.
+
+The publisher's own header adds three facts. The count is the gate above. The title and the
+version go in the record, so a question about one bad rule starts with which version of which
+list. And the expiry is what a publisher says about how often their file changes.
+
+Two sources holding the same body is a warning rather than a refusal. It is one list under two
+names, which counts its names twice in every report.
 
 ## What a blocked answer is
 

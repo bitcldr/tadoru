@@ -58,7 +58,10 @@ running, and the log line says which source and why:
 | `is a symbolic link`                       | A step of a `path` source is a link. Every step is opened one at a time, and a link stops the read |
 | `is not a regular file`                    | A `path` source names a directory, a pipe or a device      |
 | `is more than ... bytes decoded`           | The body passed the limit while it was read                |
-| `and the floor is`                         | The body holds too few block rules to be the list it claims |
+| `the fewest this source is allowed`        | The body holds too few block rules to be the list it claims |
+| `percent short`                            | The body reads as fewer rules than its own header declares, so something cut it short |
+| `the least this source may keep`           | The body lost too many of the rules this source had before |
+| `and one set is allowed`                   | The body compiles to more than one set may hold           |
 | `did not accept a connection`              | The publisher's server, this machine's own network, or a resolver that is not answering yet |
 
 A source that is refused keeps whatever it held, and the server keeps answering. Nothing is

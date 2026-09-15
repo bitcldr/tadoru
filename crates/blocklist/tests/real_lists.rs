@@ -321,6 +321,45 @@ fn the_hardest_names_in_a_real_list_are_rules() {
     }
 }
 
+/// What each publisher declares in their own header, read by this build.
+///
+/// The samples keep the header verbatim, so this is the real thing rather than a header a test
+/// wrote. The count is the whole file's, which is what makes the samples a test of the declared
+/// count gate as well (`lists/README.md`).
+#[test]
+fn every_header_declares_what_this_build_reads() {
+    for name in FIXTURES {
+        let path = fixture(name);
+        let body = std::fs::read(&path).expect("the fixture");
+        let found = blocklist::header::read(&body);
+        let want = expected(&path);
+
+        assert_eq!(
+            found.declared,
+            Some(want.declared),
+            "{name}: the count this build reads is not the one the header declares"
+        );
+        assert!(
+            found.expires.is_some_and(|minutes| minutes >= 60),
+            "{name}: both publishers declare an expiry of an hour or more, and this read {:?}",
+            found.expires
+        );
+        let title = found.title.expect("both publishers name their list");
+        assert!(!title.is_empty(), "{name}");
+        assert!(
+            found.version.is_some(),
+            "{name}: both publishers version their file"
+        );
+
+        // The title is the publisher's own, not a line from somewhere else in the header.
+        let named = match name.starts_with("hagezi") {
+            true => "HaGeZi",
+            false => "oisd",
+        };
+        assert!(title.contains(named), "{name}: the title reads as {title}");
+    }
+}
+
 /// The whole published files, held to the count each publisher declares.
 ///
 /// Ignored by default: the four files are eleven megabytes, so they stay out of a repository of

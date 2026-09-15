@@ -256,6 +256,18 @@ impl Rules {
         }
     }
 
+    /// How many rules these two hold in common.
+    ///
+    /// Set by set, because a rule is its shape and its name together: the same name as an exact
+    /// rule here and a subtree rule there is not the same rule. A count comparison misses that,
+    /// and so does one that ignores the shape (`02-atomic-list-compilation.md`).
+    pub fn overlap(&self, other: &Self) -> usize {
+        self.block_exact.overlap(&other.block_exact)
+            + self.block_subtree.overlap(&other.block_subtree)
+            + self.allow_exact.overlap(&other.allow_exact)
+            + self.allow_subtree.overlap(&other.allow_subtree)
+    }
+
     /// How many block rules there are, over the exact set and the subtree set.
     ///
     /// The floor gate counts these rather than every rule. A source of nothing but allow rules
