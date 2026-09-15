@@ -11,6 +11,10 @@
 //!   refuses to answer.
 //! - At most three redirects. A loop of two hosts pointing at each other is otherwise a
 //!   fetch that never ends.
+//! - A redirect names a public address or it ends. The first URL is the operator's own, and a
+//!   list on a machine in the house is a normal thing to name. A redirect is the publisher's,
+//!   and following one into the house makes this server a scanner somebody else drives, with
+//!   the answers thrown away.
 //! - The byte limit applies to the **decoded** stream, and the decoder is fed in small
 //!   pieces so a body that expands does not arrive in one allocation. A 2 megabyte gzip
 //!   stream can hold a gigabyte of names.
@@ -114,6 +118,92 @@ pub struct Fetcher {
     /// What this server calls itself to an origin. A publisher reading their logs can tell
     /// what asked, and a broken client can be blocked by whoever serves the list.
     agent: String,
+    /// Where a redirect can send this fetch.
+    redirects: Redirects,
+}
+
+/// Which addresses a redirect can name.
+///
+/// The first URL is the operator's own: a list on a machine in the house is a normal thing to
+/// name, so nothing refuses it. A redirect is the publisher's, and it is a request this server
+/// makes into wherever they point with no reply anybody outside can read. That is the shape of
+/// a scan of somebody's own network, so a redirect leaves the public internet or it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Redirects {
+    /// Every hop after the first has to name a public address.
+    PublicOnly,
+    /// Anywhere, which is what a test on loopback needs.
+    #[cfg(test)]
+    AnyAddress,
+}
+
+/// Whether an address is one on the public internet.
+///
+/// What is refused is every address that names this machine, this network, or a range that
+/// carries no traffic between networks. The list is IANA's special-purpose registries, and the
+/// ranges are named because a reader has to be able to check them: `std` has a method for some
+/// and not for the rest.
+///
+/// The two families are answered differently on purpose. IPv4 is a list of refusals, because
+/// most of the space is ordinary. IPv6 answers the other way round: nothing is public unless it
+/// is inside `2000::/3`, which is the only range assigned to global unicast. That is what keeps
+/// a range nobody here has heard of from being treated as public. It also refuses `64:ff9b::/32`
+/// on its own, which is the range a NAT64 gateway turns back into an IPv4 address, private ones
+/// included. Review found that one, and it is the reason for the allow list.
+///
+/// An IPv4 address written as an IPv6 one is read as the IPv4 address it is, in both spellings,
+/// because `::ffff:192.168.1.1` and `::192.168.1.1` reach the same machine.
+fn public(address: &std::net::IpAddr) -> bool {
+    match address {
+        std::net::IpAddr::V4(address) => {
+            let bytes = address.octets();
+            !(address.is_loopback()
+                || address.is_private()
+                || address.is_link_local()
+                || address.is_broadcast()
+                || address.is_documentation()
+                || address.is_unspecified()
+                || address.is_multicast()
+                // `0.0.0.0/8`, which means "this network".
+                || bytes[0] == 0
+                // `100.64.0.0/10`, between the customers of one provider.
+                || (bytes[0] == 100 && (64..128).contains(&bytes[1]))
+                // `192.0.0.0/24`, which IETF protocol assignments use.
+                || (bytes[0] == 192 && bytes[1] == 0 && bytes[2] == 0)
+                // `192.88.99.0/24`, the 6to4 relay range nobody runs any more.
+                || (bytes[0] == 192 && bytes[1] == 88 && bytes[2] == 99)
+                // `198.18.0.0/15`, which is for measuring a router rather than reaching one.
+                || (bytes[0] == 198 && (bytes[1] == 18 || bytes[1] == 19))
+                // `240.0.0.0/4` and up, which is reserved.
+                || bytes[0] >= 240)
+        }
+        std::net::IpAddr::V6(address) => {
+            // An IPv4 address in an IPv6 coat, in either spelling.
+            if let Some(four) = address.to_ipv4_mapped() {
+                return public(&std::net::IpAddr::V4(four));
+            }
+            if let Some(four) = address.to_ipv4() {
+                return public(&std::net::IpAddr::V4(four));
+            }
+            let bytes = address.octets();
+            let groups = address.segments();
+
+            // Global unicast and nothing else. Loopback, unspecified, multicast, unique local
+            // and link-local are all outside it, so naming them again would add nothing.
+            if bytes[0] & 0xe0 != 0x20 {
+                return false;
+            }
+            // The ranges inside global unicast that go nowhere between networks.
+            !(
+                // `2001:db8::/32`, for documentation.
+                (groups[0] == 0x2001 && groups[1] == 0x0db8)
+                // `2001::/32`, Teredo, which carries an address of its own inside it.
+                || (groups[0] == 0x2001 && groups[1] == 0x0000)
+                // `2002::/16`, 6to4, which carries an IPv4 address inside it.
+                || groups[0] == 0x2002
+            )
+        }
+    }
 }
 
 impl Fetcher {
@@ -144,6 +234,24 @@ impl Fetcher {
     /// compiled in, and a panic at the first fetch is a way to find that out that nobody
     /// wants. ADR-001 names ring for crypto primitives, so ring is what this asks for.
     pub(crate) fn with_roots(roots: tokio_rustls::rustls::RootCertStore, version: &str) -> Self {
+        Self::with_policy(roots, version, Redirects::PublicOnly)
+    }
+
+    /// A fetcher whose redirects can reach this network, which only a test wants.
+    ///
+    /// The test server listens on loopback, so a test of a redirect that is followed needs a
+    /// fetcher that follows one there. Making the rule a value rather than a constant is what
+    /// keeps the strict rule the one every other caller gets.
+    #[cfg(test)]
+    pub(crate) fn to_anywhere(roots: tokio_rustls::rustls::RootCertStore, version: &str) -> Self {
+        Self::with_policy(roots, version, Redirects::AnyAddress)
+    }
+
+    fn with_policy(
+        roots: tokio_rustls::rustls::RootCertStore,
+        version: &str,
+        redirects: Redirects,
+    ) -> Self {
         let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
         let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -158,6 +266,7 @@ impl Fetcher {
         Self {
             tls: TlsConnector::from(Arc::new(config)),
             agent: format!("ariadne/{version}"),
+            redirects,
         }
     }
 
@@ -175,8 +284,15 @@ impl Fetcher {
     /// The redirect loop. Every hop is checked the same way the first URL was.
     async fn following(&self, asking: &Asking) -> Result<Fetched, Problem> {
         let mut url = asking.url.clone();
+        let first = Address::of(&url)?;
         for hop in 0..=MAX_REDIRECTS {
             let address = Address::of(&url)?;
+            // Where the operator's own host ends and the publisher's choice begins. A redirect
+            // from `/list` to `/list/` on the same host grants nothing the operator did not
+            // give already, so the address rule does not apply to it. A redirect to another
+            // host is the publisher choosing where this server connects. Found by review.
+            let elsewhere = hop > 0
+                && !(address.host.eq_ignore_ascii_case(&first.host) && address.port == first.port);
             // The validators go to the resource that gave them and to nothing else. A
             // redirect target answering 304 to somebody else's entity tag would say "what you
             // have is current" about a body it has never seen. Found by review.
@@ -188,7 +304,7 @@ impl Fetcher {
                     ..asking.clone()
                 },
             };
-            match self.once(&address, &asking, &url).await? {
+            match self.once(&address, &asking, &url, elsewhere).await? {
                 Answer::Done(fetched) => return Ok(fetched),
                 Answer::Elsewhere(next) => {
                     if hop == MAX_REDIRECTS {
@@ -206,16 +322,78 @@ impl Fetcher {
         )))
     }
 
+    /// A connection to this address, with the redirect rule applied to where it goes.
+    ///
+    /// The name is resolved here rather than inside `connect`, for two reasons. The rule needs
+    /// the addresses a name gave, and connecting to the address that was checked leaves no
+    /// second lookup for an origin to answer differently.
+    async fn connect(
+        &self,
+        address: &Address,
+        elsewhere: bool,
+    ) -> Result<tokio::net::TcpStream, Problem> {
+        let found: Vec<std::net::SocketAddr> =
+            tokio::net::lookup_host((address.host.as_str(), address.port))
+                .await
+                .map_err(|error| {
+                    Problem::Unreachable(format!("{} did not resolve: {error}", address.host))
+                })?
+                .collect();
+        if found.is_empty() {
+            return Err(Problem::Unreachable(format!(
+                "{} resolved to no address",
+                address.host
+            )));
+        }
+
+        // A redirect to a host the operator did not name has to be one on the public internet.
+        // The addresses that are not are dropped rather than refusing the name outright: a
+        // split-horizon resolver answers with both, and this connects to the address it checked,
+        // so taking the public one is safe. Refusing the whole answer broke that deployment and
+        // closed no race. Found by review.
+        let found = match elsewhere && self.redirects == Redirects::PublicOnly {
+            false => found,
+            true => {
+                let public: Vec<std::net::SocketAddr> = found
+                    .iter()
+                    .copied()
+                    .filter(|at| public(&at.ip()))
+                    .collect();
+                if public.is_empty() {
+                    let named = found.first().map(|at| at.ip());
+                    return Err(Problem::Unreachable(format!(
+                        "the fetch was redirected to {}, which is {}, and a redirect leaves \
+                         this network or it ends: a publisher choosing where this server \
+                         connects is a scan of the house with the answers thrown away",
+                        address.host,
+                        named.map(|at| at.to_string()).unwrap_or_default()
+                    )));
+                }
+                public
+            }
+        };
+
+        let mut refused = None;
+        for at in found {
+            match tokio::net::TcpStream::connect(at).await {
+                Ok(stream) => return Ok(stream),
+                Err(error) => refused = Some(format!("{at} did not accept a connection: {error}")),
+            }
+        }
+        Err(Problem::Unreachable(refused.unwrap_or_else(|| {
+            format!("{} did not accept a connection", address.host)
+        })))
+    }
+
     /// One request, and what its status means.
-    async fn once(&self, address: &Address, asking: &Asking, url: &str) -> Result<Answer, Problem> {
-        let stream = tokio::net::TcpStream::connect((address.host.as_str(), address.port))
-            .await
-            .map_err(|error| {
-                Problem::Unreachable(format!(
-                    "{}:{} did not accept a connection: {error}",
-                    address.host, address.port
-                ))
-            })?;
+    async fn once(
+        &self,
+        address: &Address,
+        asking: &Asking,
+        url: &str,
+        elsewhere: bool,
+    ) -> Result<Answer, Problem> {
+        let stream = self.connect(address, elsewhere).await?;
         // Nagle off. A request is one small write, and waiting to coalesce it with nothing
         // adds a round trip to every fetch.
         let _ = stream.set_nodelay(true);
@@ -727,14 +905,28 @@ mod tests {
         }
 
         /// A fetcher that trusts this origin and nothing else.
+        ///
+        /// It follows a redirect to any address, because this origin is on loopback and the
+        /// rule a real fetcher follows would refuse every redirect in these tests.
+        /// `a_redirect_into_this_network_is_refused` is the test of that rule.
         fn fetcher(&self) -> Fetcher {
+            Fetcher::to_anywhere(self.roots(), "test")
+        }
+
+        /// A fetcher with the rule every caller outside a test gets.
+        fn strict(&self) -> Fetcher {
+            Fetcher::with_roots(self.roots(), "test")
+        }
+
+        /// A trust store holding this origin's certificate and nothing else.
+        fn roots(&self) -> tokio_rustls::rustls::RootCertStore {
             let mut roots = tokio_rustls::rustls::RootCertStore::empty();
             roots
                 .add(tokio_rustls::rustls::pki_types::CertificateDer::from(
                     self.certificate.clone(),
                 ))
                 .unwrap();
-            Fetcher::with_roots(roots, "test")
+            roots
         }
 
         fn url(&self, path: &str) -> String {
@@ -951,6 +1143,136 @@ mod tests {
         let seen = origin.requests();
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[1].target, "/moved.txt");
+    }
+
+    /// A redirect to another host in this network ends the fetch.
+    ///
+    /// The first URL is the operator's own, so a list on a machine in the house is fetched. A
+    /// redirect to a different host is the publisher's choice, and following one into the house
+    /// makes this server a scanner somebody else drives. The strict fetcher is the one every
+    /// caller outside a test gets.
+    #[tokio::test]
+    async fn a_redirect_to_another_host_in_this_network_is_refused() {
+        let origin = Origin::start(vec![
+            Canned::status(302).with("location", "https://127.0.0.1:1/elsewhere.txt"),
+            Canned::ok(b"ads.example.com\n"),
+        ])
+        .await;
+
+        let problem = origin
+            .strict()
+            .fetch(&origin.asking("/l.txt"))
+            .await
+            .expect_err("a redirect to another host on loopback is refused");
+        let said = problem.to_string();
+        assert!(said.contains("127.0.0.1"), "{said}");
+        assert!(said.contains("leaves this network"), "{said}");
+
+        // The redirect was asked for and the target was not, so the refusal happened before the
+        // second request rather than after reading it.
+        assert_eq!(
+            origin.requests().len(),
+            1,
+            "the target was asked for anyway"
+        );
+
+        // And the first URL is not held to the rule, because the operator chose it. The same
+        // origin, on the same loopback address, answers a body when nothing redirects.
+        let plain = Origin::start(vec![Canned::ok(b"ads.example.com\n")]).await;
+        plain
+            .strict()
+            .fetch(&plain.asking("/l.txt"))
+            .await
+            .expect("the address the operator named is fetched");
+    }
+
+    /// A redirect that stays on the operator's own host is followed, wherever that host is.
+    ///
+    /// A list at `/list` answering `location: /list/` is one server tidying its own paths. The
+    /// operator named that host, so the redirect grants nothing new, and refusing it would break
+    /// a list on a machine in the house. Found by review.
+    #[tokio::test]
+    async fn a_redirect_on_the_same_host_is_followed() {
+        let origin = Origin::start(vec![
+            Canned::status(302).with("location", "/moved.txt"),
+            Canned::ok(b"ads.example.com\n"),
+        ])
+        .await;
+
+        let fetched = origin
+            .strict()
+            .fetch(&origin.asking("/l.txt"))
+            .await
+            .expect("a redirect on the same host is followed");
+        assert!(matches!(fetched, Fetched::Body { .. }));
+        assert_eq!(origin.requests().len(), 2);
+    }
+
+    /// Which addresses count as public, over the ranges that matter.
+    ///
+    /// Literals rather than the function's own constants, and both families. A rule of this
+    /// kind is wrong in one direction or the other, and only a table shows which.
+    #[test]
+    fn the_address_rule_names_this_network() {
+        for text in [
+            "127.0.0.1",
+            "127.13.7.9",
+            "10.0.0.5",
+            "172.16.4.4",
+            "172.31.255.255",
+            "192.168.1.1",
+            "169.254.1.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "100.64.0.1",
+            "100.127.255.254",
+            "224.0.0.1",
+            // Multicast runs to 239, so the last one in that range is refused too.
+            "239.255.255.255",
+            "240.0.0.1",
+            "192.0.2.1",
+            "::1",
+            "::",
+            "fc00::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "ff02::1",
+            "::ffff:192.168.1.1",
+            "::ffff:127.0.0.1",
+            // An IPv4 address in the older spelling reaches the same machine.
+            "::192.168.1.1",
+            // Ranges nobody assigned, which an allow list refuses without being told.
+            "fbff::1",
+            "fe00::1",
+            // Inside global unicast and still not a route between networks.
+            "2001:db8::1",
+            "2001::1",
+            "2002:c0a8:0101::1",
+            // What a NAT64 gateway turns back into a private IPv4 address.
+            "64:ff9b::c0a8:101",
+            "64:ff9b:1::c0a8:101",
+        ] {
+            let address: std::net::IpAddr = text.parse().expect(text);
+            assert!(!public(&address), "{text} is not on the public internet");
+        }
+
+        for text in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "104.20.23.154",
+            "172.15.0.1",
+            "172.32.0.1",
+            "100.63.255.255",
+            "100.128.0.1",
+            "223.255.255.255",
+            "2606:4700::1111",
+            "2001:4860:4860::8888",
+            "2400:cb00::1",
+            "::ffff:1.1.1.1",
+        ] {
+            let address: std::net::IpAddr = text.parse().expect(text);
+            assert!(public(&address), "{text} is on the public internet");
+        }
     }
 
     /// A loop of redirects ends, and the message says how many were followed.

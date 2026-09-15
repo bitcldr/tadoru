@@ -367,24 +367,139 @@ pub fn enough(counts: &Counts, rules: &Rules, origin: &Origin) -> Result<(), Str
 /// One file source, read from inside the config root.
 ///
 /// The path was checked when the revision was made, and a symbolic link can arrive after that
-/// (`01-blocklist-engine.md`). So this checks every step again as it reads, rather than
-/// trusting the earlier check.
+/// (`01-blocklist-engine.md`). So this opens every step again as it reads, rather than trusting
+/// the earlier check.
 ///
-/// What is left, and what closes it: a link that arrives between a step's check and the open
-/// is still followed. Closing that needs the path walked with `openat` and `O_NOFOLLOW`, which
-/// is a task in `02-atomic-list-compilation.md`. Whoever can make such a link can write the
-/// config root, which is the service account or root.
+/// One component at a time, each with `O_NOFOLLOW`, and each relative to the directory the last
+/// step opened. That is what closes the race a check-then-open cannot: below the config root, no
+/// step of the path is resolved twice, so there is no moment between a check and an open for a
+/// link to arrive in. The version before this one looked at each step with `lstat` and then
+/// opened the whole path, which a directory swapped in the meantime got past: the `lstat` and the
+/// open both resolved through the new link, so they agreed with each other. Review found that,
+/// and `openat` is what the design asked for (ADR-030).
+///
+/// Three limits, stated because a reader deserves them as well as the guard.
+///
+/// The config root's own path is resolved once per pass, and `O_NOFOLLOW` covers its last step
+/// only. Somebody who can replace a directory **above** the root can point the whole walk
+/// somewhere else. That is the operator's own directory tree, such as `/etc`, rather than
+/// anything this server manages. Review found the claim of "no window" was too wide.
+///
+/// A **hard** link inside the root to a file outside it reads that file, because a hard link is
+/// the file under a second name and no walk can tell.
+///
+/// A mount that replaces a directory under the root points the walk at whatever was mounted.
+/// That usually needs root, and on Linux a user namespace or a FUSE mount can do it without.
 fn read_source(
     root: &std::path::Path,
     inside: &std::path::Path,
     limit: u64,
 ) -> Result<Vec<u8>, Problem> {
-    // Every step from the root down, so a link at a directory is caught as well as a link at
-    // the file. The check in `config` does the same when the revision is made. Found by review
-    // of a check that looked only at the last step.
+    let file = open_inside(root, inside)?;
+    read_open(file, root.join(inside).as_path(), limit)
+}
+
+/// The file this path names, opened without following a link at any step.
+#[cfg(unix)]
+fn open_inside(root: &std::path::Path, inside: &std::path::Path) -> Result<std::fs::File, Problem> {
+    use rustix::fs::{Mode, OFlags};
+
+    let refused = |what: &std::path::Path, why: &str| {
+        Problem::Unreachable(format!("{}: {why}", what.display()))
+    };
+
+    // A directory, and not one reached through a link. Every step below is relative to this.
+    let mut open = rustix::fs::open(
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|error| refused(root, &format!("the config root does not open: {error}")))?;
+
+    let mut walked = root.to_path_buf();
+    let mut steps = inside.components().peekable();
+    if steps.peek().is_none() {
+        return Err(refused(inside, "is not a file inside the config root"));
+    }
+    while let Some(step) = steps.next() {
+        // Only a plain name, and `.`, which means the directory this already holds. `..`, a
+        // leading `/` and a Windows prefix are refused by `config` when the revision is made,
+        // and refused again here, because this function is the boundary rather than a helper
+        // that trusts one. `config` accepts `.`, so refusing it here made `path = "./ours.txt"`
+        // a revision that commits and never loads. Found by review.
+        let name = match step {
+            std::path::Component::Normal(name) => name,
+            std::path::Component::CurDir => continue,
+            _ => {
+                return Err(refused(
+                    inside,
+                    "holds a step that is not a name, and a source is a file inside the config \
+                     root",
+                ));
+            }
+        };
+        walked.push(name);
+
+        let last = steps.peek().is_none();
+        let flags = match last {
+            // `NONBLOCK`, so a named pipe answers at once instead of waiting for a writer that
+            // never comes. What it is gets checked below.
+            true => OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            false => OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        };
+        open = rustix::fs::openat(&open, name, flags, Mode::empty()).map_err(|error| {
+            // What a refused step was is a question for the message and for nothing else. Linux
+            // gives `ELOOP` for a link that `O_NOFOLLOW` would not follow, and Apple gives
+            // `ENOTDIR` for a link where a directory was asked for. Neither says which, so this
+            // looks at the step to name it. The open already failed, so looking now decides
+            // nothing and reads nothing: under a change arriving in this moment the message can
+            // name the wrong one of the two, and the refusal stands either way. Found by a test
+            // that ran on both, and by review of what the second look can see.
+            match error {
+                rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR
+                    if std::fs::symlink_metadata(&walked)
+                        .is_ok_and(|found| found.file_type().is_symlink()) =>
+                {
+                    refused(
+                        &walked,
+                        "is a symbolic link, and a source file is a file inside the config root",
+                    )
+                }
+                rustix::io::Errno::NOTDIR => refused(
+                    &walked,
+                    "is not a directory, and every step of a source's path is one",
+                ),
+                other => refused(&walked, &format!("does not read: {other}")),
+            }
+        })?;
+    }
+
+    let file = std::fs::File::from(open);
+    let found = file
+        .metadata()
+        .map_err(|error| refused(&walked, &format!("does not read: {error}")))?;
+    if !found.is_file() {
+        return Err(refused(&walked, "is not a regular file"));
+    }
+    Ok(file)
+}
+
+/// The same, on a platform without `openat`.
+///
+/// Every step is looked at without following it, and then the whole path is opened. That leaves
+/// the race the version above closes. This server is built for Unix, and this is here so the
+/// crate compiles rather than as a second supported way to run.
+#[cfg(not(unix))]
+fn open_inside(root: &std::path::Path, inside: &std::path::Path) -> Result<std::fs::File, Problem> {
     let mut walked = root.to_path_buf();
     for part in inside.components() {
-        walked.push(part);
+        let std::path::Component::Normal(name) = part else {
+            return Err(Problem::Unreachable(format!(
+                "{} holds a step that is not a name",
+                inside.display()
+            )));
+        };
+        walked.push(name);
         let found = std::fs::symlink_metadata(&walked).map_err(|error| {
             Problem::Unreachable(format!("{} does not read: {error}", walked.display()))
         })?;
@@ -395,43 +510,28 @@ fn read_source(
             )));
         }
     }
-    read_file(&walked, limit)
+    let file = std::fs::File::open(&walked).map_err(|error| {
+        Problem::Unreachable(format!("{} does not read: {error}", walked.display()))
+    })?;
+    match file.metadata().map(|found| found.is_file()) {
+        Ok(true) => Ok(file),
+        _ => Err(Problem::Unreachable(format!(
+            "{} is not a regular file",
+            walked.display()
+        ))),
+    }
 }
 
-/// One file, bounded the same way a fetch is.
-///
-/// Asking the open handle whether it is a link answers nothing, because opening a link follows
-/// it: what the handle describes is the target. What works is to look at the path without
-/// following it, open it, and then prove the two are the same file.
-fn read_file(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, Problem> {
+/// One open file, read with the bound a fetch has.
+fn read_open(file: std::fs::File, path: &std::path::Path, limit: u64) -> Result<Vec<u8>, Problem> {
     use std::io::Read as _;
-
-    let unreadable = |error: std::io::Error| {
-        Problem::Unreachable(format!("{} does not read: {error}", path.display()))
-    };
-
-    let named = std::fs::symlink_metadata(path).map_err(unreadable)?;
-    if named.file_type().is_symlink() {
-        return Err(Problem::Unreachable(format!(
-            "{} is a symbolic link, and a source file is a file inside the config root",
-            path.display()
-        )));
-    }
-    if !named.is_file() {
-        return Err(Problem::Unreachable(format!(
-            "{} is not a regular file",
-            path.display()
-        )));
-    }
-
-    let file = std::fs::File::open(path).map_err(unreadable)?;
-    let opened = file.metadata().map_err(unreadable)?;
-    same_file(&named, &opened, path)?;
 
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
+        .map_err(|error| {
+            Problem::Unreachable(format!("{} does not read: {error}", path.display()))
+        })?;
     if bytes.len() as u64 > limit {
         return Err(Problem::TooLarge {
             bytes: bytes.len() as u64,
@@ -439,30 +539,6 @@ fn read_file(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, Problem> {
         });
     }
     Ok(bytes)
-}
-
-/// Whether the file that was opened is the file the path named.
-///
-/// A link that replaced the **last** step between the two calls makes them different files, and
-/// the device and the inode are what say so. That is all it closes. A directory on the way
-/// replaced between its own check and the open is still followed, and closing that needs the
-/// walk done with `openat` and `O_NOFOLLOW`, which is a task in
-/// `02-atomic-list-compilation.md`. Review was right to ask which race this really covers.
-#[cfg(unix)]
-fn same_file(
-    named: &std::fs::Metadata,
-    opened: &std::fs::Metadata,
-    path: &std::path::Path,
-) -> Result<(), Problem> {
-    use std::os::unix::fs::MetadataExt as _;
-
-    match named.dev() == opened.dev() && named.ino() == opened.ino() {
-        true => Ok(()),
-        false => Err(Problem::Unreachable(format!(
-            "{} changed while it was being opened, so it was not read",
-            path.display()
-        ))),
-    }
 }
 
 /// Nothing to compare on a platform without inodes, so the check above stands on its own.
@@ -766,38 +842,68 @@ mod tests {
         );
     }
 
-    /// Two files are not one file, whichever of them the path named.
+    /// A named pipe is not a source file, and asking for one does not wait for a writer.
     ///
-    /// This is the guard for the moment between the check on the path and the open: a file
-    /// swapped in there passes the link check and is a different file by the time it is read.
-    /// A test cannot schedule that swap, so it holds the comparison itself instead. Without
-    /// this the guard is code no test has ever run. Found by review.
+    /// The final step is opened with `O_NONBLOCK` for this: without it, `open` on a pipe with
+    /// no writer waits, and the refresh task waits with it. The check that follows is what
+    /// refuses it. Found by review, which asked what happens with a FIFO.
     #[cfg(unix)]
     #[test]
-    fn a_file_that_changed_under_the_open_is_refused() {
+    fn a_named_pipe_is_not_a_source() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("named.txt"), "ads.example.com\n").unwrap();
-        std::fs::write(dir.path().join("other.txt"), "somebody.else\n").unwrap();
-        let named = std::fs::symlink_metadata(dir.path().join("named.txt")).unwrap();
-        let other = std::fs::File::open(dir.path().join("other.txt"))
-            .unwrap()
-            .metadata()
-            .unwrap();
+        // `mkfifo` the command, because rustix does not offer `mkfifoat` on Apple platforms
+        // and this test runs on both.
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.path().join("pipe.txt"))
+            .status()
+            .expect("mkfifo runs on every Unix");
+        assert!(made.success(), "mkfifo said {made}");
 
-        let said = same_file(&named, &other, std::path::Path::new("named.txt"))
-            .expect_err("two files are not one");
-        assert!(
-            said.to_string()
-                .contains("changed while it was being opened"),
-            "{said}"
+        let said = read_source(dir.path(), std::path::Path::new("pipe.txt"), 1024)
+            .expect_err("a pipe is not a file of names");
+        assert!(said.to_string().contains("not a regular file"), "{said}");
+    }
+
+    /// A path that names the directory it is already in reads the file.
+    ///
+    /// `config` accepts `./ours.txt`, so this has to as well. Refusing it made a revision that
+    /// commits and then loads nothing. Found by review.
+    #[test]
+    fn a_path_that_names_this_directory_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ours.txt"), "ads.example.com\n").unwrap();
+        assert_eq!(
+            read_source(dir.path(), std::path::Path::new("./ours.txt"), 1024).unwrap(),
+            b"ads.example.com\n".to_vec()
         );
 
-        // And the same file compares as itself, so the guard is not refusing everything.
-        let again = std::fs::File::open(dir.path().join("named.txt"))
-            .unwrap()
-            .metadata()
-            .unwrap();
-        assert!(same_file(&named, &again, std::path::Path::new("named.txt")).is_ok());
+        std::fs::create_dir(dir.path().join("lists")).unwrap();
+        std::fs::write(dir.path().join("lists/theirs.txt"), "more.example.net\n").unwrap();
+        assert_eq!(
+            read_source(dir.path(), std::path::Path::new("lists/./theirs.txt"), 1024).unwrap(),
+            b"more.example.net\n".to_vec()
+        );
+    }
+
+    /// A hard link to a file outside the root is read, which is the limit this walk has.
+    ///
+    /// Stated as a test rather than only as a comment, because a reader who believes the walk
+    /// stops everything is a reader who puts the config root somewhere shared. A hard link is
+    /// the file itself under a second name, so no walk of the path can tell.
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_link_into_the_root_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("outside.txt");
+        std::fs::write(&target, "ads.example.com\n").unwrap();
+        std::fs::hard_link(&target, dir.path().join("ours.txt")).unwrap();
+
+        assert_eq!(
+            read_source(dir.path(), std::path::Path::new("ours.txt"), 1024).unwrap(),
+            b"ads.example.com\n".to_vec(),
+            "a hard link is the file, and the walk cannot see a second name for it"
+        );
     }
 
     /// The jitter is inside the tenth it promises.
