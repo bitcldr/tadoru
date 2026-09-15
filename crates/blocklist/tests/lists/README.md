@@ -17,6 +17,11 @@ punycode names, the longest name and the name of the most labels. So the count i
 the whole file's count and not this file's. That is deliberate. A header is data too, and a
 reader that refuses one, or takes a number out of one, must meet the real thing.
 
+One consequence is worth knowing before you point a server at one of these. A body far short of
+the count its own header declares is refused by a gate, which is what a download cut short looks
+like. So a sample is a fixture and not a source. `blocklist-sources` has a test that relies on
+exactly that.
+
 The two spellings of one publisher hold the same rules, and the sample takes the same line
 numbers from both. That is what lets `real_lists.rs` compile the pair and compare the two
 results.
