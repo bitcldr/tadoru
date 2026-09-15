@@ -32,6 +32,15 @@ is a list anybody on the path can edit, and what they edit is which names this s
 refuses. A `path` is a file inside the config root, for the handful of names you keep
 yourself.
 
+A URL you write can name a machine on your own network. A redirect cannot: a publisher who
+answers with `location:` pointing at an address in your house gets the fetch stopped, and the
+log says which address. That request would be one this server makes for somebody else, with
+the reply going nowhere they can read it.
+
+A `path` is opened one directory at a time, and a symbolic link at any step stops the read. A
+hard link is not a link this can see, so keep the config root to the account that runs the
+server.
+
 The server reads every source at a start, at every change to this file, and then about once
 a day. A day carries up to a tenth of itself as jitter, so every server does not ask its
 publisher at the same moment. A source that did not arrive is tried again in half a minute,

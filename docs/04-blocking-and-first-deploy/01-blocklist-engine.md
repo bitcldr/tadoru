@@ -455,6 +455,14 @@ names, and the one the encrypted transports use in phase 08. The rules:
 - Only `https`, and a `path` for a local file. A plain `http` source is refused with a
   message saying why, because a blocklist over plain HTTP is a list anybody on the path can
   edit.
+- A redirect names an address on the public internet or the fetch ends. The URL an operator
+  wrote is theirs, and a list on a machine in the house is a normal thing to name, so nothing
+  refuses that. A redirect belongs to the publisher, and a request into this network with no
+  reply anybody outside can read is the shape of a scan. The host is resolved before the
+  connection and every address it gave is held to the rule, so a name that answers with a
+  public address and a private one is refused rather than raced. Loopback, the private ranges,
+  link-local, the shared provider range, multicast and the reserved ranges are all refused, in
+  both families, and an IPv4 address written as an IPv6 one is read as what it is.
 - The trust roots are the platform's own store. A homelab often has a proxy with a private
   root, and a server carrying its own root list cannot see it.
 - At most three redirects, and only to `https`. A redirect to `http` ends the fetch.
@@ -678,21 +686,30 @@ request allocates only where it prints the rule for the log row.
       one kilobyte pieces and the decoded bytes are counted after each: gzip allows about 1032
       to 1, so the limit can be passed by about a megabyte before the read stops, and that is
       the bound rather than one byte.
-- [ ] Two hardenings review found in that client, neither of them cheap. A redirect is a blind
-      request to wherever the publisher points, including an address on this network, and
-      nothing refuses one: what it buys an attacker is a request with no reply they can read,
-      and the operator chose the publisher. And a `path` source is read by walking the path and
-      checking each step, which a link arriving between a step's check and the open still gets
-      past. `openat` with `O_NOFOLLOW` per step is what closes it.
-- [x] A `path` source read on the same timer. It checks the path again as it opens the file:
-      the check in `config` runs when the revision is made, and a symbolic link can arrive
-      after that. Every step of the path is checked without following it, and the open handle
-      is then proved to be the file that was checked, because opening a link follows it. The
-      read is on a blocking thread, so a 46 megabyte file does not stall the queries that
-      thread was going to answer. A test makes a link after the check and reads a published
-      list off disk through the same call. (The size and the modification time as validators in
-      place of the entity tag wait for the artifact in `02-atomic-list-compilation.md`, which
-      is where a validator is kept.)
+- [x] Two hardenings review found in that client, both done. A redirect now has to name a
+      public address: the first URL is the operator's own, and a redirect is the publisher's, so
+      following one into the house makes this server a scanner somebody else drives. The name is
+      resolved before the connection and every address it gave is held to the rule, so a name
+      answering with one public address and one private one is refused rather than raced. And a
+      `path` source is opened one component at a time with `O_NOFOLLOW`, each relative to the
+      directory the last step opened, so no step is resolved twice and the check-then-open race
+      is gone. That needed `openat`, which `std` does not expose, so it needed a dependency:
+      ADR-030. Three limits stay, all of them stated beside the walk: the config root's own path
+      is resolved once per pass, a hard link inside the root reads the file it names, and a mount
+      under the root points the walk at what was mounted. The hard link has a test. The other two
+      are a change above the root or a mount, and a test cannot make either without being the
+      thing it is testing.
+- [x] A `path` source read on the same timer. It opens the path again as it reads: the check in
+      `config` runs when the revision is made, and a symbolic link can arrive after that. Every
+      step is opened with `O_NOFOLLOW`, relative to the directory the step before it opened, so
+      a link at any step stops the read and nothing is resolved twice (the task above, and
+      ADR-030). The last step also asks for no waiting, so a named pipe is refused rather than
+      held open for a writer that never comes. The read is on a blocking thread, so a 46 megabyte
+      file does not stall the queries that thread was going to answer. Tests make a link after
+      the revision, name a pipe, name a path through the directory it is already in, and read a
+      published list off disk through a whole pass. (The size and the modification time as
+      validators in place of the entity tag wait for the artifact in
+      `02-atomic-list-compilation.md`, which is where a validator is kept.)
 - [x] `ariadne blocklist import` and `export` for the manual entries, all or nothing,
       through the write path, with their rows in `manual/cli.md`. Every format the reader takes
       is imported: a plain name, `*.name`, and a hosts line to a null address. A comment and a
