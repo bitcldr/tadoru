@@ -1,9 +1,8 @@
 //! One fetch of one source, over HTTPS, bounded.
 //!
-//! This is the only place in the server that makes an outbound HTTP request. It lives in the
-//! binary crate on purpose: `blocklist` is pure and `pipeline` depends on it, so the socket
-//! stays out of the request path's dependencies
-//! (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+//! This is the only place in the server that makes an outbound HTTP request. It is in this
+//! crate rather than in `blocklist` on purpose: `blocklist` is pure and `pipeline` depends on
+//! it, so the socket stays out of the request path's dependencies (ADR-029).
 //!
 //! The rules it keeps, each because of what happens without it:
 //!
@@ -92,25 +91,17 @@ pub enum Fetched {
 /// Two answers, because the pass does two different things with them. A body past the limit
 /// is a gate refusal with numbers an operator reads. Everything else is a source that could
 /// not be reached, which keeps the content it had (`02-atomic-list-compilation.md`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Problem {
     /// The decoded body passed the limit while it was being read.
+    #[error("the body is more than {limit} bytes decoded, and this read {bytes} of it")]
     TooLarge { bytes: u64, limit: u64 },
     /// A name that did not resolve, a connection that failed, a handshake that failed, a
-    /// status that is not an answer, a redirect this does not follow, or a timeout.
+    /// status that is not an answer, a redirect this does not follow, or a timeout. A machine
+    /// that trusts no certificate this build can read is this as well: it can reach no origin
+    /// at all, and `Fetcher::new` says so before a fetch is tried.
+    #[error("{0}")]
     Unreachable(String),
-}
-
-impl std::fmt::Display for Problem {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::TooLarge { bytes, limit } => write!(
-                out,
-                "the body is more than {limit} bytes decoded, and this read {bytes} of it"
-            ),
-            Self::Unreachable(said) => write!(out, "{said}"),
-        }
-    }
 }
 
 /// A client with its trust roots and its crypto, made once and used for every fetch.
@@ -127,7 +118,7 @@ pub struct Fetcher {
 
 impl Fetcher {
     /// A fetcher trusting the platform's own certificate store.
-    pub fn new(version: &str) -> Result<Self, String> {
+    pub fn new(version: &str) -> Result<Self, Problem> {
         let mut roots = tokio_rustls::rustls::RootCertStore::empty();
         let found = rustls_native_certs::load_native_certs();
         for certificate in found.certs {
@@ -137,11 +128,11 @@ impl Fetcher {
         }
         if roots.is_empty() {
             let why: Vec<String> = found.errors.iter().map(ToString::to_string).collect();
-            return Err(format!(
+            return Err(Problem::Unreachable(format!(
                 "this machine's certificate store gave no certificates this build can use, \
                  so no blocklist can be fetched over https: {}",
                 why.join("; ")
-            ));
+            )));
         }
         Ok(Self::with_roots(roots, version))
     }
@@ -152,7 +143,7 @@ impl Fetcher {
     /// `ClientConfig::builder` panics where no provider is installed and more than one is
     /// compiled in, and a panic at the first fetch is a way to find that out that nobody
     /// wants. ADR-001 names ring for crypto primitives, so ring is what this asks for.
-    pub fn with_roots(roots: tokio_rustls::rustls::RootCertStore, version: &str) -> Self {
+    pub(crate) fn with_roots(roots: tokio_rustls::rustls::RootCertStore, version: &str) -> Self {
         let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
         let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -171,7 +162,7 @@ impl Fetcher {
     }
 
     /// Fetch one source, following redirects, inside one timeout.
-    pub async fn fetch(&self, asking: &Asking) -> Result<Fetched, Problem> {
+    pub(crate) async fn fetch(&self, asking: &Asking) -> Result<Fetched, Problem> {
         match tokio::time::timeout(asking.timeout, self.following(asking)).await {
             Ok(answer) => answer,
             Err(_) => Err(Problem::Unreachable(format!(
@@ -1101,7 +1092,7 @@ mod tests {
     ///
     /// Ignored by default: it needs the internet, and a test that fails because a publisher is
     /// down is a test people learn to ignore. Run it by hand:
-    /// `cargo test -p ariadne a_real_list -- --ignored --nocapture`.
+    /// `cargo test -p blocklist-sources a_real_list -- --ignored --nocapture`.
     #[tokio::test]
     #[ignore = "reaches the internet"]
     async fn a_real_list_arrives_and_reads() {

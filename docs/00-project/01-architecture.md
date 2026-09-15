@@ -13,6 +13,7 @@ ariadne/
 │   ├── core/         # Shared domain types: cache keys, query context, config snapshot types.
 │   ├── cache/        # L1 in-memory cache (concrete, sync) + optional async L2 trait.
 │   ├── blocklist/    # Reads published lists into compiled name sets. Pure: no IO, no async. Fuzzable.
+│   ├── blocklist-sources/ # Fetches a source and keeps the sets current: HTTPS, files, the timer.
 │   ├── zone/         # Authoritative engine. Consumes immutable compiled zone data. Never touches storage.
 │   ├── resolver/     # Recursive iteration, forwarders, DNSSEC validation. Depends on cache, never the reverse.
 │   ├── config/       # Config manager: TOML files, watcher, generations, snapshot builder. Sole writer of config.
@@ -44,8 +45,12 @@ Dependency rules that prevent cycles (from external review):
   separate failure modes (ADR-012). Neither exposes a universal storage trait; both
   offer concrete types whose public APIs speak domain types only (ADR-006, ADR-011).
 - `blocklist` is pure, the same way `dns-proto` is: no HTTP, no filesystem, no timer and no
-  async. `pipeline` depends on it, and the refresh task that fetches a list lives in the
-  binary crate, in `ariadne/src/blocklists/`. "They change together" is not a reason to put a socket in the request path's
+  async. `pipeline` depends on it, so a TLS client must never be in it.
+- `blocklist-sources` is the impure half: the HTTPS client, the file reader and the refresh
+  timer. It depends on `blocklist` and on `config`, and nothing on the query path depends on
+  it. The binary spawns its task and hands the query path the pointer that task writes to
+  (ADR-029). One crate for both halves is a cycle, because the task reads a checked source out
+  of `config` and `config` reads the checked types out of `blocklist`. "They change together" is not a reason to put a socket in the request path's
   dependencies (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
 - `config` depends on `blocklist`, and `blocklist` never on `config`. `blocking.toml` becomes
   the checked types of `blocklist` while a generation is checked, so a bad source id is a

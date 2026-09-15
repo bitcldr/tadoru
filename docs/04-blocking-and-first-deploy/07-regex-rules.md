@@ -59,16 +59,16 @@ already, so this only matters for a pattern somebody wrote with a capital letter
 
 ### The fields
 
-| Field     | Holds                                                                 |
-| --------- | --------------------------------------------------------------------- |
-| `pattern` | The expression, matched against the name in lower case with no trailing dot |
-| `action`  | `block` or `allow`                                                    |
-| `qtype`   | Query types this rule applies to, or every type where it is absent     |
-| `invert`  | The rule matches the names the pattern does **not** match              |
+| Field     | Holds                                                                        |
+| --------- | ---------------------------------------------------------------------------- |
+| `pattern` | The expression, matched against the name in lower case with no trailing dot  |
+| `action`  | `block` or `allow`                                                           |
+| `qtype`   | Query types this rule applies to, or every type where it is absent           |
+| `invert`  | The rule matches the names the pattern does **not** match                    |
 | `mode`    | `zero`, `nodata`, `nxdomain` or `address` for this rule, or the group's mode |
-| `address` | The address for `mode = "address"`, of either family or both            |
-| `groups`  | The groups this rule applies to, or every group where it is absent      |
-| `note`    | For whoever reads the file in a year                                   |
+| `address` | The address for `mode = "address"`, of either family or both                 |
+| `groups`  | The groups this rule applies to, or every group where it is absent           |
+| `note`    | For whoever reads the file in a year                                         |
 
 A pattern is matched unanchored, so `ads\.` matches `ads.example.com` and
 `img.ads.example.com`. `^` and `$` work, and a pattern that means "this exact name" is a name
@@ -107,12 +107,12 @@ reaches one either. The patterns are what answer for the names nobody listed.
 The rules of one group compile into sets, and the split is what the order needs. One set per
 action and per type bucket:
 
-| Set                | Holds                                            |
-| ------------------ | ------------------------------------------------ |
-| `allow_any`        | Allow rules with no `qtype`                       |
-| `allow_by_type`    | Allow rules restricted to a type, one set per type |
-| `block_any`        | Block rules with no `qtype`                       |
-| `block_by_type`    | Block rules restricted to a type, one set per type |
+| Set             | Holds                                              |
+| --------------- | -------------------------------------------------- |
+| `allow_any`     | Allow rules with no `qtype`                        |
+| `allow_by_type` | Allow rules restricted to a type, one set per type |
+| `block_any`     | Block rules with no `qtype`                        |
+| `block_by_type` | Block rules restricted to a type, one set per type |
 
 Two reasons for the split, and review found both. A mixed set cannot serve the order in
 `06-client-groups.md`, where allow rules run in one stage and block rules in another. And a set
@@ -133,12 +133,12 @@ revision's patterns, and a change is a revision.
 
 ### The limits, and why each one is there
 
-| Limit                    | Default | Because                                              |
-| ------------------------ | ------- | ---------------------------------------------------- |
-| Patterns per revision    | 200     | A homelab writes tens. A thousand is a list in the wrong shape |
+| Limit                    | Default | Because                                                                   |
+| ------------------------ | ------- | ------------------------------------------------------------------------- |
+| Patterns per revision    | 200     | A homelab writes tens. A thousand is a list in the wrong shape            |
 | Inverted rules per group | 8       | Each one is a match of its own, so these are the ones that cost per query |
-| Pattern length           | 1024    | A longer one is generated, and generated rules belong in a list |
-| Builder size per set     | 10 MB   | The `regex` crate's own size limit, which bounds the program it builds |
+| Pattern length           | 1024    | A longer one is generated, and generated rules belong in a list           |
+| Builder size per set     | 10 MB   | The `regex` crate's own size limit, which bounds the program it builds    |
 
 A revision past a limit is refused with the number and the limit. The size limit is the
 one the crate's builder takes, so what refuses a pattern is the crate rather than a
@@ -155,14 +155,14 @@ ariadne blocklist import regex ./regex.list
 
 Each line becomes one `[[regex]]` entry:
 
-| Blocker line                              | Becomes                            |
-| ----------------------------------------- | ---------------------------------- |
-| `^ads\.`                                  | `pattern`, `action = "block"`       |
-| `^ads\.;querytype=AAAA`                   | plus `qtype = ["AAAA"]`            |
-| `^ads\.;reply=NXDOMAIN`                   | plus `mode = "nxdomain"`           |
-| `^ads\.;reply=NODATA`                     | plus `mode = "nodata"`             |
-| `^ads\.;reply=IP`                         | plus `mode = "address"` and the address |
-| `^ads\.;invert`                           | plus `invert = true`               |
+| Blocker line            | Becomes                                 |
+| ----------------------- | --------------------------------------- |
+| `^ads\.`                | `pattern`, `action = "block"`           |
+| `^ads\.;querytype=AAAA` | plus `qtype = ["AAAA"]`                 |
+| `^ads\.;reply=NXDOMAIN` | plus `mode = "nxdomain"`                |
+| `^ads\.;reply=NODATA`   | plus `mode = "nodata"`                  |
+| `^ads\.;reply=IP`       | plus `mode = "address"` and the address |
+| `^ads\.;invert`         | plus `invert = true`                    |
 
 `reply=NODATA` needs a mode of its own. Ariadne's `zero` mode answers an address for A and
 AAAA, and NODATA answers no records at all. Mapping one onto the other changes what a rule

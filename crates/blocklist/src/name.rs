@@ -185,6 +185,11 @@ impl<'a> Iterator for Labels<'a> {
 pub struct Key {
     buffer: [u8; MAX_ENCODED],
     written: usize,
+    /// Where each label ends, from the shortest prefix to the whole name, and how many there
+    /// are. Computed once here rather than once per set: a request with three sources asked for
+    /// the ancestors eight times, and each call walked the name again. Found by review.
+    ends: [u8; MAX_LABELS],
+    labels: usize,
 }
 
 impl Key {
@@ -207,19 +212,28 @@ impl Key {
         }
 
         let mut buffer = [0u8; MAX_ENCODED];
+        let mut ends = [0u8; MAX_LABELS];
         let mut written = 0;
-        for label in seen[..count].iter().rev() {
+        for (at, label) in seen[..count].iter().rev().enumerate() {
             let end = written + 1 + label.len();
             if end > MAX_ENCODED {
                 return None;
             }
             buffer[written] = u8::try_from(label.len()).ok()?;
-            for (at, byte) in label.iter().enumerate() {
-                buffer[written + 1 + at] = byte.to_ascii_lowercase();
+            for (byte_at, byte) in label.iter().enumerate() {
+                buffer[written + 1 + byte_at] = byte.to_ascii_lowercase();
             }
             written = end;
+            // Every prefix that ends on a label boundary, in the order they are written, which
+            // is shortest first.
+            ends[at] = u8::try_from(written).ok()?;
         }
-        Some(Self { buffer, written })
+        Some(Self {
+            buffer,
+            written,
+            ends,
+            labels: count,
+        })
     }
 
     /// The reversed length-prefixed labels.
@@ -236,33 +250,9 @@ impl Key {
     pub fn ancestors(&self) -> Ancestors<'_> {
         Ancestors {
             encoded: self.encoded(),
-            // Every prefix that ends on a label boundary, gathered once. A name has at
-            // most 127 labels and in practice four.
-            ends: self.boundaries(),
+            ends: (self.ends, self.labels),
             at: 0,
         }
-    }
-
-    /// Where each label ends, from the shortest prefix to the whole name.
-    fn boundaries(&self) -> ([u8; MAX_LABELS], usize) {
-        let mut ends = [0u8; MAX_LABELS];
-        let mut count = 0;
-        let mut at = 0;
-        let encoded = self.encoded();
-        while at < encoded.len() && count < MAX_LABELS {
-            let length = usize::from(encoded[at]);
-            at = at + 1 + length;
-            if at > encoded.len() {
-                break;
-            }
-            // `at` is at most `MAX_ENCODED`, which is 254, so it fits a `u8`.
-            match u8::try_from(at) {
-                Ok(end) => ends[count] = end,
-                Err(_) => break,
-            }
-            count += 1;
-        }
-        (ends, count)
     }
 }
 
@@ -276,7 +266,31 @@ impl From<&Name> for Key {
         let encoded = name.encoded();
         let written = encoded.len().min(MAX_ENCODED);
         buffer[..written].copy_from_slice(&encoded[..written]);
-        Self { buffer, written }
+
+        // The boundaries of the bytes just copied, so the ancestors are ready without walking
+        // the name again.
+        let mut ends = [0u8; MAX_LABELS];
+        let mut labels = 0;
+        let mut at = 0;
+        while at < written && labels < MAX_LABELS {
+            let length = usize::from(buffer[at]);
+            at = at + 1 + length;
+            if at > written {
+                break;
+            }
+            match u8::try_from(at) {
+                Ok(end) => ends[labels] = end,
+                Err(_) => break,
+            }
+            labels += 1;
+        }
+
+        Self {
+            buffer,
+            written,
+            ends,
+            labels,
+        }
     }
 }
 

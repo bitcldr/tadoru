@@ -287,6 +287,48 @@ fn found<'a>(exact: &'a Names, subtree: &'a Names, key: &Key) -> Option<Matched<
     None
 }
 
+/// What this build's reader and encoding are, for the fingerprint of a compiled set.
+///
+/// Bump it when the reader, the name rules or the encoding change. A set compiled by an older
+/// reader is a set built under rules nobody is running, and the fingerprint is what says so
+/// (`02-atomic-list-compilation.md`). `config` puts this in the hash, because `config` is what
+/// hashes the rest of the inputs.
+pub const READER_VERSION: u32 = 1;
+
+/// A fingerprint of the inputs a compiled set was made from.
+///
+/// Two of them are equal where the settings that decide the compiled bytes are equal: the
+/// format, the `subtree` rule, the `exceptions` scope and the reader's own version. Not where
+/// the body came from: an operator who corrects a typo in an address must keep serving what
+/// that source last held, and a fingerprint over the address empties it instead. A request
+/// compares the one on a compiled set with the one its own revision names, so it never reads a
+/// set built for settings nobody is running (`02-atomic-list-compilation.md`).
+///
+/// The bytes come from the caller. Hashing them is `config`'s job, because `config` is what
+/// knows the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Checksum([u8; 32]);
+
+impl Checksum {
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl core::fmt::Display for Checksum {
+    /// Hexadecimal, which is what a record and a log line carry.
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for byte in &self.0 {
+            write!(out, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
 /// One compiled source, shared by every group that uses it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Compiled {
@@ -294,6 +336,9 @@ pub struct Compiled {
     pub rules: Rules,
     pub scope: Exceptions,
     pub counts: Counts,
+    /// What this set was compiled from, so a revision can tell whether it is the set that
+    /// revision asked for.
+    pub inputs: Checksum,
 }
 
 impl Compiled {
@@ -321,6 +366,98 @@ impl Compiled {
             id: Some(&self.id),
             ..hit
         }
+    }
+}
+
+/// What a revision names, and what the map of compiled sets answers to.
+///
+/// The id **and** the fingerprint. Keying by the id alone serves a set compiled under settings
+/// nobody is running: a pass that finishes between a revision landing and a request arriving
+/// would replace the entry that request was going to read
+/// (`02-atomic-list-compilation.md`). With both in the key, the two sets sit side by side for
+/// the moment a change takes, and each request finds the one its own revision asked for.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceKey {
+    pub id: SourceId,
+    pub inputs: Checksum,
+}
+
+impl SourceKey {
+    pub fn new(id: SourceId, inputs: Checksum) -> Self {
+        Self { id, inputs }
+    }
+
+    /// The key one compiled set answers to.
+    pub fn of(compiled: &Compiled) -> Self {
+        Self {
+            id: compiled.id.clone(),
+            inputs: compiled.inputs,
+        }
+    }
+}
+
+/// The compiled sets the query path reads.
+///
+/// The refresh task owns one of these behind a swap, and a request reads it once. Nothing
+/// merges the sets per group: a merged set per group holds the big list once per group, and a
+/// house with a kids group and a trusted group then pays for it twice
+/// (`01-blocklist-engine.md`).
+///
+/// Written by copying: a pass that finishes one source builds the next map from this one and
+/// the new entry. A map of a few `Arc` values is cheap to copy, and copying is what lets a
+/// request read without a lock.
+#[derive(Debug, Clone, Default)]
+pub struct Sources {
+    by_key: std::collections::BTreeMap<SourceKey, std::sync::Arc<Compiled>>,
+}
+
+impl Sources {
+    /// No sources, which is what a server starts with.
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    /// The set a revision asked for, where this map holds it.
+    pub fn get(&self, key: &SourceKey) -> Option<&std::sync::Arc<Compiled>> {
+        self.by_key.get(key)
+    }
+
+    /// This map and one more compiled set, under its own key.
+    #[must_use]
+    pub fn with(&self, compiled: std::sync::Arc<Compiled>) -> Self {
+        let mut by_key = self.by_key.clone();
+        by_key.insert(SourceKey::of(&compiled), compiled);
+        Self { by_key }
+    }
+
+    /// This map with nothing but the sets these keys name.
+    ///
+    /// What a pass calls at its end, so a source the configuration no longer names stops
+    /// answering, and so does a set compiled under settings a revision moved away from
+    /// (`02-atomic-list-compilation.md`). At the end rather than at the start: narrowing first
+    /// takes the old set away before the new one exists.
+    #[must_use]
+    pub fn only(&self, named: &[SourceKey]) -> Self {
+        let by_key = self
+            .by_key
+            .iter()
+            .filter(|(key, _)| named.contains(key))
+            .map(|(key, compiled)| (key.clone(), std::sync::Arc::clone(compiled)))
+            .collect();
+        Self { by_key }
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_key.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_key.is_empty()
+    }
+
+    /// Every set in it, by key.
+    pub fn keys(&self) -> impl Iterator<Item = &SourceKey> {
+        self.by_key.keys()
     }
 }
 
@@ -660,6 +797,7 @@ not a rule at all
             rules,
             scope: Exceptions::Source,
             counts,
+            inputs: Checksum::default(),
         };
         let Decision::Blocked(hit) = source.decide(&key("ads.example.com")) else {
             panic!("not blocked");

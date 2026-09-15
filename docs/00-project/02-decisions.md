@@ -806,3 +806,41 @@ Decided 2026-09-14, because the maintainer asked for a manual that points at not
     middle of a sentence has to be reworded, which the test says.
   - ADR-024's sixth point is reversed, and its fifth and fourth stand. The generated page
     is still generated, and the written pages are still held to the code's lists.
+
+## ADR-029: The impure half of blocking is its own crate (supersedes part of 01-blocklist-engine.md)
+
+Decided 2026-09-15, because the maintainer asked why the fetch and the refresh task were in the
+binary crate.
+
+- **Context:** `01-blocklist-engine.md` split blocking into a pure crate and a task, and said
+  the task is "wired in the binary crate". The code followed it: `ariadne/src/blocklists/` held
+  an HTTPS client of about 500 lines and a refresh task of about 350, with 800 lines of tests.
+  `01-architecture.md` calls the binary a "thin binary crate: read bootstrap.toml, wire crates
+  together, CLI subcommands", and 1,600 lines of fetch and refresh logic is not wiring. The
+  reason for keeping it out of `blocklist` still holds: `pipeline` depends on `blocklist`, so a
+  TLS client in that crate is a TLS client in the dependency graph of everything that answers a
+  query, and `blocklist`'s line reader is a fuzz target that has to build with no runtime.
+- **Decision:**
+  1. `blocklist` stays pure: the checked types, the reader, the compiler, the matcher, the
+     compiled sets, the gates over counts. No HTTP, no filesystem, no timer, no async.
+  2. A new crate `blocklist-sources` holds the impure half: the HTTPS client, the file reader,
+     the refresh timer and the pointer swap. It depends on `blocklist` and on `config`.
+  3. Nothing on the query path depends on `blocklist-sources`. `pipeline` reads the compiled
+     sets through a pointer the binary hands it, and the binary hands the other end to the task.
+  4. The two halves are not one crate behind a cargo feature. The task reads a checked source
+     out of `config`, and `config` reads the checked types out of `blocklist`, so one crate is a
+     dependency cycle. A feature would also unify across this virtual workspace: a plain
+     `cargo test` builds every member, so `pipeline` and `config` would be tested against the
+     impure build and the pure one would never be checked.
+  5. No trait crosses the boundary. Concrete types both ways, which is ADR-006 and ADR-011
+     applied rather than changed.
+- **Consequences:**
+  - One more crate to build, and one more manifest to keep honest. That is the cost, and it is
+     paid once.
+  - The binary keeps its own dependency list smaller: rustls, tokio-rustls, the certificate store
+     and flate2 left it with the code that used them.
+  - `blocklist-sources` depends on `config`, which is a dependency the pure crate does not have.
+    That is what makes the task's values already checked, which was the point of `config` turning
+    raw TOML into checked types in the first place.
+  - A later phase adding a second impure consumer of blocklists, such as an import command, has a
+    crate to put it in rather than a choice to make again.

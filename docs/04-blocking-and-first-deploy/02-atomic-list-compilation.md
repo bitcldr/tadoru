@@ -443,9 +443,9 @@ experiment.
 ## Design
 
 Crate `blocklist` holds the pure parts: the gates as functions over counts and sets, the
-artifact encoder and decoder, and the record types. The pass itself is in the binary crate
+artifact encoder and decoder, and the record types. The pass itself is in `blocklist-sources`
 with the HTTP client, the timer and the files, which is the split `01-blocklist-engine.md`
-explains.
+explains (ADR-029).
 
 ```rust
 /// The content-bound half of a source's record, which travels in the artifact.
@@ -506,7 +506,7 @@ pub fn admissible(
 ///
 /// Keyed by the source id **and** the fingerprint of the settings it was compiled under, so
 /// a revision never reads a set built for settings nobody is running.
-pub struct Sources(HashMap<SourceKey, Arc<Compiled>>);
+pub struct Sources(BTreeMap<SourceKey, Arc<Compiled>>);
 
 /// What a group names, and what the map answers to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -515,6 +515,42 @@ pub struct SourceKey {
     pub inputs: Checksum,
 }
 ```
+
+That is what was built, and the first version of it was not. It keyed the map by the id alone
+and carried the fingerprint on the compiled set, which review took apart: a pass that finishes
+between a revision landing and a request arriving replaces the entry that request was going to
+read, so the two sets never coexist and the request finds nothing. With both in the key they
+sit side by side for the moment a change takes.
+
+The pass narrows the map to the keys the current revision names at the **end** of a pass rather
+than at the start. Narrowing first took the old set away before the new one existed, which is
+the same hole from the other side. Review found both.
+
+### Two writers, and the window between them
+
+A request reads the policy from the published snapshot and the content from this task's own
+swap, which are two loads (`06-client-groups.md`). The configuration and this map therefore have
+two writers, and no lock joins them. Three windows follow, all of them short and all of them
+open only while a revision changes:
+
+- A request that loaded revision 1's policy can read the map after a pass narrowed it to
+  revision 2's keys. Its key is gone, so it finds no content and the name is forwarded. That is
+  the same answer as a source whose first fetch has not finished, which the design already
+  accepts: a miss forwards, and `/api/health` reports the source as empty. It is a window in
+  which a rule does not apply, not one in which the wrong rule applies.
+- A pass checks that the configuration still names the key **and** the address it fetched, then
+  stores. A revision that lands between the check and the store can move the address, and the
+  content from the old address is then current under a key the new revision also names. The
+  next pass replaces it, and a configuration change starts a pass at once.
+- Narrowing reads the newest snapshot, so it cannot remove a key that revision names. A
+  revision landing between that read and the store can re-enable a source whose set this pass
+  is about to drop, and the next pass fetches it again.
+
+The fix for all three is one serialization point between activating a revision and writing this
+map. That belongs with the changed-address task below, which is where the address path is built,
+so the windows are written down here rather than closed by a half measure now. None of them
+answers a name from a set built under settings nobody is running, which is the property the key
+exists for.
 
 `admissible` is a function of its arguments and nothing else, so every gate is a unit test
 with no filesystem and no server.
@@ -527,11 +563,11 @@ with no filesystem and no server.
       per row.
 - [ ] The durable artifact write, which returns the flush error rather than warning. Note the
       difference beside `config::atomic::write`.
-- [ ] The pass in the binary crate: fetch, read, cheap gates, compile, content gates,
+- [ ] The pass in `blocklist-sources`: fetch, read, cheap gates, compile, content gates,
       publish, with an `Outcome` per source. (The fetch, the read, the compile, the two gates
       that need only the counts and the `Outcome` are in
-      `ariadne/src/blocklists/refresh.rs`. What is left is the artifact, the content gates
-      that need a history, and the publish that makes a set current.)
+      `crates/blocklist-sources/src/refresh.rs`, and so is the publish that makes a set
+      current. What is left is the artifact and the content gates that need a history.)
 - [ ] `admissible`: the decoded size, the invalid share, the floor, the continuity overlap,
       the declared count and the compiled size, each with its numbers. Per-source overrides
       for the thresholds.
@@ -544,14 +580,20 @@ with no filesystem and no server.
 - [ ] The expiry rule: a declared expiry shortens this source's interval down to
       `min_refresh_minutes`, a longer one changes nothing, and `refresh_hours` on the source
       wins over both. The record carries the declared number beside the one in use.
-- [ ] `Sources` and its `ArcSwap`, separate from the policy in the published snapshot. A pass
-      whose source left the configuration publishes nothing.
+- [x] `Sources` and its `ArcSwap`, separate from the policy in the published snapshot. A pass
+      whose source left the configuration publishes nothing: the map is narrowed to the sources
+      the revision names at the end of every pass, and a pass checks both the key and the origin
+      before it publishes. It is a `BTreeMap` rather than a hash map, so `keys()` answers in one
+      order and a record of a pass reads the same twice.
 - [ ] Start-up: load, serve, and an immediate unjittered pass with backoff for every source
       that did not load.
 - [ ] The blocking line in `/api/health`, degraded while an enabled source is empty.
 - [ ] One pass at a time, sources sequential, the compile on a blocking thread, and a manual
       refresh refused while a pass runs.
-- [ ] A changed URL: fetch at once, and keep the old content until the new content passes.
+- [ ] A changed URL: fetch at once, and keep the old content until the new content passes. One
+      serialization point between activating a revision and writing the content map, which is
+      what closes the three windows named above. A test per window, driven by a revision that
+      lands inside it.
 - [ ] Delete the three files of a source the configuration no longer names, and keep them for
       one that is disabled.
 - [ ] `GET /api/blocking/sources`, `POST /api/blocking/sources/{id}/refresh` and
