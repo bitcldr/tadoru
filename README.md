@@ -78,6 +78,7 @@ repeat it.
 | [cli.md](manual/cli.md)                                | Every command and flag                                    |
 | [accounts.md](manual/accounts.md)                      | Roles, the setup token, passwords, tokens, sessions       |
 | [api.md](manual/api.md)                                | Every route, with a call you can run                      |
+| [blocking.md](manual/blocking.md)                      | Name a blocklist, allow a name, read the counts           |
 | [query-log.md](manual/query-log.md)                    | Reading the query log, privacy, retention                 |
 | [backup.md](manual/backup.md)                          | Backup, restore, and what a restore replaces              |
 | [troubleshooting.md](manual/troubleshooting.md)        | What a refusal means, and what to do                      |

@@ -32,6 +32,9 @@ http-body-util.workspace = true
 # the pointer the query path reads (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
 blocklist-sources.workspace = true
 blocklist.workspace = true
+# `ariadne blocklist import` adds entries to `blocking.toml` and leaves the comments and the
+# layout somebody wrote, which is what a document tree is for.
+toml_edit.workspace = true
 # The compiled sets the refresh task publishes and the query path reads. One pointer swap,
 # read without a lock (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
 arc-swap.workspace = true

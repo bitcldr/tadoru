@@ -94,6 +94,16 @@ enum Command {
         #[command(subcommand)]
         what: accounts::AccountCommand,
     },
+    /// Read a list of names in, or write one out.
+    ///
+    /// Your own entries in `blocking.toml`, as a plain file of names. The names inside a
+    /// published source belong to that source, so neither command touches one.
+    // The design is `04-blocking-and-first-deploy/01-blocklist-engine.md`. It is not in the
+    // doc comment above, because that comment is what `--help` prints.
+    Blocklist {
+        #[command(subcommand)]
+        what: cli::BlocklistCommand,
+    },
     /// Write one archive holding what a rebuilt server needs.
     Backup {
         #[arg(long, value_name = "PATH")]
@@ -184,6 +194,20 @@ fn main() -> std::process::ExitCode {
         return accounts::run(what, &roots, unix_time());
     }
 
+    // The manual blocklist entries, in and out as a file of names. It is a configuration
+    // change like any other, so it goes through the write path (ADR-005).
+    if let Some(Command::Blocklist { what }) = args.command.clone() {
+        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
+            Ok(bootstrap) => bootstrap,
+            Err(error) => {
+                eprintln!("ariadne blocklist: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let roots = Roots::resolve(&args.roots(), &bootstrap);
+        return cli::blocklist(what, &roots);
+    }
+
     // A backup or a restore, which are the other two things this binary does
     // besides serving and reading the configuration (`14-backup-restore.md`).
     if let Some(command) = args.command.clone()
@@ -212,7 +236,7 @@ fn main() -> std::process::ExitCode {
 /// The backup and restore commands, as the archive module takes them.
 fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
     match command {
-        Command::Config { .. } | Command::Accounts { .. } => None,
+        Command::Config { .. } | Command::Accounts { .. } | Command::Blocklist { .. } => None,
         Command::Backup {
             output,
             include_telemetry,
