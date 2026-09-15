@@ -1,0 +1,155 @@
+# Blocking
+
+Name a published list in `blocking.toml`, save the file, and the server blocks what that
+list holds. Nothing is blocked until you do.
+
+```toml
+# ./data/config/blocking.toml
+[[source]]
+id = "hagezi-pro"
+url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt"
+```
+
+The server reads the file, fetches the list and starts blocking, with no restart. Ask it
+about a name the list holds:
+
+```bash
+dig @127.0.0.1 -p 5300 ads.example.com A +short
+0.0.0.0
+```
+
+`0.0.0.0` means blocked. [configuration.md](configuration.md) has every key this file takes,
+with its default and its range.
+
+## What a source is
+
+A source is one list somebody publishes, with an id you choose. The id is yours: it names the
+column a blocked query's row carries, so `hagezi-pro` in a row is the source you called
+`hagezi-pro`.
+
+A source is a `url` or a `path`, never both. A `url` is `https` only. A list over plain HTTP
+is a list anybody on the path can edit, and what they edit is which names this server
+refuses. A `path` is a file inside the config root, for the handful of names you keep
+yourself.
+
+The server reads every source at a start, at every change to this file, and then about once
+a day. A day carries up to a tenth of itself as jitter, so every server does not ask its
+publisher at the same moment. A source that did not arrive is tried again in half a minute,
+and the server keeps answering meanwhile. It also keeps whatever that source held, until it
+stops. Nothing is written to disk yet, so a restart fetches every source again.
+
+## The two formats read today
+
+Both publishers ship their lists in two spellings, and this server reads both.
+
+| Line                        | Means                                        |
+| --------------------------- | -------------------------------------------- |
+| `ads.example.com`           | Block it and the names under it              |
+| `*.ads.example.com`         | The same, said the other way                 |
+| `0.0.0.0 ads.example.com`   | The same. A hosts file to a null address     |
+| `# anything`                | A comment, skipped                           |
+| `192.0.2.10 host.example`   | Skipped. That is a real mapping, not a rule  |
+
+So a name blocks the names under it: `ads.example.com` blocks `img.ads.example.com` and does
+not block `adsnot.example.com`. A list whose entries mean the exact name and nothing else
+wants `subtree = false` on its source.
+
+Two formats are counted and not read yet: Adblock Plus rules such as `||ads.example.com^`,
+and dnsmasq rules such as `local=/ads.example.com/`. A list of those reads as a list holding
+nothing, and the count says `unsupported`. Point this server at a publisher's plain-domain or
+wildcard file instead.
+
+## How to allow a name
+
+Put it in the same file. Your own entries beat every list, in both directions.
+
+```toml
+[[allow]]
+name = "clicks.example.com"
+note = "the shop we buy from sends order mail through this"
+
+[[block]]
+name = "ads.example.net"
+note = "the smart television"
+```
+
+Save the file and ask again. A blocked answer lives two seconds, so the name works almost at
+once, and nothing on your network holds the old answer for long.
+
+If you arrive from another server with a file of names, read the file in. Typing it again is
+not a migration.
+
+```bash
+# The server must be stopped for an import. Both directions are in cli.md.
+ariadne blocklist import allow ./allowlist.txt
+```
+
+[cli.md](cli.md) has the rules an import follows, and what an export writes.
+
+## What the counts mean
+
+Every pass writes one line per source:
+
+```
+INFO read a blocklist source source="hagezi-pro" lines=224585 rules=224572 duplicates=0 ignored=13 unsupported=0 invalid=0
+```
+
+| Count         | Is                                                                  |
+| ------------- | ------------------------------------------------------------------- |
+| `lines`       | Lines in the body, which is what `wc -l` says                       |
+| `rules`       | Names it now blocks or allows, after the repeats are dropped        |
+| `duplicates`  | Lines whose name was already there                                  |
+| `ignored`     | Comments, blank lines, and real hosts mappings                      |
+| `unsupported` | Lines in a syntax this build does not read                          |
+| `invalid`     | Lines that look like a rule and hold no usable name                 |
+
+Compare `rules` with the count the publisher declares in their own header. The two agree for
+a list this server reads whole. A publisher declaring 224,572 entries beside a `rules` of
+223,000 is a list this server reads only part of. That is worth a report.
+
+`invalid` of a few lines in a big list is normal: a publisher sometimes ships a line with a
+space in it. `invalid` in the thousands is not a list at all. Two gates refuse a body like
+that. One in five lines invalid is too many, and fewer than 100 block rules is too few. An
+error page from a publisher's own web server fails both. A source refused that way keeps
+what it had, and the log says the numbers.
+
+## What a blocked answer is
+
+| Question            | Answer                                     |
+| ------------------- | ------------------------------------------ |
+| A                   | `0.0.0.0`                                  |
+| AAAA                | `::`                                       |
+| ANY                 | Both of those                              |
+| Anything else       | NOERROR with no records                    |
+| AXFR or IXFR        | REFUSED                                    |
+
+The address records live two seconds, so a resolver between you and this server can hold one
+for that long and no longer. An empty answer and a refusal carry no SOA record, so nothing
+caches those at all, and this server caches none of the five. A blocked name never reaches an
+upstream resolver. So the first query for it tells nobody outside your network what a device
+in your house asked for.
+
+Three things arrive with the rest of the blocking work:
+
+- NXDOMAIN, or an address of your own, instead of `0.0.0.0`.
+- Turning blocking off for a while.
+- A different policy per client.
+
+## Reading what was blocked
+
+The query log holds a row per query, and a blocked row names the list, the rule and the
+group. [query-log.md](query-log.md) says how to read them back and what a privacy setting
+takes out.
+
+```bash
+# The last hundred rows this server kept, newest first, and the blocked ones out of them.
+curl -s --unix-socket ./data/run/api.sock -H "authorization: Bearer $TOK" \
+  "http://localhost/api/queries?limit=100" | jq '.rows[] | select(.source == "blocked")'
+```
+
+`from` and `to` narrow that to a span of time, in milliseconds since the epoch.
+[api.md](api.md) has both.
+
+A row's `block_rule` is the rule as this server holds it, which is `*.ads.example.com` for a
+name that covers the names under it. Its `block_list` is the source's id, and it is absent
+for an entry of your own, because that rule belongs to no list.

@@ -5,12 +5,13 @@ and then exits. Almost all of them work whether or not a server is running. A `c
 command that changes something goes through the server's socket where a server answers, and
 takes the state root's lock where none does. The `accounts` commands let the database order
 the writers, and a backup copies a live state root. `config validate` and `config show` ask
-nothing and read on their own. Only `restore` needs the server stopped, because it replaces
-the files the server is reading.
+nothing and read on their own. Two need the server stopped: `restore`, because it replaces
+the files the server is reading, and `blocklist import`, because nothing serves
+`blocking.toml` over the socket yet.
 
 ```
 ariadne [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
-        [config|accounts|backup|restore] ...
+        [config|accounts|blocklist|backup|restore] ...
 ```
 
 ## The flags every command takes
@@ -39,11 +40,14 @@ one command's own.
 | `config edit`       | Works. The same way, and it sends the revision back  |
 | `config rollback`   | Works. The same way                                  |
 | `accounts ...`      | Works. All five, reads and writes alike              |
+| `blocklist export`  | Works. It reads a file and takes no lock             |
+| `blocklist import`  | Refused. Nothing serves `blocking.toml` over the socket yet |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading       |
 
-One command needs the server stopped. `restore` replaces the files the server is reading,
-so it takes the state root's lock.
+Two commands need the server stopped. `restore` replaces the files the server is reading,
+so it takes the state root's lock. `blocklist import` writes a configuration file, and the
+socket serves `server.toml` and `node.toml` and no others yet, so it takes the lock as well.
 
 A `config` command asks the socket first. A configuration change writes files and flips
 one pointer, and only one writer at a time can do that. A server that answers does the
@@ -161,6 +165,59 @@ script that has a token.
 
 `accounts password` sets a password without the one being replaced, which is what makes it
 the recovery path. Over the API, changing your own password takes the current one.
+
+## `ariadne blocklist`
+
+Your own allowed and blocked names, as a plain file of names.
+[blocking.md](blocking.md) says what those names do and how a published list fits beside
+them.
+
+```bash
+# Read a file of names into your own entries, as one change. The server must be stopped.
+ariadne blocklist import allow ./allowlist.txt
+ariadne blocklist import block ./blocklist.txt
+
+# Read from a pipe instead of a file.
+grep -v '^#' ./old-pihole-list.txt | ariadne blocklist import allow -
+
+# Write your entries out, one name per line, sorted.
+ariadne blocklist export allow > allowlist.txt
+ariadne blocklist export block > blocklist.txt
+```
+
+| Command                  | Arguments                    | Options |
+| ------------------------ | ---------------------------- | ------- |
+| `import <which> <file>`  | `allow` or `block`, and a path or `-` | |
+| `export <which>`         | `allow` or `block`           |         |
+
+An import adds. It never takes a name away, so running the same file twice changes nothing
+the second time and says so. To remove a name, edit `blocking.toml`.
+
+An import is all or nothing. One line that is not a name refuses the whole file, and the
+message names the line and says what is wrong with it. Half an allow list is worse than
+none, because you would believe the file landed.
+
+Three shapes of line are read: a bare name, `*.name`, and a hosts line whose address is
+`0.0.0.0`, `127.0.0.1` or `::1`. A hosts line naming several names imports all of them. A
+comment and a blank line are skipped. A hosts line to any other address is skipped, because
+that is somebody's real mapping and not a rule. An Adblock Plus rule such as
+`||ads.example.com^` is refused, because this build does not read that syntax yet.
+
+Each list holds 10,000 entries, and one file of names holds 4 mebibytes. An import that would
+pass either says so and writes nothing.
+
+An import needs `blocking.toml` in the config root to be what the configuration holds. They
+differ after an edit nobody applied, and the refusal names the revision and says to run
+`ariadne config apply blocking.toml` first. Applying your edit and then importing is two
+changes, and both are in the audit trail.
+
+An export writes your entries and nothing from a published source. The names in a source
+belong to that source, and a copy of two million of them is somebody else's list with the
+provenance stripped off. A note beside an entry is written as a `#` comment above the name,
+so you keep it and read it. It goes nowhere on the way back in, because a comment is a
+comment.
+
+`export` reads the file in the config root, so it works while the server runs.
 
 ## `ariadne backup` and `ariadne restore`
 

@@ -403,12 +403,49 @@ ariadne blocklist export allow > allowlist.txt
 
 An import is one command through the write path rather than a file the CLI edits. It reads
 the names and checks each one by the rules above. If any line is not a name, it refuses the
-whole file. Otherwise it sends one `Batch` payload. All or nothing, because half an allow
-list is worse than none: the operator believes the file landed.
+whole file. All or nothing, because half an allow list is worse than none: the operator
+believes the file landed.
+
+What was built, with three decisions this file did not name:
+
+- One payload rather than a `Batch`. An import changes one file, and a batch of one is a
+  wrapper around nothing. It is `ReplaceFile`, or `CreateFile` where the configuration holds
+  no `blocking.toml` yet, which is the common case: blocking is optional, so an import is
+  often the first thing that writes the file. The first version sent `ReplaceFile` always and
+  failed on a fresh installation.
+- An import adds. It never takes a name away, so running the same file twice makes one
+  revision and then none, which is what a deployment script needs. Removing a name is an
+  edit of the file.
+- The base is the file in the config root, and an import refuses where that file is not what
+  the configuration holds. The two disagree after an edit nobody applied, and after a
+  projection that failed, and this command cannot tell those apart: building on the wrong one
+  takes away either the operator's edit or the running configuration's sources. So it names
+  the revision and says to apply the file first. The first version read the generation with no
+  check and wrote a file holding nothing but the imported names, which took the sources away.
+  Review found the stale-checkout half of it.
+
+The text is built with `toml_edit`, so an import leaves the comments, the layout and the
+sources somebody wrote. Both ways TOML writes a list are read and kept: `[[allow]]` tables and
+an `allow = [{ name = "..." }]` array. Writing tables over an inline array threw the inline
+entries away, which review found.
+
+Three more rules the input needs, all found by review. The read is bounded by what one
+configuration file holds, because the result has to fit in one and `/dev/zero` does not end.
+A file is read before the lock is taken and standard input after it: a pipe cannot be rewound,
+and a file can be read again, so holding the lock while a slow file arrives only keeps the
+server from starting. And a line is read as bytes through `read_each`, so a line that is not
+text is a line with a number rather than a file that refused before it was read, and a hosts
+line of several names imports all of them rather than the first.
 
 An export writes the manual entries only. The names inside a source belong to the source.
 Exporting two million of them makes a copy of somebody's list with the provenance stripped
-off.
+off. It reads the same file an import adds to, so it needs no lock and works while the server
+runs. A `note` is written as a comment above its name: it goes out where a reader sees it, and
+a comment does not come back in.
+
+Neither command reaches a running server. No API route serves `blocking.toml`, so the socket
+cannot carry an import, and the refusal says to stop the server rather than naming a route
+that does not exist.
 
 ### Fetching, and the limits on it
 
@@ -656,8 +693,11 @@ request allocates only where it prints the rule for the log row.
       list off disk through the same call. (The size and the modification time as validators in
       place of the entity tag wait for the artifact in `02-atomic-list-compilation.md`, which
       is where a validator is kept.)
-- [ ] `ariadne blocklist import` and `export` for the manual entries, all or nothing,
-      through the write path, with their rows in `manual/cli.md`.
+- [x] `ariadne blocklist import` and `export` for the manual entries, all or nothing,
+      through the write path, with their rows in `manual/cli.md`. Every format the reader takes
+      is imported: a plain name, `*.name`, and a hosts line to a null address. A comment and a
+      blank line are skipped, and an unsupported rule or an unusable name refuses the file
+      naming the line. The entry bound refuses with both numbers before anything is written.
 - [x] A fuzz target for `read_line`, with seeds from the real formats. It holds the reader
       to answering every line, and to a name that reads back as itself and keys the way it is
       stored. 4.8 million runs found no crash, and the target is in both CI fuzz matrices.
@@ -683,9 +723,12 @@ request allocates only where it prints the rule for the log row.
       The declared count is read by the test rather than by this build. The header reader
       itself, with the expiry and the title, is a task in `02-atomic-list-compilation.md`, and
       these fixtures are the real headers it will meet.
-- [ ] `manual/blocking.md`: what a source is, the two formats read today, how to allow a
-      name, and what the counts mean. A new page goes in the table in `manual/README.md`
-      and in the table in the repository `README.md`.
+- [x] `manual/blocking.md`: what a source is, the two formats read today, how to allow a
+      name, and what the counts mean. It also says what a blocked answer is and how to read
+      the blocked rows out of the query log. It is in the table in `manual/README.md` and in
+      the table in the repository `README.md`. The modes, the disable switch and the bypass
+      list are tasks in `04-blocking-responses.md`, and the refusals a gate writes are in
+      `02-atomic-list-compilation.md`.
 
 ## Testing
 
