@@ -947,8 +947,8 @@ curl -s --unix-socket $S -H "$A" \
 
 Clear a column in the rows already written.
 
-Turning a privacy setting off stops new rows carrying a value
-. This clears the rows that are already there. It is written
+Turning a privacy setting off stops new rows carrying a value.
+This clears the rows that are already there. It is written
 down in the query log's own record, because clearing a column is a thing somebody
 did.
 
@@ -1295,12 +1295,15 @@ One row of the query log, as the API answers it.
 | --- | --- | --- | --- |
 | `answers` | integer | yes | How many records the answer carried. |
 | `at` | integer | yes | When the query arrived, in milliseconds since the Unix epoch. |
+| `block_group` | string | no | Which group's policy applied to a blocked query. `default` until there is more than one group. |
+| `block_list` | string | no | The source that holds the rule that blocked it. Absent for an operator's own entry, because that rule belongs to no list. |
+| `block_rule` | string | no | The rule as this server compiled it, which is `name` or `*.name`. A rule is a name, so it is absent for a row written with `store_names` off. |
 | `client` | string | no | Absent for a row written with `store_clients` off. |
 | `elapsed_us` | integer | yes | How long this server took, in microseconds, from arrival to answer. |
 | `name` | string | no | Absent for a row written with `store_names` off. |
 | `qtype` | integer | yes | The record type asked for, as its number: 1 is A, 28 is AAAA, 15 is MX. |
 | `rcode` | integer | yes | The response code answered: 0 is NOERROR, 2 is SERVFAIL, 3 is NXDOMAIN. |
-| `source` | string | yes | `cache`, `forwarded`, `local` or `blocked`. No row says `blocked` in this build, which blocks nothing yet. |
+| `source` | string | yes | `cache`, `forwarded`, `local` or `blocked`. |
 | `upstream` | string | no | Which upstream answered. Always absent today: the reply does not carry which address gave it, and reporting that is an open task in the query log's own design. |
 
 <a id="schema-rank"></a>

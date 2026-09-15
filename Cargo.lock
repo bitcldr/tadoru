@@ -141,29 +141,26 @@ name = "ariadne"
 version = "0.1.0"
 dependencies = [
  "api",
+ "arc-swap",
  "ariadne-core",
  "blocklist",
+ "blocklist-sources",
  "cache",
  "clap",
  "config",
- "flate2",
  "http-body-util",
  "hyper",
  "hyper-util",
  "metrics",
  "metrics-exporter-prometheus",
  "pipeline",
- "rcgen",
  "resolver",
- "rustls",
- "rustls-native-certs",
  "serde_json",
  "server",
  "sha2",
  "state",
  "tempfile",
  "tokio",
- "tokio-rustls",
  "toml",
  "tracing",
  "tracing-subscriber",
@@ -370,6 +367,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "blocklist-sources"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "blocklist",
+ "config",
+ "flate2",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rcgen",
+ "rustls-native-certs",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -531,6 +548,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "ariadne-core",
+ "blake3",
  "blocklist",
  "notify",
  "serde",
@@ -1536,6 +1554,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "ariadne-core",
+ "blocklist",
  "cache",
  "dns-proto",
  "metrics",
@@ -1812,7 +1831,6 @@ version = "0.23.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d41d731c7d2f962d1ccc364cec258de3c0e93b38c2fb3ba97ac74513048d634"
 dependencies = [
- "log",
  "once_cell",
  "ring",
  "rustls-pki-types",

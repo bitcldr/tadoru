@@ -18,6 +18,9 @@ toml_edit.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
+# The fingerprint of a source's settings, which is the hash the artifact uses as well
+# (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+blake3.workspace = true
 ariadne-core.workspace = true
 # `blocking.toml` becomes the checked types of `blocklist` while a generation is checked,
 # so a bad source id is a refused revision rather than a value the refresh task defends

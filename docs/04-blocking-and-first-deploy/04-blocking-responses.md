@@ -43,12 +43,12 @@ then every blocked answer is the same shape, and the `block_group` column of the
 `default`. Review found the first draft claiming per-group modes two features before groups
 exist.
 
-| Mode       | A                      | AAAA                   | ANY                    | AXFR or IXFR | Any other type  |
-| ---------- | ---------------------- | ---------------------- | ---------------------- | ------------ | --------------- |
-| `zero`     | `0.0.0.0`              | `::`                   | Both addresses         | REFUSED      | An empty answer |
-| `nodata`   | An empty answer        | An empty answer        | An empty answer        | REFUSED      | An empty answer |
-| `nxdomain` | NXDOMAIN               | NXDOMAIN               | NXDOMAIN               | REFUSED      | NXDOMAIN        |
-| `address`  | The address configured | The address configured | The addresses configured | REFUSED    | An empty answer |
+| Mode       | A                      | AAAA                   | ANY                      | AXFR or IXFR | Any other type  |
+| ---------- | ---------------------- | ---------------------- | ------------------------ | ------------ | --------------- |
+| `zero`     | `0.0.0.0`              | `::`                   | Both addresses           | REFUSED      | An empty answer |
+| `nodata`   | An empty answer        | An empty answer        | An empty answer          | REFUSED      | An empty answer |
+| `nxdomain` | NXDOMAIN               | NXDOMAIN               | NXDOMAIN                 | REFUSED      | NXDOMAIN        |
+| `address`  | The address configured | The address configured | The addresses configured | REFUSED      | An empty answer |
 
 `zero` is the default. It is what Pi-hole and AdGuard answer by default, and it is the one
 that keeps a client talking to this server.
@@ -244,15 +244,15 @@ revision, so it has no audit row of its own.
 The columns exist and are empty until this phase
 (`03-config-store-and-api/11-query-log.md`).
 
-| Column        | Holds                                                            |
-| ------------- | ---------------------------------------------------------------- |
-| `source`      | `blocked`                                                        |
-| `policy`      | `applied`, `bypassed` or `disabled`, the column this feature adds |
-| `block_group` | `default` until `06-client-groups.md` builds groups              |
+| Column         | Holds                                                               |
+| -------------- | ------------------------------------------------------------------- |
+| `source`       | `blocked`                                                           |
+| `policy`       | `applied`, `bypassed` or `disabled`, the column this feature adds   |
+| `block_group`  | `default` until `06-client-groups.md` builds groups                 |
 | `block_origin` | `source`, `baseline`, `group`, `regex`, `canary` or `private-relay` |
-| `block_list`  | The source id, where the origin is a source. Empty otherwise      |
-| `block_rule`  | The rule this server compiled, as `name` or `*.name`             |
-| `block_name`  | The name that matched, where it is not the name asked for        |
+| `block_list`   | The source id, where the origin is a source. Empty otherwise        |
+| `block_rule`   | The rule this server compiled, as `name` or `*.name`                |
+| `block_name`   | The name that matched, where it is not the name asked for           |
 
 `block_rule` is the rule as this server holds it rather than the bytes the publisher wrote. The
 compiled sets keep normalized names, so `0.0.0.0 Ads.Example.COM` and `||ads.example.com^`
@@ -324,27 +324,34 @@ server already promises.
 
 ## Tasks
 
-- [ ] `Blocked` and its modes, with the per-type table above, including ANY and the refused
-      transfer.
+- [ ] `Blocked` and its modes. The `zero` mode arrived with the blocking test in
+      `01-blocklist-engine.md`, with the per-type table above: A, AAAA, both for ANY, an empty
+      NOERROR for every other type, and a refused transfer. What is left is the choice, which is
+      `nxdomain` and `address` and the setting that picks one.
 - [ ] `answer_ttl_seconds`, default 2, bounded to 86400, with its row in
       `manual/configuration.md`. It is the lifetime of the address records and the TXT report,
       and a negative answer carries none.
-- [ ] The flags and the absent SOA, with the reasoning in a comment that names this file.
+- [x] The flags and the absent SOA, with the reasoning in a comment that names this file. A test
+      reads a positive and a negative blocked answer, because a SOA is what a client caches on a
+      negative one.
 - [ ] The TXT report, on by default, naming the list and the rule and not the group, cut to
       255 octets with `...`.
 - [ ] `bypass`, by address and by subnet, and a log row with no block columns for a bypassed
       client.
 - [ ] The disable switch: `Switch` in an `ArcSwap`, lazy expiry, `ariadne blocking disable
-      [duration]`, `enable` and `status`. A timed disable is bounded to 24 hours and an untimed
+    [duration]`, `enable` and `status`. A timed disable is bounded to 24 hours and an untimed
       one is not.
 - [ ] `/api/blocking/state` for the switch, under the resource phase 03 reserved. The ADR that
       `02-atomic-list-compilation.md` asks for names this route as well.
-- [ ] The query log row: `source`, `block_group` as `default`, `block_list`, `block_rule` as
-      this server spells it, and nothing name-bearing where `store_names` is false.
+- [x] The query log row: `source`, `block_group` as `default`, `block_list`, `block_rule` as
+      this server spells it, and nothing name-bearing where `store_names` is false. The three
+      columns are on `/api/queries` as well, and the privacy filter clears `block_rule` beside
+      the name rather than clearing the list and the group, which carry no name.
 - [ ] The `policy` column on `telemetry.sqlite`, as an append-only migration, holding
       `applied`, `bypassed` or `disabled`.
-- [ ] A carrier for the decision from the blocking test to the log row in `pipeline`. The row
-      builder holds no such fields today.
+- [x] A carrier for the decision from the blocking test to the log row in `pipeline`. It is
+      `Blocked` on the answer and `Outcome` into the row builder, and it is built only where a
+      row will be written.
 - [ ] `ariadne_blocking_disabled`, beside the counter from
       `02-atomic-list-compilation.md`.
 - [ ] `manual/blocking.md` gains the modes, the lifetime, the TXT report, the bypass list and

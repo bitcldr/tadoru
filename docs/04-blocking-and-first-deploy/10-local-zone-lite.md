@@ -38,10 +38,10 @@ negative answer carries.
 
 The two files phase 03 already reserved (`03-config-store-and-api/02-config-files.md`):
 
-| File                            | Holds                                                  |
-| ------------------------------- | ------------------------------------------------------ |
-| `zones/<zone-id>/zone.toml`     | The zone's name, and that it is a local primary zone    |
-| `zones/<zone-id>/records.zone`  | The records, as an RFC 1035 master file                 |
+| File                           | Holds                                                |
+| ------------------------------ | ---------------------------------------------------- |
+| `zones/<zone-id>/zone.toml`    | The zone's name, and that it is a local primary zone |
+| `zones/<zone-id>/records.zone` | The records, as an RFC 1035 master file              |
 
 Both are configuration, so a zone edit is a revision with an audit row, a validation pass and a
 rollback (ADR-005, ADR-013). A hand edit is picked up by the watcher like any other file
@@ -84,14 +84,14 @@ serve it locally, and the manual page says which names cost them what.
 A query whose name is inside a local zone is answered by this server and never forwarded. The
 answers, in the order the lookup decides them:
 
-| Case                                                | Answer                                    |
-| --------------------------------------------------- | ----------------------------------------- |
-| The question type is CNAME and the name holds one    | That CNAME, and no chase                  |
-| The name holds records of the type asked for          | Those records, AA set                     |
-| The name holds a CNAME and the question is another type | The CNAME, then the target chased      |
-| The name has no records and some name below it does   | NOERROR, no records, the SOA in authority |
-| The name holds no record of that type                 | NOERROR, no records, the SOA in authority |
-| The name is not in the zone at all                    | NXDOMAIN, the SOA in authority            |
+| Case                                                    | Answer                                    |
+| ------------------------------------------------------- | ----------------------------------------- |
+| The question type is CNAME and the name holds one       | That CNAME, and no chase                  |
+| The name holds records of the type asked for            | Those records, AA set                     |
+| The name holds a CNAME and the question is another type | The CNAME, then the target chased         |
+| The name has no records and some name below it does     | NOERROR, no records, the SOA in authority |
+| The name holds no record of that type                   | NOERROR, no records, the SOA in authority |
+| The name is not in the zone at all                      | NXDOMAIN, the SOA in authority            |
 
 A question for the CNAME type is answered with the CNAME itself. Chasing it answers a
 different question, and a client asking what the alias is wants the alias. Review found
@@ -156,13 +156,13 @@ zone is validated, which is where a zone with a mistake in it belongs.
 
 ### What is not here, and where it is
 
-| Not here                        | Where                          |
-| ------------------------------- | ------------------------------ |
-| Wildcards, such as `*.home.arpa` | Phase 09                       |
-| Zone transfers and NOTIFY        | Phase 10                       |
-| Dynamic updates                  | Phase 09                       |
-| DNSSEC signing                   | Phase 11                       |
-| MX, SRV, NAPTR and the rest      | Phase 09                       |
+| Not here                         | Where    |
+| -------------------------------- | -------- |
+| Wildcards, such as `*.home.arpa` | Phase 09 |
+| Zone transfers and NOTIFY        | Phase 10 |
+| Dynamic updates                  | Phase 09 |
+| DNSSEC signing                   | Phase 11 |
+| MX, SRV, NAPTR and the rest      | Phase 09 |
 
 Wildcards are left out on purpose rather than for time. The rules
 ([RFC 4592](https://datatracker.ietf.org/doc/html/rfc4592)) are subtle: a wildcard does not match
@@ -193,11 +193,11 @@ identities, and one name answered by two zones is a question with two answers.
 
 ### The limits
 
-| Limit                    | Default | Because                                             |
-| ------------------------ | ------- | --------------------------------------------------- |
-| Zones                    | 50      | A homelab has one or two. Fifty is room, not a plan  |
-| Records per zone         | 10,000  | A zone this size is a generated zone, and phase 09 is where those belong |
-| Chain length inside zones | 8      | A chain longer than this is a mistake, and it is found while validating |
+| Limit                     | Default | Because                                                                  |
+| ------------------------- | ------- | ------------------------------------------------------------------------ |
+| Zones                     | 50      | A homelab has one or two. Fifty is room, not a plan                      |
+| Records per zone          | 10,000  | A zone this size is a generated zone, and phase 09 is where those belong |
+| Chain length inside zones | 8       | A chain longer than this is a mistake, and it is found while validating  |
 
 Each is checked while the generation is checked, so a zone past a limit never becomes current.
 

@@ -861,6 +861,33 @@ mod tests {
         );
     }
 
+    /// No line of the page starts with punctuation that belongs to the line above it.
+    ///
+    /// A citation that opens a line takes the space after it, so a doc comment wrapped as
+    /// "a value\n(`12-privacy-levels.md`). This clears" left a period alone on its own line.
+    /// The pass cannot join lines, so the answer is to reword the comment. This test is what
+    /// says which comment. Found by review of a page that shipped one.
+    #[test]
+    fn no_line_of_the_page_starts_with_a_stranded_mark() {
+        let rendered = page();
+        let mut fenced = false;
+        for (number, line) in rendered.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                fenced = !fenced;
+                continue;
+            }
+            if fenced {
+                continue;
+            }
+            assert!(
+                !trimmed.starts_with(['.', ',', ';', ':', '!', '?']),
+                "line {} begins with a mark the line above it lost a citation from: {line}",
+                number + 1
+            );
+        }
+    }
+
     /// The words around the first `needle`, so a failure here is findable.
     fn around(page: &str, needle: &str) -> String {
         let at = page.find(needle).unwrap_or_default();

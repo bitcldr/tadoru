@@ -113,15 +113,15 @@ looser check.
 
 ### What a group carries
 
-| Key        | Holds                                                                |
-| ---------- | -------------------------------------------------------------------- |
-| `name`     | The name a log row and an API answer use                             |
-| `sources`  | `all`, or a list of source ids from `blocking.toml`. Required        |
-| `blocking` | `false` turns every test off for this group. Defaults to `true`       |
-| `allow`    | Names allowed for this group, above the baseline entries              |
-| `block`    | Names blocked for this group, above the baseline entries              |
-| `mode`     | `zero`, `nxdomain` or `address`, defaulting to the global mode         |
-| `address`  | The address for `address` mode, defaulting to the global one          |
+| Key        | Holds                                                           |
+| ---------- | --------------------------------------------------------------- |
+| `name`     | The name a log row and an API answer use                        |
+| `sources`  | `all`, or a list of source ids from `blocking.toml`. Required   |
+| `blocking` | `false` turns every test off for this group. Defaults to `true` |
+| `allow`    | Names allowed for this group, above the baseline entries        |
+| `block`    | Names blocked for this group, above the baseline entries        |
+| `mode`     | `zero`, `nxdomain` or `address`, defaulting to the global mode  |
+| `address`  | The address for `address` mode, defaulting to the global one    |
 
 `answer_ttl_seconds` stays global. A lifetime per group is a knob with no question behind it, and
 every setting in a file is something somebody has to read.
@@ -200,12 +200,12 @@ multiplies the cache by the number of groups, and a homelab has one cache worth 
 Two columns rather than one, and `04-blocking-responses.md` adds them both in this phase's
 migration:
 
-| Column         | Holds                                                                |
-| -------------- | -------------------------------------------------------------------- |
+| Column         | Holds                                                                  |
+| -------------- | ---------------------------------------------------------------------- |
 | `block_origin` | `source`, `baseline`, `group`, `regex`, or a name a later feature adds |
-| `block_list`   | The source id, where the origin is a source. Empty otherwise          |
-| `block_group`  | The group whose policy applied                                        |
-| `block_rule`   | The rule as this server holds it                                      |
+| `block_list`   | The source id, where the origin is a source. Empty otherwise           |
+| `block_group`  | The group whose policy applied                                         |
+| `block_rule`   | The rule as this server holds it                                       |
 
 The first draft put source ids, the word `manual` and group names in one column. Review
 found two problems with that. A source called `manual` collides with the word. Phase 03

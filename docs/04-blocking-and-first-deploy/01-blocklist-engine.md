@@ -435,21 +435,34 @@ The interval, the retries and what happens to the bytes afterwards are
 
 ## Design
 
-Two places, and the split is the dependency rule rather than a preference.
+Two crates, and the split is the dependency rule rather than a preference.
 
 ```
 core -> blocklist -> pipeline
+        blocklist -> blocklist-sources <- config
 ```
 
 `blocklist` is a pure crate. It holds the checked types, the line reader, the compiler, the
-matcher, the gates as functions over counts, and the encoding of the compiled artifact. No
-HTTP, no filesystem, no timer, and no async. It never panics on input, the same rule
-`dns-proto` follows, and its line reader is a fuzz target.
+matcher, the compiled sets, the gates as functions over counts, and the encoding of the
+compiled artifact. No HTTP, no filesystem, no timer, and no async. It never panics on input,
+the same rule `dns-proto` follows, and its line reader is a fuzz target.
 
-The refresh task is wired in the binary crate, beside the configuration watcher. It owns
-the HTTP client, the timer, the artifact files and the swap. That keeps HTTP and the
-filesystem out of the crate `pipeline` depends on. Review was right that "they change
-together" is not a reason to put a socket in the request path's dependencies.
+`blocklist-sources` is the impure half: the HTTPS client, the file reader, the refresh timer
+and the pointer swap. It depends on `blocklist` and on `config`, and nothing on the query path
+depends on it. That keeps HTTP and the filesystem out of the crate `pipeline` depends on.
+Review was right that "they change together" is not a reason to put a socket in the request
+path's dependencies.
+
+The first version of this file put that half in the binary crate, and the first version of the
+code did. The maintainer asked why, and the answer is that the binary is wiring and 1,600 lines
+of fetch and refresh is not (ADR-029). One crate for both halves is not the alternative: the
+task reads a checked source out of `config`, and `config` reads the checked types out of
+`blocklist`, so merging them is a cycle. A cargo feature is not either, because features unify
+across this workspace and `cargo test` would then build the impure crate for `pipeline`'s own
+tests.
+
+The binary wires them. It makes the pointer, hands one end to `pipeline` and the other to the
+task, and spawns the task beside the configuration watcher.
 
 `config` turns the raw TOML of `blocking.toml` into the checked types of `blocklist`
 while it checks a generation. So a bad source id is a refused revision rather than a
@@ -617,11 +630,13 @@ request allocates only where it prints the rule for the log row.
 - [x] Compile the manual entries while the generation is checked, and carry them in the
       published snapshot. `Snapshot::new` takes them, so a revision cannot be published with
       blocking that is silently the default.
-- [ ] The blocking test in `pipeline`, after the protocol checks and before the cache, with
-      the log row carrying `block_list` and `block_rule`.
+- [x] The blocking test in `pipeline`, after the protocol checks and before the cache, with
+      the log row carrying `block_list` and `block_rule`. The row also carries `block_group` as
+      `default`, and `block_rule` follows `store_names`: a server told not to store the name
+      asked for must not store the name that matched it.
 - [x] The HTTPS client: TLS through rustls with the platform trust store, https only, three
       redirects at most, gzip with the limit on the decoded stream, and the timeout. It is
-      `ariadne/src/blocklists/fetch.rs`, tested against a local TLS server with a certificate
+      `crates/blocklist-sources/src/fetch.rs`, tested against a local TLS server with a certificate
       the test generates, so the handshake in the tests is a real one. The gzip limit is fed in
       one kilobyte pieces and the decoded bytes are counted after each: gzip allows about 1032
       to 1, so the limit can be passed by about a megabyte before the read stops, and that is
@@ -635,7 +650,7 @@ request allocates only where it prints the rule for the log row.
 - [ ] A `path` source read on the same timer, with size and modification time in place of
       the entity tag. It checks the path again as it opens the file: the check in `config`
       runs when the revision is made, and a symbolic link can arrive after that. (The read
-      and the re-check are in `ariadne/src/blocklists/refresh.rs`, and the size and the
+      and the re-check are in `crates/blocklist-sources/src/refresh.rs`, and the size and the
       modification time as validators wait for the artifact in
       `02-atomic-list-compilation.md`.)
 - [ ] `ariadne blocklist import` and `export` for the manual entries, all or nothing,

@@ -39,11 +39,11 @@ and AdGuard's DNS-specific additions are
 
 Measured on the three lists, on 2026-09-14:
 
-| List                                            | Rules   | `\|\|name^` | `@@` exceptions | Modifiers | Regex | Other |
-| ----------------------------------------------- | ------- | ---------- | --------------- | --------- | ----- | ----- |
-| OISD small, at `https://small.oisd.nl/`          | 56,081  | 100%       | 0               | 0         | 0     | 0     |
-| Hagezi `adblock/pro.txt`                        | 223,220 | 100%       | 0               | 0         | 0     | 0     |
-| AdGuard DNS filter, `filter_1.txt`              | 179,401 | 99.72%     | 207             | 9         | 22    | 107   |
+| List                                    | Rules   | `\|\|name^` | `@@` exceptions | Modifiers | Regex | Other |
+| --------------------------------------- | ------- | ----------- | --------------- | --------- | ----- | ----- |
+| OISD small, at `https://small.oisd.nl/` | 56,081  | 100%        | 0               | 0         | 0     | 0     |
+| Hagezi `adblock/pro.txt`                | 223,220 | 100%        | 0               | 0         | 0     | 0     |
+| AdGuard DNS filter, `filter_1.txt`      | 179,401 | 99.72%      | 207             | 9         | 22    | 107   |
 
 So the first form carries the lists. The rest is a rounding error by count and it is not a
 rounding error by effect: the 207 exceptions in the AdGuard filter are names somebody found
@@ -57,13 +57,13 @@ exceptions.
 
 A rule is read where its pattern is a name and nothing else.
 
-| Form                    | Compiles to                                          |
-| ----------------------- | ---------------------------------------------------- |
-| `\|\|name^`               | A subtree block on `name`                            |
-| `\|\|name`                | A subtree block on `name`                            |
-| `@@\|\|name^`             | A subtree allow on `name`                            |
-| `@@\|\|name`              | A subtree allow on `name`                            |
-| `\|\|name^$badfilter`     | Cancels the rule for `name` inside this source        |
+| Form                  | Compiles to                                    |
+| --------------------- | ---------------------------------------------- |
+| `\|\|name^`           | A subtree block on `name`                      |
+| `\|\|name`            | A subtree block on `name`                      |
+| `@@\|\|name^`         | A subtree allow on `name`                      |
+| `@@\|\|name`          | A subtree allow on `name`                      |
+| `\|\|name^$badfilter` | Cancels the rule for `name` inside this source |
 
 `||` anchors the pattern at a name boundary, which is what makes the rule about a name
 rather than about a substring. `^` is the separator character, and at the end of a host
@@ -88,14 +88,14 @@ pattern holding a wildcard, a path, a port or a scheme is not a name, so it is n
 
 ### What is counted and not read
 
-| Construct                     | Example                             | Counted as  | Goes to               |
-| ----------------------------- | ----------------------------------- | ----------- | --------------------- |
-| A modifier other than `$badfilter` | `\|\|ads.example.com^$important`      | unsupported | nothing yet           |
-| A regular expression          | `/^ads[0-9]+\\.example\\.com/`        | unsupported | `07-regex-rules.md`   |
-| A pattern with a wildcard     | `\|\|ads.*.example.com^`              | unsupported | `07-regex-rules.md`   |
-| A leading-dot pattern         | `.ads.example.com^`                 | unsupported | a later feature       |
-| A cosmetic rule               | `example.com##.ad-banner`           | unsupported | nothing, ever         |
-| A rule about a URL            | `\|http://ads.example.com/x`         | unsupported | nothing, ever         |
+| Construct                          | Example                          | Counted as  | Goes to             |
+| ---------------------------------- | -------------------------------- | ----------- | ------------------- |
+| A modifier other than `$badfilter` | `\|\|ads.example.com^$important` | unsupported | nothing yet         |
+| A regular expression               | `/^ads[0-9]+\\.example\\.com/`   | unsupported | `07-regex-rules.md` |
+| A pattern with a wildcard          | `\|\|ads.*.example.com^`         | unsupported | `07-regex-rules.md` |
+| A leading-dot pattern              | `.ads.example.com^`              | unsupported | a later feature     |
+| A cosmetic rule                    | `example.com##.ad-banner`        | unsupported | nothing, ever       |
+| A rule about a URL                 | `\|http://ads.example.com/x`     | unsupported | nothing, ever       |
 
 Two of those are shapes a DNS server can express and this build cannot. A leading dot means
 the names under a name and not the name itself, and the four sets in
