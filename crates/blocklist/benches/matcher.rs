@@ -31,7 +31,9 @@
 use std::collections::HashSet;
 use std::hint::black_box;
 
-use blocklist::{Compiled, Compiler, Exceptions, Key, Line, Name, Names, Reading, SourceId};
+use blocklist::{
+    Checksum, Compiled, Compiler, Exceptions, Key, Line, Name, Names, Reading, SourceId,
+};
 use criterion::{Criterion, criterion_group, criterion_main};
 
 /// How many names the generated list holds, which is about what Hagezi's pro list holds.
@@ -306,6 +308,7 @@ fn source(id: &str, names: &[Name]) -> Compiled {
         rules,
         scope: Exceptions::Source,
         counts,
+        inputs: Checksum::default(),
     }
 }
 

@@ -113,6 +113,7 @@ dns-proto = { path = "crates/dns-proto" }
 dhcp-proto = { path = "crates/dhcp-proto" }
 ariadne-core = { path = "crates/core" }
 blocklist = { path = "crates/blocklist" }
+blocklist-sources = { path = "crates/blocklist-sources" }
 cache = { path = "crates/cache" }
 config = { path = "crates/config" }
 pipeline = { path = "crates/pipeline" }

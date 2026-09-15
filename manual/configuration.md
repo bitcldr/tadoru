@@ -97,9 +97,21 @@ tomorrow.
 
 A source that cannot be fetched, or that holds too little to be a list, is a warning rather
 than a stop, and the server keeps answering. A machine whose certificate store this build
-cannot read fetches nothing over HTTPS, and it still reads a `path` source. Testing a query
-against those names arrives with the rest of the blocking work, so a source you name here
-changes no answer yet.
+cannot read fetches nothing over HTTPS, and it still reads a `path` source.
+
+A name a rule blocks answers `0.0.0.0` for an A question, `::` for AAAA, and both for ANY.
+Those records live two seconds, so an allow entry works before you finish reading this page.
+Every other type gets an empty answer and a zone transfer is refused, and neither carries a
+lifetime. Ask about a blocked name to see it:
+
+```bash
+dig @127.0.0.1 -p 5300 ads.example.com A +short
+```
+
+The answer is not cached, so turning a rule off takes effect at once. The query log row for a
+blocked query says which list and which rule, which [query-log.md](query-log.md) shows.
+Choosing NXDOMAIN or an address of your own instead of `0.0.0.0` arrives with the rest of the
+blocking work.
 
 A source is a list somebody publishes. It needs an id you choose and one place to read
 from:

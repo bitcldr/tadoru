@@ -18,7 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
-use blocklist::{Compiler, Exceptions, Line, Reading, Rules, SourceId};
+use blocklist::{Checksum, Compiler, Exceptions, Line, Reading, Rules, SourceId};
 
 use crate::error::ConfigError;
 use crate::raw;
@@ -104,6 +104,50 @@ impl Source {
             format: blocklist::Format::Auto,
             subtree: self.subtree,
         }
+    }
+
+    /// A fingerprint of what the compiled bytes depend on.
+    ///
+    /// The format, the `subtree` rule, the `exceptions` scope, and the version of the reader
+    /// that made them. Where any of those changes, a set compiled under the old ones is a set
+    /// nobody is running, and a request finds no set rather than the wrong one
+    /// (`02-atomic-list-compilation.md`).
+    ///
+    /// What is **not** in it, and the reason for each. The URL: the compiled bytes do not
+    /// depend on where the body came from, and a URL edit has to leave the old content serving
+    /// while the new URL is fetched. Putting it in emptied a source the moment somebody fixed
+    /// a typo in its address, which review found. The id: the key a set answers to carries it
+    /// (`SourceKey`), so hashing it as well says the same thing twice. The body's own checksum:
+    /// the body is what the set is made of rather than a setting it was made under, and
+    /// feature 02 records that number beside this one.
+    pub fn inputs(&self) -> Checksum {
+        // blake3, which is what the artifact's own checksum uses
+        // (`02-atomic-list-compilation.md`). One hash in one feature rather than two.
+        let mut hasher = blake3::Hasher::new();
+        // Each part with its length in front, so two settings cannot run together into one
+        // string that another pair also spells.
+        let mut part = |bytes: &[u8]| {
+            hasher.update(&u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_be_bytes());
+            hasher.update(bytes);
+        };
+        part(match self.subtree {
+            true => b"subtree",
+            false => b"exact",
+        });
+        part(match self.exceptions {
+            Exceptions::Source => b"exceptions-source",
+            Exceptions::Global => b"exceptions-global",
+        });
+        // The reader's own dialect, so a source read as Adblock is not the set read as names
+        // (`03-abp-syntax.md`).
+        part(match self.reading().format {
+            blocklist::Format::Auto => b"auto",
+        });
+        // And the reader itself, so a set compiled by an older build of it is not read as one
+        // this build would have made.
+        part(&blocklist::READER_VERSION.to_be_bytes());
+
+        Checksum::new(*hasher.finalize().as_bytes())
     }
 }
 
@@ -836,6 +880,57 @@ name = "clicks.example.com"
             .expect_err("past the bound")
             .to_string();
         assert!(said.contains("one configuration file holds"), "{said}");
+    }
+
+    /// The fingerprint moves when a setting that decides the compiled bytes moves, and stays
+    /// where one that does not moves.
+    #[test]
+    fn the_fingerprint_follows_the_settings_that_decide_the_bytes() {
+        let of = |text: &str| {
+            checked(text)
+                .expect("a good file")
+                .sources()
+                .first()
+                .expect("one source")
+                .inputs()
+        };
+
+        let plain = of("[[source]]\nid = \"one\"\nurl = \"https://example.com/a\"\n");
+        assert_eq!(
+            plain,
+            of("[[source]]\nid = \"one\"\nurl = \"https://example.com/a\"\nsubtree = true\n"),
+            "writing out the default is the same source"
+        );
+        assert_ne!(
+            plain,
+            of("[[source]]\nid = \"one\"\nurl = \"https://example.com/a\"\nsubtree = false\n")
+        );
+        assert_ne!(
+            plain,
+            of(
+                "[[source]]\nid = \"one\"\nurl = \"https://example.com/a\"\nexceptions = \"global\"\n"
+            )
+        );
+        // The URL is not in it. A URL edit has to leave the old content serving while the new
+        // address is fetched, and a fingerprint that moved would empty the source at once
+        // (`02-atomic-list-compilation.md`). Review found this.
+        assert_eq!(
+            plain,
+            of("[[source]]\nid = \"one\"\nurl = \"https://example.com/b\"\n"),
+            "a fixed typo in an address emptied the source"
+        );
+        assert_eq!(
+            plain,
+            of("[[source]]\nid = \"one\"\npath = \"lists/a.txt\"\n"),
+            "where the body comes from is not what the compiled bytes depend on"
+        );
+
+        // The id is not in it either: the key a set answers to carries the id beside this
+        // (`SourceKey`), so hashing it here says the same thing twice.
+        assert_eq!(
+            plain,
+            of("[[source]]\nid = \"two\"\nurl = \"https://example.com/a\"\n")
+        );
     }
 
     #[test]

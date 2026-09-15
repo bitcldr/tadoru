@@ -1,0 +1,45 @@
+[package]
+name = "blocklist-sources"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Gets the body of a blocklist source and keeps the compiled sets current: the HTTPS client, the file reader and the refresh timer. The impure half of blocking, kept out of the crates the query path depends on."
+
+# Rule: this crate touches the world, and `blocklist` does not. `pipeline` depends on
+# `blocklist` and never on this, so a TLS client stays out of the request path's dependency
+# graph (`docs/00-project/01-architecture.md`).
+[dependencies]
+blocklist.workspace = true
+# The sources and their settings come from a checked configuration, which is what makes this
+# crate's values already right (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+config.workspace = true
+# The fetch: TLS through rustls with `ring`, and HTTP/1.1 through hyper (ADR-001). The code
+# reaches rustls through `tokio_rustls::rustls`, so the stream crate is the one named here and
+# the features come with it.
+tokio-rustls.workspace = true
+rustls-native-certs.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+# A body arrives gzipped where the origin offers it, and the byte limit applies to what comes
+# out of the decoder.
+flate2.workspace = true
+
+# One error enum for the crate (`00-project/06-rust-style.md`).
+thiserror.workspace = true
+# `macros` for the `select!` in the refresh loop, which the workspace's own feature list was
+# hiding. Found by review.
+tokio = { workspace = true, features = ["time", "rt", "net", "macros"] }
+tracing.workspace = true
+# The compiled sets, published with one pointer swap and read without a lock
+# (`02-atomic-list-compilation.md`).
+arc-swap.workspace = true
+
+[dev-dependencies]
+# A certificate the tests of the fetch can trust, so the TLS path is tested against a real
+# handshake rather than mocked away.
+rcgen.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

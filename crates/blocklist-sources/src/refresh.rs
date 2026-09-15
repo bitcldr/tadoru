@@ -5,10 +5,11 @@
 //! sets the query path reads and the records an operator asks about are
 //! `02-atomic-list-compilation.md`, and this is the shape they grow into.
 //!
-//! What it does today: it proves a source is reachable and readable, and it says so in the
-//! log with every count. An operator who names a list sees whether this machine can fetch it,
-//! how many rules it holds, and how that compares with the count the publisher declares. What
-//! it does not do yet: keep the compiled set, so nothing is blocked by a name in a source.
+//! What it does today: it fetches a source, reads it, gates it on its counts, and makes the
+//! compiled set current, so a name in a list is blocked from the pass that read it. An
+//! operator who names a list sees whether this machine can fetch it, how many rules it holds,
+//! and how that compares with the count the publisher declares. What it does not do yet: the
+//! artifact on disk, so a restart refetches every source, and the gates that need a history.
 //!
 //! Sequential rather than parallel. Three lists are three fetches of a few megabytes and one
 //! sort each, and doing them together on a machine with one core is how a refresh becomes
@@ -17,11 +18,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use blocklist::{Compiler, Counts, Rules};
+use arc_swap::ArcSwap;
+use blocklist::{Compiled, Compiler, Counts, Rules, Sources};
 use config::blocking::{Origin, Source};
 use config::{Live, Roots};
 
-use crate::blocklists::fetch::{Asking, Fetched, Fetcher, Problem};
+use crate::fetch::{Asking, Fetched, Fetcher, Problem};
 
 /// How long to wait before trying a source that did not arrive.
 ///
@@ -78,7 +80,7 @@ pub const MAX_INVALID_PERCENT: u32 = 20;
 /// What one pass did with one source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// The body was read, and this is what it held.
+    /// The body was read and compiled, and this is what it held.
     Read(Counts),
     /// The origin says the body this server has is current. Nothing was read.
     Unchanged,
@@ -92,29 +94,81 @@ pub enum Outcome {
 ///
 /// The first pass is immediate and unjittered: an operator who names a list wants to know now
 /// whether this machine can fetch it.
-pub async fn keep_current(live: Arc<Live>, roots: Roots, fetcher: Option<Fetcher>) {
+pub async fn keep_current(
+    live: Arc<Live>,
+    roots: Roots,
+    fetcher: Option<Fetcher>,
+    held: Arc<ArcSwap<Sources>>,
+) {
     // A change to the configuration wakes this, so a source somebody just named is fetched now
     // rather than at the next interval. Without it, naming a list and watching nothing happen
     // for a day is the first thing an operator meets.
     let mut changed = live.changed();
     let mut ran_for = live.revision();
     loop {
+        // The revision this pass is for, read before the pass rather than after it. Reading it
+        // afterwards marked a revision that landed while the pass ran as one this had already
+        // done, and its change then waited a day. Found by review.
+        let running = live.revision();
         let sources: Vec<Source> = live.snapshot().blocking.sources().to_vec();
         if sources.is_empty() {
             tracing::debug!("no blocklist source is configured, so there is nothing to fetch");
         }
         let mut waiting = INTERVAL;
         for source in &sources {
-            let outcome = pass(fetcher.as_ref(), source, &roots).await;
+            let (outcome, mut compiled) = pass(fetcher.as_ref(), source, &roots).await;
             // A source that did not arrive is tried again soon rather than tomorrow. The first
             // pass of a boot often runs before the network is up, and waiting a day for that is
             // a server that blocks nothing all day (`02-atomic-list-compilation.md`).
             if matches!(outcome, Outcome::Unreachable(_) | Outcome::Refused(_)) {
                 waiting = waiting.min(RETRY);
             }
+            // One source at a time becomes current, which is the swap this feature is named
+            // for: until it happens, a request answers from the set that was there. Copying the
+            // map is what lets a request read it without a lock.
+            //
+            // Nothing is published for a source the configuration no longer names, or under a
+            // key no revision asks for. A pass that started before a change would otherwise
+            // publish a set that revision never wanted, and re-adding the source later would
+            // hand out that stale content. Found by review.
+            if let Outcome::Read(_) = &outcome
+                && let Some(compiled) = compiled.take()
+            {
+                let key = blocklist::SourceKey::of(&compiled);
+                let snapshot = live.snapshot();
+                // The key, and the body's home as well. The home is deliberately not in the
+                // fingerprint, so a pass that fetched the old address of a source would
+                // otherwise publish that body under a key the new revision also names. Found by
+                // review.
+                let still_wanted = snapshot.blocking.sources().iter().any(|named| {
+                    blocklist::SourceKey::new(named.id().clone(), named.inputs()) == key
+                        && named.origin() == source.origin()
+                });
+                match still_wanted {
+                    true => held.store(Arc::new(held.load().with(Arc::new(compiled)))),
+                    false => tracing::debug!(
+                        source = compiled.id.as_str(),
+                        "a source finished after the configuration moved on, so nothing was \
+                         published for it"
+                    ),
+                }
+            }
             say(source, &outcome);
         }
-        ran_for = live.revision().max(ran_for);
+        // Now that the pass is done, a set nobody asks for any more stops answering: a source
+        // the configuration dropped, and a set compiled under settings a revision moved away
+        // from (`02-atomic-list-compilation.md`).
+        //
+        // At the end rather than at the start. Narrowing first took the old set away before the
+        // new one existed, so a request under the revision that named the old one found nothing
+        // and forwarded a name it was told to block. Found by review.
+        let snapshot = live.snapshot();
+        held.store(Arc::new(
+            held.load().only(&keys(snapshot.blocking.sources())),
+        ));
+        drop(snapshot);
+
+        ran_for = running.max(ran_for);
 
         // Whichever comes first: the interval, or a revision this has not read yet. The
         // channel can skip values, so the revision number is what decides rather than the
@@ -135,19 +189,34 @@ pub async fn keep_current(live: Arc<Live>, roots: Roots, fetcher: Option<Fetcher
     }
 }
 
+/// The keys a list of sources answers to.
+fn keys(sources: &[Source]) -> Vec<blocklist::SourceKey> {
+    sources
+        .iter()
+        .map(|source| blocklist::SourceKey::new(source.id().clone(), source.inputs()))
+        .collect()
+}
+
 /// One source: get its body, read it, and say what it held.
 ///
 /// The fetcher is optional because a machine whose certificate store gave nothing usable can
 /// still read a file in its own config root. Gating both on TLS made a local list depend on
 /// something it never touches. Found by review.
-pub async fn pass(fetcher: Option<&Fetcher>, source: &Source, roots: &Roots) -> Outcome {
+pub async fn pass(
+    fetcher: Option<&Fetcher>,
+    source: &Source,
+    roots: &Roots,
+) -> (Outcome, Option<Compiled>) {
     let body = match source.origin() {
         Origin::Url(url) => {
             let Some(fetcher) = fetcher else {
-                return Outcome::Unreachable(String::from(
-                    "this machine has no certificate store this build can use, so nothing is \
-                     fetched over https",
-                ));
+                return (
+                    Outcome::Unreachable(String::from(
+                        "this machine has no certificate store this build can use, so nothing \
+                         is fetched over https",
+                    )),
+                    None,
+                );
             };
             let asking = Asking {
                 url: url.clone(),
@@ -160,13 +229,16 @@ pub async fn pass(fetcher: Option<&Fetcher>, source: &Source, roots: &Roots) -> 
             };
             match fetcher.fetch(&asking).await {
                 Ok(Fetched::Body { bytes, .. }) => bytes,
-                Ok(Fetched::NotModified) => return Outcome::Unchanged,
+                Ok(Fetched::NotModified) => return (Outcome::Unchanged, None),
                 Err(Problem::TooLarge { bytes, limit }) => {
-                    return Outcome::Refused(format!(
-                        "the body is more than {limit} bytes decoded, and this read {bytes}"
-                    ));
+                    return (
+                        Outcome::Refused(format!(
+                            "the body is more than {limit} bytes decoded, and this read {bytes}"
+                        )),
+                        None,
+                    );
                 }
-                Err(Problem::Unreachable(said)) => return Outcome::Unreachable(said),
+                Err(Problem::Unreachable(said)) => return (Outcome::Unreachable(said), None),
             }
         }
         Origin::Path(path) => {
@@ -181,13 +253,19 @@ pub async fn pass(fetcher: Option<&Fetcher>, source: &Source, roots: &Roots) -> 
                 // The same answers a fetch gives, so a file past the limit is refused rather
                 // than reported as a file that could not be reached. Found by review.
                 Ok(Err(Problem::TooLarge { bytes, limit })) => {
-                    return Outcome::Refused(format!(
-                        "the file is more than {limit} bytes, and this read {bytes}"
-                    ));
+                    return (
+                        Outcome::Refused(format!(
+                            "the file is more than {limit} bytes, and this read {bytes}"
+                        )),
+                        None,
+                    );
                 }
-                Ok(Err(Problem::Unreachable(said))) => return Outcome::Unreachable(said),
+                Ok(Err(Problem::Unreachable(said))) => return (Outcome::Unreachable(said), None),
                 Err(error) => {
-                    return Outcome::Unreachable(format!("reading the file failed: {error}"));
+                    return (
+                        Outcome::Unreachable(format!("reading the file failed: {error}")),
+                        None,
+                    );
                 }
             }
         }
@@ -215,19 +293,31 @@ pub async fn pass(fetcher: Option<&Fetcher>, source: &Source, roots: &Roots) -> 
 
     let (rules, counts) = match read {
         Ok(Ok(Ok(read))) => read,
-        Ok(Ok(Err(why))) => return Outcome::Refused(why),
-        Ok(Err(error)) => return Outcome::Refused(error.to_string()),
+        Ok(Ok(Err(why))) => return (Outcome::Refused(why), None),
+        Ok(Err(error)) => return (Outcome::Refused(error.to_string()), None),
         // A panic in the reader is a defect in this build, not a source that could not be
         // reached. Saying so is what makes it findable. Found by review.
         Err(error) => {
-            return Outcome::Refused(format!("this build could not read the body: {error}"));
+            return (
+                Outcome::Refused(format!("this build could not read the body: {error}")),
+                None,
+            );
         }
     };
 
-    match enough(&counts, &rules, &origin) {
-        Ok(()) => Outcome::Read(counts),
-        Err(why) => Outcome::Refused(why),
+    if let Err(why) = enough(&counts, &rules, &origin) {
+        return (Outcome::Refused(why), None);
     }
+    let compiled = Compiled {
+        id: source.id().clone(),
+        rules,
+        scope: source.exceptions(),
+        counts,
+        // The settings this set was compiled under, so a request can tell whether it is the
+        // set its own revision asked for (`02-atomic-list-compilation.md`).
+        inputs: source.inputs(),
+    };
+    (Outcome::Read(counts), Some(compiled))
 }
 
 /// The cheap gate: whether this body reads as a list at all.
