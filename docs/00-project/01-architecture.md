@@ -45,7 +45,7 @@ Dependency rules that prevent cycles (from external review):
   offer concrete types whose public APIs speak domain types only (ADR-006, ADR-011).
 - `blocklist` is pure, the same way `dns-proto` is: no HTTP, no filesystem, no timer and no
   async. `pipeline` depends on it, and the refresh task that fetches a list lives in the
-  binary crate. "They change together" is not a reason to put a socket in the request path's
+  binary crate, in `ariadne/src/blocklists/`. "They change together" is not a reason to put a socket in the request path's
   dependencies (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
 - `config` depends on `blocklist`, and `blocklist` never on `config`. `blocking.toml` becomes
   the checked types of `blocklist` while a generation is checked, so a bad source id is a

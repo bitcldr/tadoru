@@ -4,6 +4,7 @@
 //! wires the crates together, and runs. See `docs/00-project/01-architecture.md`.
 
 mod accounts;
+mod blocklists;
 mod cli;
 mod listeners;
 mod socket;
@@ -816,6 +817,38 @@ async fn run(
     };
     let socket_dir = runtime_dir.to_path_buf();
     let serving_api = tokio::spawn(async move { api::serve(&socket_dir, api).await });
+
+    // The blocklist sources, fetched on their own timer. It is not a listener: a source that
+    // cannot be fetched is a warning and the server keeps answering, so this task is spawned
+    // and never awaited (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    // A machine with no usable certificate store fetches nothing over HTTPS, and it can still
+    // read a file source in its own config root. So the fetcher is optional rather than a gate
+    // on the whole task. Found by review.
+    let fetcher = match blocklists::Fetcher::new(env!("CARGO_PKG_VERSION")) {
+        Ok(fetcher) => Some(fetcher),
+        Err(why) => {
+            tracing::warn!(reason = %why, "no blocklist source can be fetched over https");
+            None
+        }
+    };
+    {
+        {
+            let live = Arc::clone(live);
+            let roots = manager.roots().clone();
+            let refreshing = tokio::spawn(blocklists::keep_current(live, roots, fetcher));
+            // Watched rather than forgotten. A task nobody joins can panic without a word,
+            // and "the blocklists stopped refreshing" is a thing an operator has to be able
+            // to find in the log.
+            tokio::spawn(async move {
+                match refreshing.await {
+                    Ok(()) => tracing::info!("the blocklist refresh task ended"),
+                    Err(error) => {
+                        tracing::error!(%error, "the blocklist refresh task stopped, and no source will be fetched again");
+                    }
+                }
+            });
+        }
+    }
 
     // A listener stopping means the server no longer does what it promises, so
     // the process ends and reports it. A supervisor that reads the exit status
