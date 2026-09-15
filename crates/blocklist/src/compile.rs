@@ -116,6 +116,17 @@ pub struct Counts {
     pub rules: u32,
     /// Accepted lines whose name was already there.
     pub duplicates: u32,
+    /// What was meant to be a rule: everything a body held except the ignored.
+    ///
+    /// Per rule, the same as the counts beside it. A hosts line of one address and three names
+    /// is three candidates, because it is three rules somebody wrote. Counting it as one line
+    /// made the invalid share a number over a smaller number, and a hosts line with one bad
+    /// name in it read as 200 percent invalid. Found by review, twice.
+    ///
+    /// It is the denominator of the invalid share
+    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`), and it counts before
+    /// de-duplication, so it is not `rules` plus the rest.
+    pub candidates: u32,
     /// Comments, blank lines, real hosts mappings, and the machine's own names.
     pub ignored: u32,
     /// Lines this build does not read, which is Adblock Plus and dnsmasq today.
@@ -191,6 +202,20 @@ impl Rules {
             allow_exact: Names::empty(),
             allow_subtree: Names::empty(),
         }
+    }
+
+    /// How many block rules there are, over the exact set and the subtree set.
+    ///
+    /// The floor gate counts these rather than every rule. A source of nothing but allow rules
+    /// blocks nothing, and counting them let it pass
+    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    pub fn block_rules(&self) -> usize {
+        self.block_exact.len() + self.block_subtree.len()
+    }
+
+    /// How many allow rules there are.
+    pub fn allow_rules(&self) -> usize {
+        self.allow_exact.len() + self.allow_subtree.len()
     }
 
     /// How many rules there are, over the four sets.
@@ -366,12 +391,26 @@ impl Compiler {
         }
     }
 
+    /// What the counts hold so far.
+    ///
+    /// Before `finish`, so a gate that needs only the counts runs before the sort does. An
+    /// HTML error page is refused without being compiled
+    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`). `rules` and
+    /// `duplicates` are zero until `finish` knows them.
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
+
     /// Add a line somebody else read.
     ///
     /// This is how an operator's own entries and another dialect's reader
     /// (`03-abp-syntax.md`) reach the sets. It counts the answer and not the line, because
     /// an entry in a configuration file is not a line of a body.
     pub fn add(&mut self, line: Line) -> Result<(), BlocklistError> {
+        // Anything that is not ignored was meant to be a rule, whether it became one or not.
+        if !matches!(line, Line::Ignored) {
+            self.counts.candidates = self.counts.candidates.saturating_add(1);
+        }
         match line {
             Line::Block { name, subtree } => self.push(&name, subtree, true),
             Line::Allow { name, subtree } => self.push(&name, subtree, false),
@@ -540,6 +579,10 @@ not a rule at all
 ";
         let (_, counts) = compiled(body, Reading::default());
         assert_eq!(counts.lines, 7, "what `wc -l` says about the same body");
+        assert_eq!(
+            counts.candidates, 4,
+            "two names, an Adblock rule and a line that is not a rule"
+        );
         assert_eq!(counts.rules, 1);
         assert_eq!(counts.duplicates, 1);
         assert_eq!(
@@ -649,6 +692,77 @@ not a rule at all
             panic!("not blocked");
         };
         assert!(!hit.subtree, "the exact set answers for the name itself");
+    }
+
+    /// A candidate is counted per rule, the same as the numbers beside it. A hosts line of
+    /// three names is three of both, so a share of one over the other is a share of like over
+    /// like. Counting the line once made a bad name in such a line read as 200 percent.
+    #[test]
+    fn a_candidate_is_counted_per_rule() {
+        let (rules, counts) = compiled(
+            "0.0.0.0 a.example.com b.example.com c.example.com\n# a comment\n",
+            Reading::default(),
+        );
+        assert_eq!(counts.lines, 2);
+        assert_eq!(counts.candidates, 3);
+        assert_eq!(counts.rules, 3);
+        assert_eq!(rules.block_rules(), 3);
+        assert_eq!(rules.allow_rules(), 0);
+
+        // One line, one good name and one bad one: half of what was meant as a rule is
+        // invalid, and neither number is over the other's unit.
+        let (_, counts) = compiled(
+            "0.0.0.0 good.example.com bad..example.com\n",
+            Reading::default(),
+        );
+        assert_eq!(counts.candidates, 2);
+        assert_eq!(counts.invalid, 1);
+
+        // A real mapping and the machine's own names are not candidates: nobody meant them as
+        // a rule.
+        let (_, counts) = compiled(
+            "192.0.2.10 printer.example.com\n::1 localhost ip6-localhost\n",
+            Reading::default(),
+        );
+        assert_eq!(counts.candidates, 0);
+        assert_eq!(counts.ignored, 3);
+    }
+
+    /// A source of nothing but allow rules blocks nothing, and the floor gate has to see that.
+    #[test]
+    fn allow_rules_are_counted_apart_from_block_rules() {
+        let mut compiler = Compiler::new(Reading::default());
+        compiler
+            .add(Line::Allow {
+                name: Name::new(b"clicks.example.com").unwrap(),
+                subtree: true,
+            })
+            .expect("room for it");
+        let (rules, counts) = compiler.finish();
+        assert_eq!(counts.rules, 1);
+        assert_eq!(rules.block_rules(), 0);
+        assert_eq!(rules.allow_rules(), 1);
+    }
+
+    /// The counts are readable before the sort, so a gate can refuse a body without paying for
+    /// the compile.
+    #[test]
+    fn the_counts_are_readable_before_the_sort() {
+        let mut compiler = Compiler::new(Reading::default());
+        compiler
+            .read_body(b"# a comment\nads.example.com\nnot a rule at all\n")
+            .expect("room for it");
+        let so_far = compiler.counts();
+        assert_eq!(so_far.lines, 3);
+        assert_eq!(so_far.candidates, 2);
+        assert_eq!(so_far.invalid, 1);
+        assert_eq!(
+            so_far.rules, 0,
+            "the rules are known when the sets are sorted"
+        );
+
+        let (_, counts) = compiler.finish();
+        assert_eq!(counts.rules, 1);
     }
 
     #[test]
