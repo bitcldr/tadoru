@@ -29,6 +29,10 @@ flate2.workspace = true
 # path is resolved twice (ADR-030).
 rustix.workspace = true
 
+# The checksum that says an artifact and the body beside it are a matched pair
+# (`docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+blake3.workspace = true
+
 # One error enum for the crate (`00-project/06-rust-style.md`).
 thiserror.workspace = true
 # `macros` for the `select!` in the refresh loop, which the workspace's own feature list was

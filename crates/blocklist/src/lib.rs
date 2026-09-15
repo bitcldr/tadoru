@@ -26,6 +26,7 @@
 //!
 //! See `docs/04-blocking-and-first-deploy/01-blocklist-engine.md`.
 
+pub mod artifact;
 mod compile;
 mod line;
 mod name;
@@ -49,6 +50,13 @@ pub enum BlocklistError {
     /// A source id is not one that can name a file and a log column.
     #[error("{text} is not a source id: {problem}")]
     SourceId { text: String, problem: IdProblem },
+
+    /// An artifact on disk is not one this build can read.
+    ///
+    /// Not a reason to stop: the body beside it is compiled again, which costs a sort and no
+    /// network request (`02-atomic-list-compilation.md`).
+    #[error("this artifact does not read: {problem}")]
+    Artifact { problem: artifact::ArtifactProblem },
 
     /// One set of names outgrew the offsets that address it.
     ///

@@ -13,6 +13,9 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+# The artifact target seals half its inputs with a correct checksum, or nothing would get past
+# the first check and the fuzzer would never reach a length field.
+blake3 = "1"
 
 [dependencies.blocklist]
 path = ".."
@@ -20,6 +23,13 @@ path = ".."
 [[bin]]
 name = "read_line"
 path = "fuzz_targets/read_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "artifact_decode"
+path = "fuzz_targets/artifact_decode.rs"
 test = false
 doc = false
 bench = false
