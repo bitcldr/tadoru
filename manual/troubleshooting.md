@@ -49,6 +49,21 @@ A refused hand edit leaves the last good configuration serving. The watcher repe
 refusal every half minute until the file is fixed. `ariadne config validate blocking.toml`
 gives the same answer before the server sees it.
 
+A fetch that is refused is a different thing. The file is fine, so the configuration keeps
+running, and the log line says which source and why:
+
+| The log says                              | What happened                                             |
+| ----------------------------------------- | --------------------------------------------------------- |
+| `leaves this network or it ends`           | The publisher redirected the fetch to an address in your house. A URL you write can name one, and a redirect cannot |
+| `is a symbolic link`                       | A step of a `path` source is a link. Every step is opened one at a time, and a link stops the read |
+| `is not a regular file`                    | A `path` source names a directory, a pipe or a device      |
+| `is more than ... bytes decoded`           | The body passed the limit while it was read                |
+| `and the floor is`                         | The body holds too few block rules to be the list it claims |
+| `did not accept a connection`              | The publisher's server, this machine's own network, or a resolver that is not answering yet |
+
+A source that is refused keeps whatever it held, and the server keeps answering. Nothing is
+written to disk yet, so a source refused on a first start blocks nothing until it arrives.
+
 ## Two rules that cannot both hold
 
 `upstream_timeout_ms` must not outlive `resolution_deadline_ms`, and `minimum_ttl` must not

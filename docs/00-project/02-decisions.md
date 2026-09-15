@@ -844,3 +844,39 @@ binary crate.
     raw TOML into checked types in the first place.
   - A later phase adding a second impure consumer of blocklists, such as an import command, has a
     crate to put it in rather than a choice to make again.
+
+## ADR-030: Filesystem calls `std` does not expose come from rustix (extends ADR-001)
+
+Decided 2026-09-15, while closing the two hardenings `01-blocklist-engine.md` asked for.
+
+- **Context:** A `path` source is a file inside the config root. `config` refuses a link when the
+  revision is made, and the refresh task looked at every step of the path again as it read the
+  file. Review took that apart. A path is walked with `lstat` per step and then opened whole, so
+  a directory replaced by a link between a step's check and the open is followed: the `lstat`
+  and the open both resolve through the new link, so the device and inode comparison on the
+  handle agrees with itself. Closing it needs each component opened relative to the directory the
+  last step opened, with `O_NOFOLLOW`, so no step is resolved twice. Stable `std` has no
+  directory-relative open. `libc::openat` is `unsafe`, and the workspace denies `unsafe_code`.
+- **Decision:** `rustix` with its `fs` feature is the crate for filesystem calls `std` does not
+  expose. It is a safe wrapper over the syscalls, so `unsafe_code = deny` stands, and it was
+  already in the dependency tree through `tempfile`.
+- **Why this is ADR-001 rather than against it:** ADR-001 says protocol logic is hand-rolled and
+  primitives come from named crates. A syscall wrapper is a primitive of the same kind as `ring`
+  for crypto: nobody gains from a second hand-rolled `openat`, and a wrong one is a security
+  bug rather than a slow function. The list in ADR-001 names families, and this adds one for the
+  filesystem rather than replacing any of them.
+- **Consequences:**
+  - `blocklist-sources` walks a `path` source one component at a time. A link at any step is
+    refused, and below the config root there is no window between a check and an open for one to
+    arrive in.
+  - Three limits stay, and all three are written down beside the walk. The config root's own path
+    is resolved once per pass, and `O_NOFOLLOW` covers its last step only, so somebody who can
+    replace a directory **above** the root can point the whole walk elsewhere: that is the
+    operator's own tree rather than anything this server manages. A **hard** link inside the root
+    to a file outside it reads that file, because a hard link is the file under a second name. And
+    a mount that replaces a directory under the root points the walk at what was mounted, which
+    usually needs root, and on Linux a user namespace or a FUSE mount can do it without.
+  - The Unix walk is the one this server is built for. A build for another platform keeps the
+    `lstat` walk, which leaves the race, and says so in a comment rather than pretending.
+  - The next caller that needs `openat`, `fstatat` or `renameat` has a crate to use rather than a
+    decision to make again.

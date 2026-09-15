@@ -25,6 +25,10 @@ http-body-util.workspace = true
 # out of the decoder.
 flate2.workspace = true
 
+# A `path` source is opened one component at a time, each with `O_NOFOLLOW`, so no step of the
+# path is resolved twice (ADR-030).
+rustix.workspace = true
+
 # One error enum for the crate (`00-project/06-rust-style.md`).
 thiserror.workspace = true
 # `macros` for the `select!` in the refresh loop, which the workspace's own feature list was
