@@ -204,6 +204,58 @@ impl Rules {
         }
     }
 
+    /// The block rules that cover the name and nothing under it.
+    ///
+    /// Four accessors rather than one list, because a caller outside this crate wants one of
+    /// them by name. A fuzz target walks a set that loaded from disk and holds it to what the
+    /// matcher needs, and a report over a source's own rules is the other reader.
+    pub fn blocks_exact(&self) -> &Names {
+        &self.block_exact
+    }
+
+    /// The block rules that cover the name and everything under it.
+    pub fn blocks_subtree(&self) -> &Names {
+        &self.block_subtree
+    }
+
+    /// The allow rules that cover the name and nothing under it.
+    pub fn allows_exact(&self) -> &Names {
+        &self.allow_exact
+    }
+
+    /// The allow rules that cover the name and everything under it.
+    pub fn allows_subtree(&self) -> &Names {
+        &self.allow_subtree
+    }
+
+    /// The four sets, in the order the artifact writes them.
+    ///
+    /// `pub(crate)` for the same reason as `Names::parts`: which four sets there are and in what
+    /// order is this crate's business.
+    pub(crate) fn sets(&self) -> [&Names; 4] {
+        [
+            &self.block_exact,
+            &self.block_subtree,
+            &self.allow_exact,
+            &self.allow_subtree,
+        ]
+    }
+
+    /// Four sets, in that same order, as one value.
+    pub(crate) fn from_sets(
+        block_exact: Names,
+        block_subtree: Names,
+        allow_exact: Names,
+        allow_subtree: Names,
+    ) -> Self {
+        Self {
+            block_exact,
+            block_subtree,
+            allow_exact,
+            allow_subtree,
+        }
+    }
+
     /// How many block rules there are, over the exact set and the subtree set.
     ///
     /// The floor gate counts these rather than every rule. A source of nothing but allow rules

@@ -67,6 +67,105 @@ impl Names {
         (0..self.len()).filter_map(|at| self.get(at))
     }
 
+    /// The bytes and the offsets, for the artifact that writes them to a file.
+    ///
+    /// `pub(crate)` because a caller outside this crate has no use for them: the shape is this
+    /// crate's business, and `iter` is what a reader wants.
+    pub(crate) fn parts(&self) -> (&[u8], &[u32]) {
+        (&self.buffer, &self.offsets)
+    }
+
+    /// A set from the bytes and the offsets an artifact held, checked.
+    ///
+    /// Every check the matcher's safety rests on happens here, because the file was on disk
+    /// where anything can happen to it. A checksum that matches says this server wrote the file
+    /// and says nothing about the shape inside it, so the shape is checked
+    /// (`02-atomic-list-compilation.md`).
+    ///
+    /// The order of the entries is checked as well as the offsets. `find` is a binary search, so
+    /// entries in another order answer "not listed" for a name that is listed. That is not a
+    /// crash, it is a name that stops being blocked, which is worse to find out about.
+    pub(crate) fn from_parts(
+        buffer: Vec<u8>,
+        offsets: Vec<u32>,
+    ) -> Result<Self, crate::artifact::SetProblem> {
+        use crate::artifact::SetProblem;
+
+        let Some((last, rest)) = offsets.split_last() else {
+            return Err(SetProblem::NoSentinel);
+        };
+        let bytes = buffer.len();
+        // The first offset is where the first name starts, and that is the start of the buffer. A
+        // set that begins later carries bytes no name claims, which an empty set with a buffer in
+        // it is the plainest case of. Found by review.
+        if offsets.first().is_some_and(|first| *first != 0) {
+            return Err(SetProblem::NotAscending {
+                at: 0,
+                offset: offsets.first().copied().unwrap_or_default(),
+                before: 0,
+            });
+        }
+        if usize::try_from(*last).unwrap_or(usize::MAX) != bytes {
+            return Err(SetProblem::ShortSentinel {
+                offset: *last,
+                bytes,
+            });
+        }
+
+        // Ascending, and every one inside the buffer. A name of no bytes is not a name, so equal
+        // offsets are refused as well as ones that go backwards.
+        let mut before = None;
+        for (at, offset) in offsets.iter().enumerate() {
+            if usize::try_from(*offset).unwrap_or(usize::MAX) > bytes {
+                return Err(SetProblem::OutOfBuffer {
+                    at,
+                    offset: *offset,
+                    bytes,
+                });
+            }
+            if let Some(before) = before
+                && *offset <= before
+            {
+                return Err(SetProblem::NotAscending {
+                    at,
+                    offset: *offset,
+                    before,
+                });
+            }
+            before = Some(*offset);
+        }
+
+        // Every entry a run of length-prefixed labels that ends where the entry ends, and every
+        // entry after the first sorting after the one before it.
+        let mut previous: Option<&[u8]> = None;
+        for (at, from) in rest.iter().enumerate() {
+            let from = usize::try_from(*from).unwrap_or(usize::MAX);
+            let to = usize::try_from(offsets[at + 1]).unwrap_or(usize::MAX);
+            let entry = buffer.get(from..to).ok_or(SetProblem::OutOfBuffer {
+                at,
+                offset: offsets[at + 1],
+                bytes,
+            })?;
+            // A name as this crate stores one, rather than only a run of labels. An entry with a
+            // capital letter or a byte a name cannot hold is a rule nothing will ever match,
+            // because a lookup builds its key by the same rules. Found by review.
+            if !crate::name::is_stored_name(entry) {
+                return Err(SetProblem::NotLabels { at });
+            }
+            if let Some(previous) = previous
+                && entry <= previous
+            {
+                return Err(SetProblem::Unsorted { at });
+            }
+            previous = Some(entry);
+        }
+
+        Ok(Self {
+            buffer: buffer.into_boxed_slice(),
+            offsets: offsets.into_boxed_slice(),
+        })
+    }
+
     /// Where this encoded name is in the set, or `None` where it is not in it.
     ///
     /// One binary search. A caller asking the subtree question searches once per ancestor

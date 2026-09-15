@@ -7,6 +7,10 @@ description = "Reads a list of names somebody published and compiles it into a s
 
 [dependencies]
 thiserror.workspace = true
+# The artifact's trailing checksum and the checksum of the body it was compiled from
+# (`docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md`). Hashing bytes keeps this
+# crate pure: no file is opened here.
+blake3.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

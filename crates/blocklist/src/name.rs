@@ -391,6 +391,52 @@ fn encode(text: &[u8], out: &mut [u8; MAX_ENCODED]) -> Result<usize, NameProblem
 }
 
 /// Whether one byte belongs in a name.
+pub(crate) fn allowed(byte: u8) -> bool {
+    byte.is_ascii()
+        && (byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+}
+
+/// Whether these bytes are one name as this crate stores one.
+///
+/// The rules `Name::new` applies, over the encoded form rather than the text: a run of
+/// length-prefixed labels that ends where the bytes end, every label inside `MAX_LABEL`, at most
+/// `MAX_LABELS` of them, the whole thing inside `MAX_ENCODED`, and every byte one a name can hold.
+/// Lower case only, because that is what the encoder writes and what a lookup builds.
+///
+/// It exists for the artifact, which reads sets off a disk. An entry that is not a name this build
+/// would have accepted is a rule nothing can ever match, and one that is not lower case is a rule
+/// that silently blocks nothing. Found by review.
+pub(crate) fn is_stored_name(encoded: &[u8]) -> bool {
+    if encoded.is_empty() || encoded.len() > MAX_ENCODED {
+        return false;
+    }
+    let mut at = 0;
+    let mut count = 0;
+    while at < encoded.len() {
+        let Some(length) = encoded.get(at).copied().map(usize::from) else {
+            return false;
+        };
+        if length == 0 || length > MAX_LABEL {
+            return false;
+        }
+        let Some(to) = at.checked_add(1 + length) else {
+            return false;
+        };
+        let Some(label) = encoded.get(at + 1..to) else {
+            return false;
+        };
+        if !label.iter().copied().all(allowed) {
+            return false;
+        }
+        count += 1;
+        if count > MAX_LABELS {
+            return false;
+        }
+        at = to;
+    }
+    at == encoded.len()
+}
+
 fn check(byte: u8) -> Result<(), NameProblem> {
     if !byte.is_ascii() {
         return Err(NameProblem::NotAscii);
