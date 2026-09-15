@@ -282,7 +282,12 @@ mod tests {
         ))
         .unwrap();
         let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
-        Snapshot::new(revision, node, Server::default())
+        Snapshot::new(
+            revision,
+            node,
+            Server::default(),
+            config::Blocking::default(),
+        )
     }
 
     /// An address the operating system just gave us, and gave back.

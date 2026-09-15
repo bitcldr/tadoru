@@ -29,6 +29,7 @@ jobs:
           - { crate: dns-proto, target: message_parse }
           - { crate: dns-proto, target: write_within }
           - { crate: pipeline, target: pipeline }
+          - { crate: blocklist, target: read_line }
     steps:
       - uses: actions/checkout@v4
 

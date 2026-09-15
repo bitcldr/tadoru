@@ -1658,7 +1658,10 @@ mod tests {
             .unwrap_or_default();
         assert!(problem.contains("nowhere"), "{problem}");
 
-        // A name that is nowhere says both places it looked.
+        // A name that is nowhere says both places it looked. `blocking.toml` is a file this
+        // build writes, so it is taken out of the config root first: what is under test is a
+        // name that is in neither place.
+        std::fs::remove_file(roots.config.path.join("blocking.toml")).unwrap();
         let problem = validate(Path::new("blocking.toml"), &roots, false)
             .problem()
             .unwrap_or_default();
