@@ -218,8 +218,8 @@ input must now do, because the generic replay skips an input that no longer
 parses.
 
 Targets in `dns-proto`: `name_parse`, `rdata_parse`, `header_parse`,
-`record_parse`, `message_parse`, `write_within`. In `pipeline`: `pipeline`. See
-`docs/01-wire-format-and-transports/08-fuzzing.md`.
+`record_parse`, `message_parse`, `write_within`. In `pipeline`: `pipeline`. In
+`blocklist`: `read_line`. See `docs/01-wire-format-and-transports/08-fuzzing.md`.
 
 ## Commit messages
 

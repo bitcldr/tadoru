@@ -34,7 +34,7 @@ mod set;
 pub use compile::{
     Compiled, Compiler, Counts, Decision, Exceptions, IdProblem, Matched, Rules, SourceId,
 };
-pub use line::{Format, Invalid, Line, MAX_LINE, Reading, read_line};
+pub use line::{Format, Invalid, Line, MAX_LINE, Reading, read_each, read_line};
 pub use name::{Key, Labels, Name, NameProblem, labels, text_of};
 pub use set::Names;
 

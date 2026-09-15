@@ -15,6 +15,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use tokio::sync::watch;
 
+use crate::blocking::Blocking;
 use crate::node::Node;
 use crate::server::Server;
 
@@ -30,14 +31,22 @@ pub struct Snapshot {
     pub revision: u64,
     pub node: Node,
     pub server: Server,
+    /// What this revision blocks: the sources it names, and the operator's own entries
+    /// compiled (`04-blocking-and-first-deploy/01-blocklist-engine.md`). The entries travel
+    /// here rather than by a path of their own, so a request reads entries and settings from
+    /// one revision.
+    pub blocking: Blocking,
 }
 
 impl Snapshot {
-    pub fn new(revision: u64, node: Node, server: Server) -> Self {
+    /// Four arguments rather than three and a setter, so a caller cannot publish a
+    /// revision whose blocking is silently the default.
+    pub fn new(revision: u64, node: Node, server: Server, blocking: Blocking) -> Self {
         Self {
             revision,
             node,
             server,
+            blocking,
         }
     }
 }
@@ -72,6 +81,7 @@ impl Live {
             Self::NOTHING_PUBLISHED,
             Node::default(),
             Server::default(),
+            Blocking::default(),
         ))
     }
 
@@ -126,7 +136,12 @@ mod tests {
     use super::*;
 
     fn snapshot(revision: u64) -> Snapshot {
-        Snapshot::new(revision, Node::default(), Server::default())
+        Snapshot::new(
+            revision,
+            Node::default(),
+            Server::default(),
+            Blocking::default(),
+        )
     }
 
     #[test]

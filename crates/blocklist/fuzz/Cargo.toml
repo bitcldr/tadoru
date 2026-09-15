@@ -1,0 +1,25 @@
+[package]
+name = "blocklist-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# Its own workspace root: the fuzz crate needs nightly and a different profile
+# from the rest of the tree, so it stays out of the main workspace.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.blocklist]
+path = ".."
+
+[[bin]]
+name = "read_line"
+path = "fuzz_targets/read_line.rs"
+test = false
+doc = false
+bench = false

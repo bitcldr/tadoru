@@ -1037,6 +1037,7 @@ mod tests {
                 free()
             )),
             config::Server::default(),
+            config::Blocking::default(),
         );
         let refusal = reload
             .bind_for(&asked)
@@ -1051,6 +1052,7 @@ mod tests {
             3,
             node(&format!("listen = [\"{}\"]\napi_listen = \"\"\n", free())),
             config::Server::default(),
+            config::Blocking::default(),
         );
         reload
             .bind_for(&allowed)
