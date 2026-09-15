@@ -238,8 +238,20 @@ impl Blocking {
             }
             Err(error) => return Err(ConfigError::unreadable(path, &error)),
         };
+        Self::from_text(&text, path)
+    }
+
+    /// Parse and validate text that is this file, without reading a file.
+    ///
+    /// `ariadne blocklist export` has the text already: it reads what is running out of the
+    /// generation rather than off disk. The TOML stays in this crate, which owns the file's
+    /// shape, rather than being parsed again by whoever holds the text.
+    ///
+    /// `path` is the file this text is, because every refusal names a file and a `path` source
+    /// is checked against the config root, which is that file's parent.
+    pub fn from_text(text: &str, path: &Path) -> Result<Self, ConfigError> {
         let raw: raw::Blocking =
-            toml::from_str(&text).map_err(|error| ConfigError::unparsable(path, &error, &text))?;
+            toml::from_str(text).map_err(|error| ConfigError::unparsable(path, &error, text))?;
         Self::validate(raw, path)
     }
 

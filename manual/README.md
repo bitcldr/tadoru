@@ -18,6 +18,7 @@ other.
 | [cli.md](cli.md)                         | Every command and flag, and which ones need the server stopped             |
 | [accounts.md](accounts.md)               | The roles, the setup token, passwords, API tokens and sessions             |
 | [api.md](api.md)                         | Every route: the role, the parameters, the answers, and a call you can run |
+| [blocking.md](blocking.md)               | Name a list, allow a name, and read what the counts mean                  |
 | [query-log.md](query-log.md)             | What a row holds, how to read it back, privacy, and retention             |
 | [backup.md](backup.md)                   | What the archive holds, and what a restore replaces                       |
 | [troubleshooting.md](troubleshooting.md) | Every refusal you meet, and what to do about it                           |
