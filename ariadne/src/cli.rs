@@ -67,6 +67,49 @@ pub enum ConfigCommand {
     },
 }
 
+// The design is `04-blocking-and-first-deploy/01-blocklist-engine.md`. The doc comments below
+// are what `--help` prints, so they carry no citation.
+/// What `ariadne blocklist` can do.
+///
+/// An operator arriving from another server has a file of names, and typing them into TOML is
+/// not a migration. These two commands are the file and the configuration, in both directions.
+#[derive(Debug, Clone, Subcommand)]
+pub enum BlocklistCommand {
+    /// Read a plain list of names into the manual entries, as one revision.
+    Import {
+        /// Which list the names go into.
+        #[arg(value_enum)]
+        which: Which,
+        /// The file to read, or `-` for standard input.
+        file: String,
+    },
+    /// Write the manual entries out, one name per line, sorted.
+    Export {
+        /// Which list to write.
+        #[arg(value_enum)]
+        which: Which,
+    },
+}
+
+/// Which of the two manual lists a command is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Which {
+    /// The names this operator allows whatever a list says.
+    Allow,
+    /// The names this operator blocks whatever a list says.
+    Block,
+}
+
+impl Which {
+    /// The key in `blocking.toml`, which is also the word on the command line.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Block => "block",
+        }
+    }
+}
+
 /// What a backup or a restore is asked for.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum ArchiveCommand {
@@ -706,6 +749,428 @@ pub fn run(command: ConfigCommand, roots: &Roots) -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
         Outcome::FailedQuietly => std::process::ExitCode::FAILURE,
+    }
+}
+
+/// Run one `ariadne blocklist` command.
+pub fn blocklist(command: BlocklistCommand, roots: &Roots) -> std::process::ExitCode {
+    let outcome = match command {
+        BlocklistCommand::Import { which, file } => import(roots, which, &file),
+        BlocklistCommand::Export { which } => export(roots, which),
+    };
+    match outcome {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(problem) => {
+            eprintln!("ariadne blocklist: {problem}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// What an import says when it holds neither the socket nor the lock.
+///
+/// No API route serves `blocking.toml` yet, so the way out is not the one a `config` command
+/// offers. Sending somebody to a route that does not exist is worse than saying stop.
+const IMPORT_WAY_OUT: &str = "Stop the server, run this again, and start it afterwards";
+
+/// The most an import reads, which is what one configuration file holds.
+///
+/// The result has to fit in `blocking.toml`, so a list bigger than that file can never land.
+/// Reading it whole and refusing afterwards is the wrong order for `/dev/zero`, a pipe with
+/// no end, or a file somebody points at by mistake. Found by review.
+const MAX_IMPORT_BYTES: u64 = config::MAX_FILE_BYTES;
+
+/// Read a file of names into the manual entries, as one revision.
+///
+/// All or nothing. One line that is not a name refuses the whole file, because half an allow
+/// list is worse than none: the operator believes the file landed
+/// (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+///
+/// The names are added to what is there rather than replacing it. An import that emptied the
+/// list would take away entries somebody typed, and adding is what makes a second run of the
+/// same file change nothing.
+fn import(roots: &Roots, which: Which, from: &str) -> Result<(), String> {
+    // A file is read before the lock is taken, and standard input after it. Two different
+    // reasons. A pipe cannot be rewound, so a refusal after reading one consumes somebody's
+    // only copy of the list, which is why `apply` claims first. A file can be read again, and
+    // holding the lock while a slow one arrives keeps the server from starting. Found by
+    // review of a version that claimed first in both cases.
+    let (body, claim) = match from {
+        "-" => {
+            let claim = claim(roots, IMPORT_WAY_OUT)?;
+            let body = bounded(&mut std::io::stdin().lock(), "standard input")?;
+            (body, claim)
+        }
+        path => {
+            let mut file =
+                std::fs::File::open(Path::new(path)).map_err(|error| format!("{path}: {error}"))?;
+            let body = bounded(&mut file, path)?;
+            (body, claim(roots, IMPORT_WAY_OUT)?)
+        }
+    };
+    let names = names_in(&body, from)?;
+
+    // The base is the file in the config root, and the check below makes sure that this is
+    // also what the configuration holds. So which of the two it reads decides nothing. A file
+    // that is not there is an empty one, because `blocking.toml` is optional. The first version
+    // of this rebuilt the file from the running generation with no check at all, and it wrote a
+    // file holding nothing but the imported names, which took the sources away.
+    let file = roots.config.path.join(config::blocking::FILE);
+    let current = checkout_text(&file)?;
+
+    let manager = open(roots)?;
+    let running = running_bytes(&manager, config::blocking::FILE)?;
+
+    // The two have to agree, or this cannot know which one the operator means. A checkout
+    // behind the generation is what a failed projection leaves, and importing on top of it
+    // would take away sources the running configuration holds. A checkout ahead of it is an
+    // edit nobody has applied yet. Neither is this command's to resolve. Found by review.
+    if let Some(running) = &running
+        && running.as_slice() != current.as_bytes()
+    {
+        return Err(format!(
+            "{} is not what revision {} of the configuration holds, so this cannot tell which \
+             one you mean. Nothing was imported. Run `ariadne config apply {}` to make the file \
+             the configuration, or `ariadne config show` to see what is running",
+            file.display(),
+            manager
+                .generations()
+                .current()
+                .map_err(|error| error.to_string())?
+                .unwrap_or(0),
+            config::blocking::FILE
+        ));
+    }
+
+    let (content, added, already) = with_names(&current, which, &names)?;
+    if added == 0 {
+        say(format_args!(
+            "every one of the {} {} already in the {} list, so nothing changed",
+            names.len(),
+            was_word(names.len()),
+            which.key()
+        ));
+        return Ok(());
+    }
+
+    // Checked here as well as by the write path, so a refusal arrives before a revision
+    // number is spent on it. The full path, because a `path` source inside it is checked
+    // against the config root, which is this file's parent. Found by review of a call that
+    // passed the bare name and therefore checked against the working directory.
+    config::check_file(&file, &content).map_err(|error| error.to_string())?;
+
+    // A file the configuration does not hold yet is created rather than replaced. Blocking is
+    // optional, so an import is often the first thing that writes it, and `ReplaceFile` refuses
+    // a file that is not there. Before the first generation exists there is nothing to ask, and
+    // the manager's own base is the checkout, so the file on disk is what decides. Found by
+    // running the command against a config root with no `blocking.toml`, and by review of the
+    // case before the first start.
+    let path = PathBuf::from(config::blocking::FILE);
+    let held = match &running {
+        Some(_) => true,
+        None => file.exists(),
+    };
+    let payload = match held {
+        true => Payload::ReplaceFile { path, content },
+        false => Payload::CreateFile { path, content },
+    };
+    let applied = submit_payload(&manager, payload, None)?;
+    drop(claim);
+
+    let list = which.key();
+    match already {
+        0 => say(format_args!(
+            "revision {applied}: {added} {} added to the {list} list",
+            names_word(added)
+        )),
+        already => say(format_args!(
+            "revision {applied}: {added} {} added to the {list} list, and {already} {} already \
+             there",
+            names_word(added),
+            was_word(already)
+        )),
+    }
+    Ok(())
+}
+
+/// Say what happened, without a broken pipe deciding the outcome.
+///
+/// `println!` panics where standard output is gone, and this runs after the revision landed.
+/// A revision that took must not be reported as a failure because nobody was listening.
+/// Found by review.
+fn say(what: std::fmt::Arguments) {
+    use std::io::Write as _;
+
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{what}");
+}
+
+/// Read at most `MAX_IMPORT_BYTES`, and refuse anything longer.
+fn bounded(from: &mut impl Read, what: &str) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    from.take(MAX_IMPORT_BYTES.saturating_add(1))
+        .read_to_end(&mut body)
+        .map_err(|error| format!("{what}: {error}"))?;
+    if body.len() as u64 > MAX_IMPORT_BYTES {
+        return Err(format!(
+            "{what} is more than {MAX_IMPORT_BYTES} bytes, which is what one configuration file \
+             holds. Nothing was imported"
+        ));
+    }
+    Ok(body)
+}
+
+/// The text of `blocking.toml` in the config root, or nothing where there is no such file.
+///
+/// A regular file, because the manager keeps regular files there and a link is content from
+/// somewhere this server does not manage. Refusing here says so, rather than activating the
+/// content and letting the next write fail. Found by review.
+fn checkout_text(file: &Path) -> Result<String, String> {
+    let found = match std::fs::symlink_metadata(file) {
+        Ok(found) => found,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) => return Err(format!("{}: {error}", file.display())),
+    };
+    if !found.is_file() {
+        return Err(format!(
+            "{} is not a regular file, and a configuration file is one. Nothing was imported",
+            file.display()
+        ));
+    }
+    std::fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))
+}
+
+/// `name` or `names`, so a count of one reads as a sentence.
+fn names_word(count: usize) -> &'static str {
+    match count {
+        1 => "name",
+        _ => "names",
+    }
+}
+
+/// `was` or `were`, for the same reason.
+fn was_word(count: usize) -> &'static str {
+    match count {
+        1 => "was",
+        _ => "were",
+    }
+}
+
+/// Write the manual entries out, one name per line, sorted.
+///
+/// The entries only. The names inside a source belong to the source, and writing two million
+/// of them makes a copy of somebody else's list with the provenance stripped off
+/// (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+///
+/// The file in the config root, which is the same thing `import` adds to. It needs no lock and
+/// no server: reading a file is not a change, so this works whether the server runs or not.
+fn export(roots: &Roots, which: Which) -> Result<(), String> {
+    use std::io::Write as _;
+
+    let out = exported(roots, which)?;
+    let mut stdout = std::io::stdout().lock();
+    match stdout
+        .write_all(out.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Ok(()) => Ok(()),
+        // `export allow | head` closes the pipe, and that is a normal way to read the first
+        // few names rather than a failure. Anything else is one, because a name that did not
+        // reach the file is a name missing from the copy somebody is keeping. Found by review
+        // of a `print!` that panicked instead.
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(error) => Err(format!("writing the names out: {error}")),
+    }
+}
+
+/// What `export` writes.
+///
+/// A function of the configuration and nothing else, so a test reads the text rather than
+/// capturing standard output.
+fn exported(roots: &Roots, which: Which) -> Result<String, String> {
+    let blocking =
+        config::blocking::Blocking::read(&roots.config.path.join(config::blocking::FILE))
+            .map_err(|error| error.to_string())?;
+
+    let entries = match which {
+        Which::Allow => blocking.allows(),
+        Which::Block => blocking.blocks(),
+    };
+    let mut lines: Vec<(String, Option<String>)> = entries
+        .iter()
+        .map(|entry| {
+            (
+                blocklist::text_of(entry.name().encoded()),
+                entry.note().map(ToString::to_string),
+            )
+        })
+        .collect();
+    lines.sort();
+
+    let mut out = String::new();
+    for (name, note) in lines {
+        // A note is what somebody wrote for the next reader, so it goes where a reader sees
+        // it. It is a comment, so reading this file back does not carry it into the
+        // configuration. `manual/blocking.md` says so.
+        if let Some(note) = note {
+            for piece in note.lines() {
+                out.push_str("# ");
+                out.push_str(piece);
+                out.push('\n');
+            }
+        }
+        out.push_str(&name);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// The names a file of names holds, or the first line that is not one.
+///
+/// Every format the reader takes: a plain name, a `*.name` line, and a hosts line to one of
+/// the addresses that mean "block". A comment and a blank line are skipped. Anything else
+/// refuses the whole file, and the message names the line and says what is wrong with it,
+/// which is what `Invalid` carries the reason for.
+///
+/// Bytes rather than text, and `read_each` rather than `read_line`. A line that is not UTF-8
+/// is a line the reader calls invalid with a reason, and reading the file as text refused it
+/// earlier with a worse message. A hosts line holds one address and one or more names, and
+/// `read_line` gives back only the first of them, so `0.0.0.0 a.example b.example` imported
+/// half of itself. Found by review.
+fn names_in(body: &[u8], from: &str) -> Result<Vec<blocklist::Name>, String> {
+    let reading = blocklist::Reading::default();
+    let mut names = Vec::new();
+    let body = body.strip_suffix(b"\n").unwrap_or(body);
+    for (at, line) in body.split(|byte| *byte == b'\n').enumerate() {
+        let at = at + 1;
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let mut refused = None;
+        blocklist::read_each(line, reading, |read| match read {
+            blocklist::Line::Block { name, .. } | blocklist::Line::Allow { name, .. } => {
+                names.push(name);
+            }
+            blocklist::Line::Ignored => {}
+            blocklist::Line::Unsupported if refused.is_none() => {
+                refused = Some(format!(
+                    "{from} line {at} is a rule this build does not read, so nothing was imported"
+                ));
+            }
+            blocklist::Line::Invalid(why) if refused.is_none() => {
+                refused = Some(format!(
+                    "{from} line {at} is not a name, so nothing was imported: {why}"
+                ));
+            }
+            _ => {}
+        });
+        if let Some(refused) = refused {
+            return Err(refused);
+        }
+    }
+    if names.is_empty() {
+        return Err(format!("{from} holds no names"));
+    }
+    Ok(names)
+}
+
+/// `blocking.toml` with these names added to one of its lists.
+///
+/// Through `toml_edit`, so the comments and the layout somebody wrote survive an import. The
+/// count of what was added and what was already there is what the command prints.
+///
+/// Both ways a file can write the list are read and kept: `[[allow]]` tables, and an
+/// `allow = [{ name = "..." }]` array. Writing an array of tables over an inline array threw
+/// the inline entries away. Found by review.
+fn with_names(
+    text: &str,
+    which: Which,
+    names: &[blocklist::Name],
+) -> Result<(String, usize, usize), String> {
+    let mut document: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|error: toml_edit::TomlError| format!("{}: {error}", config::blocking::FILE))?;
+
+    let key = which.key();
+    let held: std::collections::BTreeSet<String> = match document.get(key) {
+        // `[[allow]]`, one table per entry.
+        Some(toml_edit::Item::ArrayOfTables(tables)) => tables
+            .iter()
+            .filter_map(|table| table.get("name")?.as_str().map(normalized))
+            .collect(),
+        // `allow = [{ name = "..." }]`, which is the same thing written inline.
+        Some(item) => item
+            .as_array()
+            .map(|array| {
+                array
+                    .iter()
+                    .filter_map(|value| value.as_inline_table()?.get("name")?.as_str())
+                    .map(normalized)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        None => std::collections::BTreeSet::new(),
+    };
+
+    // A name is compared the way the reader gives it back, which is lower case and without a
+    // trailing dot. So a file naming `ADS.Example.COM.` does not gain a second entry for a
+    // name the configuration already holds. Comparing the raw text missed that. Found by
+    // review.
+    let mut adding: Vec<String> = Vec::new();
+    let mut already = 0;
+    let mut seen = std::collections::BTreeSet::new();
+    for name in names {
+        let text = blocklist::text_of(name.encoded());
+        if held.contains(&text) || !seen.insert(text.clone()) {
+            already += 1;
+            continue;
+        }
+        adding.push(text);
+    }
+    let total = held.len() + adding.len();
+    if total > config::blocking::MAX_ENTRIES {
+        return Err(format!(
+            "this would make {total} entries in the {key} list, and the file carries {}. \
+             Nothing was imported",
+            config::blocking::MAX_ENTRIES
+        ));
+    }
+
+    // Added in the shape the file already uses, so an import does not rewrite how somebody
+    // chose to write their own file.
+    match document.get_mut(key) {
+        Some(toml_edit::Item::Value(value)) if value.as_array().is_some() => {
+            let array = value.as_array_mut().ok_or("an array")?;
+            for name in &adding {
+                let mut entry = toml_edit::InlineTable::new();
+                entry.insert("name", name.as_str().into());
+                array.push(toml_edit::Value::InlineTable(entry));
+            }
+        }
+        _ => {
+            let mut tables = document
+                .get(key)
+                .and_then(toml_edit::Item::as_array_of_tables)
+                .cloned()
+                .unwrap_or_default();
+            for name in &adding {
+                let mut table = toml_edit::Table::new();
+                table.insert("name", toml_edit::value(name.as_str()));
+                tables.push(table);
+            }
+            document.insert(key, toml_edit::Item::ArrayOfTables(tables));
+        }
+    }
+
+    Ok((document.to_string(), adding.len(), already))
+}
+
+/// One name as the reader gives it back: lower case, and no trailing dot.
+///
+/// A name this server cannot read at all keeps its own text, because the configuration check
+/// refuses that file anyway and this is only deciding whether a name is already there.
+fn normalized(text: &str) -> String {
+    match blocklist::Name::new(text.as_bytes()) {
+        Ok(name) => blocklist::text_of(name.encoded()),
+        Err(_) => text.to_string(),
     }
 }
 
@@ -1389,10 +1854,22 @@ fn submit_against(
     content: String,
     against: Option<u64>,
 ) -> Result<u64, String> {
-    let payload = Payload::ReplaceFile {
-        path: PathBuf::from(name),
-        content,
-    };
+    submit_payload(
+        manager,
+        Payload::ReplaceFile {
+            path: PathBuf::from(name),
+            content,
+        },
+        against,
+    )
+}
+
+/// Submit one payload through the manager, and say which revision took.
+fn submit_payload(
+    manager: &ConfigManager,
+    payload: Payload,
+    against: Option<u64>,
+) -> Result<u64, String> {
     let command = config::Command {
         // Unique to this invocation, and deliberately not derived from the
         // content alone. Two properties are wanted and only this gives both. A
@@ -1512,6 +1989,349 @@ mod tests {
         let manager = ConfigManager::open(&roots).unwrap();
         manager.adopt(100).unwrap();
         (dir, roots)
+    }
+
+    /// `blocking.toml` with this text, through the write path, so the config root and the
+    /// configuration hold the same file.
+    fn applied(roots: &Roots, text: &str) {
+        let manager = open(roots).unwrap();
+        submit(&manager, config::blocking::FILE, text.to_string()).unwrap();
+    }
+
+    /// An import adds the names and leaves the rest of the file alone.
+    ///
+    /// The sources, the comments and the entries somebody typed all survive. The first
+    /// version of this command rebuilt the file from the running generation, which wrote a
+    /// file holding nothing but the imported names. It took the sources away. Found by
+    /// running it.
+    #[test]
+    fn an_import_adds_names_and_keeps_the_rest_of_the_file() {
+        let (dir, roots) = adopted();
+        let file = roots.config.path.join(config::blocking::FILE);
+        // Through the write path, so the config root and the configuration agree about it. An
+        // import refuses where they differ.
+        applied(
+            &roots,
+            "# the lists this house uses\n[[source]]\nid = \"ours\"\nurl = \
+             \"https://lists.example.com/names.txt\"\n\n[[allow]]\nname = \
+             \"clicks.example.com\"\nnote = \"the shop\"\n",
+        );
+
+        let list = dir.path().join("names.txt");
+        std::fs::write(
+            &list,
+            "# from the old server\ntracker.example.net\n*.metrics.example.org\n0.0.0.0 \
+             ads.example.co.uk\n\nclicks.example.com\n",
+        )
+        .unwrap();
+
+        import(&roots, Which::Allow, list.to_str().unwrap()).unwrap();
+
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert!(after.contains("# the lists this house uses"), "{after}");
+        assert!(after.contains("id = \"ours\""), "{after}");
+        assert!(after.contains("note = \"the shop\""), "{after}");
+
+        let blocking = config::blocking::Blocking::read(&file).unwrap();
+        assert_eq!(blocking.sources().len(), 1, "the source is still there");
+        let names: Vec<String> = blocking
+            .allows()
+            .iter()
+            .map(|entry| blocklist::text_of(entry.name().encoded()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "clicks.example.com",
+                "tracker.example.net",
+                "metrics.example.org",
+                "ads.example.co.uk",
+            ],
+            "a `*.name` line and a hosts line are the same name as a plain one"
+        );
+
+        // Twice is once. A second run of the same file has nothing to add, so it makes no
+        // revision, which is what lets a script run it on every deploy.
+        let before = std::fs::read_to_string(&file).unwrap();
+        import(&roots, Which::Allow, list.to_str().unwrap()).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    }
+
+    /// A file that writes its list inline keeps its entries.
+    ///
+    /// `allow = [{ name = "..." }]` is the same configuration as `[[allow]]`, and TOML lets
+    /// somebody write either. Writing an array of tables over the inline array threw the
+    /// entries away. Found by review.
+    #[test]
+    fn an_import_keeps_a_list_that_was_written_inline() {
+        let (dir, roots) = adopted();
+        let file = roots.config.path.join(config::blocking::FILE);
+        applied(&roots, "allow = [{ name = \"kept.example.com\" }]\n");
+
+        let list = dir.path().join("names.txt");
+        std::fs::write(&list, "added.example.net\nKEPT.Example.com.\n").unwrap();
+        import(&roots, Which::Allow, list.to_str().unwrap()).unwrap();
+
+        let blocking = config::blocking::Blocking::read(&file).unwrap();
+        let mut names: Vec<String> = blocking
+            .allows()
+            .iter()
+            .map(|entry| blocklist::text_of(entry.name().encoded()))
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["added.example.net", "kept.example.com"],
+            "the inline entry is still there, and the name written in upper case with a \
+             trailing dot is the one it already held"
+        );
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            after.contains("allow = ["),
+            "the list stays written the way the file writes it: {after}"
+        );
+    }
+
+    /// A hosts line holding several names imports all of them.
+    ///
+    /// `read_line` gives back the first rule of a line, so the first version of this imported
+    /// half of `0.0.0.0 a.example b.example`. Found by review.
+    #[test]
+    fn a_hosts_line_of_several_names_imports_every_one() {
+        let (dir, roots) = adopted();
+        let file = roots.config.path.join(config::blocking::FILE);
+        let list = dir.path().join("names.txt");
+        std::fs::write(
+            &list,
+            "0.0.0.0 first.example.com second.example.com\n127.0.0.1 third.example.com\n::1 \
+             fourth.example.com\n",
+        )
+        .unwrap();
+        import(&roots, Which::Block, list.to_str().unwrap()).unwrap();
+
+        let blocking = config::blocking::Blocking::read(&file).unwrap();
+        assert_eq!(
+            blocking.blocks().len(),
+            4,
+            "every name on a hosts line is a rule, and all three null addresses count"
+        );
+    }
+
+    /// A line that is not text refuses the file, and says which line.
+    ///
+    /// Reading the file as text refused it before any line was read, with a message about
+    /// UTF-8 rather than about the line. Found by review.
+    #[test]
+    fn a_line_that_is_not_text_names_its_line() {
+        let (dir, roots) = adopted();
+        let list = dir.path().join("names.txt");
+        let mut body = b"good.example.com\n".to_vec();
+        body.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        std::fs::write(&list, &body).unwrap();
+
+        let said = import(&roots, Which::Block, list.to_str().unwrap()).expect_err("not text");
+        assert!(said.contains("line 2"), "{said}");
+        assert!(said.contains("nothing was imported"), "{said}");
+    }
+
+    /// An import refuses where the file in the config root is not what the configuration holds.
+    ///
+    /// The two disagree after an edit nobody applied, and after a projection that failed. This
+    /// command cannot tell those apart, and building on the wrong one takes away either the
+    /// operator's edit or the running configuration's sources. Found by review.
+    #[test]
+    fn an_import_refuses_a_config_root_that_disagrees_with_the_configuration() {
+        let (dir, roots) = adopted();
+        let file = roots.config.path.join(config::blocking::FILE);
+        applied(&roots, "[[block]]\nname = \"ads.example.net\"\n");
+
+        // An edit by hand, which is not a revision while the server is stopped.
+        std::fs::write(&file, "[[block]]\nname = \"other.example.net\"\n").unwrap();
+        let before = std::fs::read_to_string(&file).unwrap();
+
+        let list = dir.path().join("names.txt");
+        std::fs::write(&list, "third.example.net\n").unwrap();
+        let said =
+            import(&roots, Which::Block, list.to_str().unwrap()).expect_err("the two disagree");
+        assert!(said.contains("is not what revision"), "{said}");
+        assert!(said.contains("config apply"), "{said}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+        // Applying the edit makes them agree, and then the import lands.
+        applied(&roots, &before);
+        import(&roots, Which::Block, list.to_str().unwrap()).unwrap();
+        assert_eq!(
+            config::blocking::Blocking::read(&file)
+                .unwrap()
+                .blocks()
+                .len(),
+            2
+        );
+    }
+
+    /// An input longer than one configuration file is refused before it is held in memory.
+    #[test]
+    fn an_import_of_too_much_is_refused() {
+        let (dir, roots) = adopted();
+        let list = dir.path().join("names.txt");
+        let one = "n.example.com\n";
+        let over = one.repeat((config::MAX_FILE_BYTES as usize / one.len()) + 2);
+        assert!(over.len() as u64 > config::MAX_FILE_BYTES);
+        std::fs::write(&list, &over).unwrap();
+
+        let said = import(&roots, Which::Block, list.to_str().unwrap()).expect_err("too much");
+        assert!(said.contains(&config::MAX_FILE_BYTES.to_string()), "{said}");
+        assert!(said.contains("Nothing was imported"), "{said}");
+    }
+
+    /// An import of a file with one bad line writes nothing, and says which line.
+    ///
+    /// All or nothing. Half an allow list is worse than none, because the operator believes
+    /// the file landed.
+    #[test]
+    fn an_import_of_a_file_with_one_bad_line_writes_nothing() {
+        let (dir, roots) = adopted();
+        let file = roots.config.path.join(config::blocking::FILE);
+        applied(&roots, "[[block]]\nname = \"ads.example.net\"\n");
+        let before = std::fs::read_to_string(&file).unwrap();
+
+        let list = dir.path().join("names.txt");
+        std::fs::write(
+            &list,
+            "good.example.com\nthis is not a name\nalso.good.example\n",
+        )
+        .unwrap();
+        let said = import(&roots, Which::Block, list.to_str().unwrap()).expect_err("one bad line");
+        assert!(said.contains("line 2"), "{said}");
+        assert!(said.contains("nothing was imported"), "{said}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+        // A rule in a syntax this build does not read is the same answer, and it names the
+        // line rather than counting it as one this build accepted.
+        std::fs::write(&list, "good.example.com\n||ads.example.com^\n").unwrap();
+        let said = import(&roots, Which::Block, list.to_str().unwrap()).expect_err("an ABP rule");
+        assert!(said.contains("line 2"), "{said}");
+        assert!(said.contains("does not read"), "{said}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+        // And a file of nothing but comments is not an import either.
+        std::fs::write(&list, "# nothing here\n\n").unwrap();
+        let said = import(&roots, Which::Block, list.to_str().unwrap()).expect_err("no names");
+        assert!(said.contains("holds no names"), "{said}");
+    }
+
+    /// An import that would pass the entry bound writes nothing, and names both numbers.
+    #[test]
+    fn an_import_past_the_entry_bound_writes_nothing() {
+        let (dir, roots) = adopted();
+        let file = roots.config.path.join(config::blocking::FILE);
+        let list = dir.path().join("names.txt");
+
+        let names: String = (0..config::blocking::MAX_ENTRIES)
+            .map(|at| format!("n{at}.example.com\n"))
+            .collect();
+        std::fs::write(&list, &names).unwrap();
+        import(&roots, Which::Block, list.to_str().unwrap()).unwrap();
+        assert_eq!(
+            config::blocking::Blocking::read(&file)
+                .unwrap()
+                .blocks()
+                .len(),
+            config::blocking::MAX_ENTRIES
+        );
+
+        let before = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&list, "one.more.example.com\n").unwrap();
+        let said = import(&roots, Which::Block, list.to_str().unwrap()).expect_err("one too many");
+        assert!(
+            said.contains(&(config::blocking::MAX_ENTRIES + 1).to_string()),
+            "{said}"
+        );
+        assert!(
+            said.contains(&config::blocking::MAX_ENTRIES.to_string()),
+            "{said}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    }
+
+    /// An import into a config root with no `blocking.toml` creates it.
+    ///
+    /// Blocking is optional, so an import is often the first thing that writes this file.
+    /// A `ReplaceFile` payload refuses a file the configuration does not hold, so the first
+    /// version of this command failed on a fresh installation. Found by running it.
+    #[test]
+    fn an_import_creates_the_file_where_there_is_none() {
+        let (dir, roots) = adopted();
+        let file = roots.config.path.join(config::blocking::FILE);
+
+        // A configuration with no `blocking.toml` at all, which is what deleting it means
+        // and what an installation from before the file existed looks like. Through the
+        // write path, so the generation and the config root agree about it being gone.
+        let manager = open(&roots).unwrap();
+        submit_payload(
+            &manager,
+            Payload::DeleteFile {
+                path: PathBuf::from(config::blocking::FILE),
+            },
+            None,
+        )
+        .unwrap();
+        drop(manager);
+        assert!(!file.exists(), "the delete left the file behind");
+
+        let list = dir.path().join("names.txt");
+        std::fs::write(&list, "first.example.com\nsecond.example.com\n").unwrap();
+        import(&roots, Which::Block, list.to_str().unwrap()).unwrap();
+
+        let blocking = config::blocking::Blocking::read(&file).unwrap();
+        assert_eq!(blocking.blocks().len(), 2);
+    }
+
+    /// An export reads back in, which is the round trip an operator relies on.
+    #[test]
+    fn an_export_reads_back_in() {
+        let (dir, roots) = adopted();
+        let file = roots.config.path.join(config::blocking::FILE);
+        applied(
+            &roots,
+            "[[allow]]\nname = \"b.example.com\"\nnote = \"a reason\"\n\n[[allow]]\nname = \
+             \"a.example.net\"\n\n[[block]]\nname = \"c.example.org\"\n",
+        );
+
+        // What `export` writes, without capturing standard output: the same text the command
+        // prints, built the same way.
+        let exported = exported(&roots, Which::Allow).unwrap();
+        assert_eq!(
+            exported, "a.example.net\n# a reason\nb.example.com\n",
+            "sorted, one name per line, with a note as a comment above it"
+        );
+
+        // Into an empty configuration, and the names compare equal. The note is a comment,
+        // so it does not come back, which `manual/blocking.md` says.
+        let (_other, empty) = adopted();
+        let list = dir.path().join("exported.txt");
+        std::fs::write(&list, &exported).unwrap();
+        import(&empty, Which::Allow, list.to_str().unwrap()).unwrap();
+
+        let there = config::blocking::Blocking::read(&file).unwrap();
+        let back =
+            config::blocking::Blocking::read(&empty.config.path.join(config::blocking::FILE))
+                .unwrap();
+        let names = |blocking: &config::blocking::Blocking| -> Vec<String> {
+            let mut names: Vec<String> = blocking
+                .allows()
+                .iter()
+                .map(|entry| blocklist::text_of(entry.name().encoded()))
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(&there), names(&back));
+        assert!(
+            back.allows().iter().all(|entry| entry.note().is_none()),
+            "a note is a comment on the way out and stays one on the way in"
+        );
+        assert!(back.blocks().is_empty(), "the block list was not exported");
     }
 
     /// An archive whose pointer names a revision its own command log does not record is
