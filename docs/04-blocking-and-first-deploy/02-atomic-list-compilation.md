@@ -70,6 +70,7 @@ that no file describes.
 | Decoded size        | The decoded body passes `max_source_bytes`, default 64 mebibytes           | A source is not a way to fill this machine's memory or disk    |
 | Not a list          | Invalid lines are more than `max_invalid_percent` of the candidate lines, default 20 | An HTML error page reads as thousands of invalid lines        |
 | Floor               | Fewer than `min_rules` unique block rules, default 100                     | An empty body compiles into a set that blocks nothing          |
+| Floor, for a file   | A `path` source holding no rules at all                                    | A file in the config root is what the operator typed, so three names are three names. Zero is a truncation |
 | Continuity          | Fewer than `min_share_percent` of the previous rules are still there, default 50 | A list that lost half its names is a broken publisher rather than an edit |
 | Compiled size       | The buffer passes `max_compiled_bytes`, default 256 megabytes              | The offsets are `u32`, and a machine has a budget              |
 | Declared count      | The rules read are more than `max_count_drift_percent` below the count the header declares, default 5 | A body cut short by a proxy or a full disk reads as a smaller list that passes every other gate |
@@ -78,16 +79,25 @@ that no file describes.
 Most of those are numbers an operator sets per source as well as globally. A source
 publishing 40 names is real, and its `min_rules` is its own business.
 
+The floor applies to a published list rather than to a file the operator wrote. Running the
+server against a file of one name showed why: the gate refused it, and the operator had
+written exactly what they meant. What a local file does do is get truncated, so a file of no
+rules at all is still refused. A published body that arrives empty is the case the hundred is
+for.
+
 The two byte limits come from the biggest list on offer rather than from a round number. The
 threat-intelligence feed in `01-blocklist-engine.md` is about 2.4 million entries and 46
 megabytes of text. At the 23.1 bytes per name measured there, it compiles to about 55
 megabytes. So 64 mebibytes of body and 256 mebibytes of compiled set hold it with room. A
 source far past that is one this machine was not asked to carry.
 
-A candidate line is a line that is neither blank nor a comment. So the invalid share is
-invalid lines over the lines that were meant to be rules. A file of comments therefore
-does not divide by nothing. A body with no candidate lines at all reaches the floor
-gate, which refuses it for holding no rules.
+A candidate is anything the reader was meant to make a rule of, which is everything it did
+not ignore: a comment, a blank line, a real hosts mapping and the machine's own names are all
+ignored. So the invalid share is invalid rules over candidate rules, and both count the same
+thing. A hosts line of three names is three candidates, because it is three rules somebody
+wrote. Counting the line once instead made one bad name in such a line read as 200 percent
+invalid, which review found. A body with no candidates at all divides by nothing, so the share
+is skipped and the floor gate refuses it for holding no rules.
 
 The continuity gate compares the **rules** rather than the count. A rule is its shape
 and its name together, so an exact rule and a subtree rule for one name are two rules.
@@ -229,8 +239,8 @@ encoding     how the stored body is encoded, or empty   u32 length, then bytes
 local        a path source's size and modification time  u64 and i64, zero for a URL
 fetched      seconds since the epoch                    i64
 body         blake3 of the body as fetched              32 bytes
-counts       lines, rules, duplicates, ignored,         6 x u32
-             unsupported, invalid
+counts       lines, candidates, rules, duplicates,      7 x u32
+             ignored, unsupported, invalid
 unread       the shapes inside `unsupported`:            7 x u32
              modifier, regex, wildcard, leading dot,
              cosmetic, url, other
@@ -518,7 +528,10 @@ with no filesystem and no server.
 - [ ] The durable artifact write, which returns the flush error rather than warning. Note the
       difference beside `config::atomic::write`.
 - [ ] The pass in the binary crate: fetch, read, cheap gates, compile, content gates,
-      publish, with an `Outcome` per source.
+      publish, with an `Outcome` per source. (The fetch, the read, the compile, the two gates
+      that need only the counts and the `Outcome` are in
+      `ariadne/src/blocklists/refresh.rs`. What is left is the artifact, the content gates
+      that need a history, and the publish that makes a set current.)
 - [ ] `admissible`: the decoded size, the invalid share, the floor, the continuity overlap,
       the declared count and the compiled size, each with its numbers. Per-source overrides
       for the thresholds.

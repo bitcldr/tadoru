@@ -168,12 +168,13 @@ is what tells them what they did.
 
 ### The counts, and what each one is of
 
-A pass over a source produces six numbers, and `02-atomic-list-compilation.md` decides
+A pass over a source produces seven numbers, and `02-atomic-list-compilation.md` decides
 what they mean for the content.
 
 | Count         | Counts                                                        |
 | ------------- | ------------------------------------------------------------- |
 | `lines`       | Lines in the body                                             |
+| `candidates`  | What was meant to be a rule: everything but the ignored        |
 | `rules`       | Unique names accepted, after normalization and de-duplication  |
 | `duplicates`  | Accepted lines whose name was already there                   |
 | `ignored`     | Comments, blank lines, and the names above                    |
@@ -183,6 +184,13 @@ what they mean for the content.
 `rules` is the number an operator compares against the list's own published count.
 De-duplication happens before it, because a list holding one name twice does not hold two
 rules.
+
+`candidates` is counted per rule rather than per line, and so is everything beside it. A hosts
+line of one address and three names is one line and three candidates, because it is three
+rules somebody wrote. The invalid share divides one of these by another
+(`02-atomic-list-compilation.md`), so both have to count the same thing: counting candidates
+per line made a hosts line with one bad name in it read as 200 percent invalid. Found by
+review, twice.
 
 ### The matcher: reversed labels, length-prefixed, in one buffer
 
@@ -611,11 +619,25 @@ request allocates only where it prints the rule for the log row.
       blocking that is silently the default.
 - [ ] The blocking test in `pipeline`, after the protocol checks and before the cache, with
       the log row carrying `block_list` and `block_rule`.
-- [ ] The HTTPS client: TLS through rustls with the platform trust store, https only, three
-      redirects at most, gzip with the limit on the decoded stream, and the timeout.
+- [x] The HTTPS client: TLS through rustls with the platform trust store, https only, three
+      redirects at most, gzip with the limit on the decoded stream, and the timeout. It is
+      `ariadne/src/blocklists/fetch.rs`, tested against a local TLS server with a certificate
+      the test generates, so the handshake in the tests is a real one. The gzip limit is fed in
+      one kilobyte pieces and the decoded bytes are counted after each: gzip allows about 1032
+      to 1, so the limit can be passed by about a megabyte before the read stops, and that is
+      the bound rather than one byte.
+- [ ] Two hardenings review found in that client, neither of them cheap. A redirect is a blind
+      request to wherever the publisher points, including an address on this network, and
+      nothing refuses one: what it buys an attacker is a request with no reply they can read,
+      and the operator chose the publisher. And a `path` source is read by walking the path and
+      checking each step, which a link arriving between a step's check and the open still gets
+      past. `openat` with `O_NOFOLLOW` per step is what closes it.
 - [ ] A `path` source read on the same timer, with size and modification time in place of
       the entity tag. It checks the path again as it opens the file: the check in `config`
-      runs when the revision is made, and a symbolic link can arrive after that.
+      runs when the revision is made, and a symbolic link can arrive after that. (The read
+      and the re-check are in `ariadne/src/blocklists/refresh.rs`, and the size and the
+      modification time as validators wait for the artifact in
+      `02-atomic-list-compilation.md`.)
 - [ ] `ariadne blocklist import` and `export` for the manual entries, all or nothing,
       through the write path, with their rows in `manual/cli.md`.
 - [x] A fuzz target for `read_line`, with seeds from the real formats. It holds the reader

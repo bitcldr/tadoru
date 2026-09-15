@@ -28,6 +28,16 @@ tracing-subscriber.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true
+# Fetching a blocklist over HTTPS. The refresh task owns the client, so the crates the
+# request path depends on carry no socket
+# (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+rustls.workspace = true
+tokio-rustls.workspace = true
+rustls-native-certs.workspace = true
+# The body arrives gzipped where the origin offers it, and the byte limit applies to what
+# comes out of the decoder.
+flate2.workspace = true
+blocklist.workspace = true
 sha2.workspace = true
 serde_json.workspace = true
 metrics-exporter-prometheus.workspace = true
@@ -38,3 +48,6 @@ workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 toml.workspace = true
+# A certificate the tests of the fetch can trust, so the TLS path is tested against a real
+# handshake rather than mocked away.
+rcgen.workspace = true

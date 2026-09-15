@@ -1,0 +1,625 @@
+//! The task that keeps the sources current.
+//!
+//! One pass per interval, one source at a time. A pass fetches a body, reads it with the
+//! `blocklist` reader, and says what it found. The gates, the artifact on disk, the compiled
+//! sets the query path reads and the records an operator asks about are
+//! `02-atomic-list-compilation.md`, and this is the shape they grow into.
+//!
+//! What it does today: it proves a source is reachable and readable, and it says so in the
+//! log with every count. An operator who names a list sees whether this machine can fetch it,
+//! how many rules it holds, and how that compares with the count the publisher declares. What
+//! it does not do yet: keep the compiled set, so nothing is blocked by a name in a source.
+//!
+//! Sequential rather than parallel. Three lists are three fetches of a few megabytes and one
+//! sort each, and doing them together on a machine with one core is how a refresh becomes
+//! something an operator notices.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use blocklist::{Compiler, Counts, Rules};
+use config::blocking::{Origin, Source};
+use config::{Live, Roots};
+
+use crate::blocklists::fetch::{Asking, Fetched, Fetcher, Problem};
+
+/// How long to wait before trying a source that did not arrive.
+///
+/// A boot often runs before the network is up. `02-atomic-list-compilation.md` makes this a
+/// backoff per source, and one short wait for the whole pass is what this slice has.
+pub const RETRY: Duration = Duration::from_secs(30);
+
+/// How long between passes, until `refresh_hours` arrives with
+/// `02-atomic-list-compilation.md`.
+///
+/// Both publishers declare an expiry of hours, and the lists change daily. A day is the
+/// number that costs a publisher the least while keeping a list fresh enough to be worth
+/// having.
+pub const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The most of the interval that jitter adds, as a fraction.
+///
+/// Every Ariadne fetching one list at midnight is a bill somebody else pays
+/// (`01-blocklist-engine.md`).
+const JITTER: u32 = 10;
+
+/// The most decoded bytes one source may hold.
+///
+/// The biggest list on offer is Hagezi's threat feed at about 46 megabytes of text, so this is
+/// room for it and a bound on what a source can ask this machine to hold
+/// (`02-atomic-list-compilation.md`).
+pub const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// How long one fetch may take.
+pub const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The fewest rules a published source may compile to.
+///
+/// An empty body, or a maintenance page, compiles into a set that blocks nothing and says
+/// nothing. A published list of fewer than a hundred names is one this gate would rather
+/// refuse than serve, and `02-atomic-list-compilation.md` makes the number a setting per
+/// source for the publisher who really does list forty names.
+pub const MIN_RULES: u32 = 100;
+
+/// The fewest rules a file source may compile to.
+///
+/// A file in the config root is a list the operator wrote, and three names they typed are
+/// three names they meant. The gate above is about a publisher whose body arrived empty, which
+/// is not a thing a local file does. What a local file does do is get truncated, so zero rules
+/// is still refused. Found by running the server against a file of one name.
+pub const MIN_RULES_FROM_A_FILE: u32 = 1;
+
+/// The most of a body's candidate lines that may be invalid, as a percentage.
+///
+/// An HTML error page from a proxy reads as thousands of invalid lines. A candidate line is
+/// one that is neither blank nor a comment.
+pub const MAX_INVALID_PERCENT: u32 = 20;
+
+/// What one pass did with one source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// The body was read, and this is what it held.
+    Read(Counts),
+    /// The origin says the body this server has is current. Nothing was read.
+    Unchanged,
+    /// The body arrived and is not a list this server will use.
+    Refused(String),
+    /// The source could not be reached at all.
+    Unreachable(String),
+}
+
+/// Run a pass for every source the current revision names, then wait, forever.
+///
+/// The first pass is immediate and unjittered: an operator who names a list wants to know now
+/// whether this machine can fetch it.
+pub async fn keep_current(live: Arc<Live>, roots: Roots, fetcher: Option<Fetcher>) {
+    // A change to the configuration wakes this, so a source somebody just named is fetched now
+    // rather than at the next interval. Without it, naming a list and watching nothing happen
+    // for a day is the first thing an operator meets.
+    let mut changed = live.changed();
+    let mut ran_for = live.revision();
+    loop {
+        let sources: Vec<Source> = live.snapshot().blocking.sources().to_vec();
+        if sources.is_empty() {
+            tracing::debug!("no blocklist source is configured, so there is nothing to fetch");
+        }
+        let mut waiting = INTERVAL;
+        for source in &sources {
+            let outcome = pass(fetcher.as_ref(), source, &roots).await;
+            // A source that did not arrive is tried again soon rather than tomorrow. The first
+            // pass of a boot often runs before the network is up, and waiting a day for that is
+            // a server that blocks nothing all day (`02-atomic-list-compilation.md`).
+            if matches!(outcome, Outcome::Unreachable(_) | Outcome::Refused(_)) {
+                waiting = waiting.min(RETRY);
+            }
+            say(source, &outcome);
+        }
+        ran_for = live.revision().max(ran_for);
+
+        // Whichever comes first: the interval, or a revision this has not read yet. The
+        // channel can skip values, so the revision number is what decides rather than the
+        // wake-up itself (`07-hot-reload.md`).
+        loop {
+            let waited = tokio::select! {
+                _ = tokio::time::sleep(next(waiting)) => break,
+                changed = changed.changed() => changed,
+            };
+            if waited.is_err() {
+                // The sender is gone, which means the server is stopping.
+                return;
+            }
+            if live.revision() > ran_for {
+                break;
+            }
+        }
+    }
+}
+
+/// One source: get its body, read it, and say what it held.
+///
+/// The fetcher is optional because a machine whose certificate store gave nothing usable can
+/// still read a file in its own config root. Gating both on TLS made a local list depend on
+/// something it never touches. Found by review.
+pub async fn pass(fetcher: Option<&Fetcher>, source: &Source, roots: &Roots) -> Outcome {
+    let body = match source.origin() {
+        Origin::Url(url) => {
+            let Some(fetcher) = fetcher else {
+                return Outcome::Unreachable(String::from(
+                    "this machine has no certificate store this build can use, so nothing is \
+                     fetched over https",
+                ));
+            };
+            let asking = Asking {
+                url: url.clone(),
+                // The validators arrive with the artifact that remembers them
+                // (`02-atomic-list-compilation.md`). Until then every pass is unconditional.
+                etag: None,
+                modified: None,
+                limit: MAX_SOURCE_BYTES,
+                timeout: FETCH_TIMEOUT,
+            };
+            match fetcher.fetch(&asking).await {
+                Ok(Fetched::Body { bytes, .. }) => bytes,
+                Ok(Fetched::NotModified) => return Outcome::Unchanged,
+                Err(Problem::TooLarge { bytes, limit }) => {
+                    return Outcome::Refused(format!(
+                        "the body is more than {limit} bytes decoded, and this read {bytes}"
+                    ));
+                }
+                Err(Problem::Unreachable(said)) => return Outcome::Unreachable(said),
+            }
+        }
+        Origin::Path(path) => {
+            // On a blocking thread. Reading 46 megabytes from a disk on the runtime's own
+            // thread stalls every query that thread was going to answer. Found by review.
+            let root = roots.config.path.clone();
+            let inside = path.clone();
+            match tokio::task::spawn_blocking(move || read_source(&root, &inside, MAX_SOURCE_BYTES))
+                .await
+            {
+                Ok(Ok(bytes)) => bytes,
+                // The same answers a fetch gives, so a file past the limit is refused rather
+                // than reported as a file that could not be reached. Found by review.
+                Ok(Err(Problem::TooLarge { bytes, limit })) => {
+                    return Outcome::Refused(format!(
+                        "the file is more than {limit} bytes, and this read {bytes}"
+                    ));
+                }
+                Ok(Err(Problem::Unreachable(said))) => return Outcome::Unreachable(said),
+                Err(error) => {
+                    return Outcome::Unreachable(format!("reading the file failed: {error}"));
+                }
+            }
+        }
+    };
+
+    // The read and the compile are on a blocking thread. Two million names is a sort that
+    // takes seconds, and this runs beside the query path.
+    //
+    // The cheap gate is inside, between the read and the sort. That is the order
+    // `02-atomic-list-compilation.md` sets, and the reason is that an HTML error page must not
+    // reach a sort. Running it after `finish` paid for the compile of every body that was
+    // never going to be used. Found by review.
+    let reading = source.reading();
+    let origin = source.origin().clone();
+    let read = tokio::task::spawn_blocking(move || {
+        let mut compiler = Compiler::new(reading);
+        compiler.read_body(&body)?;
+        if let Err(why) = a_list(&compiler.counts()) {
+            return Ok(Err(why));
+        }
+        let (rules, counts) = compiler.finish();
+        Ok::<_, blocklist::BlocklistError>(Ok((rules, counts)))
+    })
+    .await;
+
+    let (rules, counts) = match read {
+        Ok(Ok(Ok(read))) => read,
+        Ok(Ok(Err(why))) => return Outcome::Refused(why),
+        Ok(Err(error)) => return Outcome::Refused(error.to_string()),
+        // A panic in the reader is a defect in this build, not a source that could not be
+        // reached. Saying so is what makes it findable. Found by review.
+        Err(error) => {
+            return Outcome::Refused(format!("this build could not read the body: {error}"));
+        }
+    };
+
+    match enough(&counts, &rules, &origin) {
+        Ok(()) => Outcome::Read(counts),
+        Err(why) => Outcome::Refused(why),
+    }
+}
+
+/// The cheap gate: whether this body reads as a list at all.
+///
+/// It runs on the counts before the sets are sorted, so an HTML error page is refused without
+/// being compiled. A candidate line is one that was meant to be a rule, so a file of comments
+/// does not divide by nothing.
+pub fn a_list(counts: &Counts) -> Result<(), String> {
+    if counts.candidates == 0 {
+        return Ok(());
+    }
+    // Multiplied rather than divided. `21 * 100 / 101` is 20, so a fifth and a bit passed a
+    // gate set at a fifth. Found by review.
+    let over = u64::from(counts.invalid) * 100
+        > u64::from(counts.candidates) * u64::from(MAX_INVALID_PERCENT);
+    if over {
+        return Err(format!(
+            "{} of its {} rule lines are not names, and a list is allowed \
+             {MAX_INVALID_PERCENT} percent",
+            counts.invalid, counts.candidates
+        ));
+    }
+    Ok(())
+}
+
+/// The floor: whether this body holds enough block rules to be worth having.
+///
+/// It needs the compiled sets, because what counts is unique block rules rather than lines. A
+/// source of nothing but allow rules blocks nothing, and counting every rule let one pass.
+/// Found by review.
+pub fn enough(counts: &Counts, rules: &Rules, origin: &Origin) -> Result<(), String> {
+    let floor = match origin {
+        Origin::Url(_) => MIN_RULES,
+        Origin::Path(_) => MIN_RULES_FROM_A_FILE,
+    };
+    let blocks = u32::try_from(rules.block_rules()).unwrap_or(u32::MAX);
+    if blocks < floor {
+        return Err(format!(
+            "it holds {blocks} block rules out of {} rules, and the fewest this source is \
+             allowed is {floor}",
+            counts.rules
+        ));
+    }
+    Ok(())
+}
+
+/// One file source, read from inside the config root.
+///
+/// The path was checked when the revision was made, and a symbolic link can arrive after that
+/// (`01-blocklist-engine.md`). So this checks every step again as it reads, rather than
+/// trusting the earlier check.
+///
+/// What is left, and what closes it: a link that arrives between a step's check and the open
+/// is still followed. Closing that needs the path walked with `openat` and `O_NOFOLLOW`, which
+/// is a task in `02-atomic-list-compilation.md`. Whoever can make such a link can write the
+/// config root, which is the service account or root.
+fn read_source(
+    root: &std::path::Path,
+    inside: &std::path::Path,
+    limit: u64,
+) -> Result<Vec<u8>, Problem> {
+    // Every step from the root down, so a link at a directory is caught as well as a link at
+    // the file. The check in `config` does the same when the revision is made. Found by review
+    // of a check that looked only at the last step.
+    let mut walked = root.to_path_buf();
+    for part in inside.components() {
+        walked.push(part);
+        let found = std::fs::symlink_metadata(&walked).map_err(|error| {
+            Problem::Unreachable(format!("{} does not read: {error}", walked.display()))
+        })?;
+        if found.file_type().is_symlink() {
+            return Err(Problem::Unreachable(format!(
+                "{} is a symbolic link, and a source file is a file inside the config root",
+                walked.display()
+            )));
+        }
+    }
+    read_file(&walked, limit)
+}
+
+/// One file, bounded the same way a fetch is.
+///
+/// Asking the open handle whether it is a link answers nothing, because opening a link follows
+/// it: what the handle describes is the target. What works is to look at the path without
+/// following it, open it, and then prove the two are the same file.
+fn read_file(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, Problem> {
+    use std::io::Read as _;
+
+    let unreadable = |error: std::io::Error| {
+        Problem::Unreachable(format!("{} does not read: {error}", path.display()))
+    };
+
+    let named = std::fs::symlink_metadata(path).map_err(unreadable)?;
+    if named.file_type().is_symlink() {
+        return Err(Problem::Unreachable(format!(
+            "{} is a symbolic link, and a source file is a file inside the config root",
+            path.display()
+        )));
+    }
+    if !named.is_file() {
+        return Err(Problem::Unreachable(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    let opened = file.metadata().map_err(unreadable)?;
+    same_file(&named, &opened, path)?;
+
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > limit {
+        return Err(Problem::TooLarge {
+            bytes: bytes.len() as u64,
+            limit,
+        });
+    }
+    Ok(bytes)
+}
+
+/// Whether the file that was opened is the file the path named.
+///
+/// A link that replaced the **last** step between the two calls makes them different files, and
+/// the device and the inode are what say so. That is all it closes. A directory on the way
+/// replaced between its own check and the open is still followed, and closing that needs the
+/// walk done with `openat` and `O_NOFOLLOW`, which is a task in
+/// `02-atomic-list-compilation.md`. Review was right to ask which race this really covers.
+#[cfg(unix)]
+fn same_file(
+    named: &std::fs::Metadata,
+    opened: &std::fs::Metadata,
+    path: &std::path::Path,
+) -> Result<(), Problem> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    match named.dev() == opened.dev() && named.ino() == opened.ino() {
+        true => Ok(()),
+        false => Err(Problem::Unreachable(format!(
+            "{} changed while it was being opened, so it was not read",
+            path.display()
+        ))),
+    }
+}
+
+/// Nothing to compare on a platform without inodes, so the check above stands on its own.
+#[cfg(not(unix))]
+fn same_file(
+    _named: &std::fs::Metadata,
+    _opened: &std::fs::Metadata,
+    _path: &std::path::Path,
+) -> Result<(), Problem> {
+    Ok(())
+}
+
+/// How long until the next pass, with jitter.
+///
+/// The jitter is a tenth of the wait at most, so a short retry stays short.
+fn next(waiting: Duration) -> Duration {
+    let most = waiting.as_secs() / u64::from(JITTER);
+    let spread = match most {
+        0 => 0,
+        most => {
+            // The clock is the source of the jitter. Nothing here needs an unpredictable
+            // number: what it has to avoid is every server asking at the same second.
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|since| since.as_nanos())
+                .unwrap_or_default();
+            u64::try_from(now % u128::from(most)).unwrap_or_default()
+        }
+    };
+    waiting.saturating_add(Duration::from_secs(spread))
+}
+
+/// One line per source, at the level its outcome deserves.
+fn say(source: &Source, outcome: &Outcome) {
+    let id = source.id().as_str();
+    match outcome {
+        Outcome::Read(counts) => tracing::info!(
+            source = id,
+            lines = counts.lines,
+            rules = counts.rules,
+            duplicates = counts.duplicates,
+            ignored = counts.ignored,
+            unsupported = counts.unsupported,
+            invalid = counts.invalid,
+            "read a blocklist source"
+        ),
+        Outcome::Unchanged => {
+            tracing::debug!(source = id, "the source has not changed");
+        }
+        // "keeps what it had" is what this says once a compiled set is kept
+        // (`02-atomic-list-compilation.md`). Nothing is kept yet, so the message does not
+        // claim it. Found by review.
+        Outcome::Refused(why) => tracing::warn!(
+            source = id,
+            reason = why.as_str(),
+            "a blocklist source was refused"
+        ),
+        Outcome::Unreachable(why) => tracing::warn!(
+            source = id,
+            reason = why.as_str(),
+            "a blocklist source could not be reached"
+        ),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn counts(lines: u32, candidates: u32, rules: u32, invalid: u32) -> Counts {
+        Counts {
+            lines,
+            candidates,
+            rules,
+            duplicates: 0,
+            ignored: lines.saturating_sub(candidates),
+            unsupported: 0,
+            invalid,
+        }
+    }
+
+    /// One set of block rules, for the floor gate to count.
+    fn blocks(names: &[&str]) -> Rules {
+        let mut compiler = blocklist::Compiler::new(blocklist::Reading::default());
+        for name in names {
+            compiler
+                .add(blocklist::Line::Block {
+                    name: blocklist::Name::new(name.as_bytes()).expect("a name"),
+                    subtree: true,
+                })
+                .expect("room for it");
+        }
+        compiler.finish().0
+    }
+
+    /// One set of allow rules and nothing else, which blocks nothing.
+    fn allows(names: &[&str]) -> Rules {
+        let mut compiler = blocklist::Compiler::new(blocklist::Reading::default());
+        for name in names {
+            compiler
+                .add(blocklist::Line::Allow {
+                    name: blocklist::Name::new(name.as_bytes()).expect("a name"),
+                    subtree: true,
+                })
+                .expect("room for it");
+        }
+        compiler.finish().0
+    }
+
+    fn published() -> Origin {
+        Origin::Url(String::from("https://example.com/l"))
+    }
+
+    fn ours() -> Origin {
+        Origin::Path(std::path::PathBuf::from("blocklists/ours.txt"))
+    }
+
+    /// A real list reads as a list, and holds enough to be worth having.
+    #[test]
+    fn a_real_list_passes_the_gates() {
+        let counts = counts(223_233, 223_220, 223_220, 0);
+        assert!(a_list(&counts).is_ok());
+        let names: Vec<String> = (0..200).map(|at| format!("n{at}.example.com")).collect();
+        let rules = blocks(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(enough(&counts, &rules, &published()).is_ok());
+    }
+
+    /// An HTML error page reads as invalid lines, and the share is what says so.
+    #[test]
+    fn a_body_that_is_not_a_list_is_refused() {
+        let said = a_list(&counts(1000, 1000, 200, 800)).expect_err("not a list");
+        assert!(said.contains("800"), "{said}");
+        assert!(said.contains(&MAX_INVALID_PERCENT.to_string()), "{said}");
+    }
+
+    /// The share is a fifth, not a fifth rounded down. Dividing let 20.79 percent through.
+    #[test]
+    fn the_invalid_share_is_not_rounded_in_a_publisher_s_favour() {
+        // 21 of 101 is 20.79 percent, which is more than 20.
+        let said = a_list(&counts(101, 101, 80, 21)).expect_err("past the share");
+        assert!(said.contains("21"), "{said}");
+        // 20 of 100 is exactly the share, which is allowed.
+        assert!(a_list(&counts(100, 100, 80, 20)).is_ok());
+    }
+
+    /// A published body that holds almost nothing compiles into a set that blocks nothing.
+    #[test]
+    fn a_published_body_with_too_few_rules_is_refused() {
+        let counts = counts(10, 10, 10, 0);
+        let rules = blocks(&["a.example.com"]);
+        let said = enough(&counts, &rules, &published()).expect_err("too few");
+        assert!(said.contains(&MIN_RULES.to_string()), "{said}");
+    }
+
+    /// A source of nothing but allow rules blocks nothing, whatever its rule count says.
+    #[test]
+    fn a_source_of_only_allow_rules_is_refused() {
+        let names: Vec<String> = (0..200).map(|at| format!("n{at}.example.com")).collect();
+        let rules = allows(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let counts = counts(200, 200, 200, 0);
+        let said = enough(&counts, &rules, &published()).expect_err("it blocks nothing");
+        assert!(said.contains("0 block rules"), "{said}");
+    }
+
+    /// A file the operator wrote is not held to a publisher's floor. Three names they typed
+    /// are three names they meant, and only an empty file is a mistake.
+    #[test]
+    fn a_file_source_holds_as_few_names_as_the_operator_wrote() {
+        let wrote = counts(3, 3, 3, 0);
+        assert!(enough(&wrote, &blocks(&["a.example.com"]), &ours()).is_ok());
+        let empty = counts(2, 0, 0, 0);
+        let said = enough(&empty, &blocks(&[]), &ours()).expect_err("nothing at all");
+        assert!(said.contains("0 block rules"), "{said}");
+    }
+
+    /// A file of comments does not divide by nothing.
+    #[test]
+    fn a_body_of_comments_divides_by_nothing_and_reaches_the_floor() {
+        let counts = counts(500, 0, 0, 0);
+        assert!(a_list(&counts).is_ok(), "no candidate line is no share");
+        let said = enough(&counts, &blocks(&[]), &published()).expect_err("no rules");
+        assert!(said.contains("0 block rules"), "{said}");
+    }
+
+    /// A path source is read with the same bound a fetch has.
+    #[test]
+    fn a_file_source_is_read_and_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ours.txt"), "ads.example.com\n").unwrap();
+        assert_eq!(
+            read_source(dir.path(), std::path::Path::new("ours.txt"), 1024).unwrap(),
+            b"ads.example.com\n".to_vec()
+        );
+
+        std::fs::write(dir.path().join("big.txt"), vec![b'a'; 2048]).unwrap();
+        let said = read_source(dir.path(), std::path::Path::new("big.txt"), 1024)
+            .expect_err("past the bound");
+        assert!(
+            matches!(said, Problem::TooLarge { limit: 1024, .. }),
+            "{said:?}"
+        );
+
+        assert!(read_source(dir.path(), std::path::Path::new("nowhere.txt"), 1024).is_err());
+    }
+
+    /// A link that arrived after the revision was made is refused as the file is read, at the
+    /// last step of the path and at a directory on the way. The first version of this test
+    /// made no link at all, so it passed against code that could not catch one. Found by
+    /// review.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_arrived_later_is_refused_as_it_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "somebody.else\n").unwrap();
+
+        // A link where the file should be.
+        std::os::unix::fs::symlink(outside.path().join("secret.txt"), root.join("ours.txt"))
+            .unwrap();
+        let said = read_source(root, std::path::Path::new("ours.txt"), 1024)
+            .expect_err("a link is not a source file");
+        assert!(said.to_string().contains("symbolic link"), "{said}");
+
+        // And a link at a directory on the way, with a real file behind it.
+        std::os::unix::fs::symlink(outside.path(), root.join("lists")).unwrap();
+        let said = read_source(root, std::path::Path::new("lists/secret.txt"), 1024)
+            .expect_err("a link on the way out is not a way out");
+        assert!(said.to_string().contains("symbolic link"), "{said}");
+
+        // A real file inside the root still reads.
+        std::fs::create_dir(root.join("real")).unwrap();
+        std::fs::write(root.join("real/ours.txt"), "ads.example.com\n").unwrap();
+        assert_eq!(
+            read_source(root, std::path::Path::new("real/ours.txt"), 1024).unwrap(),
+            b"ads.example.com\n".to_vec()
+        );
+    }
+
+    /// The jitter is inside the tenth it promises.
+    #[test]
+    fn the_interval_carries_jitter_and_no_more() {
+        for waiting in [INTERVAL, RETRY] {
+            let waited = next(waiting);
+            assert!(waited >= waiting, "{waited:?}");
+            assert!(waited <= waiting + waiting / JITTER, "{waited:?}");
+        }
+    }
+}
