@@ -222,7 +222,12 @@ parses.
 
 Targets in `dns-proto`: `name_parse`, `rdata_parse`, `header_parse`,
 `record_parse`, `message_parse`, `write_within`. In `pipeline`: `pipeline`. In
-`blocklist`: `read_line`. See `docs/01-wire-format-and-transports/08-fuzzing.md`.
+`blocklist`: `read_line` and `artifact_decode`. See
+`docs/01-wire-format-and-transports/08-fuzzing.md`.
+
+`artifact_decode` reads a binary format, so its seeds are written by the encoder
+rather than by hand: `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p blocklist seeds`.
+Refresh them in the same commit as a change to the format.
 
 ## Commit messages
 

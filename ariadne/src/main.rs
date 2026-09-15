@@ -485,6 +485,18 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                 .into(),
         );
     };
+    // The blocklists this server already has, before anything is bound. A listener that starts
+    // first answers the first queries of every restart with no blocklists at all, which is a
+    // window of a house being unprotected after every upgrade. This is not a fetch: it reads what
+    // is in the state root, and the refresh task fetches afterwards
+    // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`). Found by review.
+    let held = manager.snapshot_of(revision)?;
+    runtime.block_on(blocklist_sources::load(
+        &roots,
+        held.blocking.sources(),
+        &compiled,
+    ));
+
     if live.revision() != revision {
         let snapshot = manager.snapshot_of(revision)?;
         reload.bind_for(&snapshot).map_err(|problem| {
