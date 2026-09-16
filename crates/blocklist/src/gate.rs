@@ -77,6 +77,37 @@ impl Limits {
     /// short by a proxy or a full disk is the case this catches, and it passes every other gate.
     pub const DRIFT_PERCENT: u32 = 5;
 
+    /// The most decoded bytes an operator may allow one source to hold.
+    ///
+    /// Twice the default, which is twice the biggest list published. It is also what `store` reads a
+    /// stored body back at, because a body this server wrote and then would not read is a source
+    /// that refetches at every start and says nothing about why. Found by review of a ceiling set
+    /// without that number in mind.
+    pub const BYTES_CEILING: u64 = 2 * Self::BYTES;
+
+    /// The most bytes an operator may allow one compiled set to take.
+    ///
+    /// The artifact reader reads a quarter more than this and no further
+    /// (`crate::artifact::MAX_BYTES`), and the artifact holds the compiled set. So a set past this
+    /// is one this build writes and then cannot read, which costs a fetch of that source at every
+    /// start. The number is derived from the reader's own bound rather than written twice.
+    ///
+    /// It is the default as well, so this setting lowers the limit rather than raising it. Lowering
+    /// is what a small machine wants, and raising it wants a bigger artifact reader first.
+    pub const COMPILED_BYTES_CEILING: usize = (crate::artifact::MAX_BYTES as usize) * 4 / 5;
+
+    /// The most rules an operator may ask a floor for.
+    ///
+    /// The biggest list published holds about 2.4 million names, so a floor past ten million is a
+    /// gate nothing passes.
+    pub const RULES_CEILING: u32 = 10_000_000;
+
+    /// The fewest bytes an operator may allow, for either byte limit.
+    ///
+    /// A limit of no bytes is a source that can never arrive. A kilobyte is the smallest list
+    /// anybody means.
+    pub const BYTES_FLOOR: u64 = 1024;
+
     /// The limits for a published list.
     #[must_use]
     pub fn published() -> Self {
@@ -115,9 +146,22 @@ impl Default for Limits {
 // `notalist` is a puzzle.
 #[serde(rename_all = "kebab-case", tag = "gate")]
 pub enum Refusal {
-    /// The decoded body is bigger than a source may be.
+    /// The decoded body is bigger than a source may be, and this server read the whole of it.
+    ///
+    /// A body already on disk, or a file in the config root, whose size is known exactly.
     #[error("its body is {bytes} bytes decoded, and one source holds {limit}")]
     TooLarge { bytes: u64, limit: u64 },
+
+    /// The read stopped because the body passed the limit while it was arriving.
+    ///
+    /// A different answer from `TooLarge`, and not because of where it came from. Nobody here knows
+    /// how big the body is: the read stopped, so `read` is how much arrived rather than the size of
+    /// the thing. A refusal that reported it as the size would name a number the publisher's file
+    /// does not have, and a compressed body can be far bigger than the bytes that arrived. Nothing
+    /// carries a checksum or a declared expiry either, because neither exists for half a body. Found
+    /// by review.
+    #[error("its body passed the {limit} bytes one source holds, and this read {read} of it")]
+    TooLargeToRead { read: u64, limit: u64 },
 
     /// Too many of its lines are not names, which is what an error page reads as.
     #[error(

@@ -624,16 +624,49 @@ with no filesystem and no server.
       blocking a body that was read and gated, and the cost is one fetch at the next start.
       Review argued that the pass should keep the old set instead, and that is the one finding of
       its round I did not take.
-- [ ] The pass in `blocklist-sources`: fetch, read, cheap gates, compile, content gates,
-      publish, with an `Outcome` per source. (The fetch, the read, the compile, the two gates that
-      need only the counts, the `Outcome`, the publish that makes a set current and the publish
-      that writes the pair to disk are in `crates/blocklist-sources/src/refresh.rs`. What is left
-      is the content gates that need a history: the continuity share, the declared count and the
-      duplicate publisher.)
-- [ ] `admissible`: the decoded size, the invalid share, the floor, the continuity overlap, the
-      declared count and the compiled size, each with its numbers. **Per-source overrides for the
-      thresholds are what is left**: they are keys in `blocking.toml`, so they need the rows in
-      `manual/configuration.md` that a test holds the page to.
+- [x] The pass in `blocklist-sources`: fetch, read, cheap gates, compile, content gates,
+      publish, with an `Outcome` per source. It is `crates/blocklist-sources/src/refresh.rs`: the
+      fetch, the read, the two gates that need only the counts, the compile, the four gates that
+      need the compiled set, the publish that makes a set current, and the publish that writes the
+      pair to disk. Only the continuity gate needs a history, which is the set that is serving. The
+      declared count needs the body's own header, and the duplicate warning needs the checksums of
+      the pass it is in.
+- [x] `admissible`: the decoded size, the invalid share, the floor, the continuity overlap, the
+      declared count and the compiled size, each with its numbers.
+      Every one of the six is a setting in `blocking.toml` and a key on one source, with its row in
+      `manual/configuration.md` and its prose in the shipped file. The order is the source's own
+      number, then the file's, then the default for the kind of source, for all six. The kind decides
+      the defaults and nothing else: a `path` source starts from a floor of one rule rather than a
+      hundred, and a number at the top of the file still applies to it. The first version let a
+      `path` source ignore the file's `min_rules`, and review argued that a number written at the top
+      of a file and quietly ignored for one source is worse than a refusal an operator can read.
+      The bounds are checked where the revision is: a percentage above a hundred is a gate nothing
+      passes, a floor of no rules is not a floor, and a body of no bytes is a source that can never
+      arrive. Three of the six turn their own gate off at the end of their range, and each says so
+      in the manual: `min_share_percent = 0` is the way past the continuity gate for a publisher who
+      rewrites their list, and the two shares at a hundred are for a file that is unusual in that one
+      way. Review asked for a check on impossible combinations, such as a floor of 1000 rules under a
+      compiled limit of a kilobyte. Not taken: the refusal already names the gate, the number and the
+      source, so the operator reads which of their own numbers stopped the body.
+      `max_source_bytes` is also the cap on the read itself, for a fetch and for a file, so a body
+      past the number never lands in memory whole. The peak of a pass is a multiple of that: the body,
+      the arenas the compile builds, the sorted buffers, and the artifact's own buffer. So the number
+      bounds a source's body rather than the pass over it, and the ceiling is twice the default rather
+      than a number anybody's machine has to hold ten times over.
+      The two ceilings come from what this build can read back rather than from a round number.
+      `max_source_bytes` stops at twice its default because that is what the stored-body reader
+      accepts, and `max_compiled_bytes` stops at its own default because the artifact reader accepts a
+      quarter more than that and the artifact holds the compiled set. Both were higher in the version
+      review read, which would have written files this build then refuses to load: the cost is a fetch
+      of that source at every start, and the log line for it does not say why.
+      A number an operator changes is applied at once. The deadline a source waits on carries the
+      numbers it was set under, so a floor somebody lowered to get past a refusal is tried while they
+      are still watching rather than tomorrow. A pass that gated a body under the numbers of an older
+      revision publishes nothing, the same as one whose source left the file. Both found by review.
+      A body that arrives half way and is stopped at the limit gets its own refusal, `TooLargeToRead`,
+      because nobody knows how big it is: the read stopped, so the number is what arrived rather than
+      the size of the thing, and a compressed body can be far bigger. It carries no checksum and no
+      declared expiry either, because neither exists for half a body. Found by review.
       The six gates themselves are built. They are `blocklist::gate`, which is pure, so every gate
       is a unit test with no filesystem and no server. `Limits` carries the six numbers and
       `Refusal` carries what each refusal found beside what it allows, so the record and the API
@@ -679,7 +712,9 @@ with no filesystem and no server.
       fingerprint changed is due now: without that, fixing a typo in an address waited a day. Only
       a host that did not answer gets the half-minute retry. A body that arrived and was refused
       waits its ordinary interval, because a publisher has to change that body and asking them for
-      it twice a minute is a way for one refused list to hold this server at 30-second requests.
+      it twice a minute is a way for one refused list to hold this server at 30-second requests. A
+      refusal carries the expiry the refused body declared, so a list that says one hour is asked
+      again in an hour: the fix for whatever the gate refused arrives on the publisher's cadence.
       The jitter is on the deadline only. Jittering the sleep as well gave a total of up to a fifth
       where the promise is a tenth. Five findings of the review of this slice are in this paragraph.
       `refresh_hours` and `min_refresh_minutes` are new keys in
@@ -765,7 +800,8 @@ with no filesystem and no server.
       needs, and holds the encoder and the decoder to each other. 30.8 million runs found no
       crash, and it is in both CI fuzz matrices. Its seeds are written by the encoder:
       `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p blocklist seeds`.
-- [ ] `manual/blocking.md` gains the refusals and the way past the continuity gate.
+- [ ] `manual/blocking.md` gains the refusals. The way past the continuity gate is there:
+      `min_share_percent = 0` on that source, beside the table naming the setting behind each gate.
       `manual/troubleshooting.md` gains the refusals an operator meets.
 
 ## Testing

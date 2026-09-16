@@ -273,6 +273,70 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 
 #: }}}
 
+#: What a body has to be to be served {{{
+
+#: A body that arrives is tested against six numbers, two of them before it is
+#: compiled and four after. A body that fails one is not served, and the source
+#: keeps what it had. What they are for is the failure nothing else notices: a
+#: list that answers with a maintenance page, or a download a proxy cut short.
+#: Both compile into a set that blocks less than it should, and a name that is
+#: not in a set is a name this server forwards.
+#:
+#: Every number here is also a key on a source, where one list is not like the
+#: others. A source's own number wins over the file's. Three of them turn their
+#: own check off at the end of their range, and each says so below.
+
+#: The most decoded bytes one source's body may hold.
+#:
+#: Between 1024 bytes and 128 mebibytes, which is 134217728. The biggest list
+#: published is about 46 megabytes of text.
+
+# max_source_bytes = 67108864
+
+#: How much of a body's rule lines may hold no usable name, as a percentage. An
+#: error page from a web server reads as thousands of unreadable lines.
+#:
+#: Between 0 and 100 percent. A hundred turns this check off.
+
+# max_invalid_percent = 20
+
+#: The fewest block rules a list may compile to. An empty body, or a maintenance
+#: page, compiles into a set that blocks nothing and says nothing.
+#:
+#: Between 1 and 10000000 rules. A source with a path starts from a floor of one
+#: rule rather than a hundred, because a file in this directory is what you
+#: typed. This number applies to it as well, and min_rules on that source is how
+#: you give it a floor of its own.
+
+# min_rules = 100
+
+#: How much of what a source held before a new body must still hold, as a
+#: percentage. A list that lost half its names overnight is a broken publisher
+#: rather than an edit.
+#:
+#: Between 0 and 100 percent. Zero turns this check off, for a publisher who
+#: rewrites their list.
+
+# min_share_percent = 50
+
+#: The most bytes one source's compiled set may take.
+#:
+#: Between 1024 bytes and 268435456, which is the default. The biggest list
+#: published compiles to about 55 megabytes. This number lowers the limit rather
+#: than raising it: a set bigger than the default is one this build writes and
+#: then cannot read back, which costs a fetch of that source at every start.
+
+# max_compiled_bytes = 268435456
+
+#: How far below the count its own header declares a body may read, as a
+#: percentage. A download a proxy cut short passes every other number here.
+#:
+#: Between 0 and 100 percent. A hundred turns this check off.
+
+# max_count_drift_percent = 5
+
+#: }}}
+
 #: Sources {{{
 
 #: A source is a list somebody publishes. Each one is a table, and it needs an
@@ -300,8 +364,8 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 #:     id = "ours"
 #:     path = "blocklists/ours.txt"
 #:
-#: Three more keys are optional per source. Each has a default that is right for
-#: the lists above.
+#: More keys are optional per source. Each has a default that is right for the
+#: lists above.
 #:
 #:     subtree = true
 #:
@@ -322,6 +386,11 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 #: How many hours between reads of this one list. It wins over the file's own
 #: number and over the expiry the publisher declares. Leave it out and the
 #: publisher decides, inside the two settings above.
+#:
+#: The six numbers of the section above are keys on a source as well:
+#: max_source_bytes, max_invalid_percent, min_rules, min_share_percent,
+#: max_compiled_bytes and max_count_drift_percent. A publisher who lists forty
+#: names is real, and their min_rules is their own business.
 #:
 #: This server carries 64 sources at most.
 
@@ -464,17 +533,37 @@ mod tests {
         // default has none of, so comparing every key would compare an empty file with itself.
         let text = uncomment(ConfigFile::Blocking.default_text());
         let written: raw::Blocking = toml::from_str(&text).expect("blocking.toml uncommented");
-        assert_eq!(
+        let written =
             crate::blocking::Blocking::validate(written, Path::new(crate::blocking::FILE))
-                .expect("blocking.toml is valid"),
-            crate::blocking::Blocking::default(),
-            "a default written in blocking.toml is not the default the code uses"
+                .expect("blocking.toml is valid");
+        let default = crate::blocking::Blocking::default();
+        // The two intervals, and then the six numbers a body is held to. The numbers are compared
+        // as the gates get them rather than as the file holds them: a file that writes 100 and a
+        // file that writes nothing both mean the same floor, and the first is what a documented
+        // default looks like.
+        assert_eq!(written.refresh(), default.refresh());
+        assert_eq!(written.refresh_floor(), default.refresh_floor());
+        assert_eq!(
+            written.limits(),
+            blocklist::gate::Limits::published(),
+            "a default written in blocking.toml is not the number the gates use"
         );
+        assert!(
+            written.sources().is_empty(),
+            "the file ships with no source"
+        );
+        assert!(written.blocks().is_empty() && written.allows().is_empty());
         assert_eq!(
             keys(&text),
             vec![
+                String::from("max_compiled_bytes"),
+                String::from("max_count_drift_percent"),
+                String::from("max_invalid_percent"),
+                String::from("max_source_bytes"),
                 String::from("min_refresh_minutes"),
-                String::from("refresh_hours")
+                String::from("min_rules"),
+                String::from("min_share_percent"),
+                String::from("refresh_hours"),
             ],
             "blocking.toml names a setting this test does not know about"
         );

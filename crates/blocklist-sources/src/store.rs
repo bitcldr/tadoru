@@ -51,11 +51,16 @@ const MAX_RECORDS: usize = 64;
 /// with a refusal message each. A file past it is one this build did not write.
 const MAX_ATTEMPTS_BYTES: u64 = 256 * 1024;
 
-/// The most a stored body can be, which is the gate on a fetched one.
+/// The most a stored body can be, which is the most a fetched one may be allowed to be.
 ///
-/// A body on disk is one this server wrote, so it passed that gate already. The bound is here
-/// again because a file on disk is a file anything can have changed.
-const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
+/// A body on disk is one this server wrote, so it passed the gate on its size already. The bound is
+/// here again because a file on disk is a file anything can have changed.
+///
+/// It is the ceiling on `max_source_bytes` rather than that setting's default, because a source
+/// allowed to be bigger than the default writes a body this would then refuse to read. That costs a
+/// fetch of that source at every start, and the log line for it says the body was unusable rather
+/// than too big for this constant. Found by review.
+const MAX_BODY_BYTES: u64 = blocklist::gate::Limits::BYTES_CEILING;
 
 /// Where one source's two files live.
 #[derive(Debug, Clone, PartialEq, Eq)]

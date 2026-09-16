@@ -101,9 +101,43 @@ their cadence and this machine decides what it can afford.
 
 `refresh_hours` on a source wins over both. That is an operator naming a number for one list.
 
+Six more settings decide whether a body that arrived is worth serving. A body that fails one is
+not served and the source keeps what it had, so these are what stop a maintenance page or a
+download a proxy cut short from becoming a list that blocks almost nothing.
+
+| Key                       | Default     | Range                 | What it refuses                                     |
+| ------------------------- | ----------- | --------------------- | --------------------------------------------------- |
+| `max_source_bytes`        | `67108864`  | 1024 to 134217728     | A body holding more decoded bytes than this         |
+| `max_invalid_percent`     | `20`        | 0 to 100              | A body with more of its rule lines than this holding no usable name |
+| `min_rules`               | `100`       | 1 to 10000000         | A published list compiling to fewer block rules than this |
+| `min_share_percent`       | `50`        | 0 to 100              | A body keeping less of what the source held before  |
+| `max_compiled_bytes`      | `268435456` | 1024 to 268435456     | A compiled set bigger than this                     |
+| `max_count_drift_percent` | `5`         | 0 to 100              | A body reading further below its own declared count than this |
+
+Every one of those six is also a key on a source, and a source's own number wins. A publisher
+who lists forty names is real, and their `min_rules` is their own business. Three of the six turn
+their check off at the end of their range: `min_share_percent = 0`, `max_invalid_percent = 100`
+and `max_count_drift_percent = 100`. Each of those is for a publisher whose file is unusual in
+that one way, and each is a check this server then does not make.
+
+A source with a `path` starts from a floor of one rule rather than a hundred, because a file in
+the config root is what you typed and three names are three names. It is a default and not an
+exception: `min_rules` at the top of the file applies to that source as well, and `min_rules` on
+the source itself is how you give it a floor of its own. A file of no rules at all is refused
+whatever you write, because that is a truncation.
+
+A change to one of these twelve settings reads that source again at once, so a number you write
+to get past a refusal is tried while you are still watching.
+
+`max_compiled_bytes` lowers the limit rather than raising it: its range ends at its default,
+because a compiled set bigger than that is one this server writes and then cannot read back at
+the next start. `max_source_bytes` goes to twice its default, and the body kept beside the
+compiled list reads back at that size too.
+
 This build reads the file and checks it. It refuses a revision that names a source or a name
-it cannot use, and the refusal says which one. It also reads every source it names: once when
-the server starts, once whenever you change this file, and then on that source's own interval.
+it cannot use, and the refusal says which one. It reads every source it names once when the
+server starts, and then on that source's own interval. A change to this file reads the sources
+whose settings changed, at once, and leaves the others on the interval they were already on.
 The log says what each one held:
 
 ```
@@ -157,6 +191,12 @@ exceptions = "global"
 | `subtree`      | `true`     | On or off               | Whether a plain name in it covers the names under it  |
 | `exceptions`   | `"source"` | `source` or `global`    | Whose blocks this list's own allow rules cancel       |
 | `refresh_hours` |           | 1 to 8760               | How often to read this one list. It wins over the file's number and over the publisher's own expiry |
+| `max_source_bytes` |        | 1024 to 134217728       | The most decoded bytes this one list may hold        |
+| `max_invalid_percent` |     | 0 to 100                | How much of this one list may hold no usable name   |
+| `min_rules`     |           | 1 to 10000000           | The fewest block rules this one list may compile to |
+| `min_share_percent` |       | 0 to 100                | How much of what this one list held before it must keep |
+| `max_compiled_bytes` |      | 1024 to 268435456       | The most bytes this one list's compiled set may take |
+| `max_count_drift_percent` | | 0 to 100                | How far below its own declared count this one list may read |
 
 An id names two things: the files this server writes the compiled list to, and the column a
 blocked query's row carries. So two sources cannot share one.
