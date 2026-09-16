@@ -111,6 +111,22 @@ pub struct Blocking {
     /// An hour by default. The publisher decides their cadence and this machine decides what it
     /// can afford.
     pub min_refresh_minutes: Option<u32>,
+    /// The most decoded bytes one source's body may hold. 64 mebibytes by default.
+    pub max_source_bytes: Option<u64>,
+    /// How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an
+    /// error page from a proxy reads as thousands of unreadable lines.
+    pub max_invalid_percent: Option<u32>,
+    /// The fewest block rules a published list may compile to. 100 by default. A source with a
+    /// `path` keeps its own floor of 1, because a file in the config root is what you typed.
+    pub min_rules: Option<u32>,
+    /// How much of what a source held before a new body must still hold, as a percentage. 50 by
+    /// default: a list that lost half its names is a broken publisher rather than an edit.
+    pub min_share_percent: Option<u32>,
+    /// The most bytes one source's compiled set may take. 256 mebibytes by default.
+    pub max_compiled_bytes: Option<u64>,
+    /// How far below the count its own header declares a body may read, as a percentage. 5 by
+    /// default: a download a proxy cut short passes every other check.
+    pub max_count_drift_percent: Option<u32>,
     /// The lists to block from, in the order they are tried.
     #[serde(rename = "source", skip_serializing_if = "Option::is_none")]
     pub source: Option<Vec<Source>>,
@@ -145,6 +161,18 @@ pub struct Source {
     /// How many hours between reads of this one source. It wins over the file's own number and
     /// over the expiry the publisher declares.
     pub refresh_hours: Option<u32>,
+    /// The most decoded bytes this one source's body may hold.
+    pub max_source_bytes: Option<u64>,
+    /// How much of this one source's rule lines may be unreadable, as a percentage.
+    pub max_invalid_percent: Option<u32>,
+    /// The fewest block rules this one source may compile to.
+    pub min_rules: Option<u32>,
+    /// How much of what this one source held before a new body must still hold, as a percentage.
+    pub min_share_percent: Option<u32>,
+    /// The most bytes this one source's compiled set may take.
+    pub max_compiled_bytes: Option<u64>,
+    /// How far below its own declared count this one source's body may read, as a percentage.
+    pub max_count_drift_percent: Option<u32>,
 }
 
 /// One `[[block]]` or `[[allow]]`: a name an operator decided about.
@@ -185,6 +213,12 @@ mod tests {
         let example = Blocking {
             refresh_hours: Some(24),
             min_refresh_minutes: Some(60),
+            max_source_bytes: Some(1),
+            max_invalid_percent: Some(1),
+            min_rules: Some(1),
+            min_share_percent: Some(1),
+            max_compiled_bytes: Some(1),
+            max_count_drift_percent: Some(1),
             source: Some(vec![Source {
                 id: Some(String::from("id")),
                 url: Some(String::from("url")),
@@ -192,6 +226,12 @@ mod tests {
                 subtree: Some(true),
                 exceptions: Some(String::from("source")),
                 refresh_hours: Some(24),
+                max_source_bytes: Some(1),
+                max_invalid_percent: Some(1),
+                min_rules: Some(1),
+                min_share_percent: Some(1),
+                max_compiled_bytes: Some(1),
+                max_count_drift_percent: Some(1),
             }]),
             block: Some(vec![Entry {
                 name: Some(String::from("name")),
@@ -320,6 +360,30 @@ mod tests {
         assert!(
             named.is_empty(),
             "manual/configuration.md has no row for {named:?}"
+        );
+
+        // The count above is over the whole page, so two rows in one table would satisfy a key that
+        // means two settings while one of its two tables says nothing. A key twice in one table is
+        // not something the page ever wants, so this refuses it and the count stays honest. Found by
+        // review.
+        let mut twice = Vec::new();
+        for table in text.split("\n\n") {
+            let mut seen: Vec<&str> = Vec::new();
+            for line in table.lines().filter(|line| line.starts_with("| `")) {
+                let key = line
+                    .trim_start_matches("| `")
+                    .split('`')
+                    .next()
+                    .unwrap_or_default();
+                if seen.contains(&key) {
+                    twice.push(String::from(key));
+                }
+                seen.push(key);
+            }
+        }
+        assert!(
+            twice.is_empty(),
+            "manual/configuration.md has one table naming {twice:?} twice"
         );
 
         // The other direction: a row for something these files do not carry.
