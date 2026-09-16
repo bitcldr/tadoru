@@ -400,6 +400,22 @@ impl Checksum {
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
+
+    /// One from the hexadecimal a record shows, or `None` where the text is not that.
+    ///
+    /// What a caller naming a body sends: `ariadne blocklist accept` and the route behind it. It is
+    /// here rather than in either of them, because the spelling belongs to the type.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.len() != 64 {
+            return None;
+        }
+        let mut bytes = [0u8; 32];
+        for (at, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(text.get(at * 2..at * 2 + 2)?, 16).ok()?;
+        }
+        Some(Self(bytes))
+    }
 }
 
 impl serde::Serialize for Checksum {

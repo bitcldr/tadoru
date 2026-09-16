@@ -754,9 +754,10 @@ Four routes answer without credentials: `GET /api/health`, `GET /api/openapi.jso
 `POST /api/setup` and `POST /api/session`. Everything else answers 401 without one.
 
 One credential is not a header. A caller on the management socket whose user is the one the
-server runs as, or root, is accepted as an operator for the configuration and revision
-routes. That is what `ariadne config apply` uses, and it is why those commands need no
-token. Every other route still wants a header or a cookie.
+server runs as, or root, is accepted as an operator for the configuration routes, the
+revision routes and the blocking routes. That is what `ariadne config apply` and
+`ariadne blocklist status` use, and it is why those commands need no token. Every other
+route still wants a header or a cookie.
 
 Every failure is a problem document (RFC 9457), as `application/problem+json`. That
 includes a body this server cannot read: one that is not JSON, one whose JSON a route

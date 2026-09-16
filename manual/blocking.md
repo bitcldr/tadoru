@@ -220,6 +220,49 @@ On the machine this needs no token: the server takes the operating system's word
 its own socket, the same as `ariadne config apply`. From anywhere else it needs a reader's
 credentials, because the answer holds the addresses of your lists and the reasons a fetch failed.
 
+## Reading a list now, and taking one this server refused
+
+Two things you can ask for. Read a list at once, whatever its interval says:
+
+```bash
+curl -s -X POST --unix-socket ./data/run/api.sock \
+  http://localhost/api/blocking/sources/hagezi-pro/refresh
+```
+
+The answer is that source's row afterwards, so you see what the pass did. One pass runs at a time: a
+refresh asked for while the server is reading its sources is refused with `pass-running`, because the
+pass that is running is already doing what you asked. A refresh does not move the list's own
+schedule.
+
+And take a body the continuity gate refused, once you have looked at the numbers and decided that
+the publisher meant to remove those names:
+
+```bash
+curl -s -X POST --unix-socket ./data/run/api.sock \
+  -H 'content-type: application/json' \
+  -d '{"checksum": "8f14e45fceea167a5a36dedd4bea2543474d7b1a5bfe6d3f6b2f1a3d7ba7f9c1"}' \
+  http://localhost/api/blocking/sources/hagezi-pro/accept
+```
+
+The checksum is the one the record shows for the refused body, which
+`GET /api/blocking/sources` gives as `last_attempt.refused`. It is required rather than convenient:
+it names one body rather than "whatever arrives next", so this cannot become a habit that turns the
+gate off.
+
+An accept passes the continuity gate and nothing else. A body that holds too few rules, or too many
+lines that are not names, or far fewer than its own header declares, is refused again: those are not
+questions about a baseline you can disagree with. Change the setting for those, which
+[configuration.md](configuration.md) lists.
+
+What you accept is one body, not an address. The body that arrives has to hash to the checksum you
+named. A publisher who changed their file in between gets the ordinary gates. If the server refused a
+different body while you were reading, the answer says which one it is holding now, so you can look
+again.
+
+Both of these change what the server serves, so they need an operator's credentials. On the machine
+itself the server takes the operating system's word for who connected on its own socket, for the
+account it runs as and for root. Every other local user needs credentials like anybody else.
+
 Five metrics carry the same thing over time, at the endpoint [install.md](install.md) names:
 
 | Metric                              | Is                                                        |
