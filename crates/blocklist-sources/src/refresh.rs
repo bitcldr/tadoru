@@ -5,11 +5,11 @@
 //! sets the query path reads and the records an operator asks about are
 //! `02-atomic-list-compilation.md`, and this is the shape they grow into.
 //!
-//! What it does today: it fetches a source, reads it, gates it on its counts, and makes the
-//! compiled set current, so a name in a list is blocked from the pass that read it. An
-//! operator who names a list sees whether this machine can fetch it, how many rules it holds,
-//! and how that compares with the count the publisher declares. What it does not do yet: the
-//! artifact on disk, so a restart refetches every source, and the gates that need a history.
+//! What it does today: it fetches a source, reads it, gates it on six numbers, compiles it, makes
+//! the compiled set current and writes the pair to disk, so a name in a list is blocked from the
+//! pass that read it and from the first query after a restart. Each source has its own due time,
+//! from its own setting or from the expiry its publisher declares. What it does not do yet: one
+//! pass at a time with a manual refresh, and the two operator routes.
 //!
 //! Sequential rather than parallel. Three lists are three fetches of a few megabytes and one
 //! sort each, and doing them together on a machine with one core is how a refresh becomes
@@ -32,12 +32,12 @@ use crate::store;
 /// backoff per source, and one short wait for the whole pass is what this slice has.
 pub const RETRY: Duration = Duration::from_secs(30);
 
-/// How long between passes, until `refresh_hours` arrives with
-/// `02-atomic-list-compilation.md`.
+/// How long between passes, where nothing says otherwise.
 ///
 /// Both publishers declare an expiry of hours, and the lists change daily. A day is the
 /// number that costs a publisher the least while keeping a list fresh enough to be worth
-/// having.
+/// having. It is the default for `refresh_hours`, and it is also what this task waits when no
+/// source is configured at all.
 pub const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The most of the interval that jitter adds, as a fraction.
@@ -79,13 +79,23 @@ pub enum Outcome {
         /// A write that fails leaves the set current in memory and nothing on disk, so the record
         /// says which. Found by review.
         stored: bool,
+        /// The expiry the publisher declared in the body's own header, in minutes.
+        ///
+        /// What shortens this source's interval, where the publisher asks for less than the
+        /// configuration does (`02-atomic-list-compilation.md`).
+        expires: Option<u32>,
     },
     /// The origin says the body this server has is current. Nothing was read.
     ///
     /// It carries the checksum of the body on disk, so two sources that both answer 304 for ever
     /// are still seen as two names for one list. Only a pass that read something counted before,
     /// and a stable duplicate never reads anything. Found by review.
-    Unchanged { body: Option<blocklist::Checksum> },
+    Unchanged {
+        body: Option<blocklist::Checksum>,
+        /// The expiry the stored body's own header declared, in minutes. A 304 reads no header, so
+        /// this is the one the artifact remembers.
+        expires: Option<u32>,
+    },
     /// The body arrived and is not a list this server will use.
     ///
     /// The gate's own value rather than its message. The attempt record and the API both carry the
@@ -108,6 +118,47 @@ pub enum Outcome {
     /// The host answered, so this is a defect here rather than a problem there, and an operator
     /// reading a record needs to know which. Found by review of one state that covered both.
     Failed(String),
+}
+
+/// How long until this source is read again.
+///
+/// Three numbers, and the order between them is the rule
+/// (`02-atomic-list-compilation.md`). A number on the source itself wins over everything: that is
+/// an operator naming a cadence for one list. Otherwise the file's own number is the interval, and
+/// an expiry the publisher declares shortens it where the publisher asks for less. A longer expiry
+/// changes nothing, because the file is what this machine can afford.
+///
+/// The floor is the file's `min_refresh_minutes`, so a list declaring five minutes is read hourly
+/// rather than twelve times an hour.
+fn interval_for(
+    source: &Source,
+    blocking: &config::blocking::Blocking,
+    declared: Option<u32>,
+) -> Duration {
+    if let Some(every) = source.refresh() {
+        return every;
+    }
+    let configured = blocking.refresh();
+    let Some(minutes) = declared else {
+        return configured;
+    };
+    let asked = Duration::from_secs(u64::from(minutes) * 60);
+    // Shorter than the file asks for, and never shorter than the floor.
+    configured.min(asked).max(blocking.refresh_floor())
+}
+
+/// The expiry a publisher declared, where this pass read one.
+fn declared_expiry(outcome: &Outcome) -> Option<u32> {
+    match outcome {
+        Outcome::Read { expires, .. } => *expires,
+        Outcome::Unchanged { expires, .. } => *expires,
+        Outcome::Refused { .. } | Outcome::Unreachable(_) | Outcome::Failed(_) => None,
+    }
+}
+
+/// The blocking configuration of the revision that is running.
+fn snapshot_of(live: &Arc<Live>) -> config::blocking::Blocking {
+    live.snapshot().blocking.clone()
 }
 
 /// Publish what is already on disk, so a start blocks before it fetches anything.
@@ -193,6 +244,29 @@ enum Arrived {
 ///
 /// The first pass is immediate and unjittered: an operator who names a list wants to know now
 /// whether this machine can fetch it.
+/// When one source is next due, and what settings that was decided under.
+///
+/// The settings travel with the time because a deadline is only good for the source it was set for.
+/// A URL edit, or a change to a setting the compiled bytes depend on, makes the source due now: the
+/// old deadline was for the old address (`02-atomic-list-compilation.md`). Found by review, which
+/// pointed out that fixing a typo in a URL waited a day.
+#[derive(Debug, Clone)]
+struct Deadline {
+    /// When the source is next read.
+    at: tokio::time::Instant,
+    /// The fingerprint of the compile settings it was set under.
+    inputs: blocklist::Checksum,
+    /// The place it was set to read from.
+    origin: Origin,
+}
+
+impl Deadline {
+    /// Whether this deadline is still one for this source.
+    fn stands_for(&self, source: &Source) -> bool {
+        self.inputs == source.inputs() && &self.origin == source.origin()
+    }
+}
+
 pub async fn keep_current(
     live: Arc<Live>,
     roots: Roots,
@@ -208,6 +282,12 @@ pub async fn keep_current(
     // for a day is the first thing an operator meets.
     let mut changed = live.changed();
     let mut ran_for = live.revision();
+    // When each source is next due. A source's interval is its own, because a publisher who says
+    // their file changes every hour is read hourly while one that changes daily is read daily
+    // (`02-atomic-list-compilation.md`). A source with no entry here is due now, which is every
+    // source of a first pass and every source somebody just named.
+    let mut due: std::collections::BTreeMap<blocklist::SourceId, Deadline> =
+        std::collections::BTreeMap::new();
     loop {
         // The revision this pass is for, read before the pass rather than after it. Reading it
         // afterwards marked a revision that landed while the pass ran as one this had already
@@ -232,7 +312,6 @@ pub async fn keep_current(
             }
         };
 
-        let mut waiting = INTERVAL;
         // One list under two names counts its names twice in every report an operator reads. It is
         // a mistake rather than a hazard, so it is a warning and the pass carries on
         // (`02-atomic-list-compilation.md`). The comparison is over the sources of one pass,
@@ -240,6 +319,22 @@ pub async fn keep_current(
         let mut bodies: std::collections::BTreeMap<blocklist::Checksum, blocklist::SourceId> =
             std::collections::BTreeMap::new();
         for source in &sources {
+            // A source that is not due yet is left alone. The comparison is against the clock now
+            // rather than against the time this sweep started: an earlier source's fetch can take
+            // longer than a later source's interval, and reading the old instant skipped that
+            // later source for a whole round. Found by review.
+            //
+            // A deadline belongs to the settings it was set under. Where the URL or the compile
+            // settings changed, the source is due now, because the old deadline was for the old
+            // address. Waiting a day to fetch a URL somebody just fixed is the bug review found
+            // here (`02-atomic-list-compilation.md`).
+            if let Some(deadline) = due.get(source.id())
+                && deadline.at > tokio::time::Instant::now()
+                && deadline.stands_for(source)
+            {
+                continue;
+            }
+
             // What this source is serving now, under the key this revision names. It is what the
             // continuity gate compares a new body against.
             let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
@@ -249,12 +344,35 @@ pub async fn keep_current(
             // A source that did not arrive is tried again soon rather than tomorrow. The first
             // pass of a boot often runs before the network is up, and waiting a day for that is
             // a server that blocks nothing all day (`02-atomic-list-compilation.md`).
-            if matches!(
-                outcome,
-                Outcome::Unreachable(_) | Outcome::Failed(_) | Outcome::Refused { .. }
-            ) {
-                waiting = waiting.min(RETRY);
-            }
+            // When this source is next due, and how long that leaves before the next wake-up. A
+            // source that did not arrive is tried again soon rather than tomorrow: the first pass
+            // of a boot often runs before the network is up, and waiting a day for that is a
+            // server that blocks nothing all day (`02-atomic-list-compilation.md`).
+            // The half minute is for a host that did not answer, and for that only. A body that
+            // arrived and was refused is a body the publisher has to change, and asking them for it
+            // twice a minute for ever is a bill they pay for this server's opinion: a refused
+            // source waits its ordinary interval, which is also what `min_refresh_minutes` is for.
+            // The first version gave every failure the half minute, so a publisher shipping one
+            // refused body could hold this server at 30-second requests. Found by review.
+            let every = match matches!(outcome, Outcome::Unreachable(_)) {
+                true => RETRY,
+                false => interval_for(source, &snapshot_of(&live), declared_expiry(&outcome)),
+            };
+            let wait = next(every);
+            due.insert(
+                source.id().clone(),
+                Deadline {
+                    at: tokio::time::Instant::now() + wait,
+                    inputs: source.inputs(),
+                    origin: source.origin().clone(),
+                },
+            );
+            tracing::debug!(
+                source = source.id().as_str(),
+                minutes = every.as_secs() / 60,
+                declared = ?declared_expiry(&outcome),
+                "when this blocklist source is read again"
+            );
 
             // Whether the configuration still names this source, with this fingerprint and this
             // address. A pass that started before a change publishes nothing, and it writes no
@@ -296,7 +414,7 @@ pub async fn keep_current(
             // pair of stable duplicates never reads anything. Found by review.
             let checksum = match &outcome {
                 Outcome::Read { body, .. } => Some(*body),
-                Outcome::Unchanged { body } => *body,
+                Outcome::Unchanged { body, .. } => *body,
                 Outcome::Refused { .. } | Outcome::Unreachable(_) | Outcome::Failed(_) => None,
             };
             let mut duplicate_of = None;
@@ -352,6 +470,12 @@ pub async fn keep_current(
             }
             .after(before);
             attempt.duplicate_of = duplicate_of;
+            // What the publisher asked for beside what this server does about it, so the number an
+            // operator reads is both (`02-atomic-list-compilation.md`).
+            attempt.declared_expiry = declared_expiry(&outcome);
+            attempt.interval_minutes = u32::try_from(every.as_secs() / 60)
+                .ok()
+                .filter(|every| *every > 0);
             if let Outcome::Read { stored, .. } = &outcome {
                 attempt.stored = *stored;
             }
@@ -397,16 +521,97 @@ pub async fn keep_current(
         held.store(Arc::new(
             held.load().only(&keys(snapshot.blocking.sources())),
         ));
+
+        // And the files of a source nobody names any more, deleted by the pass that notices. It is
+        // generated state that nothing points at, and a file for a source nobody configured is one
+        // somebody has to explain later (`02-atomic-list-compilation.md`).
+        let named: Vec<blocklist::SourceId> = snapshot
+            .blocking
+            .sources()
+            .iter()
+            .map(|source| source.id().clone())
+            .collect();
         drop(snapshot);
+        // What is on disk decides which files are left over, not what this process has seen. A
+        // source removed while the server was stopped is in no pass's memory, and the first version
+        // of this asked memory and left those files for ever. Found by running it.
+        //
+        // Which sources are named is read inside the deletion rather than before it. A revision can
+        // land while this waits for a thread, and a list of names from before it can name a source
+        // an operator just added back. What remains is the moment between reading the names and the
+        // unlink, which the serialization point of the manual refresh task closes for every writer
+        // at once. Found by review.
+        let state = roots.state.path.clone();
+        let reading = Arc::clone(&live);
+        let gone = tokio::task::spawn_blocking(move || {
+            let snapshot = reading.snapshot();
+            let keeping: Vec<blocklist::SourceId> = snapshot
+                .blocking
+                .sources()
+                .iter()
+                .map(|source| source.id().clone())
+                .collect();
+            drop(snapshot);
+            store::forget_unnamed(&state, &keeping)
+        })
+        .await;
+        match gone {
+            Ok(gone) => {
+                for id in gone {
+                    tracing::info!(
+                        source = id.as_str(),
+                        "a blocklist source left the configuration, so its files went with it"
+                    );
+                    due.remove(&id);
+                }
+            }
+            Err(error) => tracing::warn!(
+                reason = %error,
+                "deleting the files of sources that left did not finish"
+            ),
+        }
+        due.retain(|id, _| named.contains(id));
+
+        // The record of a source that left goes with its files. Narrowing happens inside the loop
+        // as well, beside each write, and a sweep where no source was due never enters that loop.
+        // So a source removed while nothing else was due would keep its record until the next
+        // source came due.
+        if records.keys().any(|id| !named.contains(id)) {
+            records.retain(|id, _| named.contains(id));
+            let state = roots.state.path.clone();
+            let writing = records.clone();
+            let written =
+                tokio::task::spawn_blocking(move || store::write_attempts(&state, &writing)).await;
+            if let Ok(Err(problem)) = written {
+                tracing::warn!(
+                    reason = %problem,
+                    "the record of blocklist attempts was not written"
+                );
+            }
+        }
 
         ran_for = running.max(ran_for);
+
+        // How long until the first source is due. From the deadlines themselves rather than from a
+        // number this sweep carried, so the work the sweep did comes off the wait: a 70-minute pass
+        // over a source read hourly used to start again 130 minutes later. Found by review.
+        //
+        // No jitter here. Every deadline already carries its own, and jittering the sleep as well
+        // added a second helping of up to a tenth. A configuration with no source at all has no
+        // deadline to wait for, and a revision wakes this task anyway, so it waits the whole day.
+        let now = tokio::time::Instant::now();
+        let waiting = due
+            .values()
+            .map(|deadline| deadline.at.saturating_duration_since(now))
+            .min()
+            .unwrap_or(INTERVAL);
 
         // Whichever comes first: the interval, or a revision this has not read yet. The
         // channel can skip values, so the revision number is what decides rather than the
         // wake-up itself (`07-hot-reload.md`).
         loop {
             let waited = tokio::select! {
-                _ = tokio::time::sleep(next(waiting)) => break,
+                _ = tokio::time::sleep(waiting) => break,
                 changed = changed.changed() => changed,
             };
             if waited.is_err() {
@@ -564,8 +769,9 @@ pub async fn pass(
                 // 304. Found by review.
                 Ok(Fetched::NotModified) => {
                     let body = held.as_ref().map(|held| held.artifact.record.body);
+                    let expires = held.as_ref().and_then(|held| held.artifact.record.expires);
                     let compiled = held.map(|held| held.artifact.compiled(source.exceptions()));
-                    return (Outcome::Unchanged { body }, compiled);
+                    return (Outcome::Unchanged { body, expires }, compiled);
                 }
                 Err(Problem::TooLarge { bytes, limit }) => {
                     return (
@@ -695,8 +901,10 @@ async fn read_and_publish(
     record.listver = declared.version.clone();
 
     // The body's own checksum, before any gate can refuse it. It is what says two sources hold one
-    // list, and it is the body a refusal names so the same one is recognized next time.
+    // list, and it is the body a refusal names so the same one is recognized next time. The declared
+    // expiry travels the same way, because it decides when this source is read again.
     let checksum = record.body;
+    let declared_for = record.expires;
 
     let reading = source.reading();
     let origin = source.origin().clone();
@@ -819,6 +1027,7 @@ async fn read_and_publish(
             body: checksum,
             asked,
             stored: kept,
+            expires: declared_for,
         },
         Some(compiled),
     )
@@ -1544,6 +1753,213 @@ mod tests {
                 .0,
             b"ads.example.com\n".to_vec(),
             "a hard link is the file, and the walk cannot see a second name for it"
+        );
+    }
+
+    /// The interval a source is read at, and the order the three numbers decide it in.
+    #[test]
+    fn the_interval_follows_the_source_then_the_file_then_the_publisher() {
+        let file = |hours: u32, floor: u32| {
+            let raw = config::raw::Blocking {
+                refresh_hours: Some(hours),
+                min_refresh_minutes: Some(floor),
+                ..config::raw::Blocking::default()
+            };
+            config::blocking::Blocking::validate(raw, std::path::Path::new("blocking.toml"))
+                .expect("a checked file")
+        };
+        let source = |refresh: Option<u32>| {
+            let raw = config::raw::Blocking {
+                source: Some(vec![config::raw::Source {
+                    id: Some(String::from("ours")),
+                    url: Some(String::from("https://lists.example.com/l.txt")),
+                    refresh_hours: refresh,
+                    ..config::raw::Source::default()
+                }]),
+                ..config::raw::Blocking::default()
+            };
+            config::blocking::Blocking::validate(raw, std::path::Path::new("blocking.toml"))
+                .expect("a checked file")
+                .sources()
+                .first()
+                .expect("the source")
+                .clone()
+        };
+
+        let day = file(24, 60);
+        let plain = source(None);
+
+        // Nothing declared: the file's own number.
+        assert_eq!(
+            interval_for(&plain, &day, None),
+            Duration::from_secs(24 * 60 * 60)
+        );
+
+        // A publisher asking for less shortens it.
+        assert_eq!(
+            interval_for(&plain, &day, Some(8 * 60)),
+            Duration::from_secs(8 * 60 * 60),
+            "eight hours, as HaGeZi declares"
+        );
+
+        // A publisher asking for more changes nothing. The file is what this machine can afford.
+        assert_eq!(
+            interval_for(&plain, &day, Some(72 * 60)),
+            Duration::from_secs(24 * 60 * 60)
+        );
+
+        // And never below the floor: a list declaring five minutes is read hourly.
+        assert_eq!(
+            interval_for(&plain, &day, Some(5)),
+            Duration::from_secs(60 * 60),
+            "the floor, which is what this machine can afford"
+        );
+
+        // A number on the source wins over both.
+        let named = source(Some(3));
+        assert_eq!(
+            interval_for(&named, &day, Some(5)),
+            Duration::from_secs(3 * 60 * 60),
+            "an operator naming a number for one list"
+        );
+        assert_eq!(
+            interval_for(&named, &day, None),
+            Duration::from_secs(3 * 60 * 60)
+        );
+    }
+
+    /// The files of a source that left the configuration go, and the others stay.
+    ///
+    /// What is on disk decides, so a source removed while the server was stopped is noticed by the
+    /// first pass after it. The first version asked this process's own memory and left those files
+    /// for ever. Found by running it.
+    #[test]
+    fn the_files_of_a_source_that_left_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |id: &str| {
+            let id = blocklist::SourceId::new(id).unwrap();
+            let paths = store::Paths::of(dir.path(), &id);
+            std::fs::create_dir_all(paths.body.parent().unwrap()).unwrap();
+            std::fs::write(&paths.body, b"ads.example.com\n").unwrap();
+            std::fs::write(&paths.artifact, b"not really an artifact").unwrap();
+            paths
+        };
+        let kept = write("kept");
+        let left = write("left");
+        // A file this server did not write, in the same directory.
+        let stray = dir.path().join(store::DIRECTORY).join("notes.txt");
+        std::fs::write(&stray, b"somebody's note").unwrap();
+
+        let named = vec![blocklist::SourceId::new("kept").unwrap()];
+        let gone = store::forget_unnamed(dir.path(), &named);
+        assert_eq!(gone.len(), 1, "{gone:?}");
+        assert_eq!(gone[0].as_str(), "left");
+        assert!(!left.body.exists());
+        assert!(!left.artifact.exists());
+        assert!(kept.body.exists(), "the source the configuration names");
+        assert!(kept.artifact.exists());
+        assert!(
+            stray.exists(),
+            "a file this server did not write is not this function's business"
+        );
+
+        // Again, with nothing left over. A file that is already gone is not an error.
+        assert!(store::forget_unnamed(dir.path(), &named).is_empty());
+    }
+
+    /// A link where the directory of blocklist files belongs stops the deletion.
+    ///
+    /// Deleting by path walks that path again for every file, so a link swapped in points the
+    /// deletion at somebody else's directory. The open is `O_NOFOLLOW`, so there is nothing to
+    /// point. Found by review.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_where_the_directory_belongs_deletes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        // Somebody else's directory, with a file named as one of ours.
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let theirs = elsewhere.join("left.bin");
+        std::fs::write(&theirs, b"not ours").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, state.join(store::DIRECTORY)).unwrap();
+
+        let gone = store::forget_unnamed(&state, &[]);
+        assert!(gone.is_empty(), "{gone:?}");
+        assert!(
+            theirs.exists(),
+            "a link is not a directory this server made"
+        );
+    }
+
+    /// A source whose files did not all go is not reported as forgotten.
+    ///
+    /// The next pass tries again. Reporting it as gone would log a deletion that did not happen,
+    /// and the file would still be there for the pass after it to find. Found by review.
+    #[cfg(unix)]
+    #[test]
+    fn a_deletion_that_did_not_work_is_not_reported() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let id = blocklist::SourceId::new("left").unwrap();
+        let paths = store::Paths::of(dir.path(), &id);
+        let directory = paths.body.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(&paths.body, b"ads.example.com\n").unwrap();
+        std::fs::write(&paths.artifact, b"not really an artifact").unwrap();
+        // A directory nothing can be removed from.
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let gone = store::forget_unnamed(dir.path(), &[]);
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(gone.is_empty(), "{gone:?}");
+        assert!(
+            paths.body.exists(),
+            "nothing was deleted, so nothing is gone"
+        );
+        assert!(paths.artifact.exists());
+    }
+
+    /// A deadline belongs to the settings it was set under.
+    ///
+    /// A URL edit, or a change to a setting the compiled bytes depend on, makes the source due now.
+    /// Waiting a day to read the address somebody just fixed is what review found here.
+    #[test]
+    fn a_deadline_is_only_good_for_the_source_it_was_set_for() {
+        let of = |url: &str, subtree: bool| {
+            let raw = config::raw::Blocking {
+                source: Some(vec![config::raw::Source {
+                    id: Some(String::from("ours")),
+                    url: Some(String::from(url)),
+                    subtree: Some(subtree),
+                    ..config::raw::Source::default()
+                }]),
+                ..config::raw::Blocking::default()
+            };
+            config::blocking::Blocking::validate(raw, std::path::Path::new("blocking.toml"))
+                .expect("a checked file")
+                .sources()
+                .first()
+                .expect("the source")
+                .clone()
+        };
+
+        let before = of("https://lists.example.com/one.txt", true);
+        let deadline = Deadline {
+            at: tokio::time::Instant::now() + Duration::from_secs(3600),
+            inputs: before.inputs(),
+            origin: before.origin().clone(),
+        };
+        assert!(deadline.stands_for(&before));
+        assert!(
+            !deadline.stands_for(&of("https://lists.example.com/two.txt", true)),
+            "a URL somebody fixed is read now rather than tomorrow"
+        );
+        assert!(
+            !deadline.stands_for(&of("https://lists.example.com/one.txt", false)),
+            "a compile setting that changed empties the source until it is read again"
         );
     }
 

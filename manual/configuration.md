@@ -77,23 +77,43 @@ choosing one.
 
 ## `blocking.toml`: the lists this server blocks from
 
-This file is shared, and it holds entries rather than settings. A fresh install ships it
+This file is shared, and it holds mostly entries rather than settings. A fresh install ships it
 empty, so nothing is blocked until you name a list. Deleting the file is the same as an
 empty one.
 
+Two settings decide how often a list is read:
+
+```toml
+refresh_hours = 24
+min_refresh_minutes = 60
+```
+
+| Key                   | Default | Range      | What it does                                          |
+| --------------------- | ------- | ---------- | ----------------------------------------------------- |
+| `refresh_hours`       | `24`    | 1 to 8760  | How often to read a list that names no number of its own |
+| `min_refresh_minutes` | `60`    | 1 minute to `refresh_hours` | The shortest interval this server will use, whatever a publisher declares |
+
+A publisher declares how long their file stays current, and both of the lists this server is
+built against say hours. A declared expiry shorter than `refresh_hours` shortens the interval
+for that list, down to `min_refresh_minutes`. A longer one changes nothing. A list declaring
+five minutes is read hourly rather than twelve times an hour, because the publisher decides
+their cadence and this machine decides what it can afford.
+
+`refresh_hours` on a source wins over both. That is an operator naming a number for one list.
+
 This build reads the file and checks it. It refuses a revision that names a source or a name
 it cannot use, and the refusal says which one. It also reads every source it names: once when
-the server starts, once whenever you change this file, and then about once a day. The log says
-what each one held:
+the server starts, once whenever you change this file, and then on that source's own interval.
+The log says what each one held:
 
 ```
 INFO read a blocklist source source="hagezi-pro" lines=223233 rules=223220 duplicates=0 ignored=13 unsupported=0 invalid=0
 ```
 
-Compare `rules` with the count the publisher declares in their own header. The day between
-passes carries up to a tenth of itself as jitter, so every server does not ask its publisher at
-the same moment. A source that did not arrive is tried again in half a minute rather than
-tomorrow.
+Compare `rules` with the count the publisher declares in their own header. Every interval
+carries up to a tenth of itself as jitter, so every server does not ask its publisher at the
+same moment. A source that did not arrive is tried again in half a minute rather than at its
+next interval. A source whose `url` you change is read at once, whatever its interval says.
 
 A source that cannot be fetched, or that holds too little to be a list, is a warning rather
 than a stop, and the server keeps answering. A machine whose certificate store this build
@@ -136,6 +156,7 @@ exceptions = "global"
 | `path`         |            | Inside the config root  | A file to read instead of a URL                       |
 | `subtree`      | `true`     | On or off               | Whether a plain name in it covers the names under it  |
 | `exceptions`   | `"source"` | `source` or `global`    | Whose blocks this list's own allow rules cancel       |
+| `refresh_hours` |           | 1 to 8760               | How often to read this one list. It wins over the file's number and over the publisher's own expiry |
 
 An id names two things: the files this server writes the compiled list to, and the column a
 blocked query's row carries. So two sources cannot share one.

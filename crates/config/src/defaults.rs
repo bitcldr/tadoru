@@ -45,15 +45,15 @@ impl ConfigFile {
 
     /// Whether this file's contents are settings whose names this build knows.
     ///
-    /// `node.toml` and `server.toml` are. `blocking.toml` is not, and neither will
-    /// `clients.toml` or the zone files be: they hold entries an operator names, so they
-    /// ship with no settings at all and their prose documents the shape of one instead. The
-    /// tests below need to know which kind a file is, or they demand a documented default
-    /// for a setting that does not exist.
+    /// All three are, though `blocking.toml` holds mostly entries an operator names. It gained
+    /// two settings with the expiry rule (`refresh_hours` and `min_refresh_minutes`), so a
+    /// version of this that answered `false` for it left both undocumented in the shipped file.
+    /// Found by review. `clients.toml` and the zone files will hold entries only, and their
+    /// prose documents the shape of one instead. The tests below need to know which kind a file
+    /// is, or they demand a documented default for a setting that does not exist.
     pub const fn names_its_settings(self) -> bool {
         match self {
-            Self::Node | Self::Server => true,
-            Self::Blocking => false,
+            Self::Node | Self::Server | Self::Blocking => true,
         }
     }
 
@@ -245,14 +245,33 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 #: Shared. In a cluster every node runs the same copy of this file, because a
 #: blocklist is policy rather than a fact about one machine.
 #:
-#: This file holds entries rather than settings, so it ships empty: a fresh
-#: install blocks nothing until you name a list here. Every entry below is an
-#: example inside this prose, not a setting that is commented out.
+#: This file holds mostly entries rather than settings, so it ships empty: a
+#: fresh install blocks nothing until you name a list here. Every entry below is
+#: an example inside this prose, not a setting that is commented out.
 #:
-#: What this build does with the file: it reads it, checks every entry, and
-#: refuses a revision that names a source or a name it cannot use. Fetching the
-#: lists and testing a query against them arrive with the rest of the blocking
-#: work, so naming a source here changes no answer yet.
+#: What this build does with the file: it reads it, checks every entry, refuses a
+#: revision that names a source or a name it cannot use, fetches every source it
+#: names, and blocks what they hold. A blocked name answers 0.0.0.0 for an A
+#: question and :: for AAAA.
+
+#: How often a list is read {{{
+
+#: How many hours between reads of a list that names no number of its own.
+#:
+#: Between 1 and 8760 hours. Both publishers change their lists daily.
+
+# refresh_hours = 24
+
+#: The shortest interval this server will use, in minutes, whatever a publisher
+#: declares. A publisher says how long their file stays current, and a
+#: declaration shorter than refresh_hours shortens the interval for that list,
+#: down to this number. A longer one changes nothing.
+#:
+#: Between 1 minute and the hours of refresh_hours.
+
+# min_refresh_minutes = 60
+
+#: }}}
 
 #: Sources {{{
 
@@ -281,7 +300,7 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 #:     id = "ours"
 #:     path = "blocklists/ours.txt"
 #:
-#: Two more keys are optional per source. Both have a default that is right for
+#: Three more keys are optional per source. Each has a default that is right for
 #: the lists above.
 #:
 #:     subtree = true
@@ -297,6 +316,12 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 #: cancels its own blocks only. "global" cancels every source's, which is a thing
 #: to give a publisher you trust with the whole policy: an advertising list that
 #: allows a name would otherwise turn off a malware list somebody else maintains.
+#:
+#:     refresh_hours = 6
+#:
+#: How many hours between reads of this one list. It wins over the file's own
+#: number and over the expiry the publisher declares. Leave it out and the
+#: publisher decides, inside the two settings above.
 #:
 #: This server carries 64 sources at most.
 
@@ -434,6 +459,26 @@ mod tests {
             "server.toml and the Server type do not name the same settings"
         );
 
+        // blocking.toml, whose other tables are entries rather than settings. The comparison is
+        // over the settings only: `From<&Blocking>` writes the sources and the entries this
+        // default has none of, so comparing every key would compare an empty file with itself.
+        let text = uncomment(ConfigFile::Blocking.default_text());
+        let written: raw::Blocking = toml::from_str(&text).expect("blocking.toml uncommented");
+        assert_eq!(
+            crate::blocking::Blocking::validate(written, Path::new(crate::blocking::FILE))
+                .expect("blocking.toml is valid"),
+            crate::blocking::Blocking::default(),
+            "a default written in blocking.toml is not the default the code uses"
+        );
+        assert_eq!(
+            keys(&text),
+            vec![
+                String::from("min_refresh_minutes"),
+                String::from("refresh_hours")
+            ],
+            "blocking.toml names a setting this test does not know about"
+        );
+
         // A tripwire, because the comparison above has one blind spot: a field
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
@@ -476,6 +521,10 @@ mod tests {
         let files = [
             (ConfigFile::Node, Node::DOCUMENTED_RANGES),
             (ConfigFile::Server, Server::DOCUMENTED_RANGES),
+            (
+                ConfigFile::Blocking,
+                crate::blocking::Blocking::DOCUMENTED_RANGES,
+            ),
         ];
 
         for (file, ranges) in files {
