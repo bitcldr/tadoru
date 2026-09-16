@@ -56,6 +56,14 @@ pub fn router() -> Router<ApiState> {
         .route("/queries", get(queries))
         .route("/queries/redact", post(redact))
         .route("/blocking/sources", get(blocking_sources))
+        .route(
+            "/blocking/sources/{id}/refresh",
+            post(refresh_blocklist_source),
+        )
+        .route(
+            "/blocking/sources/{id}/accept",
+            post(accept_blocklist_source),
+        )
         .route("/stats/hourly", get(hourly))
         .route("/stats/top", get(top))
 }
@@ -81,6 +89,8 @@ pub const PATHS: &[&str] = &[
     "/api/stats/hourly",
     "/api/stats/top",
     "/api/blocking/sources",
+    "/api/blocking/sources/{id}/refresh",
+    "/api/blocking/sources/{id}/accept",
 ];
 
 /// Whether the server is answering, and what it is answering with.
@@ -436,65 +446,12 @@ async fn blocking_sources(
     let snapshot = state.live.snapshot();
     let held = running.held.load();
     let records = running.records.load();
-    let mut reports = Vec::with_capacity(snapshot.blocking.sources().len());
-    for source in snapshot.blocking.sources() {
-        let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
-        let serving = held.get(&key);
-        // A record about this source as it is configured now. The fingerprint covers the settings the
-        // compiled bytes depend on, and the origin covers the address, which the fingerprint leaves
-        // out on purpose. A record from before either changed is a record about another list. Found
-        // by review.
-        let origin = match source.origin() {
-            config::blocking::Origin::Url(url) => url.clone(),
-            config::blocking::Origin::Path(path) => path.display().to_string(),
-        };
-        let last = records.get(source.id()).filter(|attempt| {
-            attempt.inputs == Some(source.inputs()) && attempt.origin.as_ref() == Some(&origin)
-        });
-        let state = match (serving.is_some(), last.map(|attempt| attempt.state)) {
-            (true, _) => "ok",
-            // A gate refused the body, which is the one an operator can look at and accept. A host
-            // that did not answer is not a refusal: nothing was read to refuse.
-            (false, Some(blocklist::record::State::Refused)) => "refused",
-            (false, _) => "empty",
-        };
-        reports.push(SourceReport {
-            id: String::from(source.id().as_str()),
-            origin,
-            state: String::from(state),
-            serving: serving.map(|compiled| Serving {
-                rules: u32::try_from(compiled.rules.block_rules()).unwrap_or(u32::MAX),
-                bytes: compiled.rules.bytes(),
-                fetched_at: last.and_then(|attempt| attempt.content_at),
-                counts: SourceCounts {
-                    lines: compiled.counts.lines,
-                    candidates: compiled.counts.candidates,
-                    duplicates: compiled.counts.duplicates,
-                    ignored: compiled.counts.ignored,
-                    unsupported: compiled.counts.unsupported,
-                    invalid: compiled.counts.invalid,
-                },
-            }),
-            last_attempt: last.map(|attempt| LastAttempt {
-                state: String::from(attempt.state.label()),
-                at: attempt.checked_at,
-                succeeded_at: attempt.succeeded_at,
-                problem: attempt
-                    .problem
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .or_else(|| attempt.unreachable.clone()),
-                refused: attempt.refused.map(|body| body.to_string()),
-                same_body_as: attempt
-                    .duplicate_of
-                    .as_ref()
-                    .map(|id| String::from(id.as_str())),
-                declared_expiry: attempt.declared_expiry,
-                stored: attempt.stored,
-            }),
-            interval_minutes: last.and_then(|attempt| attempt.interval_minutes),
-        });
-    }
+    let reports: Vec<SourceReport> = snapshot
+        .blocking
+        .sources()
+        .iter()
+        .map(|source| report_of(source, &held, &records))
+        .collect();
     let revision = snapshot.revision;
     drop(records);
     drop(held);
@@ -504,6 +461,350 @@ async fn blocking_sources(
     // configuration, so a caller comparing two answers needs to know whether the configuration moved
     // between them (`03-config-store-and-api/09-http-api.md`). Found by review.
     tagged(revision, Json(reports))
+}
+
+/// One source's row, from what is serving and what the last pass did.
+///
+/// Both routes that answer a row use this, so a refresh and the list cannot drift about what a field
+/// means.
+fn report_of(
+    source: &config::blocking::Source,
+    held: &blocklist::Sources,
+    records: &blocklist::record::Records,
+) -> SourceReport {
+    let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
+    let serving = held.get(&key);
+    // A record about this source as it is configured now. The fingerprint covers the settings the
+    // compiled bytes depend on, and the origin covers the address, which the fingerprint leaves out
+    // on purpose. A record from before either changed is a record about another list. Found by review.
+    let origin = match source.origin() {
+        config::blocking::Origin::Url(url) => url.clone(),
+        config::blocking::Origin::Path(path) => path.display().to_string(),
+    };
+    let last = records.get(source.id()).filter(|attempt| {
+        attempt.inputs == Some(source.inputs()) && attempt.origin.as_ref() == Some(&origin)
+    });
+    let state = match (serving.is_some(), last.map(|attempt| attempt.state)) {
+        (true, _) => "ok",
+        // A gate refused the body, which is the one an operator can look at and accept. A host that
+        // did not answer is not a refusal: nothing was read to refuse.
+        (false, Some(blocklist::record::State::Refused)) => "refused",
+        (false, _) => "empty",
+    };
+    SourceReport {
+        id: String::from(source.id().as_str()),
+        origin,
+        state: String::from(state),
+        serving: serving.map(|compiled| Serving {
+            rules: u32::try_from(compiled.rules.block_rules()).unwrap_or(u32::MAX),
+            bytes: compiled.rules.bytes(),
+            fetched_at: last.and_then(|attempt| attempt.content_at),
+            counts: SourceCounts {
+                lines: compiled.counts.lines,
+                candidates: compiled.counts.candidates,
+                duplicates: compiled.counts.duplicates,
+                ignored: compiled.counts.ignored,
+                unsupported: compiled.counts.unsupported,
+                invalid: compiled.counts.invalid,
+            },
+        }),
+        last_attempt: last.map(|attempt| LastAttempt {
+            state: String::from(attempt.state.label()),
+            at: attempt.checked_at,
+            succeeded_at: attempt.succeeded_at,
+            problem: attempt
+                .problem
+                .as_ref()
+                .map(ToString::to_string)
+                .or_else(|| attempt.unreachable.clone()),
+            refused: attempt.refused.map(|body| body.to_string()),
+            same_body_as: attempt
+                .duplicate_of
+                .as_ref()
+                .map(|id| String::from(id.as_str())),
+            declared_expiry: attempt.declared_expiry,
+            stored: attempt.stored,
+        }),
+        interval_minutes: last.and_then(|attempt| attempt.interval_minutes),
+    }
+}
+
+/// Read one source now, whatever its interval says.
+///
+/// One pass at a time, so a refresh asked for while a sweep runs is refused rather than queued: a
+/// caller who waited would hold this request open for as long as a sweep takes, and the pass that is
+/// running is doing what they asked (ADR-031).
+///
+/// The answer is the row this source has afterwards, which is the same shape `GET
+/// /api/blocking/sources` gives. A caller that asked for a refresh wants to know what it did.
+#[utoipa::path(
+    post,
+    path = "/api/blocking/sources/{id}/refresh",
+    tag = "blocking",
+    params(("id" = String, Path, description = "The id the configuration gave the source")),
+    responses(
+        (status = 200, body = SourceReport, description = "The pass ran, and this is the source afterwards"),
+        (status = 202, body = Problem, description = "The pass is taking longer than this request waits, and carries on"),
+        (status = 401, body = Problem, description = "No credentials, or credentials this server does not accept"),
+        (status = 403, body = Problem, description = "A caller whose role does not include this"),
+        (status = 404, body = Problem, description = "The running configuration names no such source"),
+        (status = 409, body = Problem, description = "A pass is already running, or the configuration moved while it ran"),
+        (status = 500, body = Problem, description = "The pass ended without an answer"),
+        (status = 503, body = Problem, description = "Nothing keeps the lists current, so there is nothing to refresh"),
+    ),
+)]
+async fn refresh_blocklist_source(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+) -> axum::response::Response {
+    pass_over_one(state, id, headers, local, Asked::Refresh).await
+}
+
+/// The body an operator accepted, named by its checksum.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+pub struct Accepting {
+    /// The checksum the record shows for the refused body, as 64 hexadecimal characters.
+    ///
+    /// Required rather than convenient. It names one body rather than "whatever arrives next", so an
+    /// accept cannot become a habit that turns the gate off, and a sweep that refused a different
+    /// body in the meantime is a refusal rather than a body nobody looked at.
+    pub checksum: String,
+}
+
+/// Serve the body a gate refused, because an operator looked at it and decided.
+///
+/// The body is the one the record named, by its checksum. A publisher who changed their file between
+/// the operator reading that number and this fetch gets the ordinary gates instead: what was accepted
+/// was that body and not that address (`blocklist::gate::Refusal::Changed`).
+///
+/// The four gates about content are not asked again, because the operator answered them. The two
+/// about bytes stay: they are what this machine can hold and read back.
+#[utoipa::path(
+    post,
+    path = "/api/blocking/sources/{id}/accept",
+    tag = "blocking",
+    params(("id" = String, Path, description = "The id the configuration gave the source")),
+    request_body(content = Accepting, description = "The checksum of the body to accept"),
+    responses(
+        (status = 200, body = SourceReport, description = "The pass ran, and this is the source afterwards"),
+        (status = 202, body = Problem, description = "The pass is taking longer than this request waits, and carries on"),
+        (status = 400, body = Problem, description = "No checksum, or text that is not one"),
+        (status = 401, body = Problem, description = "No credentials, or credentials this server does not accept"),
+        (status = 403, body = Problem, description = "A caller whose role does not include this"),
+        (status = 404, body = Problem, description = "The running configuration names no such source"),
+        (status = 409, body = Problem, description = "A pass is running, nothing was refused, the refused body is another one, or the configuration moved"),
+        (status = 500, body = Problem, description = "The pass ended without an answer"),
+        (status = 503, body = Problem, description = "Nothing keeps the lists current, so there is nothing to accept"),
+    ),
+)]
+async fn accept_blocklist_source(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    body: Option<Json<Accepting>>,
+) -> axum::response::Response {
+    pass_over_one(state, id, headers, local, Asked::Accept(body)).await
+}
+
+/// Which of the two routes is asking, and what it carries.
+///
+/// The body travels unread, because the credential is what decides first: a caller with no rights
+/// gets one answer about their rights rather than one about their JSON. Found by review of a version
+/// that read the body first.
+enum Asked {
+    /// Read the source now.
+    Refresh,
+    /// Accept the body this names, once the caller is allowed to.
+    Accept(Option<Json<Accepting>>),
+}
+
+/// One pass over one source, for either of the two routes above.
+///
+/// They differ in one argument, so they are one function with a flag rather than two copies of the
+/// same refusals.
+async fn pass_over_one(
+    state: ApiState,
+    id: String,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    asked: Asked,
+) -> axum::response::Response {
+    // A change rather than a read: it fetches, it publishes, and it writes a record. So the role has
+    // to be one that may write, and the kernel's word on the socket counts for that here (ADR-031).
+    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    let Ok(named) = blocklist::SourceId::new(&id) else {
+        return Problem::not_found(format!("{id} is not an id a source can have")).into_response();
+    };
+    // And then the body, for an accept. It names one body by the checksum the record shows.
+    let accept = match asked {
+        Asked::Refresh => None,
+        Asked::Accept(body) => {
+            let Some(Json(accepting)) = body else {
+                return Problem::new(
+                    StatusCode::BAD_REQUEST,
+                    "checksum-needed",
+                    "an accept names the body it accepts",
+                    "send {\"checksum\": \"...\"} with the checksum the record shows for the \
+                     refused body",
+                )
+                .into_response();
+            };
+            let Some(checksum) = blocklist::Checksum::parse(&accepting.checksum) else {
+                return Problem::new(
+                    StatusCode::BAD_REQUEST,
+                    "checksum-needed",
+                    "that is not a checksum this server wrote",
+                    "a checksum is 64 hexadecimal characters, as the record shows it",
+                )
+                .into_response();
+            };
+            Some(checksum)
+        }
+    };
+    let running = match (
+        state.blocking.as_ref(),
+        state
+            .blocking
+            .as_ref()
+            .and_then(|blocking| blocking.refresher.as_ref()),
+    ) {
+        (Some(blocking), Some(refresher)) if blocking.refreshing() => (blocking, refresher),
+        _ => {
+            return Problem::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "blocking-not-running",
+                "nothing keeps the blocklists current",
+                "no task is fetching the sources, so a refresh here would be the only one that ever \
+                 ran",
+            )
+            .into_response();
+        }
+    };
+    let (blocking, refresher) = running;
+
+    // Who asked, in the log. An accept publishes a body no gate approved, so the line that says it
+    // happened says who wanted it (ADR-031). The audit trail is for configuration commands, and a
+    // refresh is not one: it changes no file an operator wrote.
+    match &accept {
+        Some(body) => tracing::info!(
+            actor = caller.id.as_str(),
+            source = named.as_str(),
+            checksum = %body,
+            "an operator accepted a blocklist body a gate refused"
+        ),
+        None => tracing::info!(
+            actor = caller.id.as_str(),
+            source = named.as_str(),
+            "an operator asked for a blocklist source to be read now"
+        ),
+    }
+
+    // Bounded, because a fetch may take a minute and this request may not: the layer above answers
+    // its own 503 with an empty body at thirty seconds, and an operator reading that learns nothing.
+    // Past the bound the pass carries on in its own task and the answer says so. Found by review.
+    let ran = tokio::time::timeout(crate::WRITE_TIMEOUT, refresher.one(&named, accept)).await;
+    let Ok(ran) = ran else {
+        return Problem::new(
+            StatusCode::ACCEPTED,
+            "pass-running",
+            "the pass is still running",
+            format!(
+                "the pass over {id} is taking longer than this request waits. It carries on, and \
+                 GET /api/blocking/sources says what it did."
+            ),
+        )
+        .into_response();
+    };
+    match ran {
+        blocklist_sources::Refreshed::Ran(_) => {}
+        blocklist_sources::Refreshed::Unknown => {
+            return Problem::not_found(format!(
+                "the running configuration names no source called {id}"
+            ))
+            .into_response();
+        }
+        blocklist_sources::Refreshed::Busy => {
+            return Problem::new(
+                StatusCode::CONFLICT,
+                "pass-running",
+                "a pass over the sources is running",
+                "one pass runs at a time. The one running may not be reading this source, so ask \
+                 again when it is done.",
+            )
+            .into_response();
+        }
+        blocklist_sources::Refreshed::NothingRefused => {
+            // The source is there and its state is wrong for this, which is a conflict rather than a
+            // missing thing. Found by review.
+            return Problem::new(
+                StatusCode::CONFLICT,
+                "nothing-refused",
+                "nothing was refused for that source",
+                format!("{id} is serving what it read, so there is no refused body to accept"),
+            )
+            .into_response();
+        }
+        blocklist_sources::Refreshed::NotThatBody { refused } => {
+            return Problem::new(
+                StatusCode::CONFLICT,
+                "another-body",
+                "that is not the body this source has refused",
+                format!(
+                    "the body refused for {id} now is {refused}. Read the source again and accept \
+                     that one if it is what you meant."
+                ),
+            )
+            .into_response();
+        }
+        blocklist_sources::Refreshed::Superseded => {
+            return Problem::new(
+                StatusCode::CONFLICT,
+                "revision-moved",
+                "the configuration changed while that pass ran",
+                format!(
+                    "{id} finished under a revision that is over, so nothing was kept for it. The \
+                     pass on the timer will read it under the configuration that is running."
+                ),
+            )
+            .into_response();
+        }
+        blocklist_sources::Refreshed::Failed => {
+            return Problem::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "pass-failed",
+                "the pass over that source ended without an answer",
+                "something inside it panicked, and the log says what. Nothing was published.",
+            )
+            .into_response();
+        }
+    }
+
+    // The row this source has now, which is what the caller asked about. Built from the same reads as
+    // the list, so the two answers agree about what a field means.
+    let snapshot = state.live.snapshot();
+    let Some(source) = snapshot
+        .blocking
+        .sources()
+        .iter()
+        .find(|source| source.id() == &named)
+    else {
+        // The configuration moved while the pass ran. The pass published nothing for that reason, and
+        // there is no row to give.
+        return Problem::not_found(format!(
+            "the running configuration names no source called {id}"
+        ))
+        .into_response();
+    };
+    let report = report_of(source, &blocking.held.load(), &blocking.records.load());
+    let revision = snapshot.revision;
+    drop(snapshot);
+    tagged(revision, Json(report))
 }
 
 /// A read, with the revision it answered from as its entity tag.
@@ -3470,6 +3771,8 @@ fn now_seconds() -> i64 {
     paths(
         health,
         blocking_sources,
+        refresh_blocklist_source,
+        accept_blocklist_source,
         openapi,
         read_server,
         patch_server,
@@ -3507,6 +3810,7 @@ fn now_seconds() -> i64 {
         SourceCounts,
         Serving,
         LastAttempt,
+        Accepting,
         Revision,
         Applied,
         Problem,
@@ -3769,6 +4073,7 @@ mod tests {
             held,
             records: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(records)),
             refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            refresher: None,
         };
 
         let health = blocking_health(&blocking, sources);
@@ -3831,6 +4136,7 @@ mod tests {
             held: std::sync::Arc::clone(&blocking.held),
             records: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(records)),
             refreshing: std::sync::Arc::clone(&blocking.refreshing),
+            refresher: None,
         };
         let health = blocking_health(&blocking, changed.sources());
         assert_eq!(health.empty[0].state.as_deref(), Some("refused"));
@@ -3905,6 +4211,7 @@ mod tests {
             held,
             records: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(records)),
             refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            refresher: None,
         });
         let router = crate::router(state);
 
@@ -3996,6 +4303,7 @@ mod tests {
             held: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty())),
             records: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(records)),
             refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            refresher: None,
         });
         let router = crate::router(state);
         let (status, body) = call(
@@ -4013,6 +4321,111 @@ mod tests {
             rows[0]["last_attempt"].is_null(),
             "a pass over another address is not a pass over this source"
         );
+    }
+
+    /// A refresh of a source nothing configured is a 404, and a bad id is one too.
+    ///
+    /// The refusals are what a caller meets first, and each of them names the id rather than saying
+    /// "not found" about a route.
+    #[tokio::test]
+    async fn refreshing_a_source_nobody_configured_is_refused() {
+        let (_dir, mut state, _manager, _token) = crate::testing::served();
+        state.blocking = Some(Blocking {
+            held: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty())),
+            records: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
+                blocklist::record::Records::new(),
+            )),
+            refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            // No refresher, which is the same answer as a task that ended: there is nothing that
+            // could run a pass.
+            refresher: None,
+        });
+        let router = crate::router(state);
+
+        let (status, body) = call(
+            &router,
+            signed()
+                .method("POST")
+                .uri("/api/blocking/sources/nothing/refresh")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("blocking-not-running"), "{body}");
+
+        // An id no source can have is refused before anything is asked of the server.
+        let (status, body) = call(
+            &router,
+            signed()
+                .method("POST")
+                .uri("/api/blocking/sources/NOT%20AN%20ID/accept")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.contains("is not an id"), "{body}");
+    }
+
+    /// An accept without the checksum of the body is refused before anything else.
+    ///
+    /// The checksum is what makes an accept about one body rather than about an address. A route that
+    /// took the id alone would take whatever is refused when it runs, which is not what the operator
+    /// read (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    #[tokio::test]
+    async fn an_accept_names_the_body_it_accepts() {
+        let (_dir, state, _manager, _token) = crate::testing::served();
+        let router = crate::router(state);
+
+        // No body at all.
+        let (status, body) = call(
+            &router,
+            signed()
+                .method("POST")
+                .uri("/api/blocking/sources/ours/accept")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("checksum-needed"), "{body}");
+
+        // And text that is not a checksum.
+        let (status, body) = call(
+            &router,
+            signed()
+                .method("POST")
+                .uri("/api/blocking/sources/ours/accept")
+                .header("content-type", "application/json")
+                .body(Body::from("{\"checksum\": \"not one\"}"))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("64 hexadecimal"), "{body}");
+    }
+
+    /// Both routes need a caller who may write, and a viewer is not one.
+    #[tokio::test]
+    async fn refreshing_a_source_needs_more_than_a_reader() {
+        let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
+        let router = crate::router(state);
+        for route in [
+            "/api/blocking/sources/ours/refresh",
+            "/api/blocking/sources/ours/accept",
+        ] {
+            let (status, _) = call(
+                &router,
+                signed()
+                    .method("POST")
+                    .uri(route)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{route} took a viewer");
+        }
     }
 
     /// A build with no refresh task behind it says so rather than answering an empty list.

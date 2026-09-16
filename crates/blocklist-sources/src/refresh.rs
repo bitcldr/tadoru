@@ -175,6 +175,7 @@ fn declared_expiry(outcome: &Outcome) -> Option<u32> {
 pub async fn load(
     roots: &Roots,
     sources: &[Source],
+    blocking: &config::blocking::Blocking,
     held: &Arc<ArcSwap<Sources>>,
 ) -> std::collections::BTreeMap<blocklist::SourceId, i64> {
     // When the body behind each set that loaded arrived. It is what a report says about the age of
@@ -216,8 +217,25 @@ pub async fn load(
         }
 
         let counts = found.artifact.counts;
-        loaded.insert(source.id().clone(), found.artifact.record.fetched);
+        let arrived = found.artifact.record.fetched;
+        let declared = found.artifact.record.declared;
         let compiled = found.artifact.compiled(source.exceptions());
+        // The numbers this configuration holds a source to, against the artifact's own counts. An
+        // operator who lowered a limit while the server was stopped, and a pass that published under
+        // a revision that is over, both leave an artifact this configuration would refuse. Serving it
+        // because it is on disk is how a limit stops meaning anything. The continuity share is not in
+        // it: nothing is serving yet to compare with. Found by review.
+        if let Err(why) =
+            gate::admissible_stored(&counts, &compiled, declared, &blocking.limits_for(source))
+        {
+            tracing::info!(
+                source = source.id().as_str(),
+                reason = %why,
+                "the stored blocklist is not one this configuration would serve, so it is read again"
+            );
+            continue;
+        }
+        loaded.insert(source.id().clone(), arrived);
         held.store(Arc::new(held.load().with(Arc::new(compiled))));
         tracing::info!(
             source = source.id().as_str(),
@@ -272,7 +290,10 @@ enum Arrived {
 pub struct Passing {
     /// One permit. `Semaphore` rather than a `Mutex`, because the interesting operation is
     /// `try_acquire`: a caller that cannot have it needs to be told so rather than to wait.
-    one: tokio::sync::Semaphore,
+    ///
+    /// Behind its own pointer, so a permit can be owned by the task that holds the pass rather than
+    /// borrowed from this value.
+    one: Arc<tokio::sync::Semaphore>,
 }
 
 impl Default for Passing {
@@ -286,7 +307,7 @@ impl Passing {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            one: tokio::sync::Semaphore::new(1),
+            one: Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
 
@@ -301,8 +322,280 @@ impl Passing {
     ///
     /// What a refresh somebody asked for calls, so the answer to "refresh this now" during a sweep
     /// is a refusal an operator can read rather than a wait.
-    pub fn try_hold(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
-        self.one.try_acquire().ok()
+    ///
+    /// The permit is owned rather than borrowed, because the pass it guards runs in a task of its
+    /// own. A request that goes away cancels its handler, and a borrowed permit would go with the
+    /// handler while the pass it started carried on. Found by review.
+    pub fn try_hold(self: &Arc<Self>) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        Arc::clone(self).one_owned()
+    }
+
+    /// The permit as an owned handle, which needs the `Arc` itself.
+    fn one_owned(self: Arc<Self>) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        // A semaphore inside an `Arc<Passing>` is not an `Arc<Semaphore>`, and `try_acquire_owned`
+        // wants the second. So the guard owns its semaphore behind its own pointer.
+        Arc::clone(&self.one).try_acquire_owned().ok()
+    }
+}
+
+/// Everything one pass over one source needs, in one handle.
+///
+/// The refresh task holds it and so does the API: a refresh somebody asks for is the same pass on the
+/// same source with the same publishing rules, and two copies of that would be two places to forget a
+/// rule (`02-atomic-list-compilation.md`).
+pub struct Refresher {
+    /// The configuration, and the lock that keeps a revision still while a set is published.
+    live: Arc<Live>,
+    /// Where the files are.
+    roots: Roots,
+    /// The HTTPS client, where this machine has a certificate store this build can read.
+    fetcher: Option<Fetcher>,
+    /// The compiled sets the query path reads.
+    held: Arc<ArcSwap<Sources>>,
+    /// What the last pass over each source did, in memory.
+    reported: Arc<ArcSwap<record::Records>>,
+    /// One pass at a time.
+    passing: Arc<Passing>,
+}
+
+/// What a refresh somebody asked for did.
+#[derive(Debug)]
+pub enum Refreshed {
+    /// The pass ran, and this is the record of it.
+    Ran(Box<record::Attempt>),
+    /// The running configuration does not name that source.
+    Unknown,
+    /// A pass is already running, so this one was not started.
+    ///
+    /// Refused rather than queued. A caller who waited would hold a request open for as long as a
+    /// sweep takes, and the honest answer is that a pass is running and it is doing what they asked
+    /// (`02-atomic-list-compilation.md`).
+    Busy,
+    /// The source names a body to accept and the record names none.
+    ///
+    /// An accept is about a body an operator read the numbers of. With nothing refused there is
+    /// nothing they can have looked at.
+    NothingRefused,
+    /// The pass ended without an answer, which is a panic inside it.
+    ///
+    /// A caller gets a failure rather than a wait that never ends. What happened is in the log, where
+    /// the panic itself is.
+    Failed,
+    /// The body the caller named is not the one this source has refused.
+    ///
+    /// A sweep between them reading the number and asking for it refused a different body. What they
+    /// looked at is gone, so the answer names what is refused now and they can look again.
+    NotThatBody {
+        /// The body the record holds as refused now.
+        refused: Box<blocklist::Checksum>,
+    },
+    /// The configuration moved while the pass ran, so nothing was kept for it.
+    Superseded,
+}
+
+impl Refresher {
+    /// A handle over the state one pass needs.
+    #[must_use]
+    pub fn new(
+        live: Arc<Live>,
+        roots: Roots,
+        fetcher: Option<Fetcher>,
+        held: Arc<ArcSwap<Sources>>,
+        reported: Arc<ArcSwap<record::Records>>,
+        passing: Arc<Passing>,
+    ) -> Self {
+        Self {
+            live,
+            roots,
+            fetcher,
+            held,
+            reported,
+            passing,
+        }
+    }
+
+    /// One pass over one source, now, because somebody asked for it.
+    ///
+    /// `accept` makes it a pass that takes the body the record refused: the four content gates are
+    /// not asked again, and the body that arrives has to be the one whose checksum the record named
+    /// (`blocklist::gate::Limits::accepted`).
+    ///
+    /// It does not move the source's own due time. A refresh somebody asked for is extra rather than
+    /// a reschedule, so the sweep still reads the source when it was going to.
+    /// It runs in a task of its own, and the answer comes back through a channel. A request that
+    /// goes away cancels its handler, and a pass that went with it would leave a set published with
+    /// no record of it. So the pass owns its permit and finishes either way. Found by review.
+    pub async fn one(
+        self: &Arc<Self>,
+        id: &blocklist::SourceId,
+        accept: Option<blocklist::Checksum>,
+    ) -> Refreshed {
+        let Some(pass) = self.passing.try_hold() else {
+            return Refreshed::Busy;
+        };
+        let (answer, wait) = tokio::sync::oneshot::channel();
+        let refresher = Arc::clone(self);
+        let id = id.clone();
+        tokio::spawn(async move {
+            let outcome = refresher.pass_once(&id, accept).await;
+            // The permit goes when this task ends, which is after the record is written rather than
+            // when the caller stopped waiting.
+            drop(pass);
+            let _ = answer.send(outcome);
+        });
+        match wait.await {
+            Ok(outcome) => outcome,
+            // The task ended without answering, which is a panic inside it. The log carries it.
+            Err(_) => Refreshed::Failed,
+        }
+    }
+
+    /// What every source last did, from the file with anything newer in memory kept.
+    ///
+    /// The same merge the sweep does, and for the same reason: neither side is authoritative on its
+    /// own. The file survives a restart, and the map in memory can hold a pass whose write to the
+    /// file failed. Reading the file matters most before the first sweep: a record written from the
+    /// empty map would rewrite `attempts.toml` with one source in it and lose the rest. Found by
+    /// review.
+    async fn records(&self) -> record::Records {
+        let state = self.roots.state.path.clone();
+        let stored = tokio::task::spawn_blocking(move || store::attempts(&state))
+            .await
+            .unwrap_or_default();
+        let mut records = self.reported.load().as_ref().clone();
+        for (id, attempt) in stored {
+            if records
+                .get(&id)
+                .is_none_or(|held| held.checked_at < attempt.checked_at)
+            {
+                records.insert(id, attempt);
+            }
+        }
+        records
+    }
+
+    /// The pass itself, with the permit already held by the caller's task.
+    async fn pass_once(
+        &self,
+        id: &blocklist::SourceId,
+        accept: Option<blocklist::Checksum>,
+    ) -> Refreshed {
+        // The source as this revision names it, and the numbers it is held to, from one snapshot.
+        let snapshot = self.live.snapshot();
+        let Some(source) = snapshot
+            .blocking
+            .sources()
+            .iter()
+            .find(|source| source.id() == id)
+            .cloned()
+        else {
+            return Refreshed::Unknown;
+        };
+        let limits = snapshot.blocking.limits_for(&source);
+        drop(snapshot);
+
+        let mut records = self.records().await;
+
+        // The body an operator accepted, which they name rather than this server guessing. The body
+        // the record holds has to be that one: a sweep between them reading the number and asking for
+        // it can refuse a different body under the same id, and an accept that took "whatever is
+        // refused now" would publish a body nobody looked at. Found by review.
+        if let Some(named) = accept {
+            match records.get(id).and_then(|attempt| attempt.refused) {
+                None => return Refreshed::NothingRefused,
+                Some(body) if body != named => {
+                    return Refreshed::NotThatBody {
+                        refused: Box::new(body),
+                    };
+                }
+                Some(_) => {}
+            }
+        }
+        let accepting = accept;
+
+        let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
+        let serving = self.held.load().get(&key).map(|set| set.rules.clone());
+        let (outcome, mut compiled) = pass_over(
+            self.fetcher.as_ref(),
+            &source,
+            &self.roots,
+            serving.as_ref(),
+            limits,
+            accepting,
+        )
+        .await;
+
+        let publishing = matches!(&outcome, Outcome::Read { .. } | Outcome::Unchanged { .. });
+        let (still_wanted, replaced) = self.live.while_current(|snapshot| {
+            let wanted = snapshot.blocking.sources().iter().any(|named| {
+                named.id() == source.id()
+                    && named.inputs() == source.inputs()
+                    && named.origin() == source.origin()
+                    && snapshot.blocking.limits_for(named) == limits
+            });
+            let mut replaced = None;
+            if wanted
+                && publishing
+                && let Some(compiled) = compiled.take()
+            {
+                replaced = Some(
+                    self.held
+                        .swap(Arc::new(self.held.load().with(Arc::new(compiled)))),
+                );
+            }
+            (wanted, replaced)
+        });
+        drop(replaced);
+        say(&source, &outcome);
+
+        // The interval the sweep is using, which this pass does not change: a refresh somebody asks
+        // for is extra rather than a reschedule. Recording a freshly computed number would put one in
+        // the report that the scheduler is not using. Found by review.
+        let every = records
+            .get(id)
+            .and_then(|before| before.interval_minutes)
+            .map_or_else(
+                || {
+                    interval_for(
+                        &source,
+                        &self.live.snapshot().blocking,
+                        declared_expiry(&outcome),
+                    )
+                },
+                |minutes| Duration::from_secs(u64::from(minutes) * 60),
+            );
+        // And nothing about duplicates. That comparison is over the sources of one sweep, which is
+        // when every checksum is fresh, and carrying the last sweep's answer forward would keep
+        // saying "the same body as X" about a body that just changed. Found by review.
+        let attempt = attempt_of(&source, &outcome, records.get(id), every, None);
+        metrics::counter!(
+            blocklist::telemetry::PASSES,
+            "source" => String::from(id.as_str()),
+            "outcome" => attempt.state.label(),
+        )
+        .increment(1);
+        if !still_wanted {
+            tracing::debug!(
+                source = id.as_str(),
+                "a refresh finished after the configuration moved on, so nothing was kept for it"
+            );
+            // And the caller is told, rather than handed a row that shows the old content. What they
+            // asked for did not happen. Found by review.
+            return Refreshed::Superseded;
+        }
+
+        records.insert(id.clone(), attempt.clone());
+        self.reported.store(Arc::new(records.clone()));
+        let state = self.roots.state.path.clone();
+        let written =
+            tokio::task::spawn_blocking(move || store::write_attempts(&state, &records)).await;
+        if let Ok(Err(problem)) = written {
+            tracing::warn!(
+                reason = %problem,
+                "the record of blocklist attempts was not written"
+            );
+        }
+        Refreshed::Ran(Box::new(attempt))
     }
 }
 
@@ -335,14 +628,18 @@ impl Deadline {
 }
 
 pub async fn keep_current(
-    live: Arc<Live>,
-    roots: Roots,
-    fetcher: Option<Fetcher>,
-    held: Arc<ArcSwap<Sources>>,
-    reported: Arc<ArcSwap<record::Records>>,
-    passing: Arc<Passing>,
+    refresher: Arc<Refresher>,
     loaded: std::collections::BTreeMap<blocklist::SourceId, i64>,
 ) {
+    // The same state a refresh somebody asks for uses, because it is the same pass.
+    let Refresher {
+        live,
+        roots,
+        fetcher,
+        held,
+        reported,
+        passing,
+    } = refresher.as_ref();
     // What is on disk was loaded before the listeners were bound, by the caller. Doing it here
     // would be a window: this task starts after the listeners, so the first queries of every
     // restart would meet no blocklists (`02-atomic-list-compilation.md`). Found by review.
@@ -451,8 +748,15 @@ pub async fn keep_current(
             // continuity gate compares a new body against.
             let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
             let serving = held.load().get(&key).map(|set| set.rules.clone());
-            let (outcome, mut compiled) =
-                pass(fetcher.as_ref(), source, &roots, serving.as_ref(), limits).await;
+            let (outcome, mut compiled) = pass_over(
+                fetcher.as_ref(),
+                source,
+                roots,
+                serving.as_ref(),
+                limits,
+                None,
+            )
+            .await;
             // When this source is next due, and how long that leaves before the next wake-up. A
             // source that did not arrive is tried again soon rather than tomorrow: the first pass
             // of a boot often runs before the network is up, and waiting a day for that is a
@@ -565,63 +869,13 @@ pub async fn keep_current(
             // One record per source per pass, whatever happened. It is what an operator reads when
             // a list stops working: when this server last asked, what happened, and which body it
             // refused.
-            let now = unix_time();
-            let before = records.get(source.id());
-            let mut attempt = match &outcome {
-                Outcome::Read { asked, .. } => {
-                    // A body compiled again out of the one on disk is not a check of the source.
-                    // Nothing was asked of it, so a host that has been down for a week would
-                    // otherwise read as fresh after a change to this build. Found by review.
-                    let state = match asked {
-                        true => record::State::Read,
-                        false => record::State::Recompiled,
-                    };
-                    record::Attempt::worked(source.id().clone(), state, now)
-                }
-                Outcome::Unchanged { .. } => {
-                    record::Attempt::worked(source.id().clone(), record::State::Unchanged, now)
-                }
-                Outcome::Refused { why, body, .. } => {
-                    record::Attempt::refused(source.id().clone(), now, why.clone(), *body)
-                }
-                Outcome::Unreachable(why) => {
-                    record::Attempt::unreachable(source.id().clone(), now, why.clone())
-                }
-                Outcome::Failed(why) => record::Attempt::gave_up(
-                    source.id().clone(),
-                    now,
-                    record::State::Failed,
-                    why.clone(),
-                ),
-            }
-            .after(before);
-            attempt.duplicate_of = duplicate_of;
-            // What the publisher asked for beside what this server does about it, so the number an
-            // operator reads is both (`02-atomic-list-compilation.md`).
-            attempt.declared_expiry = declared_expiry(&outcome);
-            attempt.interval_minutes = u32::try_from(every.as_secs() / 60)
-                .ok()
-                .filter(|every| *every > 0);
-            // Which settings this pass was under. A reader comparing it with what the source names
-            // now can tell a record about this configuration from one about the configuration before
-            // it (`02-atomic-list-compilation.md`). Found by review.
-            attempt.inputs = Some(source.inputs());
-            attempt.origin = Some(named_origin(source));
-            // And how old the body it serves is, which is a different question from when a pass
-            // last worked. A pass that read nothing leaves the time an earlier one recorded, which
-            // `after` carries forward (`02-atomic-list-compilation.md`).
-            // A pass that read nothing keeps what `after` carried forward, because the body it
-            // serves is still the body it had.
-            attempt.content_at = match &outcome {
-                Outcome::Read { fetched, .. } => Some(*fetched),
-                Outcome::Unchanged { fetched, .. } => (*fetched).or(attempt.content_at),
-                Outcome::Refused { .. } | Outcome::Unreachable(_) | Outcome::Failed(_) => {
-                    attempt.content_at
-                }
-            };
-            if let Outcome::Read { stored, .. } = &outcome {
-                attempt.stored = *stored;
-            }
+            let attempt = attempt_of(
+                source,
+                &outcome,
+                records.get(source.id()),
+                every,
+                duplicate_of,
+            );
             metrics::counter!(
                 blocklist::telemetry::PASSES,
                 "source" => String::from(source.id().as_str()),
@@ -699,7 +953,7 @@ pub async fn keep_current(
         // unlink, which the serialization point of the manual refresh task closes for every writer
         // at once. Found by review.
         let state = roots.state.path.clone();
-        let reading = Arc::clone(&live);
+        let reading = Arc::clone(live);
         let gone = tokio::task::spawn_blocking(move || {
             let snapshot = reading.snapshot();
             let keeping: Vec<blocklist::SourceId> = snapshot
@@ -787,6 +1041,72 @@ pub async fn keep_current(
     }
 }
 
+/// The record of one pass, from what the pass did and what the record before it said.
+///
+/// Here rather than inside the sweep, because a refresh somebody asked for writes the same record
+/// (`Refresher::one`). Two places building an `Attempt` from an `Outcome` is two places to forget a
+/// field.
+fn attempt_of(
+    source: &Source,
+    outcome: &Outcome,
+    before: Option<&record::Attempt>,
+    every: Duration,
+    duplicate_of: Option<blocklist::SourceId>,
+) -> record::Attempt {
+    let now = unix_time();
+    let mut attempt = match outcome {
+        Outcome::Read { asked, .. } => {
+            // A body compiled again out of the one on disk is not a check of the source. Nothing was
+            // asked of it, so a host that has been down for a week would otherwise read as fresh
+            // after a change to this build. Found by review.
+            let state = match asked {
+                true => record::State::Read,
+                false => record::State::Recompiled,
+            };
+            record::Attempt::worked(source.id().clone(), state, now)
+        }
+        Outcome::Unchanged { .. } => {
+            record::Attempt::worked(source.id().clone(), record::State::Unchanged, now)
+        }
+        Outcome::Refused { why, body, .. } => {
+            record::Attempt::refused(source.id().clone(), now, why.clone(), *body)
+        }
+        Outcome::Unreachable(why) => {
+            record::Attempt::unreachable(source.id().clone(), now, why.clone())
+        }
+        Outcome::Failed(why) => {
+            record::Attempt::gave_up(source.id().clone(), now, record::State::Failed, why.clone())
+        }
+    }
+    .after(before);
+    attempt.duplicate_of = duplicate_of;
+    // What the publisher asked for beside what this server does about it, so the number an operator
+    // reads is both (`02-atomic-list-compilation.md`).
+    attempt.declared_expiry = declared_expiry(outcome);
+    attempt.interval_minutes = u32::try_from(every.as_secs() / 60)
+        .ok()
+        .filter(|every| *every > 0);
+    // Which settings and which address this pass was under. A reader comparing them with what the
+    // source names now can tell a record about this configuration from one about the configuration
+    // before it (`02-atomic-list-compilation.md`). Found by review.
+    attempt.inputs = Some(source.inputs());
+    attempt.origin = Some(named_origin(source));
+    // And how old the body it serves is, which is a different question from when a pass last worked.
+    // A pass that read nothing keeps what `after` carried forward, because the body it serves is
+    // still the body it had.
+    attempt.content_at = match outcome {
+        Outcome::Read { fetched, .. } => Some(*fetched),
+        Outcome::Unchanged { fetched, .. } => (*fetched).or(attempt.content_at),
+        Outcome::Refused { .. } | Outcome::Unreachable(_) | Outcome::Failed(_) => {
+            attempt.content_at
+        }
+    };
+    if let Outcome::Read { stored, .. } = outcome {
+        attempt.stored = *stored;
+    }
+    attempt
+}
+
 /// Where a source reads from, as the record and the artifact both write it.
 fn named_origin(source: &Source) -> String {
     match source.origin() {
@@ -808,12 +1128,13 @@ fn keys(sources: &[Source]) -> Vec<blocklist::SourceKey> {
 /// The fetcher is optional because a machine whose certificate store gave nothing usable can
 /// still read a file in its own config root. Gating both on TLS made a local list depend on
 /// something it never touches. Found by review.
-pub async fn pass(
+pub async fn pass_over(
     fetcher: Option<&Fetcher>,
     source: &Source,
     roots: &Roots,
     serving: Option<&Rules>,
     limits: gate::Limits,
+    accepting: Option<blocklist::Checksum>,
 ) -> (Outcome, Option<Compiled>) {
     // What this source has on disk. Reading it is a file of tens of megabytes and a hash over it,
     // so it happens on a blocking thread rather than on the runtime's own.
@@ -862,8 +1183,12 @@ pub async fn pass(
     // This has to happen before the fetch rather than after a 304, which is how the first version
     // had it. With another fingerprint the validators are not sent, so no 304 comes back, so that
     // branch was unreachable and every reader change fetched every source again. Found by review.
-    let stored = match (source.origin(), &held) {
-        (Origin::Url(_), Some(held)) if !compiled_now && same_place => held.body.clone(),
+    //
+    // Nothing here for a pass that is accepting a body: what an operator accepted is a body this
+    // server refused, so it was never written to disk. The body on disk is a different one, and
+    // publishing it would answer a question nobody asked.
+    let stored = match (source.origin(), &held, accepting) {
+        (Origin::Url(_), Some(held), None) if !compiled_now && same_place => held.body.clone(),
         _ => None,
     };
     if let Some(body) = stored {
@@ -879,13 +1204,16 @@ pub async fn pass(
             named,
             None,
             limits,
+            None,
         )
         .await;
     }
 
+    // No validators for a pass that is accepting a body either. A 304 answers "the body you have is
+    // current", and the body this pass is for is one this server does not have.
     let validators = held
         .as_ref()
-        .filter(|_| compiled_now && same_place)
+        .filter(|_| compiled_now && same_place && accepting.is_none())
         .map(|held| &held.artifact.record);
 
     // What the continuity gate compares against, which is the set this source is **serving**. The
@@ -945,7 +1273,19 @@ pub async fn pass(
                     // When the body arrived, which is not now: the origin said the copy here is
                     // current, so its age is the age it had.
                     let fetched = held.as_ref().map(|held| held.artifact.record.fetched);
+                    let counts = held.as_ref().map(|held| held.artifact.counts);
+                    let declared = held.as_ref().and_then(|held| held.artifact.record.declared);
                     let compiled = held.map(|held| held.artifact.compiled(source.exceptions()));
+                    // The numbers this configuration holds a source to, against what is on disk. A
+                    // 304 publishes the artifact rather than a body, so without this a limit an
+                    // operator lowered would never reach a source whose origin keeps saying "your
+                    // copy is current". Found by review.
+                    if let (Some(counts), Some(compiled)) = (counts, compiled.as_ref())
+                        && let Err(why) =
+                            gate::admissible_stored(&counts, compiled, declared, &limits)
+                    {
+                        return (Outcome::Refused { why, body, expires }, None);
+                    }
                     return (
                         Outcome::Unchanged {
                             body,
@@ -1005,7 +1345,7 @@ pub async fn pass(
         }
     };
 
-    read_and_publish(source, roots, fetched, named, baseline, limits).await
+    read_and_publish(source, roots, fetched, named, baseline, limits, accepting).await
 }
 ///
 /// A file in the config root differs from a published list in one number: the floor. Three names
@@ -1022,6 +1362,7 @@ async fn read_and_publish(
     named: String,
     current: Option<Rules>,
     limits: gate::Limits,
+    accepting: Option<blocklist::Checksum>,
 ) -> (Outcome, Option<Compiled>) {
     // Whether this pass asked the source for these bytes. A stored body is one this server already
     // had, so nothing was asked and the record says so.
@@ -1082,6 +1423,32 @@ async fn read_and_publish(
     // expiry travels the same way, because it decides when this source is read again.
     let checksum = record.body;
     let declared_for = record.expires;
+
+    // An accept names one body, by the checksum the record carries. A publisher who changed their
+    // file between the operator reading that number and this fetch gets the ordinary gates instead:
+    // what was accepted was that body, not that address. Held here rather than after the compile,
+    // because there is nothing to compile for.
+    if let Some(asked) = accepting
+        && asked != checksum
+    {
+        return (
+            Outcome::Refused {
+                why: gate::Refusal::Changed {
+                    asked,
+                    arrived: checksum,
+                },
+                body: Some(checksum),
+                expires: declared_for,
+            },
+            None,
+        );
+    }
+    // And the gates an operator answered are not asked again. The two byte limits stay: they are
+    // what this machine can hold and read back (`blocklist::gate::Limits::accepted`).
+    let limits = match accepting {
+        Some(_) => limits.accepted(),
+        None => limits,
+    };
 
     let reading = source.reading();
     // One copy of the bytes, read on one thread and written on another. A blocklist body is
@@ -1533,7 +1900,8 @@ mod tests {
         // from nothing. Found by review of a test that began with an empty state root.
         let good: String = (0..500).map(|at| format!("n{at}.example.com\n")).collect();
         std::fs::write(root.join("blocklists/ours.txt"), &good).unwrap();
-        let (first, held_now) = pass(None, &source, &roots, None, gate::Limits::published()).await;
+        let (first, held_now) =
+            pass_over(None, &source, &roots, None, gate::Limits::published(), None).await;
         assert!(matches!(first, Outcome::Read { .. }), "{first:?}");
         let serving = held_now.expect("a compiled set").rules;
         let paths = store::Paths::of(&roots.state.path, source.id());
@@ -1541,12 +1909,13 @@ mod tests {
 
         // Then the sample, whose header declares the whole published file's count.
         std::fs::copy(&published, root.join("blocklists/ours.txt")).unwrap();
-        let (outcome, compiled) = pass(
+        let (outcome, compiled) = pass_over(
             None,
             &source,
             &roots,
             Some(&serving),
             gate::Limits::published(),
+            None,
         )
         .await;
         let Outcome::Refused { why, body, .. } = &outcome else {
@@ -1621,7 +1990,8 @@ mod tests {
             config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
         let source = blocking.sources().first().expect("the source").clone();
 
-        let (outcome, _) = pass(None, &source, &roots, None, gate::Limits::published()).await;
+        let (outcome, _) =
+            pass_over(None, &source, &roots, None, gate::Limits::published(), None).await;
         assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
 
         let found = store::held(&roots.state.path, source.id()).expect("a pair");
@@ -1713,7 +2083,8 @@ mod tests {
             config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
         let source = blocking.sources().first().expect("the source");
 
-        let (outcome, compiled) = pass(None, source, &roots, None, gate::Limits::published()).await;
+        let (outcome, compiled) =
+            pass_over(None, source, &roots, None, gate::Limits::published(), None).await;
         let Outcome::Read { counts, .. } = &outcome else {
             panic!("a published list did not read: {outcome:?}");
         };
@@ -1773,7 +2144,7 @@ mod tests {
 
         // The pass, which reads the file and writes the pair.
         let (outcome, compiled) =
-            pass(None, &source, &roots, None, gate::Limits::published()).await;
+            pass_over(None, &source, &roots, None, gate::Limits::published(), None).await;
         assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
         let compiled = compiled.expect("a compiled set");
 
@@ -1804,7 +2175,7 @@ mod tests {
         // does this before it binds a listener, so the sources come from the generation rather
         // than from anything published yet.
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        load(&roots, blocking.sources(), &sources).await;
+        load(&roots, blocking.sources(), &blocking, &sources).await;
 
         let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
         let serving = sources.load();
@@ -2143,13 +2514,135 @@ mod tests {
         );
     }
 
+    /// A refresh somebody asks for, and an accept of the body the continuity gate refused.
+    ///
+    /// A `path` source, so the whole pass runs with no origin to answer: what this measures is the
+    /// refusals a caller meets and the publish an accept makes, which is what the two routes are.
+    #[tokio::test]
+    async fn a_refresh_somebody_asks_for_reads_one_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("config");
+        std::fs::create_dir_all(root.join("blocklists")).unwrap();
+        let names = |count: usize| -> Vec<u8> {
+            (0..count)
+                .flat_map(|at| format!("ads{at}.example.com\n").into_bytes())
+                .collect()
+        };
+        let list = root.join("blocklists/ours.txt");
+        std::fs::write(&list, names(200)).unwrap();
+        std::fs::write(
+            root.join("blocking.toml"),
+            "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
+        )
+        .unwrap();
+
+        let decided = |at: std::path::PathBuf| config::Decided {
+            path: at,
+            source: config::Source::Flag,
+        };
+        let roots = Roots {
+            config: decided(root.clone()),
+            state: decided(dir.path().join("state")),
+            runtime: decided(dir.path().join("run")),
+        };
+        std::fs::create_dir_all(&roots.state.path).unwrap();
+        let blocking =
+            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
+        let id = blocking.sources()[0].id().clone();
+        let live = Arc::new(Live::new(config::Snapshot::new(
+            1,
+            config::Node::default(),
+            config::Server::default(),
+            blocking,
+        )));
+        let held = Arc::new(ArcSwap::from_pointee(Sources::empty()));
+        let reported = Arc::new(ArcSwap::from_pointee(record::Records::new()));
+        let passing = Arc::new(Passing::new());
+        let refresher = Arc::new(Refresher::new(
+            Arc::clone(&live),
+            roots,
+            None,
+            Arc::clone(&held),
+            Arc::clone(&reported),
+            Arc::clone(&passing),
+        ));
+
+        // A source nobody configured.
+        let unknown = blocklist::SourceId::new("nothing").unwrap();
+        assert!(matches!(
+            refresher.one(&unknown, None).await,
+            Refreshed::Unknown
+        ));
+
+        // The first read publishes what the file holds.
+        let ran = refresher.one(&id, None).await;
+        let Refreshed::Ran(attempt) = ran else {
+            panic!("the first pass did not run: {ran:?}");
+        };
+        assert_eq!(attempt.state, record::State::Read);
+        assert_eq!(held.load().len(), 1, "the set is serving");
+
+        // Nothing was refused, so there is nothing to accept.
+        let body = blocklist::Checksum::new([1u8; 32]);
+        assert!(matches!(
+            refresher.one(&id, Some(body)).await,
+            Refreshed::NothingRefused
+        ));
+
+        // A body that keeps a quarter of the names is refused by the continuity gate.
+        std::fs::write(&list, names(50)).unwrap();
+        let ran = refresher.one(&id, None).await;
+        let Refreshed::Ran(attempt) = ran else {
+            panic!("the second pass did not run: {ran:?}");
+        };
+        assert_eq!(attempt.state, record::State::Refused);
+        assert!(
+            matches!(attempt.problem, Some(gate::Refusal::Shrank { .. })),
+            "{:?}",
+            attempt.problem
+        );
+        let refused = attempt.refused.expect("the body it refused");
+
+        // A checksum that is not the refused body is refused, and the answer names the one it holds.
+        let ran = refresher
+            .one(&id, Some(blocklist::Checksum::new([2u8; 32])))
+            .await;
+        let Refreshed::NotThatBody { refused: holding } = ran else {
+            panic!("a body nobody looked at was accepted: {ran:?}");
+        };
+        assert_eq!(*holding, refused);
+
+        // And the body the record names is published, with the continuity gate passed and nothing
+        // else turned off.
+        let ran = refresher.one(&id, Some(refused)).await;
+        let Refreshed::Ran(attempt) = ran else {
+            panic!("the accept did not run: {ran:?}");
+        };
+        assert_eq!(attempt.state, record::State::Read);
+        let serving = held.load();
+        let compiled = serving.sets().next().expect("the set");
+        assert_eq!(compiled.rules.block_rules(), 50, "the accepted body");
+        drop(serving);
+
+        // And a second accept has nothing to accept: the record holds no refused body now.
+        assert!(matches!(
+            refresher.one(&id, Some(refused)).await,
+            Refreshed::NothingRefused
+        ));
+
+        // While a pass is held, a refresh is refused rather than queued.
+        let sweeping = passing.hold().await.expect("the pass");
+        assert!(matches!(refresher.one(&id, None).await, Refreshed::Busy));
+        drop(sweeping);
+    }
+
     /// One pass at a time: a second one is refused rather than run beside the first.
     ///
     /// A refresh somebody asks for during a sweep gets the refusal, and the honest reason is that a
     /// pass is running and it is doing what they asked (`02-atomic-list-compilation.md`).
     #[tokio::test]
     async fn a_second_pass_is_refused_while_one_runs() {
-        let passing = Passing::new();
+        let passing = Arc::new(Passing::new());
         let sweeping = passing.hold().await.expect("the pass");
         assert!(
             passing.try_hold().is_none(),

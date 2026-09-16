@@ -121,6 +121,25 @@ impl Limits {
         }
     }
 
+    /// The limits for a body an operator accepted, which is the four content gates turned off.
+    ///
+    /// An operator who says "serve this one" has read the numbers the gate refused it with, so
+    /// asking those questions again would refuse what they answered. The two byte limits stay: they
+    /// are what this machine can hold and read back, and no answer to a question about content
+    /// changes that. The body is also held to the checksum the record named, so what gets published
+    /// is the body they looked at rather than whatever the publisher serves next
+    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    #[must_use]
+    pub fn accepted(self) -> Self {
+        Self {
+            invalid_percent: 100,
+            rules: 0,
+            share_percent: 0,
+            drift_percent: 100,
+            ..self
+        }
+    }
+
     /// The limits for a file in the config root, which differ only in the floor.
     #[must_use]
     pub fn from_a_file() -> Self {
@@ -196,6 +215,20 @@ pub enum Refusal {
         share: u32,
     },
 
+    /// The body that arrived is not the body an operator accepted.
+    ///
+    /// An accept names one body, by the checksum the record carries. A publisher who changes their
+    /// file between the operator reading the number and this server fetching it gets the ordinary
+    /// gates rather than a pass into the set: what was accepted was that body and not that address.
+    #[error(
+        "the body accepted was {asked} and the body that arrived is {arrived}, so it is a body \
+         nobody has looked at"
+    )]
+    Changed {
+        asked: crate::Checksum,
+        arrived: crate::Checksum,
+    },
+
     /// The compiled set is bigger than one may be.
     #[error("it compiles to {bytes} bytes, and one set is allowed {limit}")]
     TooBig { bytes: usize, limit: usize },
@@ -242,6 +275,27 @@ pub fn readable(counts: &Counts, bytes: u64, limits: &Limits) -> Result<(), Refu
         });
     }
     Ok(())
+}
+
+/// Whether a set already on disk is one this configuration would still serve.
+///
+/// The gates a stored artifact can be held to, which is every content gate except the continuity
+/// share: there is nothing serving to compare it with at a start, and the numbers it needs are the
+/// ones the artifact carries. What it is for is a limit an operator lowered while the server was
+/// stopped, and a pass that published under a revision that is over: without it, an artifact gated
+/// under looser numbers keeps being served, and a 304 keeps it there. Found by review.
+///
+/// The decoded size of the body is not checked, because the artifact does not record it. The read
+/// that loads the artifact is bounded on its own (`crate::artifact::MAX_BYTES`).
+pub fn admissible_stored(
+    counts: &Counts,
+    compiled: &Compiled,
+    declared: Option<u32>,
+    limits: &Limits,
+) -> Result<(), Refusal> {
+    // Zero bytes rather than the body's size, which nothing here knows. The size gate compares
+    // greater-than, so zero passes it and every other gate runs.
+    admissible(counts, compiled, None, declared, 0, limits)
 }
 
 /// Every gate, over what a read produced and what is current.

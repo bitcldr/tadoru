@@ -16,6 +16,9 @@ config.workspace = true
 blocklist.workspace = true
 # Those two are published with one pointer swap by the task that keeps them current.
 arc-swap.workspace = true
+# A refresh somebody asks for is one pass over one source, which is that crate's own work. The
+# route calls it rather than repeating it, and nothing on the query path depends on either (ADR-029).
+blocklist-sources.workspace = true
 state.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
