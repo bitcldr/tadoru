@@ -797,6 +797,20 @@ impl DnsService {
         let name = policy.settings.store_names;
         match blocklist::decide(&blocking.entries, named, &key) {
             blocklist::Decision::Blocked(matched) => {
+                // The counter a person watches, labelled by whose rule it was. A rule of the
+                // operator's own belongs to no list, so it counts under its own label rather than an
+                // empty one (`blocklist::telemetry`).
+                counter!(
+                    blocklist::telemetry::BLOCKED,
+                    "group" => blocklist::telemetry::DEFAULT_GROUP,
+                    "source" => matched
+                        .id
+                        .map_or_else(
+                            || String::from(blocklist::telemetry::OWN_ENTRIES),
+                            |id| String::from(id.as_str()),
+                        ),
+                )
+                .increment(1);
                 Some(Answer::blocked(question, &matched, record, name))
             }
             // Allowed by a rule and unlisted are the same answer here: the query goes on the

@@ -25,7 +25,7 @@ use config::{Command, CommandError, Payload};
 use serde::Serialize;
 
 use crate::problem::Problem;
-use crate::{ApiState, WRITE_TIMEOUT, auth, setup as setup_token};
+use crate::{ApiState, Blocking, WRITE_TIMEOUT, auth, setup as setup_token};
 
 /// Every route under `/api`.
 pub fn router() -> Router<ApiState> {
@@ -100,6 +100,45 @@ pub struct Health {
     /// lives only in a log line nobody is reading.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_failure: Option<Failure>,
+    /// What the lists are doing, where this build keeps them current.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocking: Option<BlockingHealth>,
+}
+
+/// Whether every list this server was told to block from is blocking.
+///
+/// A dashboard showing green while nothing is blocked is a dashboard hiding this feature failing, so
+/// a source serving no rules makes this not ok.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct BlockingHealth {
+    /// Whether every configured source is serving rules.
+    pub ok: bool,
+    /// How many sources the running configuration names.
+    pub sources: usize,
+    /// How many of them are serving rules right now.
+    pub serving: usize,
+    /// The sources that are serving nothing, with what the last pass over each of them said.
+    ///
+    /// Empty where every source is serving. A start that has not finished its first pass has every
+    /// source in here, which is the honest answer for those few seconds.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub empty: Vec<EmptySource>,
+}
+
+/// One source that is serving nothing, and why.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct EmptySource {
+    /// The id the configuration gave it.
+    pub id: String,
+    /// What the last pass over it ended as: `read`, `unchanged`, `recompiled`, `refused`,
+    /// `unreachable` or `failed`. Absent where no pass has run under the settings this source names
+    /// now, which is a source somebody just added and one whose settings just changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// Why, in the words the log used. A gate's refusal with its numbers, or what could not be
+    /// reached. Absent where the last pass worked, which is a source that holds nothing to serve.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// A change the server refused.
@@ -123,7 +162,7 @@ pub struct Failure {
     path = "/api/health",
     tag = "health",
     security(),
-    responses((status = 200, body = Health, description = "The server is answering", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}}))),
+    responses((status = 200, body = Health, description = "The server is answering", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}}))),
 )]
 async fn health(State(state): State<ApiState>) -> axum::response::Response {
     let snapshot = state.live.snapshot();
@@ -166,8 +205,63 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
                 .collect(),
             upstreams: snapshot.server.forwarders().len(),
             last_failure,
+            blocking: state
+                .blocking
+                .as_ref()
+                .map(|blocking| blocking_health(blocking, snapshot.blocking.sources())),
         }),
     )
+}
+
+/// Whether every source is serving, from what the refresh task published.
+///
+/// Two reads of a pointer and a walk of at most 64 sources, so an endpoint anybody can call costs
+/// nothing. The key carries the compile settings, so a set compiled under settings this revision
+/// moved away from counts as nothing serving, which is what a request finds as well.
+///
+/// The two pointers are read a moment apart, so a source that publishes in that moment can read as
+/// serving nothing beside a record that says its pass worked. The query path is what answers a
+/// query, and this is a report: one sweep later it agrees again. Making the pair atomic would mean
+/// one pointer for the sets and the records together, and the sets are read on every query by a path
+/// that must not wait for a report. Raised by review, and this is the answer.
+///
+/// A record is used only where it belongs to the settings this source names now. An operator who
+/// changes `subtree` leaves a set that no longer answers and a record about the pass before the
+/// change, and reporting that as "the last pass worked" beside "serving nothing" is two true
+/// sentences that read as a contradiction. Found by review.
+fn blocking_health(blocking: &Blocking, sources: &[config::blocking::Source]) -> BlockingHealth {
+    let held = blocking.held.load();
+    let records = blocking.records.load();
+    let mut empty = Vec::new();
+    for source in sources {
+        let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
+        let serving = held
+            .get(&key)
+            .is_some_and(|compiled| compiled.rules.block_rules() > 0);
+        if serving {
+            continue;
+        }
+        let last = records
+            .get(source.id())
+            .filter(|attempt| attempt.inputs == Some(source.inputs()));
+        empty.push(EmptySource {
+            id: String::from(source.id().as_str()),
+            state: last.map(|attempt| String::from(attempt.state.label())),
+            problem: last.and_then(|attempt| {
+                attempt
+                    .problem
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .or_else(|| attempt.unreachable.clone())
+            }),
+        });
+    }
+    BlockingHealth {
+        ok: empty.is_empty(),
+        sources: sources.len(),
+        serving: sources.len() - empty.len(),
+        empty,
+    }
 }
 
 /// A read, with the revision it answered from as its entity tag.
@@ -1994,8 +2088,7 @@ pub struct Hour {
     pub hour: i64,
     /// How many queries arrived in that hour.
     pub queries: u64,
-    /// How many of them a blocklist answered. Zero in this build, which blocks
-    /// nothing yet.
+    /// How many of them a blocklist answered.
     pub blocked: u64,
     /// How many the cache answered without asking anybody.
     pub cached: u64,
@@ -2068,8 +2161,7 @@ pub struct Rank {
     pub key: String,
     /// How many queries that name or client accounted for in the range.
     pub queries: u64,
-    /// How many of those a blocklist answered. Zero in this build, which blocks
-    /// nothing yet.
+    /// How many of those a blocklist answered.
     pub blocked: u64,
 }
 
@@ -3166,6 +3258,8 @@ fn now_seconds() -> i64 {
         config::raw::Node,
         Health,
         Failure,
+        BlockingHealth,
+        EmptySource,
         Revision,
         Applied,
         Problem,
@@ -3374,6 +3468,123 @@ mod tests {
         let (_, body) = call(&router, get("/api/openapi.json")).await;
         let document: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(document["info"]["version"], CONTRACT_VERSION);
+    }
+
+    /// A source that is serving nothing makes the health line say which one, and why.
+    ///
+    /// A dashboard showing green while a list blocks nothing is a dashboard hiding this feature
+    /// failing. The function is tested rather than the route, because the route's answer is this
+    /// value and the state a test router carries has no blocking behind it.
+    #[test]
+    fn a_source_serving_nothing_is_named_in_the_health_line() {
+        use blocklist::gate::Refusal;
+        use blocklist::record::{Attempt, Records};
+
+        let file = config::blocking::Blocking::from_text(
+            "[[source]]\nid = \"serving\"\nurl = \"https://lists.example.com/a\"\n\
+             [[source]]\nid = \"refused\"\nurl = \"https://lists.example.com/b\"\n",
+            std::path::Path::new("/etc/ariadne/blocking.toml"),
+        )
+        .expect("a checked file");
+        let sources = file.sources();
+
+        // One source with a rule, under the key its own settings name.
+        let mut compiler = blocklist::Compiler::new(sources[0].reading());
+        compiler
+            .read_body(b"ads.example.com\n")
+            .expect("a body of one name");
+        let (rules, counts) = compiler.finish();
+        let held = std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
+            blocklist::Sources::empty().with(std::sync::Arc::new(blocklist::Compiled {
+                id: sources[0].id().clone(),
+                rules,
+                scope: sources[0].exceptions(),
+                counts,
+                inputs: sources[0].inputs(),
+            })),
+        ));
+
+        // And the other refused, with the numbers the gate refused it with. The record carries the
+        // fingerprint of the settings its pass was under, the same as a real one.
+        let mut records = Records::new();
+        let mut refused = Attempt::refused(
+            sources[1].id().clone(),
+            1000,
+            Refusal::TooFew {
+                rules: 3,
+                floor: 100,
+            },
+            None,
+        );
+        refused.inputs = Some(sources[1].inputs());
+        records.insert(sources[1].id().clone(), refused);
+        let blocking = Blocking {
+            held,
+            records: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(records)),
+        };
+
+        let health = blocking_health(&blocking, sources);
+        assert!(!health.ok, "one source is serving nothing");
+        assert_eq!(health.sources, 2);
+        assert_eq!(health.serving, 1);
+        assert_eq!(health.empty.len(), 1);
+        assert_eq!(health.empty[0].id, "refused");
+        assert_eq!(health.empty[0].state.as_deref(), Some("refused"));
+        let problem = health.empty[0].problem.as_deref().expect("the numbers");
+        assert!(problem.contains("100"), "{problem}");
+
+        // Every source serving is ok, and nothing to report.
+        let one = config::blocking::Blocking::from_text(
+            "[[source]]\nid = \"serving\"\nurl = \"https://lists.example.com/a\"\n",
+            std::path::Path::new("/etc/ariadne/blocking.toml"),
+        )
+        .expect("a checked file");
+        let health = blocking_health(&blocking, one.sources());
+        assert!(health.ok);
+        assert_eq!(health.serving, 1);
+        assert!(health.empty.is_empty());
+
+        // A source nothing has ever read has no state to report, and is still not serving. That is
+        // the answer for the seconds between a start and its first pass.
+        let never = config::blocking::Blocking::from_text(
+            "[[source]]\nid = \"new\"\nurl = \"https://lists.example.com/c\"\n",
+            std::path::Path::new("/etc/ariadne/blocking.toml"),
+        )
+        .expect("a checked file");
+        let health = blocking_health(&blocking, never.sources());
+        assert!(!health.ok);
+        assert_eq!(health.empty[0].state, None);
+        assert_eq!(health.empty[0].problem, None);
+
+        // A record about the settings before a change is not this source's record. The operator
+        // changed `subtree`, so the set that was serving no longer answers and the pass this server
+        // remembers was about the list as it used to be compiled. Reporting that pass as this
+        // source's would read as "the last pass worked" beside "serving nothing". Found by review.
+        let changed = config::blocking::Blocking::from_text(
+            "[[source]]\nid = \"refused\"\nurl = \"https://lists.example.com/b\"\n\
+             subtree = false\n",
+            std::path::Path::new("/etc/ariadne/blocking.toml"),
+        )
+        .expect("a checked file");
+        let health = blocking_health(&blocking, changed.sources());
+        assert!(!health.ok);
+        assert_eq!(health.empty[0].id, "refused");
+        assert_eq!(
+            health.empty[0].state, None,
+            "the record belongs to the settings before the change"
+        );
+
+        // And with the fingerprint of the settings it names now, the record is its own again.
+        let mut records = blocking.records.load().as_ref().clone();
+        if let Some(attempt) = records.get_mut(changed.sources()[0].id()) {
+            attempt.inputs = Some(changed.sources()[0].inputs());
+        }
+        let blocking = Blocking {
+            held: std::sync::Arc::clone(&blocking.held),
+            records: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(records)),
+        };
+        let health = blocking_health(&blocking, changed.sources());
+        assert_eq!(health.empty[0].state.as_deref(), Some("refused"));
     }
 
     /// A read answers from the snapshot, which is what the server is running.

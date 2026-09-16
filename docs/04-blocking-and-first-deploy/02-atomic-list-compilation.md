@@ -442,14 +442,25 @@ decision rather than a quiet extension of an old one.
 
 ### Metrics
 
-- `ariadne_blocklist_rules{source}` - rules in the current set, a gauge.
-- `ariadne_blocklist_bytes{source}` - compiled bytes, a gauge, so the total is visible.
-- `ariadne_blocklist_content_age_seconds{source}` - how old the content is, a gauge. This is
-  the one to alert on.
-- `ariadne_blocklist_passes_total{source,outcome}` - a counter, where `outcome` is `updated`,
-  `unchanged`, `refused` or `unreachable`.
-- `ariadne_blocked_total{group,source}` - blocked answers, which is the counter a person
-  actually watches.
+The names below were written `ariadne_*`, and what was built is `dns_*`. The prefix names the
+domain rather than this program (`01-wire-format-and-transports/09-observability-skeleton.md`), and
+every other metric in the server follows that. The outcome label is the record's own word rather than
+the four listed here, because `blocklist::record::State` gained `recompiled` and `failed` after this
+section was written.
+
+- `dns_blocklist_rules{source}` - rules in the current set, a gauge.
+- `dns_blocklist_bytes{source}` - compiled bytes, a gauge, so the total is visible.
+- `dns_blocklist_check_age_seconds{source}` - how long since a pass over the source worked, a
+  gauge. This is the one to alert on. It was written here as the content's age, and what this build
+  can measure is the age of the last successful check: an origin answering 304 for a year is checked
+  every hour while its body is a year old. Naming that "content age" would hide a dead publisher
+  behind a fresh number. The body's own age is in the artifact's record, and it belongs to the route
+  that reports a source.
+- `dns_blocklist_passes_total{source,outcome}` - a counter, where `outcome` is `read`,
+  `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`.
+- `dns_blocked_total{group,source}` - blocked answers, which is the counter a person
+  actually watches. `group` is `default` until `06-client-groups.md`, and `source` is `entries` for
+  one of the operator's own rules.
 
 ### A source that leaves the configuration
 
@@ -762,7 +773,24 @@ with no filesystem and no server.
       Losing the file costs the history rather than nothing: every source reads as never checked
       until the next pass, and the checksum an `accept` would name is gone. Five findings of the
       review of this slice are in this paragraph.
-- [ ] The blocking line in `/api/health`, degraded while an enabled source is empty.
+- [x] The blocking line in `/api/health`, degraded while an enabled source is empty. It is
+      `blocking` on the answer: `ok`, how many sources the revision names, how many are serving, and
+      the ones that are not with the state of their last pass and its numbers. It reads two pointers
+      the refresh task publishes rather than a file, because that endpoint needs no credentials and a
+      file read per request on it is a lever anybody can pull. The record of every pass is therefore
+      in memory as well as in `attempts.toml`. A source whose set compiled under settings the
+      revision moved away from counts as serving nothing, which is what a request finds too.
+      A record now carries the fingerprint of the settings its pass was under, and the line uses a
+      record only where that matches what the source names now. Without it, a source whose `subtree`
+      an operator changed read as "the last pass worked" beside "serving nothing", which is two true
+      sentences that read as a contradiction. The records read from disk are published before the
+      first pass of a run, and a record already in memory is kept where it is newer than the file, so
+      a write that keeps failing does not make the report go backwards. Three findings of the review
+      of this slice are in this paragraph.
+      What review raised and I did not change: the two pointers are read a moment apart, so a source
+      that publishes in that moment can read as serving nothing beside a record whose pass worked.
+      One pointer for both would put a report's reader in front of the sets every query reads, and
+      the query path is the authority on what a query finds. The line agrees again one sweep later.
 - [ ] One pass at a time, sources sequential, the compile on a blocking thread, and a manual
       refresh refused while a pass runs.
 - [ ] A changed URL: fetch at once, and keep the old content until the new content passes. One
@@ -792,7 +820,28 @@ with no filesystem and no server.
       line uses them.
 - [ ] `ariadne blocklist status`, `refresh` and `accept`, through the socket where a server is
       running and under the lock where none is, with their rows in `manual/cli.md`.
-- [ ] The five metrics.
+- [x] The five metrics, as `blocklist::telemetry`. The names are `dns_blocklist_rules`,
+      `dns_blocklist_bytes`, `dns_blocklist_check_age_seconds`, `dns_blocklist_passes_total` and
+      `dns_blocked_total`. The `ariadne_` prefix this file wrote is not the convention
+      `01-wire-format-and-transports/09-observability-skeleton.md` set: the prefix names the domain
+      rather than this program, the same way `http_requests_total` does, and every other metric here
+      is `dns_`. The outcome label of a pass is the record's own word for what happened, which is six
+      words rather than the four this file named, because the record grew `recompiled` and `failed`
+      after it was written. The gauges are sampled every ten seconds, the same as the cache's, since
+      the age of the content changes while nothing happens. A source that never worked publishes no
+      age at all rather than zero: zero reads as content that just arrived. `dns_blocked_total`
+      carries `group="default"` already, because a label added later breaks every graph drawn before
+      it, and `source="(entries)"` for one of the operator's own rules. The brackets are what stop
+      that label colliding with a list an operator calls `entries`, and a test holds them to it.
+      The gauges are published for the sets the running revision names rather than for every set the
+      map holds, because the map keeps a set compiled under older settings until the sweep narrows
+      it, and publishing that one reports a number no query can reach.
+      What review raised and I did not change: a source an operator removes keeps the last value it
+      published at the endpoint until this process ends. The exporter drops a series on an idle
+      timeout, and that timeout is by metric kind rather than by name, so turning it on would also
+      drop the gauge for the running revision, which is written when a revision lands, and the one
+      for open TCP connections, which is written when a connection opens. The health line is what
+      says which sources exist, and `manual/blocking.md` says so.
 - [x] A fuzz target for the artifact decoder, including files whose trailing checksum is
       right and whose lengths are wrong. Half the inputs are sealed with a correct checksum
       before they are decoded, because otherwise nothing gets past the first check and the
