@@ -89,6 +89,24 @@ pub enum BlocklistCommand {
         #[arg(value_enum)]
         which: Which,
     },
+    /// Say what every list is doing: what it serves, when it was read, and why a body was refused.
+    Status {
+        /// One list rather than every one of them.
+        source: Option<String>,
+    },
+    /// Read one list now, whatever its interval says.
+    Refresh {
+        /// The id the configuration gave it.
+        source: String,
+    },
+    /// Serve the body the continuity gate refused, named by the checksum the record shows.
+    Accept {
+        /// The id the configuration gave it.
+        source: String,
+        /// The checksum of the body to accept, as `status` shows it.
+        #[arg(long)]
+        checksum: String,
+    },
 }
 
 /// Which of the two manual lists a command is about.
@@ -757,6 +775,9 @@ pub fn blocklist(command: BlocklistCommand, roots: &Roots) -> std::process::Exit
     let outcome = match command {
         BlocklistCommand::Import { which, file } => import(roots, which, &file),
         BlocklistCommand::Export { which } => export(roots, which),
+        BlocklistCommand::Status { source } => status(roots, source.as_deref()),
+        BlocklistCommand::Refresh { source } => pass_over(roots, &source, None),
+        BlocklistCommand::Accept { source, checksum } => pass_over(roots, &source, Some(&checksum)),
     };
     match outcome {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -766,6 +787,545 @@ pub fn blocklist(command: BlocklistCommand, roots: &Roots) -> std::process::Exit
         }
     }
 }
+
+/// One source, as either path reports it.
+///
+/// The socket answers JSON and a stopped server has files, and this is what both become so the
+/// printing is written once. Every field is optional because both sources of it are: a source
+/// nothing has read has no pass to report (`02-atomic-list-compilation.md`).
+#[derive(Debug, Default)]
+struct Reported {
+    id: String,
+    origin: String,
+    state: String,
+    rules: Option<u64>,
+    bytes: Option<u64>,
+    fetched_at: Option<i64>,
+    last_state: Option<String>,
+    checked_at: Option<i64>,
+    succeeded_at: Option<i64>,
+    problem: Option<String>,
+    refused: Option<String>,
+    interval_minutes: Option<u64>,
+    /// Whether the content the last pass made current also reached the disk. `None` where nothing
+    /// said.
+    stored: Option<bool>,
+}
+
+/// What every list is doing.
+///
+/// Through the socket where a server is answering, and off the files where none is. The two answers
+/// are the same record: the server publishes what it wrote, and with nothing running the files are
+/// what it wrote last (ADR-025, ADR-031).
+fn status(roots: &Roots, only: Option<&str>) -> Result<(), String> {
+    if let Some(named) = only {
+        blocklist::SourceId::new(named)
+            .map_err(|problem| format!("{named} is not an id a source can have: {problem}"))?;
+    }
+    let rows = match answering(roots)? {
+        Some(server) => status_online(&server)?,
+        None => status_offline(roots)?,
+    };
+    let rows: Vec<Reported> = rows
+        .into_iter()
+        .filter(|row| only.is_none_or(|named| row.id == named))
+        .collect();
+
+    if rows.is_empty() {
+        match only {
+            Some(named) => {
+                return Err(format!(
+                    "the configuration names no list called {named}. `ariadne blocklist status` \
+                     lists the ones it does"
+                ));
+            }
+            None => {
+                println!(
+                    "no list is configured. Name one in blocking.toml, and this says what it holds"
+                );
+                return Ok(());
+            }
+        }
+    }
+    for row in rows {
+        say_source(&row);
+    }
+    Ok(())
+}
+
+/// One source, printed as a block rather than a row of columns.
+///
+/// A row would need the widest URL and the longest refusal in it, and a refusal is a sentence. What
+/// an operator reads first is the state, so it is on the first line beside the id.
+fn say_source(row: &Reported) {
+    println!("{}  {}", row.id, row.state);
+    println!("  from     {}", row.origin);
+    match (row.rules, row.bytes) {
+        (Some(rules), Some(bytes)) => {
+            println!("  serving  {rules} rules, {}", bytes_as_words(bytes))
+        }
+        _ => println!("  serving  nothing"),
+    }
+    if let Some(at) = row.fetched_at {
+        println!("  body     arrived {}", when(at));
+    }
+    match (&row.last_state, row.checked_at) {
+        (Some(state), Some(at)) => println!("  last     {state}, {}", when(at)),
+        _ => println!("  last     nothing has read it yet"),
+    }
+    if let Some(at) = row.succeeded_at {
+        println!("  answered {}", when(at));
+    }
+    if let Some(every) = row.interval_minutes {
+        println!("  read     every {every} minutes");
+    }
+    if let Some(problem) = &row.problem {
+        println!("  problem  {problem}");
+    }
+    if let Some(refused) = &row.refused {
+        println!("  refused  {refused}");
+        println!(
+            "           accept it with: blocklist accept {} --checksum {refused}",
+            row.id
+        );
+        println!("           (with the same roots you gave this command)");
+    }
+    if row.stored == Some(false) {
+        println!("  note     the content is not on disk, so a start will read it again");
+    }
+}
+
+/// Bytes as a person reads them, with the exact number where it is small.
+fn bytes_as_words(bytes: u64) -> String {
+    // One decimal, because the whole number understates by up to half a unit and this number is read
+    // to decide whether another list fits on the machine. Found by review of `2097151` printed as
+    // `1 MiB`.
+    #[allow(clippy::cast_precision_loss)]
+    match bytes {
+        under if under < 1024 => format!("{under} bytes"),
+        under if under < 1024 * 1024 => format!("{:.1} KiB", under as f64 / 1024.0),
+        other => format!("{:.1} MiB", other as f64 / (1024.0 * 1024.0)),
+    }
+}
+
+/// A time in seconds since the epoch, as the local clock reads it.
+///
+/// The same shape the log uses, because a person reading both compares them. Seconds since the epoch
+/// on their own are a number nobody can place.
+fn when(at: i64) -> String {
+    let Some(moment) = chrono_ish(at) else {
+        return format!("at {at} seconds since the epoch");
+    };
+    moment
+}
+
+/// A time as `YYYY-MM-DD HH:MM:SS` in UTC, without a date library.
+///
+/// UTC rather than the local zone, because a log line is UTC and the two are read together. Nothing
+/// here needs a calendar beyond the days in a month, and pulling in a date crate for one line of
+/// output is a dependency for a format string.
+fn chrono_ish(at: i64) -> Option<String> {
+    // Before the epoch is not a time this server wrote, and past the year 9999 is not one either. The
+    // walk below is a year per step, so `i64::MAX` would count for ever and overflow the year. Found
+    // by review.
+    if !(0..=253_402_300_799).contains(&at) {
+        return None;
+    }
+    let seconds = at % 60;
+    let minutes = (at / 60) % 60;
+    let hours = (at / 3600) % 24;
+    let mut days = at / 86_400;
+    let mut year = 1970;
+    loop {
+        let long = match year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
+            true => 366,
+            false => 365,
+        };
+        if days < long {
+            break;
+        }
+        days -= long;
+        year += 1;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let lengths = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut month = 0;
+    while month < 12 && days >= lengths[month] {
+        days -= lengths[month];
+        month += 1;
+    }
+    Some(format!(
+        "{year:04}-{:02}-{:02} {hours:02}:{minutes:02}:{seconds:02} UTC",
+        month + 1,
+        days + 1
+    ))
+}
+
+/// The rows a running server answers with.
+fn status_online(server: &crate::socket::Running) -> Result<Vec<Reported>, String> {
+    let answer = asking(server.read("/api/blocking/sources"))?;
+    if !answer.ok() {
+        return Err(answer.problem());
+    }
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&answer.body)
+        .map_err(|error| format!("the server's answer is not a list of sources: {error}"))?;
+    rows.iter().map(reported_from).collect()
+}
+
+/// One row out of the server's own JSON.
+///
+/// Field by field rather than through a mirror of the API's types. The command line and the API are
+/// two programs, and a shared struct would make a field added on one side a compile error on the
+/// other rather than a field this ignores.
+fn reported_from(row: &serde_json::Value) -> Result<Reported, String> {
+    let text = |at: &str| {
+        row.get(at)
+            .and_then(serde_json::Value::as_str)
+            .map(ToString::to_string)
+    };
+    // The two fields every row has. A row without them is not a source, and printing an empty id
+    // beside "unknown" would report a server that answered nothing as a source that holds nothing.
+    // The rest stays permissive, so a field this build does not know about is one it ignores rather
+    // than a version this cannot talk to. Found by review.
+    let (Some(id), Some(state)) = (text("id"), text("state")) else {
+        return Err(String::from(
+            "the server's answer holds a source with no id or no state, so this build cannot read \
+             it. `curl --unix-socket ... /api/blocking/sources` shows what it sent",
+        ));
+    };
+    let under = |group: &str, at: &str| row.get(group).and_then(|group| group.get(at)).cloned();
+    let number = |value: Option<serde_json::Value>| value.and_then(|value| value.as_u64());
+    let stamp = |value: Option<serde_json::Value>| value.and_then(|value| value.as_i64());
+    Ok(Reported {
+        id,
+        origin: text("origin").unwrap_or_default(),
+        state,
+        rules: number(under("serving", "rules")),
+        bytes: number(under("serving", "bytes")),
+        fetched_at: stamp(under("serving", "fetched_at")),
+        last_state: under("last_attempt", "state")
+            .and_then(|value| value.as_str().map(ToString::to_string)),
+        checked_at: stamp(under("last_attempt", "at")),
+        succeeded_at: stamp(under("last_attempt", "succeeded_at")),
+        problem: under("last_attempt", "problem")
+            .and_then(|value| value.as_str().map(ToString::to_string)),
+        refused: under("last_attempt", "refused")
+            .and_then(|value| value.as_str().map(ToString::to_string)),
+        interval_minutes: number(row.get("interval_minutes").cloned()),
+        // Absent means true, the way the answer leaves the ordinary case out.
+        stored: Some(
+            under("last_attempt", "stored")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(true),
+        ),
+    })
+}
+
+/// The rows the files hold, with no server running.
+///
+/// The configuration is the checkout in the config root rather than the running generation, because
+/// there is no running generation: nothing is running. The lock is taken so that a server cannot
+/// start while this reads, which would make the answer a mixture of two states.
+fn status_offline(roots: &Roots) -> Result<Vec<Reported>, String> {
+    let _claim = claim(roots, STATUS_WAY_OUT)?;
+    let blocking = configured(roots)?;
+    say_unreadable(roots);
+    let records = blocklist_sources::recorded(&roots.state.path);
+
+    let mut rows = Vec::with_capacity(blocking.sources().len());
+    for source in blocking.sources() {
+        let origin = match source.origin() {
+            config::blocking::Origin::Url(url) => url.clone(),
+            config::blocking::Origin::Path(path) => path.display().to_string(),
+        };
+        // The record of this source as it is configured now. The fingerprint covers the settings the
+        // compiled bytes depend on and the address covers where it reads from, and a record from
+        // before either changed is about another list, the same rule the API's own report follows.
+        let last = records.get(source.id()).filter(|attempt| {
+            attempt.inputs == Some(source.inputs()) && attempt.origin.as_ref() == Some(&origin)
+        });
+        // What is on disk, and whether a start would serve it. The fingerprint is not enough: a
+        // start holds a stored artifact to the numbers this configuration uses, so an operator who
+        // raised `min_rules` while the server was stopped would otherwise read `ok` here and get
+        // nothing when they started it. Found by review.
+        let stored = blocklist_sources::stored(&roots.state.path, source.id())
+            .filter(|artifact| artifact.inputs == source.inputs())
+            .filter(|artifact| {
+                let compiled = artifact.clone().compiled(source.exceptions());
+                blocklist::gate::admissible_stored(
+                    &artifact.counts,
+                    &compiled,
+                    artifact.record.declared,
+                    &blocking.limits_for(source),
+                )
+                .is_ok()
+            });
+        let state = match (stored.is_some(), last.map(|attempt| attempt.state)) {
+            (true, _) => "ok",
+            (false, Some(blocklist::record::State::Refused)) => "refused",
+            (false, _) => "empty",
+        };
+        rows.push(Reported {
+            id: String::from(source.id().as_str()),
+            origin,
+            state: String::from(state),
+            rules: stored
+                .as_ref()
+                .map(|artifact| u64::from(artifact.counts.rules)),
+            bytes: stored
+                .as_ref()
+                .map(|artifact| artifact.rules.bytes() as u64),
+            fetched_at: stored.as_ref().map(|artifact| artifact.record.fetched),
+            last_state: last.map(|attempt| String::from(attempt.state.label())),
+            checked_at: last.map(|attempt| attempt.checked_at),
+            succeeded_at: last.and_then(|attempt| attempt.succeeded_at),
+            problem: last.and_then(|attempt| {
+                attempt
+                    .problem
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .or_else(|| attempt.unreachable.clone())
+            }),
+            refused: last.and_then(|attempt| attempt.refused.map(|body| body.to_string())),
+            interval_minutes: last.and_then(|attempt| attempt.interval_minutes.map(u64::from)),
+            stored: last.map(|attempt| attempt.stored),
+        });
+    }
+    Ok(rows)
+}
+
+/// Say what a read of the state root could not read, in words a person gets.
+///
+/// The command line installs no log subscriber, on purpose: a line somebody typed a command to read
+/// should not carry a timestamp and a level. So a damaged record or an artifact this build cannot
+/// read is silent, and an operator reads "nothing has read it yet" about a file that is there and
+/// broken. This says so instead. Found by review.
+fn say_unreadable(roots: &Roots) {
+    let records = roots
+        .state
+        .path
+        .join(blocklist_sources::DIRECTORY)
+        .join(blocklist_sources::ATTEMPTS);
+    if records.exists() && blocklist_sources::recorded(&roots.state.path).is_empty() {
+        eprintln!(
+            "ariadne blocklist: {} is there and holds no record this build can read. What each \
+             list is serving is still right below; when it was last read is not",
+            records.display()
+        );
+    }
+}
+
+/// The lists the configuration names, with no server running.
+///
+/// From the generation rather than from the checkout in the config root, where there is one. The
+/// generation is what the server runs and what the artifacts on disk were compiled under, so a
+/// report about the checkout would be a report about a configuration nothing has applied, and a pass
+/// under it would write an artifact the next start refuses. The checkout is the answer only on a
+/// state root with no generation at all, which is a server that has never started
+/// (`03-config-store-and-api/06-config-cli.md`).
+fn configured(roots: &Roots) -> Result<config::blocking::Blocking, String> {
+    let manager = open(roots)?;
+    let file = roots.config.path.join(config::blocking::FILE);
+    match running_bytes(&manager, config::blocking::FILE)? {
+        Some(bytes) => {
+            let text = String::from_utf8(bytes)
+                .map_err(|_| String::from("the configuration that is running is not text"))?;
+            config::blocking::Blocking::from_text(&text, &file).map_err(|error| error.to_string())
+        }
+        // No generation, or a generation without this file, which is a configuration that names no
+        // list. `Blocking::read` answers the same for a file that is not there.
+        None => match manager
+            .generations()
+            .current()
+            .map_err(|error| error.to_string())?
+        {
+            Some(_) => Ok(config::blocking::Blocking::default()),
+            None => config::blocking::Blocking::read(&file).map_err(|error| error.to_string()),
+        },
+    }
+}
+
+/// What `status` says when it holds neither the socket nor the lock.
+const STATUS_WAY_OUT: &str = "This reads what a running server wrote, so either the server is \
+                              answering on its socket or nothing holds the state root";
+
+/// Read one list now, or take the body a gate refused.
+///
+/// One function for both, because they differ in one argument. Through the socket where a server is
+/// answering: the pass belongs to whoever owns `blocklists/`, and while a server runs that is the
+/// server (`02-atomic-list-compilation.md`).
+fn pass_over(roots: &Roots, source: &str, accept: Option<&str>) -> Result<(), String> {
+    let id = blocklist::SourceId::new(source)
+        .map_err(|problem| format!("{source} is not an id a source can have: {problem}"))?;
+    if let Some(checksum) = accept
+        && blocklist::Checksum::parse(checksum).is_none()
+    {
+        return Err(format!(
+            "{checksum} is not a checksum. `ariadne blocklist status` shows the one this list \
+             refused, which is 64 hexadecimal characters"
+        ));
+    }
+
+    match answering(roots)? {
+        Some(server) => pass_over_online(&server, &id, accept),
+        None => pass_over_offline(roots, &id, accept),
+    }
+}
+
+/// A pass a running server makes, asked for over its socket.
+fn pass_over_online(
+    server: &crate::socket::Running,
+    id: &blocklist::SourceId,
+    accept: Option<&str>,
+) -> Result<(), String> {
+    let route = match accept {
+        Some(_) => format!("/api/blocking/sources/{}/accept", id.as_str()),
+        None => format!("/api/blocking/sources/{}/refresh", id.as_str()),
+    };
+    let body = match accept {
+        Some(checksum) => format!("{{\"checksum\": \"{checksum}\"}}"),
+        None => String::new(),
+    };
+    let answer = asking(server.change("POST", &route, &body, None))?;
+    if !answer.ok() {
+        return Err(answer.problem());
+    }
+    // 202 means the pass is still running, which the server says in its own words.
+    if answer.status == 202 {
+        say(format_args!("{}", answer.problem()));
+        return Ok(());
+    }
+    let row: serde_json::Value = serde_json::from_str(&answer.body)
+        .map_err(|error| format!("the server's answer is not a source: {error}"))?;
+    say_source(&reported_from(&row)?);
+    Ok(())
+}
+
+/// A pass this command makes itself, because no server is running.
+///
+/// It takes the state root, builds what one pass needs, and runs the same pass the server would:
+/// the fetch, the gates, the artifact on disk and the record beside it. The compiled set it
+/// publishes lives as long as this process, which is what a pass with no server to serve it means.
+fn pass_over_offline(
+    roots: &Roots,
+    id: &blocklist::SourceId,
+    accept: Option<&str>,
+) -> Result<(), String> {
+    let _claim = claim(roots, PASS_WAY_OUT)?;
+    let blocking = configured(roots)?;
+    if !blocking.sources().iter().any(|source| source.id() == id) {
+        return Err(format!(
+            "the configuration names no list called {}. `ariadne blocklist status` lists the ones \
+             it does",
+            id.as_str()
+        ));
+    }
+    // The rest of the configuration is the defaults, because a pass reads nothing else from it. The
+    // snapshot exists for the revision the pass publishes under, and one command is one revision.
+    let live = std::sync::Arc::new(config::Live::new(config::Snapshot::new(
+        1,
+        config::Node::default(),
+        config::Server::default(),
+        blocking,
+    )));
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|error| format!("this needs a runtime to fetch a list: {error}"))?;
+    let fetcher = match blocklist_sources::Fetcher::new(env!("CARGO_PKG_VERSION")) {
+        Ok(fetcher) => Some(fetcher),
+        Err(why) => {
+            eprintln!(
+                "ariadne blocklist: nothing can be fetched over https here: {why}. A list with a \
+                 path is still read"
+            );
+            None
+        }
+    };
+    let refresher = std::sync::Arc::new(blocklist_sources::Refresher::new(
+        std::sync::Arc::clone(&live),
+        roots.clone(),
+        fetcher,
+        std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty())),
+        std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
+            blocklist::record::Records::new(),
+        )),
+        std::sync::Arc::new(blocklist_sources::Passing::new()),
+    ));
+
+    let accepting = accept.and_then(blocklist::Checksum::parse);
+    let outcome = runtime.block_on(refresher.one(id, accepting));
+    match outcome {
+        blocklist_sources::Refreshed::Ran(attempt) => {
+            say_attempt(id, &attempt);
+            Ok(())
+        }
+        blocklist_sources::Refreshed::Unknown => Err(format!(
+            "the configuration names no list called {}",
+            id.as_str()
+        )),
+        blocklist_sources::Refreshed::Busy => Err(String::from(
+            "another pass over the lists is running here, which cannot happen with no server. Try \
+             again",
+        )),
+        blocklist_sources::Refreshed::NothingRefused => Err(format!(
+            "{} has refused nothing, so there is no body to accept",
+            id.as_str()
+        )),
+        blocklist_sources::Refreshed::NotThatBody { refused } => Err(format!(
+            "{} has refused a different body. It is holding {refused}, so look at that one and \
+             accept it if it is what you meant",
+            id.as_str()
+        )),
+        blocklist_sources::Refreshed::Superseded => Err(String::from(
+            "the configuration changed while that pass ran, so nothing was kept for it",
+        )),
+        blocklist_sources::Refreshed::Failed => Err(String::from(
+            "the pass ended without an answer, and what happened is in this command's own output",
+        )),
+    }
+}
+
+/// What one pass wrote, printed from the record it made.
+fn say_attempt(id: &blocklist::SourceId, attempt: &blocklist::record::Attempt) {
+    println!("{}  {}", id.as_str(), attempt.state.label());
+    if let Some(problem) = &attempt.problem {
+        println!("  problem  {problem}");
+    }
+    if let Some(why) = &attempt.unreachable {
+        println!("  problem  {why}");
+    }
+    if let Some(refused) = attempt.refused {
+        println!("  refused  {refused}");
+        println!(
+            "           `ariadne blocklist accept {} --checksum {refused}` serves it",
+            id.as_str()
+        );
+    }
+    if !attempt.stored {
+        println!("  note     the content is not on disk, so a start will read it again");
+    }
+    println!("  read     `ariadne blocklist status` says what it is serving now");
+}
+
+/// What a pass says when it holds neither the socket nor the lock.
+const PASS_WAY_OUT: &str = "The pass belongs to whoever owns the state root. Ask the running \
+                            server instead, or stop the process that holds it";
 
 /// What an import says when it holds neither the socket nor the lock.
 ///
@@ -1969,6 +2529,58 @@ fn open(roots: &Roots) -> Result<ConfigManager, String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// A time an operator reads, against times somebody can check by hand.
+    ///
+    /// The formatter is here rather than from a date crate, so it is held to known answers: the
+    /// epoch, a leap day, the end of a leap year, and a number no clock produces.
+    #[test]
+    fn a_time_is_printed_as_a_date_somebody_can_read() {
+        assert_eq!(
+            super::chrono_ish(0).as_deref(),
+            Some("1970-01-01 00:00:00 UTC")
+        );
+        // 2026-09-16 20:21:37 UTC, which is what a live run printed.
+        assert_eq!(
+            super::chrono_ish(1_789_590_097).as_deref(),
+            Some("2026-09-16 20:21:37 UTC")
+        );
+        // The 29th of February 2024, which only a leap year has.
+        assert_eq!(
+            super::chrono_ish(1_709_164_800).as_deref(),
+            Some("2024-02-29 00:00:00 UTC")
+        );
+        // The last second of a leap year, where the month walk runs to the end.
+        assert_eq!(
+            super::chrono_ish(1_735_689_599).as_deref(),
+            Some("2024-12-31 23:59:59 UTC")
+        );
+        // And the first second of the year after it.
+        assert_eq!(
+            super::chrono_ish(1_735_689_600).as_deref(),
+            Some("2025-01-01 00:00:00 UTC")
+        );
+        // A time before the epoch is not one this server wrote, so it says the number instead.
+        assert_eq!(super::chrono_ish(-1), None);
+        assert!(super::when(-1).contains("-1 seconds since the epoch"));
+        // And a time past what a year can hold. The walk is a year per step, so this is the bound
+        // that keeps it from counting to `i64::MAX`. Found by review.
+        assert_eq!(super::chrono_ish(i64::MAX), None);
+        assert_eq!(
+            super::chrono_ish(253_402_300_799).as_deref(),
+            Some("9999-12-31 23:59:59 UTC")
+        );
+    }
+
+    /// Bytes are printed with a decimal, because the whole number understates by up to half a unit.
+    #[test]
+    fn bytes_are_printed_with_enough_of_them() {
+        assert_eq!(super::bytes_as_words(512), "512 bytes");
+        assert_eq!(super::bytes_as_words(2048), "2.0 KiB");
+        // The case review found: this is nearly two mebibytes, and the first version said one.
+        assert_eq!(super::bytes_as_words(2_097_151), "2.0 MiB");
+        assert_eq!(super::bytes_as_words(1_572_864), "1.5 MiB");
+    }
+
     use super::*;
     use config::{Decided, Source};
 

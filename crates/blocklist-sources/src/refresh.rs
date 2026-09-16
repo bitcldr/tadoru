@@ -501,7 +501,15 @@ impl Refresher {
         // it can refuse a different body under the same id, and an accept that took "whatever is
         // refused now" would publish a body nobody looked at. Found by review.
         if let Some(named) = accept {
-            match records.get(id).and_then(|attempt| attempt.refused) {
+            // The record has to be one about this source as it is configured now, the same rule a
+            // report follows. After a change of address or of a compile setting, the refusal that
+            // record holds is about another list, and accepting its checksum would publish a body
+            // nobody looked at under settings nobody compared it against. Found by review.
+            let own = records.get(id).filter(|attempt| {
+                attempt.inputs == Some(source.inputs())
+                    && attempt.origin.as_deref() == Some(named_origin(&source).as_str())
+            });
+            match own.and_then(|attempt| attempt.refused) {
                 None => return Refreshed::NothingRefused,
                 Some(body) if body != named => {
                     return Refreshed::NotThatBody {

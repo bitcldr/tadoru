@@ -145,7 +145,8 @@ impl Running {
             Ok(answer) => answer,
             Err(_) => Err(format!(
                 "{}: no answer in {} seconds. The change may or may not have been \
-                 applied, and `ariadne config show` says which",
+                 applied, and a read of what this command changes says which: `ariadne config \
+                 show` for a setting, `ariadne blocklist status` for a list",
                 self.path.display(),
                 DEADLINE.as_secs()
             )),
