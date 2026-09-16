@@ -199,21 +199,26 @@ in `empty` while the first pass runs. A source with nothing on disk yet is, and 
 has to be compiled again. In that last case `state` is absent: the pass this server remembers was
 about the settings before your change.
 
-One source at a time, with everything the record holds:
+One list at a time, with what each one is doing:
 
 ```bash
-curl -s --unix-socket ./data/run/api.sock -H "authorization: Bearer $TOK" \
-  http://localhost/api/blocking/sources | jq '.[] | {id, state, rules, problem}'
+curl -s --unix-socket ./data/run/api.sock \
+  http://localhost/api/blocking/sources | jq '.[] | {id, state}'
 ```
 
-That answer holds, per source: what it is serving and how many rules, when this server last asked,
-when a pass last worked, when the body it serves arrived, the numbers a gate refused it with, the
-checksum of the refused body, and the six counts of the body that is serving. `state` is `ok` while
-it is serving, `refused` where a gate refused the body it read, and `empty` for every other way of
-serving nothing. [api.md](api.md) has every field.
+Each row has three parts. `serving` is the set answering queries now: its rules, what it costs to
+hold, when the body it came from arrived, and the six counts of that body. `last_attempt` is what the
+last pass did: what it ended as, when, when the source itself last answered, the numbers a gate
+refused it with, and the checksum of the refused body. `interval_minutes` is how often the list is
+read. `state` is `ok` while it is serving, `refused` where a gate refused the body it read, and
+`empty` for every other way of serving nothing. [api.md](api.md) has every field.
 
-The body's age and the last successful check are two numbers on purpose. A publisher who answers
-"your copy is current" for a month is checked every hour, and their file is a month old.
+The body's age and the last answer from the source are two numbers on purpose. A publisher who says
+"your copy is current" for a month is answering every hour, and their file is a month old.
+
+On the machine this needs no token: the server takes the operating system's word for who connected on
+its own socket, the same as `ariadne config apply`. From anywhere else it needs a reader's
+credentials, because the answer holds the addresses of your lists and the reasons a fetch failed.
 
 Five metrics carry the same thing over time, at the endpoint [install.md](install.md) names:
 
