@@ -172,7 +172,16 @@ fn declared_expiry(outcome: &Outcome) -> Option<u32> {
 ///
 /// A source with nothing usable is left to the pass that follows. Nothing here is an error: a
 /// first start has nothing on disk, and that is the ordinary case rather than a fault.
-pub async fn load(roots: &Roots, sources: &[Source], held: &Arc<ArcSwap<Sources>>) {
+pub async fn load(
+    roots: &Roots,
+    sources: &[Source],
+    held: &Arc<ArcSwap<Sources>>,
+) -> std::collections::BTreeMap<blocklist::SourceId, i64> {
+    // When the body behind each set that loaded arrived. It is what a report says about the age of
+    // the content, and it has to come from the artifact that loaded rather than from the record of
+    // the last pass: a pass whose artifact write failed left a record about a body that never
+    // reached the disk, and a restart then serves the older one. Found by review.
+    let mut loaded = std::collections::BTreeMap::new();
     for source in sources {
         let state = roots.state.path.clone();
         let id = source.id().clone();
@@ -207,6 +216,7 @@ pub async fn load(roots: &Roots, sources: &[Source], held: &Arc<ArcSwap<Sources>
         }
 
         let counts = found.artifact.counts;
+        loaded.insert(source.id().clone(), found.artifact.record.fetched);
         let compiled = found.artifact.compiled(source.exceptions());
         held.store(Arc::new(held.load().with(Arc::new(compiled))));
         tracing::info!(
@@ -215,6 +225,7 @@ pub async fn load(roots: &Roots, sources: &[Source], held: &Arc<ArcSwap<Sources>
             "a blocklist source was served from disk"
         );
     }
+    loaded
 }
 
 /// Where the bytes of this pass came from.
@@ -330,6 +341,7 @@ pub async fn keep_current(
     held: Arc<ArcSwap<Sources>>,
     reported: Arc<ArcSwap<record::Records>>,
     passing: Arc<Passing>,
+    loaded: std::collections::BTreeMap<blocklist::SourceId, i64>,
 ) {
     // What is on disk was loaded before the listeners were bound, by the caller. Doing it here
     // would be a window: this task starts after the listeners, so the first queries of every
@@ -346,6 +358,9 @@ pub async fn keep_current(
     // source of a first pass and every source somebody just named.
     let mut due: std::collections::BTreeMap<blocklist::SourceId, Deadline> =
         std::collections::BTreeMap::new();
+    // Whether this is the first sweep of the run, which is the only one whose records come from
+    // another run of this server.
+    let mut first_sweep = true;
     loop {
         // The revision this pass is for, read before the pass rather than after it. Reading it
         // afterwards marked a revision that landed while the pass ran as one this had already
@@ -392,6 +407,17 @@ pub async fn keep_current(
             {
                 records.insert(id, attempt);
             }
+        }
+        // The age of the content a source serves comes from the artifact that loaded rather than
+        // from whatever the last pass recorded, for the sources this run served from disk. A pass
+        // whose artifact write failed recorded a body that never reached the disk, so a restart
+        // serves the older one and the record's number is about neither. Found by review. Only on
+        // the first sweep: after that, every record in here was written by this run.
+        if first_sweep {
+            for (id, attempt) in &mut records {
+                attempt.content_at = loaded.get(id).copied();
+            }
+            first_sweep = false;
         }
         // Published before the first pass of this run, so the health line and the gauges carry what
         // the run before it found rather than nothing until a source finishes. Found by review.
@@ -580,6 +606,7 @@ pub async fn keep_current(
             // now can tell a record about this configuration from one about the configuration before
             // it (`02-atomic-list-compilation.md`). Found by review.
             attempt.inputs = Some(source.inputs());
+            attempt.origin = Some(named_origin(source));
             // And how old the body it serves is, which is a different question from when a pass
             // last worked. A pass that read nothing leaves the time an earlier one recorded, which
             // `after` carries forward (`02-atomic-list-compilation.md`).
@@ -757,6 +784,14 @@ pub async fn keep_current(
                 break;
             }
         }
+    }
+}
+
+/// Where a source reads from, as the record and the artifact both write it.
+fn named_origin(source: &Source) -> String {
+    match source.origin() {
+        Origin::Url(url) => url.clone(),
+        Origin::Path(path) => path.to_string_lossy().into_owned(),
     }
 }
 
