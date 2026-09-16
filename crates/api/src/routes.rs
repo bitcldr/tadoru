@@ -604,9 +604,16 @@ async fn accept_blocklist_source(
     Path(id): Path<String>,
     headers: HeaderMap,
     local: auth::FromSocket,
-    body: Option<Json<Accepting>>,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
-    pass_over_one(state, id, headers, local, Asked::Accept(body)).await
+    pass_over_one(
+        state,
+        id,
+        headers.clone(),
+        local,
+        Asked::Accept(headers, body),
+    )
+    .await
 }
 
 /// Which of the two routes is asking, and what it carries.
@@ -617,8 +624,12 @@ async fn accept_blocklist_source(
 enum Asked {
     /// Read the source now.
     Refresh,
-    /// Accept the body this names, once the caller is allowed to.
-    Accept(Option<Json<Accepting>>),
+    /// Accept the body the bytes name, once the caller is allowed to.
+    ///
+    /// The bytes rather than a parsed body, because the framework's own refusal for a body it cannot
+    /// read arrives before any handler and says nothing about credentials. A route that needs one
+    /// answers about that first (`crate::problem::json_of`). Found by review.
+    Accept(HeaderMap, axum::body::Bytes),
 }
 
 /// One pass over one source, for either of the two routes above.
@@ -644,8 +655,8 @@ async fn pass_over_one(
     // And then the body, for an accept. It names one body by the checksum the record shows.
     let accept = match asked {
         Asked::Refresh => None,
-        Asked::Accept(body) => {
-            let Some(Json(accepting)) = body else {
+        Asked::Accept(headers, body) => {
+            if body.is_empty() {
                 return Problem::new(
                     StatusCode::BAD_REQUEST,
                     "checksum-needed",
@@ -654,6 +665,10 @@ async fn pass_over_one(
                      refused body",
                 )
                 .into_response();
+            }
+            let accepting: Accepting = match crate::problem::json_of(&headers, &body) {
+                Ok(accepting) => accepting,
+                Err(problem) => return problem.into_response(),
             };
             let Some(checksum) = blocklist::Checksum::parse(&accepting.checksum) else {
                 return Problem::new(

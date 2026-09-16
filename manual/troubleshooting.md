@@ -151,6 +151,19 @@ Deleting that file is the way on, and a start with no account then writes a setu
 | 429    | Too many failed attempts with this credential                 | Wait the seconds the answer names                      |
 | 503    | The query log is off, or a change did not settle in time      | For a change, read `GET /api/revisions` for the outcome |
 
+The blocking routes have four of their own. The `type` in the document says which:
+
+| `type`                | Means                                                       | Do                                              |
+| --------------------- | ----------------------------------------------------------- | ----------------------------------------------- |
+| `pass-running`        | A pass over the lists is running, and one runs at a time     | Ask again when it is done                       |
+| `nothing-refused`     | That list is serving what it read, so there is nothing to accept | Read it again if you expected a refusal    |
+| `another-body`        | The list refused a different body while you were reading      | The answer names the one it holds. Accept that |
+| `revision-moved`      | The configuration changed while the pass ran                  | Nothing was kept. The pass on the timer reads it |
+| `blocking-not-running` | Nothing is fetching the lists in this server                 | Read the log for why that task ended            |
+
+`202` from a refresh or an accept means the pass is taking longer than the request waits. It
+carries on, and `ariadne blocklist status` says what it did.
+
 Every failure a handler raises is a problem document, as `application/problem+json`. It
 carries a stable `type`, a `title` that is the same for every failure of that kind, and a
 `detail` about this one. [api.md](api.md) lists the answers each route gives.
