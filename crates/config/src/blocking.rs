@@ -75,6 +75,7 @@ pub struct Source {
     id: SourceId,
     origin: Origin,
     subtree: bool,
+    format: blocklist::Format,
     exceptions: Exceptions,
     refresh: Option<Duration>,
     thresholds: Thresholds,
@@ -109,10 +110,15 @@ impl Source {
         self.refresh
     }
 
+    /// Which dialect its body is read as.
+    pub fn format(&self) -> blocklist::Format {
+        self.format
+    }
+
     /// How to read its body, which is what the compiler needs.
     pub fn reading(&self) -> Reading {
         Reading {
-            format: blocklist::Format::Auto,
+            format: self.format,
             subtree: self.subtree,
         }
     }
@@ -153,6 +159,7 @@ impl Source {
         // (`03-abp-syntax.md`).
         part(match self.reading().format {
             blocklist::Format::Auto => b"auto",
+            blocklist::Format::Abp => b"abp",
         });
         // And the reader itself, so a set compiled by an older build of it is not read as one
         // this build would have made.
@@ -587,6 +594,18 @@ fn source_of(raw: raw::Source, file: &Path, root: &Path) -> Result<Source, Confi
         (None, Some(path)) => Origin::Path(path_of(&path, file, &id, root)?),
     };
 
+    let format = match raw.format.as_deref() {
+        None | Some("auto") => blocklist::Format::Auto,
+        Some("abp") => blocklist::Format::Abp,
+        Some(other) => {
+            return Err(ConfigError::invalid(
+                file,
+                "format",
+                format!("{id}: {other} is not `auto` or `abp`"),
+            ));
+        }
+    };
+
     let exceptions = match raw.exceptions.as_deref() {
         None | Some("source") => Exceptions::Source,
         Some("global") => Exceptions::Global,
@@ -619,6 +638,7 @@ fn source_of(raw: raw::Source, file: &Path, root: &Path) -> Result<Source, Confi
         id,
         origin,
         subtree: raw.subtree.unwrap_or(true),
+        format,
         exceptions,
         refresh,
         thresholds,
@@ -997,6 +1017,10 @@ impl From<&Blocking> for raw::Blocking {
                 exceptions: Some(String::from(match source.exceptions {
                     Exceptions::Source => "source",
                     Exceptions::Global => "global",
+                })),
+                format: Some(String::from(match source.format {
+                    blocklist::Format::Auto => "auto",
+                    blocklist::Format::Abp => "abp",
                 })),
                 // Hours, the unit the file writes. A source that named none names none here.
                 refresh_hours: source

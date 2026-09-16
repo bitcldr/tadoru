@@ -127,7 +127,9 @@ the source itself is how you give it a floor of its own. A file of no rules at a
 whatever you write, because that is a truncation.
 
 A change to one of these twelve settings reads that source again at once, so a number you write
-to get past a refusal is tried while you are still watching.
+to get past a refusal is tried while you are still watching. So does a change to `url`, `path`,
+`subtree`, `exceptions` or `format`: the first two change where the list comes from, and the last
+three change what its lines mean.
 
 `max_compiled_bytes` lowers the limit rather than raising it: its range ends at its default,
 because a compiled set bigger than that is one this server writes and then cannot read back at
@@ -189,6 +191,7 @@ exceptions = "global"
 | `url`          |            | An `https` address      | Where to fetch it. Plain `http` is refused            |
 | `path`         |            | Inside the config root  | A file to read instead of a URL                       |
 | `subtree`      | `true`     | On or off               | Whether a plain name in it covers the names under it  |
+| `format`       | `"auto"`   | `auto` or `abp`         | Which dialect to read it as                           |
 | `exceptions`   | `"source"` | `source` or `global`    | Whose blocks this list's own allow rules cancel       |
 | `refresh_hours` |           | 1 to 8760               | How often to read this one list. It wins over the file's number and over the publisher's own expiry |
 | `max_source_bytes` |        | 1024 to 134217728       | The most decoded bytes this one list may hold        |
@@ -205,6 +208,11 @@ A `url` is `https` only. A list over plain HTTP is a list anybody on the path ca
 what they edit is which names this server refuses to answer. A `path` is relative to the
 config root, with no leading slash, no `..`, and no symbolic link along it. A source names a
 `url` or a `path`, never both.
+
+`format = "auto"` reads each line as what it is: a plain name, a hosts line, or an Adblock Plus
+rule. That reads a list published in Adblock syntax without being told. `format = "abp"` reads
+only the Adblock forms and counts everything else, which is how you notice a list that changed
+shape. [blocking.md](blocking.md) says which forms are read.
 
 `subtree` on means an entry for `example.com` blocks `example.com` and
 `subdomain.example.com`, and does not block `thiseexample.com`. That is what both publishers

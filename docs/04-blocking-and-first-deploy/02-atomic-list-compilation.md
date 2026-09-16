@@ -248,9 +248,16 @@ losing each one costs, and whether it is secret.
 
 Little-endian throughout, and every length a `u32`.
 
+Version 2 added the two cancellation counts, with the Adblock reader (`03-abp-syntax.md`). A file
+of another version is refused, which costs one fetch of every source at the first start of the new
+build: the body beside the artifact is read through the artifact, so a version this build cannot read
+takes the body with it. That is the price of a format change rather than a defect of one, and it is
+not the price of a **reader** change: a reader change moves the inputs fingerprint, and the pass then
+compiles the stored body again with no fetch. Review read the two as one thing.
+
 ```
 magic        "ARBL"                                     4 bytes
-version      format version, 1 today                    u16
+version      format version, 2 today                    u16
 inputs       blake3 of the inputs fingerprint below     32 bytes
 id           the source id                              u32 length, then bytes
 url          the URL or the path it came from           u32 length, then bytes
@@ -260,8 +267,9 @@ encoding     how the stored body is encoded, or empty   u32 length, then bytes
 local        a path source's size and modification time  u64 and i64, zero for a URL
 fetched      seconds since the epoch                    i64
 body         blake3 of the body as fetched              32 bytes
-counts       lines, candidates, rules, duplicates,      7 x u32
-             ignored, unsupported, invalid
+counts       lines, candidates, rules, duplicates,      9 x u32
+             ignored, unsupported, invalid, cancelled,
+             cancels unmatched
 unread       the shapes inside `unsupported`:            7 x u32
              modifier, regex, wildcard, leading dot,
              cosmetic, url, other

@@ -1082,9 +1082,12 @@ fn status_offline(roots: &Roots) -> Result<Vec<Reported>, String> {
             id: String::from(source.id().as_str()),
             origin,
             state: String::from(state),
+            // Block rules, which is what the route answers under this name as well. The count of
+            // every rule includes the allow rules, and "4 rules" beside a list of five names is a
+            // number nobody can place.
             rules: stored
                 .as_ref()
-                .map(|artifact| u64::from(artifact.counts.rules)),
+                .map(|artifact| artifact.rules.block_rules() as u64),
             bytes: stored
                 .as_ref()
                 .map(|artifact| artifact.rules.bytes() as u64),
@@ -1610,9 +1613,17 @@ fn names_in(body: &[u8], from: &str) -> Result<Vec<blocklist::Name>, String> {
                 names.push(name);
             }
             blocklist::Line::Ignored => {}
-            blocklist::Line::Unsupported if refused.is_none() => {
+            blocklist::Line::Unsupported(_) if refused.is_none() => {
                 refused = Some(format!(
                     "{from} line {at} is a rule this build does not read, so nothing was imported"
+                ));
+            }
+            // A `$badfilter` line cancels a rule in the list it came from. An import has no list to
+            // cancel in, so it is a line this cannot take rather than a rule to add.
+            blocklist::Line::Cancel { .. } if refused.is_none() => {
+                refused = Some(format!(
+                    "{from} line {at} cancels a rule in the list it came from, which your own \
+                     entries have none of, so nothing was imported"
                 ));
             }
             blocklist::Line::Invalid(why) if refused.is_none() => {
@@ -2819,11 +2830,21 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 
         // A rule in a syntax this build does not read is the same answer, and it names the
-        // line rather than counting it as one this build accepted.
-        std::fs::write(&list, "good.example.com\n||ads.example.com^\n").unwrap();
+        // line rather than counting it as one this build accepted. An element rule is one of those:
+        // `03-abp-syntax.md` reads `||name^` and nothing about a page.
+        std::fs::write(&list, "good.example.com\nexample.com##.ad-banner\n").unwrap();
         let said = import(&roots, Which::Block, list.to_str().unwrap()).expect_err("an ABP rule");
         assert!(said.contains("line 2"), "{said}");
         assert!(said.contains("does not read"), "{said}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+        // A `$badfilter` line cancels a rule in the list it came from, and an import has no list to
+        // cancel in.
+        std::fs::write(&list, "good.example.com\n||ads.example.com^$badfilter\n").unwrap();
+        let said =
+            import(&roots, Which::Block, list.to_str().unwrap()).expect_err("a cancellation");
+        assert!(said.contains("line 2"), "{said}");
+        assert!(said.contains("cancels a rule"), "{said}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 
         // And a file of nothing but comments is not an import either.

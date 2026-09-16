@@ -158,6 +158,10 @@ pub struct Source {
     /// Whose blocks this source's own allow rules cancel: `source` for its own, which is the
     /// default, or `global` for every source.
     pub exceptions: Option<String>,
+    /// Which dialect to read this list as: `auto`, which classifies each line on its own, or
+    /// `abp` for Adblock Plus, which counts everything that is not one of its forms. `auto` by
+    /// default, and it reads an Adblock list without being told.
+    pub format: Option<String>,
     /// How many hours between reads of this one source. It wins over the file's own number and
     /// over the expiry the publisher declares.
     pub refresh_hours: Option<u32>,
@@ -225,6 +229,7 @@ mod tests {
                 path: Some(String::from("path")),
                 subtree: Some(true),
                 exceptions: Some(String::from("source")),
+                format: Some(String::from("auto")),
                 refresh_hours: Some(24),
                 max_source_bytes: Some(1),
                 max_invalid_percent: Some(1),

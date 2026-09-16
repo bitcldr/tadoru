@@ -1515,7 +1515,10 @@ async fn read_and_publish(
         // set its own revision asked for (`02-atomic-list-compilation.md`).
         inputs: source.inputs(),
     };
-    record.unread = artifact::Unread::default();
+    // The breakdown of what the reader did not read, so a report after a restart says the same
+    // shapes as a report before it. A version of this wrote zeros, and the numbers lived only until
+    // the next start. Found by review.
+    record.unread = counts.unread;
 
     // The gates that need the compiled set, and the two that need what this source is serving
     // now: how many of its rules the new body still holds, and how far below the publisher's own

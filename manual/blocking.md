@@ -65,26 +65,67 @@ time it worked rather than from the last time it was asked.
 A source you take out of the file has its content deleted by the pass that notices, and its record
 with it.
 
-## The two formats read today
+## The lines this server reads
 
-Both publishers ship their lists in two spellings, and this server reads both.
+A list is read line by line, and each line is read as what it is. So a list of plain names, a
+hosts file and an Adblock Plus list all work, and a list that mixes them works too.
 
 | Line                        | Means                                        |
 | --------------------------- | -------------------------------------------- |
 | `ads.example.com`           | Block it and the names under it              |
 | `*.ads.example.com`         | The same, said the other way                 |
 | `0.0.0.0 ads.example.com`   | The same. A hosts file to a null address     |
-| `# anything`                | A comment, skipped                           |
+| `\|\|ads.example.com^`       | The same. The Adblock Plus form              |
+| `\|\|ads.example.com`        | The same, with no separator character        |
+| `@@\|\|good.example.com^`    | Allow it and the names under it, inside this list |
+| `\|\|ads.example.com^$badfilter` | Cancel that block, inside this list      |
+| `# anything` or `! anything` | A comment, skipped                          |
 | `192.0.2.10 host.example`   | Skipped. That is a real mapping, not a rule  |
 
 So a name blocks the names under it: `ads.example.com` blocks `img.ads.example.com` and does
 not block `adsnot.example.com`. A list whose entries mean the exact name and nothing else
-wants `subtree = false` on its source.
+wants `subtree = false` on its source. An Adblock rule says what it covers itself, so
+`||ads.example.com^` covers the names under it whatever `subtree` says.
 
-Two formats are counted and not read yet: Adblock Plus rules such as `||ads.example.com^`,
-and dnsmasq rules such as `local=/ads.example.com/`. A list of those reads as a list holding
-nothing, and the count says `unsupported`. Point this server at a publisher's plain-domain or
-wildcard file instead.
+`||ads.example.com` without the separator means a prefix in a browser, so it would also match
+`ads.example.com.other.test`. This server reads it as the name and the names under it and
+nothing else, for a block and for an `@@` line alike. Narrower is the safe direction in both: a
+block that covered a prefix would block a stranger's name because a list mentioned part of it, and
+an exception read narrowly blocks a name the publisher meant to let through. The second is a name
+you can add to your own allow entries; the first is a name nobody can find.
+
+An `@@` line allows a name inside the list it came from, which is the same rule your own allow
+entries follow for a source. To let a list's exceptions cancel every list, write
+`exceptions = "global"` on that source.
+
+A `$badfilter` line cancels a rule the same list holds: `||ads.example.com^$badfilter` takes that
+block out, and `@@||good.example.com^$badfilter` takes that exception out. It cancels inside its own
+list only, and it cancels the rule about that name whichever line wrote it.
+
+These Adblock lines are counted and not read, because a name lookup cannot honor them:
+
+| Line                              | Why                                              |
+| --------------------------------- | ------------------------------------------------ |
+| `\|\|ads.example.com^$important`   | A modifier this build does not read               |
+| `@@\|\|x.example.com^$dnstype=AAAA` | An exception for one query type is not one for all |
+| `/^ads[0-9]+\.example\.com/`      | A regular expression                             |
+| `\|\|ads.*.example.com^`           | A wildcard inside the pattern                    |
+| `.ads.example.com^`               | A leading dot means the names under it and not it |
+| `example.com##.ad-banner`         | A rule about an element on a page                 |
+| `\|http://ads.example.com/x`       | A rule about a URL                               |
+| `local=/ads.example.com/`         | The dnsmasq form, which nothing reads yet         |
+
+Two of those are shapes this server could hold and does not yet: a wildcard inside a pattern and a
+leading dot. The rest are rules for a browser, which a name lookup cannot honor however this is
+written.
+
+`GET /api/blocking/sources` counts each shape on its own, so a list of element rules reads as a
+browser list rather than as a list holding nothing. Point this server at a DNS list instead: the same
+publishers ship one.
+
+A source you know the shape of can say so with `format = "abp"`, and then a line that is not
+one of the Adblock forms is counted rather than read. That is how a list that changed shape
+becomes visible. `format = "auto"` is the default and reads all of the above.
 
 ## How to allow a name
 

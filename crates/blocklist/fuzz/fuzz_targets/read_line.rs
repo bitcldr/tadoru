@@ -28,7 +28,12 @@ fuzz_target!(|data: &[u8]| {
     // rest is the line.
     let (settings, line) = data.split_first().unwrap_or((&0, &[]));
     let reading = Reading {
-        format: Format::Auto,
+        // Both dialects, so the Adblock reader is fuzzed as well as the classifier
+        // (`04-blocking-and-first-deploy/03-abp-syntax.md`).
+        format: match settings & 2 == 2 {
+            true => Format::Abp,
+            false => Format::Auto,
+        },
         subtree: settings & 1 == 1,
     };
 
@@ -46,8 +51,11 @@ fuzz_target!(|data: &[u8]| {
 /// What has to hold of one answer.
 fn check(read: Line, reading: Reading) {
     let (name, subtree) = match read {
-        Line::Block { name, subtree } | Line::Allow { name, subtree } => (name, subtree),
-        Line::Ignored | Line::Unsupported | Line::Invalid(_) => return,
+        Line::Block { name, subtree }
+        | Line::Allow { name, subtree }
+        // A cancellation names a rule, so its name is held to the same rules as one.
+        | Line::Cancel { name, subtree } => (name, subtree),
+        Line::Ignored | Line::Unsupported(_) | Line::Invalid(_) => return,
     };
 
     // A rule this server holds is a name this server can look up.
