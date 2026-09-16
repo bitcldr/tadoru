@@ -1,8 +1,8 @@
 # The published lists this crate is read against
 
-Four files from two publishers, two spellings each. `../real_lists.rs` reads them. They are the
-files the blocklist engine's design names, so a change to one of these formats is a change this
-crate has to meet.
+Seven files from three publishers. `../real_lists.rs` reads the four plain ones and
+`../adblock_lists.rs` reads the three in Adblock Plus syntax. They are the files the design names,
+so a change to one of these formats is a change this crate has to meet.
 
 | File                         | Publisher | Spelling   | Fetched from                                                                |
 | ---------------------------- | --------- | ---------- | --------------------------------------------------------------------------- |
@@ -10,6 +10,14 @@ crate has to meet.
 | `hagezi-pro-onlydomains.txt` | HaGeZi    | plain name | the same path with `pro-onlydomains.txt`                                    |
 | `oisd-domainswild.txt`       | oisd small | `*.name`  | `https://small.oisd.nl/domainswild`                                         |
 | `oisd-domainswild2.txt`      | oisd small | plain name | `https://small.oisd.nl/domainswild2`                                        |
+| `oisd-abp.txt`               | oisd small | Adblock    | `https://small.oisd.nl/`                                                    |
+| `hagezi-abp.txt`             | HaGeZi    | Adblock    | the HaGeZi path with `adblock/pro.txt`                                      |
+| `adguard-dns.txt`            | AdGuard   | Adblock    | `https://filters.adtidy.org/extension/chromium/filters/15.txt`              |
+
+The AdGuard DNS filter is here for its rare shapes rather than for its size: it is the only one of
+the seven that holds exceptions, `$badfilter` lines, regular expressions and rules about a URL. Its
+sample keeps **every** line that is not a plain block, because a sample of one in two hundred would
+hold none of them.
 
 Each header is the publisher's own bytes. Each body is a sample of the published body. The
 sample takes every 200th line of the HaGeZi files and every 50th of the oisd files. It adds the

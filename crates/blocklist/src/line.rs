@@ -65,8 +65,84 @@ const OWN: &[&str] = &[
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Format {
     /// Classify each line on its own.
+    ///
+    /// A plain name, a hosts line and an Adblock rule are all read, each as what it is. A list that
+    /// mixes them is real, and this is what reads it (`03-abp-syntax.md`).
     #[default]
     Auto,
+    /// Read the Adblock Plus forms and count everything else.
+    ///
+    /// For a source an operator knows the shape of. A hosts line in the middle of an Adblock list is
+    /// then counted as invalid rather than read, which is how somebody notices a list changed shape.
+    Abp,
+}
+
+/// What a line this build did not read was.
+///
+/// A shape rather than a sentence, so the counts are a fixed set and every source answers the same
+/// fields. One number called `unsupported` cannot say "nine modifier rules and 22 regular
+/// expressions", which is the answer an operator needs (`03-abp-syntax.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    /// A rule carrying a modifier this build does not read: `$important`, `$dnstype`, `$client`,
+    /// `$denyallow`, and every other one but `$badfilter`.
+    Modifier,
+    /// A regular expression, which `07-regex-rules.md` reads.
+    Regex,
+    /// A pattern with a wildcard in it, which `07-regex-rules.md` reads.
+    Wildcard,
+    /// A pattern that starts with a dot, which means the names under a name and not the name. The
+    /// four sets have no place for it yet.
+    LeadingDot,
+    /// A rule about an element on a page. A name lookup cannot honor one, ever.
+    Cosmetic,
+    /// A rule about a URL: a path, a scheme, or a port. The same.
+    Url,
+    /// A shape this build has no name for, which includes the dnsmasq form.
+    Other,
+}
+
+/// How many lines of each shape a body held.
+///
+/// The tally of `Unread`, which is what a report carries. It is a struct rather than a map so that
+/// the artifact writes a fixed number of fields and the API answers the same ones for every source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnreadCounts {
+    pub modifier: u32,
+    pub regex: u32,
+    pub wildcard: u32,
+    pub leading_dot: u32,
+    pub cosmetic: u32,
+    pub url: u32,
+    pub other: u32,
+}
+
+impl UnreadCounts {
+    /// Count one line of this shape.
+    pub fn saw(&mut self, shape: Unread) {
+        let at = match shape {
+            Unread::Modifier => &mut self.modifier,
+            Unread::Regex => &mut self.regex,
+            Unread::Wildcard => &mut self.wildcard,
+            Unread::LeadingDot => &mut self.leading_dot,
+            Unread::Cosmetic => &mut self.cosmetic,
+            Unread::Url => &mut self.url,
+            Unread::Other => &mut self.other,
+        };
+        *at = at.saturating_add(1);
+    }
+
+    /// Every shape, counted together.
+    #[must_use]
+    pub fn total(&self) -> u32 {
+        self.modifier
+            .saturating_add(self.regex)
+            .saturating_add(self.wildcard)
+            .saturating_add(self.leading_dot)
+            .saturating_add(self.cosmetic)
+            .saturating_add(self.url)
+            .saturating_add(self.other)
+    }
 }
 
 /// What a source says about reading its own body.
@@ -108,6 +184,12 @@ pub enum Invalid {
     NotText,
     /// Fields this cannot read as one rule, such as a name with a stray token after it.
     Fields { fields: usize },
+    /// A line in a source read as Adblock that is not one of the Adblock forms.
+    ///
+    /// Only where the source names `format = "abp"`. A hosts line in the middle of an Adblock list is
+    /// counted rather than read, which is how somebody notices the list changed shape
+    /// (`03-abp-syntax.md`).
+    NotAdblock,
 }
 
 impl core::fmt::Display for Invalid {
@@ -121,6 +203,10 @@ impl core::fmt::Display for Invalid {
             Self::Fields { fields } => write!(
                 out,
                 "this holds {fields} fields, and a rule is one name or an address and a name"
+            ),
+            Self::NotAdblock => write!(
+                out,
+                "this source is read as Adblock, and that is not one of the forms it holds"
             ),
         }
     }
@@ -140,9 +226,24 @@ pub enum Line {
     /// A comment, a header line, a blank line, a real hosts mapping, or one of the
     /// machine's own names.
     Ignored,
-    /// A rule this build does not read: Adblock Plus until `03-abp-syntax.md`, and the
-    /// dnsmasq form, which nothing reads yet.
-    Unsupported,
+    /// Remove this rule from this source before the sets are built.
+    ///
+    /// What `||name^$badfilter` is, and `@@||name^$badfilter` beside it. It cancels a rule the same
+    /// list holds somewhere else, and reading it as a rule would turn a cancellation into the thing
+    /// it was cancelling (`03-abp-syntax.md`).
+    ///
+    /// `allow` says which side it cancels. The design read only the block form, on the grounds that a
+    /// modified exception must not be read as an exception. Review pointed out that cancelling an
+    /// exception is not reading one: it can only make this server block more, which is the safe
+    /// direction, and leaving it out let a publisher's cancelled exception keep allowing a name.
+    Cancel {
+        name: Name,
+        subtree: bool,
+        allow: bool,
+    },
+    /// A rule this build does not read, and which shape it was: the dnsmasq form, and the Adblock
+    /// constructs a name lookup cannot honor.
+    Unsupported(Unread),
     /// It looks like a rule and is not a usable name.
     Invalid(Invalid),
 }
@@ -187,10 +288,6 @@ pub fn read_each(line: &[u8], reading: Reading, mut emit: impl FnMut(Line)) {
         emit(Line::Invalid(Invalid::NotText));
         return;
     }
-    // One dialect today, and this is what makes the next one arrive as a compile error
-    // rather than as a setting nobody reads. `03-abp-syntax.md` adds `Format::Abp`.
-    let Format::Auto = reading.format;
-
     let trimmed = trim(line);
     let Some(first) = trimmed.first() else {
         // A blank line, or whitespace only. Counted as ignored, the same as a comment.
@@ -202,8 +299,17 @@ pub fn read_each(line: &[u8], reading: Reading, mut emit: impl FnMut(Line)) {
         emit(Line::Ignored);
         return;
     }
-    if unsupported(trimmed) {
-        emit(Line::Unsupported);
+    // The Adblock forms, which say their own shape. A line that carries one of the marks of that
+    // syntax is read as that syntax, whichever format the source names: the marks are not name
+    // characters, so nothing else can hold them (`03-abp-syntax.md`).
+    if adblock_shaped(trimmed) {
+        emit(read_abp(trimmed, reading.format));
+        return;
+    }
+    // And with `format = "abp"`, a line that is not one of those forms is not a rule at all. A hosts
+    // line in the middle of an Adblock list is how somebody notices the list changed shape.
+    if reading.format == Format::Abp {
+        emit(Line::Invalid(Invalid::NotAdblock));
         return;
     }
 
@@ -284,14 +390,131 @@ fn read_rule(field: &[u8], reading: Reading) -> Line {
 /// follow a `$`. The dnsmasq forms are `local=/name/`, `address=/name/1.2.3.4` and
 /// `server=/name/`, which all carry `=/`. None of those bytes belongs in a name, so a line
 /// holding one is a rule in another dialect rather than a broken name.
-fn unsupported(line: &[u8]) -> bool {
+fn adblock_shaped(line: &[u8]) -> bool {
     line.starts_with(b"||")
         || line.starts_with(b"@@")
         || line.starts_with(b"/")
+        || line.starts_with(b"|")
+        || line.starts_with(b".")
         || line.contains(&b'^')
         || line.contains(&b'$')
         || windows_has(line, b"=/")
         || cosmetic(line)
+}
+
+/// One Adblock Plus line, as the one answer it is.
+///
+/// Three forms are read: `||name^`, `||name`, and either of those behind `@@`. A fourth,
+/// `||name^$badfilter`, is a cancellation. Everything else is counted with its shape, because a name
+/// lookup cannot honor a rule about a path, an element or a pattern (`03-abp-syntax.md`).
+///
+/// `||` anchors the pattern at a name boundary, which is what makes the rule about a name rather than
+/// about a substring. Without the caret the syntax means a prefix, so `||example.com` also matches
+/// `example.com.evil.test` in a browser. This reads it as the name and the names under it and nothing
+/// else: narrower than the syntax allows, and narrower is the safe direction.
+pub fn read_abp(line: &[u8], format: Format) -> Line {
+    // An element rule first. Its `##` would otherwise read as a comment marker inside a pattern.
+    if cosmetic(line) {
+        return Line::Unsupported(Unread::Cosmetic);
+    }
+    let allow = line.starts_with(b"@@");
+    let rest = match allow {
+        true => &line[2..],
+        false => line,
+    };
+    // A regular expression is a pattern between two slashes, with the modifiers after it. After the
+    // `@@`, because `@@/regex/` is an exception written as one and a version of this that looked
+    // before the prefix called it something else.
+    //
+    // The end is found from the last `$` rather than the first: a `$` inside a regular expression is
+    // the end-of-string anchor, and cutting at the first one turned six of the AdGuard filter's 22
+    // expressions into something else. Both found by review.
+    if rest.len() > 1 && rest.starts_with(b"/") {
+        let bare = match rest.iter().rposition(|byte| *byte == b'$') {
+            Some(at) => &rest[..at],
+            None => rest,
+        };
+        if bare.ends_with(b"/") || rest.ends_with(b"/") {
+            return Line::Unsupported(Unread::Regex);
+        }
+    }
+    // The two anchors this build reads are `||`, which is a name boundary. A single `|` anchors the
+    // start of a URL, and what follows it is a URL.
+    let Some(pattern) = rest.strip_prefix(b"||".as_slice()) else {
+        if rest.starts_with(b".") {
+            return Line::Unsupported(Unread::LeadingDot);
+        }
+        if rest.starts_with(b"|") || windows_has(rest, b"://") {
+            return Line::Unsupported(Unread::Url);
+        }
+        // A shape this reader has no name for. In a source read as Adblock that is a line the list
+        // should not hold, rather than an Adblock construct this build skips: `format = "abp"` is
+        // what an operator writes to see a list that changed shape. Found by review.
+        return match format {
+            Format::Abp => Line::Invalid(Invalid::NotAdblock),
+            Format::Auto => Line::Unsupported(Unread::Other),
+        };
+    };
+
+    // The modifiers, which follow a `$`. `$badfilter` cancels a rule inside this source, and every
+    // other one names something the four sets cannot hold.
+    let (pattern, modifiers) = match pattern.iter().position(|byte| *byte == b'$') {
+        Some(at) => (&pattern[..at], Some(&pattern[at + 1..])),
+        None => (pattern, None),
+    };
+    let cancels = match modifiers {
+        // `$badfilter` and nothing else. `$badfilter,important` is two modifiers, and the second one
+        // is not read, so the line is not either.
+        Some(modifiers) => match modifiers == b"badfilter" {
+            true => true,
+            false => return Line::Unsupported(Unread::Modifier),
+        },
+        None => false,
+    };
+
+    // The end anchor, which says the address ends here. `||name^|` and `||name|` are both a rule
+    // about the host and nothing after it, which is what this server reads a rule as. The AdGuard DNS
+    // filter writes 194 of its 207 exceptions that way, and a reader without this called every one of
+    // them a rule about a URL. Found by reading the real list.
+    let pattern = pattern.strip_suffix(b"|".as_slice()).unwrap_or(pattern);
+    // The separator character, which at the end of a host pattern says the host ends there.
+    let pattern = pattern.strip_suffix(b"^".as_slice()).unwrap_or(pattern);
+    if pattern.contains(&b'^') {
+        // A caret inside the pattern is a rule about what follows the host.
+        return Line::Unsupported(Unread::Url);
+    }
+    if pattern.contains(&b'*') {
+        return Line::Unsupported(Unread::Wildcard);
+    }
+    if pattern.contains(&b'/') || pattern.contains(&b':') || pattern.contains(&b'?') {
+        return Line::Unsupported(Unread::Url);
+    }
+    if pattern.is_empty() {
+        return Line::Unsupported(Unread::Other);
+    }
+
+    // And the name itself, through the same checks every source name goes through.
+    match Name::new(pattern) {
+        // Subtree whatever the source's own setting says: `||name^` means the name and the names
+        // under it, which is why the domains-only variants of these lists live in folders their
+        // publishers call wildcard.
+        Ok(name) => match (allow, cancels) {
+            (allow, true) => Line::Cancel {
+                name,
+                subtree: true,
+                allow,
+            },
+            (true, false) => Line::Allow {
+                name,
+                subtree: true,
+            },
+            (false, false) => Line::Block {
+                name,
+                subtree: true,
+            },
+        },
+        Err(problem) => Line::Invalid(Invalid::Name(problem)),
+    }
 }
 
 /// Whether this line is an Adblock element-hiding rule.
@@ -494,9 +717,168 @@ mod tests {
     /// before the `#` as a rule blocked the whole domain.
     #[test]
     fn an_element_hiding_rule_is_not_a_block() {
-        assert_eq!(read("example.com##.ad-banner"), Line::Unsupported);
-        assert_eq!(read("example.com#@#.ad-banner"), Line::Unsupported);
-        assert_eq!(read("example.com#?#div:has(> .ad)"), Line::Unsupported);
+        for rule in [
+            "example.com##.ad-banner",
+            "example.com#@#.ad-banner",
+            "example.com#?#div:has(> .ad)",
+        ] {
+            assert_eq!(read(rule), Line::Unsupported(Unread::Cosmetic), "{rule}");
+        }
+    }
+
+    /// The three Adblock forms this build reads, and what each one becomes.
+    ///
+    /// `||name^` and `||name` are one rule about one name and the names under it. Without the caret
+    /// the syntax means a prefix, and this reads it narrower on purpose: blocking a stranger's name
+    /// because a list mentioned a prefix of it is a rule nobody wrote (`03-abp-syntax.md`).
+    #[test]
+    fn the_adblock_forms_this_build_reads() {
+        for rule in ["||ads.example.com^", "||ads.example.com"] {
+            assert_eq!(
+                read(rule),
+                Line::Block {
+                    name: Name::new(b"ads.example.com").unwrap(),
+                    subtree: true,
+                },
+                "{rule}"
+            );
+        }
+        for rule in ["@@||good.example.com^", "@@||good.example.com"] {
+            assert_eq!(
+                read(rule),
+                Line::Allow {
+                    name: Name::new(b"good.example.com").unwrap(),
+                    subtree: true,
+                },
+                "{rule}"
+            );
+        }
+        // A subtree rule whatever the source says, because the form says so itself.
+        assert_eq!(
+            read_line(
+                b"||ads.example.com^",
+                Reading {
+                    format: Format::Auto,
+                    subtree: false,
+                },
+            ),
+            Line::Block {
+                name: Name::new(b"ads.example.com").unwrap(),
+                subtree: true,
+            }
+        );
+        // A `$badfilter` line is a cancellation rather than a rule. Reading it as a block would turn
+        // a cancellation into the thing it was cancelling.
+        assert_eq!(
+            read("||pl.ua^$badfilter"),
+            Line::Cancel {
+                name: Name::new(b"pl.ua").unwrap(),
+                subtree: true,
+                allow: false,
+            }
+        );
+        // And the same for an exception. Cancelling one can only make this server block more, which
+        // is the safe direction (`03-abp-syntax.md`). Found by review.
+        assert_eq!(
+            read("@@||pl.ua^$badfilter"),
+            Line::Cancel {
+                name: Name::new(b"pl.ua").unwrap(),
+                subtree: true,
+                allow: true,
+            }
+        );
+    }
+
+    /// A name written with the root dot is the same name.
+    ///
+    /// `||example.com.^` and `||example.com^` are one rule, because `example.com.` is how the same
+    /// name is written with the root on the end. Review read this as a rule about a wider name, and
+    /// the two are the same name in DNS: the reader takes the root dot off every name it reads, from
+    /// a plain line as well as from an Adblock rule.
+    #[test]
+    fn the_root_dot_is_the_same_name() {
+        let plain = read("||example.com^");
+        let rooted = read("||example.com.^");
+        assert_eq!(plain, rooted);
+        assert_eq!(
+            rooted,
+            Line::Block {
+                name: Name::new(b"example.com").unwrap(),
+                subtree: true,
+            }
+        );
+        // And the same in a plain line, which is where the rule comes from.
+        assert_eq!(read("example.com."), read("example.com"));
+    }
+
+    /// Every Adblock shape this build counts, with the shape it is counted as.
+    #[test]
+    fn the_adblock_shapes_this_build_counts() {
+        for (rule, shape) in [
+            // A modifier other than `$badfilter`, block or exception alike.
+            ("||ads.example.com^$important", Unread::Modifier),
+            ("||ads.example.com^$dnstype=AAAA", Unread::Modifier),
+            ("||ads.example.com^$badfilter,important", Unread::Modifier),
+            // An exception carrying any other modifier: reading it as a plain exception would allow
+            // more than the publisher wrote.
+            ("@@||x.example.com^$dnstype=AAAA", Unread::Modifier),
+            // A regular expression, in either spelling and with modifiers after it.
+            ("@@/^ads[0-9]+\\.example\\.com/", Unread::Regex),
+            ("/^ads[0-9]+\\.example\\.com/$important", Unread::Regex),
+            // A bare `$` with nothing after it is a modifier list this build does not read.
+            ("||ads.example.com^$", Unread::Modifier),
+            // `$badfilter` written twice is two modifiers, and the second is not read.
+            ("||ads.example.com^$badfilter,badfilter", Unread::Modifier),
+            // And the spelling matters: the syntax is lower case.
+            ("||ads.example.com^$BADFILTER", Unread::Modifier),
+            // Two separators, which is a rule about what follows the host.
+            ("||ads.example.com^^", Unread::Url),
+            // An anchor with no pattern behind it.
+            ("@@||", Unread::Other),
+            // A pattern that is not a name.
+            ("/^ads[0-9]+\\.example\\.com/", Unread::Regex),
+            ("||ads.*.example.com^", Unread::Wildcard),
+            (".ads.example.com^", Unread::LeadingDot),
+            ("||ads.example.com/track^", Unread::Url),
+            ("|http://ads.example.com/x", Unread::Url),
+            ("||ads.example.com:8080^", Unread::Url),
+            ("||ads.example.com^/path", Unread::Url),
+            // A form this build has no name for.
+            ("@@ads.example.com", Unread::Other),
+            ("||^", Unread::Other),
+        ] {
+            assert_eq!(read(rule), Line::Unsupported(shape), "{rule}");
+        }
+    }
+
+    /// A source read as Adblock counts a hosts line rather than reading it.
+    ///
+    /// That is what naming the format buys: a list that changed shape is visible instead of half
+    /// read (`03-abp-syntax.md`).
+    #[test]
+    fn a_source_read_as_adblock_reads_nothing_else() {
+        let abp = Reading {
+            format: Format::Abp,
+            subtree: true,
+        };
+        assert_eq!(
+            read_line(b"||ads.example.com^", abp),
+            Line::Block {
+                name: Name::new(b"ads.example.com").unwrap(),
+                subtree: true,
+            }
+        );
+        assert_eq!(
+            read_line(b"0.0.0.0 ads.example.com", abp),
+            Line::Invalid(Invalid::NotAdblock)
+        );
+        assert_eq!(
+            read_line(b"ads.example.com", abp),
+            Line::Invalid(Invalid::NotAdblock)
+        );
+        // A comment is a comment in either dialect.
+        assert_eq!(read_line(b"! Title: a list", abp), Line::Ignored);
+        assert_eq!(read_line(b"", abp), Line::Ignored);
     }
 
     /// A bare address is a line somebody left behind, not a name.
@@ -507,15 +889,21 @@ mod tests {
         assert_eq!(read("::1"), Line::Ignored);
     }
 
+    /// The dnsmasq forms, which nothing reads yet.
     #[test]
     fn what_this_build_does_not_read() {
-        assert_eq!(read("||ads.example.com^"), Line::Unsupported);
-        assert_eq!(read("@@||clicks.example.com^"), Line::Unsupported);
-        assert_eq!(read("/ads[0-9]*\\.example\\.com/"), Line::Unsupported);
-        assert_eq!(read("||example.com^$third-party"), Line::Unsupported);
-        assert_eq!(read("local=/ads.example.com/"), Line::Unsupported);
-        assert_eq!(read("address=/ads.example.com/0.0.0.0"), Line::Unsupported);
-        assert_eq!(read("server=/example.com/192.0.2.1"), Line::Unsupported);
+        assert_eq!(
+            read("local=/ads.example.com/"),
+            Line::Unsupported(Unread::Other)
+        );
+        assert_eq!(
+            read("address=/ads.example.com/0.0.0.0"),
+            Line::Unsupported(Unread::Other)
+        );
+        assert_eq!(
+            read("server=/example.com/192.0.2.1"),
+            Line::Unsupported(Unread::Other)
+        );
     }
 
     #[test]

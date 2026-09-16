@@ -1602,11 +1602,14 @@ dropped rather than something the reader counted.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `cancelled` | integer | yes | Rules a `$badfilter` line in the same list took out. |
+| `cancels_unmatched` | integer | yes | Cancellations that matched no rule in this list. |
 | `candidates` | integer | yes | Lines the reader was meant to make a rule of. |
 | `duplicates` | integer | yes | Lines whose name was already there. |
 | `ignored` | integer | yes | Comments, blank lines and real hosts mappings. |
 | `invalid` | integer | yes | Lines that look like a rule and hold no usable name. |
 | `lines` | integer | yes | Lines in the body, which is what `wc -l` says. |
+| `unread` | [`UnreadCounts`](#schema-unreadcounts) | yes | Which shapes the unsupported lines were. |
 | `unsupported` | integer | yes | Lines in a syntax this build does not read. |
 
 <a id="schema-sourcereport"></a>
@@ -1665,3 +1668,23 @@ same choice, and this one is the wire's: the API says what it accepts without th
 store having to know about schema documents.
 
 One of `domains`, `clients`.
+
+<a id="schema-unreadcounts"></a>
+
+### UnreadCounts
+
+How many lines of each shape a body held that this build does not read.
+
+One number called `unsupported` cannot answer "nine modifier rules and 22 regular expressions",
+and those are two different lists: the first is a DNS list with a few rules this build skips, and
+the second wants patterns.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cosmetic` | integer | yes | Rules about an element on a page, which a name lookup cannot honor. |
+| `leading_dot` | integer | yes | Patterns that start with a dot, which mean the names under a name and not the name. |
+| `modifier` | integer | yes | Rules carrying a modifier this build does not read, such as `$important` or `$dnstype`. |
+| `other` | integer | yes | Shapes this build has no name for, which includes the dnsmasq form. |
+| `regex` | integer | yes | Regular expressions. |
+| `url` | integer | yes | Rules about a URL: a path, a scheme or a port. The same. |
+| `wildcard` | integer | yes | Patterns with a wildcard in them. |
