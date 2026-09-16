@@ -603,10 +603,35 @@ open only while a revision changes:
   revision landing between that read and the store can re-enable a source whose set this pass
   is about to drop, and the next pass fetches it again.
 
-The fix for all three is one serialization point between activating a revision and writing this
-map. That belongs with the changed-address task below, which is where the address path is built,
-so the windows are written down here rather than closed by a half measure now. None of them
-answers a name from a set built under settings nobody is running, which is the property the key
+The second and the third are closed by one serialization point between activating a revision and
+writing this map. It is `config::Live`: `publish_after` holds a lock over the work that makes a
+revision current **and** the pointer swap that records it, and `while_current` gives a writer of
+something keyed to a revision that revision with the lock held. The pass holds it over the "is this
+source still named" answer and the store that follows, and over the narrowing at the end of a sweep.
+Nothing on the query path takes it: a query reads pointers, and a reader that waited for a writer
+would put the cost of publishing on the thing being published.
+
+The lock has to cover the activation rather than the swap alone. The query path starts answering
+under a new revision inside the commit, which runs before the swap, so a lock around the swap left a
+gap where the pass read the revision before while queries were already answered under the one after.
+Review found it.
+
+One thing the lock does not cover: deleting the files of a source that left. The names are decided
+under the lock and the unlink happens on a blocking thread afterwards, because a filesystem call does
+not belong inside a lock a revision waits on. A revision that re-adds a source in that moment loses
+its stored body and artifact, which costs one fetch: the artifact is a cache and the source is due
+immediately after being re-added. So the deletion reads the names again on the thread that unlinks,
+which makes the window as short as it can be rather than closing it.
+
+The first window is not one a writer's lock can close, and this file said one serialization point
+fixed all three. A request reads the policy and then the map, as two lock-free loads, so a revision
+can land between them whatever any writer holds. There are ways to close it, and each costs
+something: one pointer for the policy and the content together, which makes every list refresh a
+configuration revision; or narrowing that keeps the previous revision's keys until every request that
+could hold them has finished, which needs a count of requests in flight and a second copy of the
+sets. Neither is worth it for a window one narrowing wide whose cost is a miss. It stays as the
+design already argued: a miss forwards, the health line reports the source as serving nothing, and no
+name is answered from a set built under settings nobody is running, which is the property the key
 exists for.
 
 `admissible` is a function of its arguments and nothing else, so every gate is a unit test
@@ -792,11 +817,35 @@ with no filesystem and no server.
       One pointer for both would put a report's reader in front of the sets every query reads, and
       the query path is the authority on what a query finds. The line agrees again one sweep later.
 - [ ] One pass at a time, sources sequential, the compile on a blocking thread, and a manual
-      refresh refused while a pass runs.
-- [ ] A changed URL: fetch at once, and keep the old content until the new content passes. One
-      serialization point between activating a revision and writing the content map, which is
-      what closes the three windows named above. A test per window, driven by a revision that
-      lands inside it.
+      refresh refused while a pass runs. **What is left is the refusal**, because nothing asks for a
+      refresh yet: the route below is what calls the guard, and this task is ticked with it.
+      The guard is built. It is `blocklist_sources::Passing`, one permit that the refresh task holds
+      for a whole sweep. A refresh somebody asks for calls `try_hold` and is refused rather than
+      queued: a caller who waited would hold a request open for as long as a sweep takes, and the
+      honest answer is that a pass is running and it is doing what they asked. The route has to hold
+      an **owned** permit and do the work in a task of its own, because a caller that goes away
+      cancels the handler and a borrowed permit would go with it while the pass it started carried on.
+      Found by review.
+      The reason for one at a time is the machine rather than the map. A pass publishes one source at
+      a time and every gate holds a body to what is serving, so two sweeps would be correct and
+      expensive: a sweep is a fetch and a sort per source, and two at once on a homelab is a refresh
+      an operator notices in their answers. The compile is already on a blocking thread, from the
+      slice that built the pass. The route that calls `try_hold` is the next task.
+- [x] A changed URL: fetch at once, and keep the old content until the new content passes. One
+      serialization point between activating a revision and writing the content map.
+      The URL is not in the fingerprint a set is keyed by, so a changed URL leaves the old set
+      serving while the new address is fetched. The deadline a source waits on carries the URL it was
+      set under, so the fetch happens at once rather than at the next interval: proved live, 51
+      seconds after the file changed.
+      The serialization point is `config::Live`, and the pass holds it over the publish and over the
+      narrowing. `publish_after` holds it over the work that makes a revision current as well as the
+      swap that records it, because the query path switches inside that work. That closes the second
+      and the third window above. The first is not one a writer's lock can close, and the text above
+      says why and what closing it would cost. Two tests hold the property those two windows needed:
+      a publish waits for a writer holding the current revision, and a writer cannot read a revision
+      while another is taking effect (`crates/config/src/live.rs`). The map a store replaces is
+      dropped outside the lock, because freeing the last reference to a map of compiled sets is tens
+      of megabytes of work that has nothing to do with publishing. Found by review.
 - [x] Delete the three files of a source the configuration no longer names, and keep them for one
       that is disabled. What is on disk decides which files are left over rather than what the
       running process has seen: a source removed while the server was stopped is in no pass's
