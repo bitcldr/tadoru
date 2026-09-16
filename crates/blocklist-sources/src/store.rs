@@ -424,6 +424,35 @@ fn open_directory(path: &Path) -> Result<Directory, Missing> {
     }
 }
 
+/// What the last pass over every source did, for a reader outside this crate.
+///
+/// The command line with no server running reads the same record the API reports, so
+/// `ariadne blocklist status` says the same thing either way. It is a read of one small file and it
+/// takes no lock: the caller holds the state root, or it is reading what a running server wrote
+/// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+#[must_use]
+pub fn recorded(state_root: &Path) -> BTreeMap<SourceId, Attempt> {
+    attempts(state_root)
+}
+
+/// The compiled set one source has on disk, for the same reader.
+///
+/// `None` where there is none to read, or where what is there is not usable. The reason is in the
+/// log rather than in the answer: a command that says "this source has nothing stored" has said what
+/// its reader needs.
+#[must_use]
+pub fn stored(state_root: &Path, id: &SourceId) -> Option<Artifact> {
+    match held(state_root, id) {
+        Ok(found) => Some(found.artifact),
+        Err(missing) => {
+            if missing.worth_saying() {
+                tracing::debug!(reason = %missing, "a stored blocklist was not read");
+            }
+            None
+        }
+    }
+}
+
 /// What the last pass over every source did, read from the state root.
 ///
 /// A file that is not there is no records, which is every first start. A file this build cannot

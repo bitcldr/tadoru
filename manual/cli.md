@@ -42,6 +42,9 @@ one command's own.
 | `accounts ...`      | Works. All five, reads and writes alike              |
 | `blocklist export`  | Works. It reads a file and takes no lock             |
 | `blocklist import`  | Refused. Nothing serves `blocking.toml` over the socket yet |
+| `blocklist status`  | Works. It reads what the server is serving            |
+| `blocklist refresh` | Works. The server makes the pass                     |
+| `blocklist accept`  | Works. The same way                                  |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading       |
 
@@ -189,6 +192,43 @@ ariadne blocklist export block > blocklist.txt
 | ------------------------ | ---------------------------- | ------- |
 | `import <which> <file>`  | `allow` or `block`, and a path or `-` | |
 | `export <which>`         | `allow` or `block`           |         |
+| `blocklist status`       | A list id, or none for all of them | |
+| `blocklist refresh`      | A list id                    |         |
+| `blocklist accept`       | A list id                    | `--checksum HEX` |
+
+The other three are about the published lists rather than your own entries:
+
+```bash
+# What every list is doing: what it serves, when it was read, and why a body was refused.
+ariadne blocklist status
+ariadne blocklist status hagezi-pro
+
+# Read one list now, whatever its interval says.
+ariadne blocklist refresh hagezi-pro
+
+# Serve the body the continuity gate refused, named by the checksum status shows.
+ariadne blocklist accept hagezi-pro --checksum 8f14e45fceea167a5a36dedd4bea2543474d7b1a5bfe6d3f6b2f1a3d7ba7f9c1
+```
+
+All three work while the server runs: they ask it over its socket, the same way
+`ariadne config apply` does, and they need no token on the machine itself. With the server
+stopped they take the state root's lock and do the work themselves, which for `status` means
+reading what the server wrote last, and for the other two means fetching the list here and
+now.
+
+`status` prints a block per list: where it reads from, what it is serving, when the body
+arrived, what the last pass did, how often it is read, and the problem where there is one. A
+refused body is printed with the command that accepts it, so you can copy the line.
+
+`refresh` does not change when the list is next read on its own. It is an extra read, not a
+new schedule. One pass runs at a time, so a refresh asked for while the server is reading its
+lists is refused and says so.
+
+`accept` passes the continuity gate and nothing else. [blocking.md](blocking.md) says which
+gate refuses what, and which setting changes it. The checksum is required: it names one body
+rather than "whatever arrives next", so this cannot become a habit that turns the gate off. If
+the list refused a different body while you were reading, the answer says which one it holds
+now.
 
 An import adds. It never takes a name away, so running the same file twice changes nothing
 the second time and says so. To remove a name, edit `blocking.toml`.
