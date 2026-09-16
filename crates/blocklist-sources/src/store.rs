@@ -190,6 +190,235 @@ pub fn held(state_root: &Path, id: &SourceId) -> Result<Held, Missing> {
     Ok(Held { artifact, body })
 }
 
+/// Delete the files of a source the configuration no longer names.
+///
+/// Generated state that nothing names is a file somebody has to explain later, and this is the pass
+/// that notices (`02-atomic-list-compilation.md`). A file that is already gone is not an error: the
+/// point is that it is not there afterwards.
+///
+/// The answer says whether every file of this source went. A caller reporting a source as forgotten
+/// after one of the two files survived reports a deletion that did not happen, and the next pass
+/// finds the other file and says the same thing again. Found by review.
+///
+/// A disabled source keeps its files. Disabling is how an operator turns a list off for an
+/// afternoon, and making that a refetch punishes the source's host for an operator's experiment.
+/// This build has no switch for it, so nothing here is disabled yet.
+pub fn forget(state_root: &Path, id: &SourceId) -> Forgotten {
+    let mut forgotten = Forgotten::default();
+    let directory = match open_directory(&state_root.join(DIRECTORY)) {
+        Ok(directory) => directory,
+        Err(missing) => {
+            if !matches!(missing, Missing::Absent { .. }) {
+                tracing::warn!(
+                    reason = %missing,
+                    "the directory of blocklist files did not open, so nothing was deleted"
+                );
+                forgotten.left_behind = true;
+            }
+            return forgotten;
+        }
+    };
+    for name in [
+        format!("{}.body", id.as_str()),
+        format!("{}.bin", id.as_str()),
+    ] {
+        match unlink_inside(&directory, &name) {
+            Ok(true) => forgotten.gone.push(state_root.join(DIRECTORY).join(&name)),
+            // Already not there, which is the state this asks for.
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(
+                    file = %name,
+                    reason = %error,
+                    "a blocklist file of a source nobody names any more did not go"
+                );
+                forgotten.left_behind = true;
+            }
+        }
+    }
+    forgotten
+}
+
+/// What one source's deletion did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Forgotten {
+    /// The files this deleted.
+    pub gone: Vec<PathBuf>,
+    /// Whether a file of this source is still there because a deletion failed.
+    pub left_behind: bool,
+}
+
+/// Delete the files of every source the configuration no longer names.
+///
+/// What is on disk decides, not what this process has seen. A source removed while the server was
+/// stopped is never in a running pass's own memory, so a version of this that asked memory left
+/// those files for ever. Found by running it.
+///
+/// A file whose name is not an id this build accepts is left alone. It is not a file this server
+/// wrote, and deleting somebody else's file out of a directory is not this function's business. The
+/// temporary file of a write in flight is left alone by the same rule: its name ends in neither
+/// suffix.
+///
+/// The answer names only the sources whose files all went. A source whose deletion half worked is
+/// left for the next pass to try again, and the log carries the reason.
+pub fn forget_unnamed(state_root: &Path, named: &[SourceId]) -> Vec<SourceId> {
+    let path = state_root.join(DIRECTORY);
+    let directory = match open_directory(&path) {
+        Ok(directory) => directory,
+        Err(missing) => {
+            // A directory that is not there is a state root where no source ever published, which
+            // is every first start. Anything else is a directory this server cannot read, and
+            // saying nothing about that would hide it for ever. Found by review.
+            if !matches!(missing, Missing::Absent { .. }) {
+                tracing::warn!(
+                    reason = %missing,
+                    "the directory of blocklist files did not open, so nothing left over was deleted"
+                );
+            }
+            return Vec::new();
+        }
+    };
+
+    let mut found: std::collections::BTreeSet<SourceId> = std::collections::BTreeSet::new();
+    for name in names_inside(&directory) {
+        let Some(stem) = name
+            .strip_suffix(".bin")
+            .or_else(|| name.strip_suffix(".body"))
+        else {
+            continue;
+        };
+        let Ok(id) = SourceId::new(stem) else {
+            continue;
+        };
+        if !named.contains(&id) {
+            found.insert(id);
+        }
+    }
+
+    let mut gone = Vec::new();
+    for id in found {
+        let forgotten = forget(state_root, &id);
+        if !forgotten.gone.is_empty() && !forgotten.left_behind {
+            gone.push(id);
+        }
+    }
+    gone
+}
+
+/// A directory this holds open, so a deletion inside it walks no path.
+///
+/// Two shapes, because only Unix has the flags this wants. On Unix it is a descriptor opened with
+/// `O_NOFOLLOW`, and every deletion is relative to it. Elsewhere it is the path, and the deletion
+/// is an ordinary one.
+#[cfg(unix)]
+struct Directory(std::fs::File);
+
+/// The same, on a platform without those flags.
+#[cfg(not(unix))]
+struct Directory(PathBuf);
+
+/// The names in a directory, whatever this build can read of them.
+#[cfg(unix)]
+fn names_inside(directory: &Directory) -> Vec<String> {
+    let mut names = Vec::new();
+    let Ok(reading) = rustix::fs::Dir::read_from(&directory.0) else {
+        return names;
+    };
+    for entry in reading.flatten() {
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        names.push(String::from(name));
+    }
+    names
+}
+
+/// One file inside a directory this already holds open, deleted without a path walk.
+///
+/// The answer says whether it was there. `false` is a file that was already gone, which is the
+/// state this asks for rather than a failure.
+#[cfg(unix)]
+fn unlink_inside(directory: &Directory, name: &str) -> Result<bool, std::io::Error> {
+    match rustix::fs::unlinkat(&directory.0, name, rustix::fs::AtFlags::empty()) {
+        Ok(()) => Ok(true),
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(other) => Err(std::io::Error::from(other)),
+    }
+}
+
+/// The same, on a platform without those flags.
+#[cfg(not(unix))]
+fn unlink_inside(directory: &Directory, name: &str) -> Result<bool, std::io::Error> {
+    match std::fs::remove_file(directory.0.join(name)) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// The same, on a platform without those flags.
+#[cfg(not(unix))]
+fn names_inside(directory: &Directory) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(&directory.0) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// One directory, opened without following a link.
+///
+/// Deleting by path walks the path again for every file, and a link swapped in at any step of it
+/// points the delete somewhere else. Here the directory is opened once, with `O_NOFOLLOW`, and
+/// every deletion is relative to that descriptor. The rest of this crate reads a path the same way
+/// (ADR-030). Found by review, which pointed out that a link at `blocklists` sent the deletes
+/// outside the state root.
+#[cfg(unix)]
+fn open_directory(path: &Path) -> Result<Directory, Missing> {
+    use rustix::fs::{Mode, OFlags};
+
+    let open = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|error| match error {
+        rustix::io::Errno::NOENT => Missing::Absent {
+            path: path.to_path_buf(),
+        },
+        rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR => Missing::Unreadable {
+            path: path.to_path_buf(),
+            why: String::from("is a link or not a directory, and a directory belongs here"),
+        },
+        other => Missing::Unreadable {
+            path: path.to_path_buf(),
+            why: format!("does not open: {other}"),
+        },
+    })?;
+    Ok(Directory(std::fs::File::from(open)))
+}
+
+/// The same, on a platform without those flags.
+#[cfg(not(unix))]
+fn open_directory(path: &Path) -> Result<Directory, Missing> {
+    match std::fs::metadata(path) {
+        Ok(found) if found.is_dir() => Ok(Directory(path.to_path_buf())),
+        Ok(_) => Err(Missing::Unreadable {
+            path: path.to_path_buf(),
+            why: String::from("is not a directory, and this server made a directory here"),
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(Missing::Absent {
+            path: path.to_path_buf(),
+        }),
+        Err(error) => Err(Missing::Unreadable {
+            path: path.to_path_buf(),
+            why: format!("does not open: {error}"),
+        }),
+    }
+}
+
 /// What the last pass over every source did, read from the state root.
 ///
 /// A file that is not there is no records, which is every first start. A file this build cannot

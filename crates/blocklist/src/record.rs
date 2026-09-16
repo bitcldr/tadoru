@@ -101,6 +101,16 @@ pub struct Attempt {
     /// does not keep that. Found by review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_of: Option<SourceId>,
+    /// The expiry the publisher declared, in minutes, where they declared one.
+    ///
+    /// It sits beside the interval in use, so the number an operator reads is both what the
+    /// publisher asked for and what this server does about it
+    /// (`02-atomic-list-compilation.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_expiry: Option<u32>,
+    /// How long until this source is read again, in minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_minutes: Option<u32>,
     /// Whether the content this pass made current also reached the disk.
     ///
     /// A write that fails does not stop a body that passed every gate becoming current in memory,
@@ -135,6 +145,8 @@ impl Attempt {
             unreachable: None,
             refused: None,
             duplicate_of: None,
+            declared_expiry: None,
+            interval_minutes: None,
             stored: true,
         }
     }
@@ -151,6 +163,8 @@ impl Attempt {
             unreachable: None,
             refused: body,
             duplicate_of: None,
+            declared_expiry: None,
+            interval_minutes: None,
             stored: true,
         }
     }
@@ -174,6 +188,8 @@ impl Attempt {
             unreachable: Some(why),
             refused: None,
             duplicate_of: None,
+            declared_expiry: None,
+            interval_minutes: None,
             stored: true,
         }
     }
