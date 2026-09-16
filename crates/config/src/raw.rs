@@ -99,11 +99,18 @@ pub struct Server {
 /// `blocking.toml`: the lists this server blocks from, and the names an operator decided
 /// about.
 ///
-/// Entries rather than settings, so this file carries no scalar of its own. Each list is a
-/// TOML array of tables: `[[source]]`, `[[block]]` and `[[allow]]`.
+/// Mostly entries rather than settings. Each list is a TOML array of tables: `[[source]]`,
+/// `[[block]]` and `[[allow]]`. The two scalars decide how often a source is read.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Blocking {
+    /// How many hours between reads of a source, where the source names no number of its own.
+    /// A day by default, which is what both publishers' lists change in.
+    pub refresh_hours: Option<u32>,
+    /// The shortest interval this server will use, in minutes, whatever a publisher declares.
+    /// An hour by default. The publisher decides their cadence and this machine decides what it
+    /// can afford.
+    pub min_refresh_minutes: Option<u32>,
     /// The lists to block from, in the order they are tried.
     #[serde(rename = "source", skip_serializing_if = "Option::is_none")]
     pub source: Option<Vec<Source>>,
@@ -135,6 +142,9 @@ pub struct Source {
     /// Whose blocks this source's own allow rules cancel: `source` for its own, which is the
     /// default, or `global` for every source.
     pub exceptions: Option<String>,
+    /// How many hours between reads of this one source. It wins over the file's own number and
+    /// over the expiry the publisher declares.
+    pub refresh_hours: Option<u32>,
 }
 
 /// One `[[block]]` or `[[allow]]`: a name an operator decided about.
@@ -165,20 +175,23 @@ mod tests {
             .collect()
     }
 
-    /// Every key an entry in `blocking.toml` can carry.
+    /// Every key `blocking.toml` can carry.
     ///
-    /// That file holds entries rather than settings, so its keys are the fields of a
+    /// Mostly entries rather than settings, so most of its keys are the fields of a
     /// `[[source]]` and of an entry rather than top-level names. One example with every
     /// field set is what enumerates them, so a field added here without a row in the manual
     /// fails the build the same way a setting does.
     fn blocking_keys() -> Vec<String> {
         let example = Blocking {
+            refresh_hours: Some(24),
+            min_refresh_minutes: Some(60),
             source: Some(vec![Source {
                 id: Some(String::from("id")),
                 url: Some(String::from("url")),
                 path: Some(String::from("path")),
                 subtree: Some(true),
                 exceptions: Some(String::from("source")),
+                refresh_hours: Some(24),
             }]),
             block: Some(vec![Entry {
                 name: Some(String::from("name")),
@@ -191,6 +204,9 @@ mod tests {
         };
         let value = serde_json::to_value(&example).unwrap();
         let mut out = Vec::new();
+        // The fields of the tables inside the file, as a set. `name` is a field of both `[[block]]`
+        // and `[[allow]]` and means the same thing in each, so one row of the manual covers it.
+        let mut nested: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let object = value.as_object().expect("a file is an object");
         for (table, entries) in object {
             out.push(table.clone());
@@ -202,12 +218,14 @@ mod tests {
                     continue;
                 };
                 for field in fields.keys() {
-                    if !out.contains(field) {
-                        out.push(field.clone());
-                    }
+                    nested.insert(field.clone());
                 }
             }
         }
+        // A key that names a setting of the file **and** a setting of a source is two settings, so
+        // the manual needs a row for each and this names it twice. `refresh_hours` is both, and a
+        // version of this that deduped let either row disappear without failing. Found by review.
+        out.extend(nested);
         out
     }
 
@@ -277,15 +295,26 @@ mod tests {
             .join("manual/configuration.md");
         let text = std::fs::read_to_string(&page).expect("the manual page is there");
 
-        let mut named = Vec::new();
+        // How many rows each key needs. One per setting it spells, which is two for a key that
+        // names a setting of a file and a setting of a source, so neither row can disappear
+        // quietly. Found by review of a check that asked only whether the key was mentioned.
+        let mut wanted: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
         for setting in settings(&Node::default())
             .into_iter()
             .chain(settings(&Server::default()))
             .chain(blocking_keys())
         {
+            *wanted.entry(setting).or_default() += 1;
+        }
+        let mut named = Vec::new();
+        for (setting, rows) in &wanted {
             // In a table cell, as code. A mention in prose is not a row.
-            if !text.contains(&format!("| `{setting}`")) {
-                named.push(setting);
+            let found = text.matches(&format!("| `{setting}`")).count();
+            if found < *rows {
+                named.push(format!(
+                    "{setting} ({found} rows, and it is {rows} settings)"
+                ));
             }
         }
         assert!(

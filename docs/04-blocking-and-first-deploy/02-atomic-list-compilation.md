@@ -497,6 +497,16 @@ pub struct Attempt {
     pub unreachable: Option<String>,
     /// The body this server refused, so the same one is recognized next time.
     pub refused: Option<Checksum>,
+    /// The source that already held this body, where two of them hold one list. The design
+    /// promises the record names the first, and a log line alone does not keep that.
+    pub duplicate_of: Option<SourceId>,
+    /// The expiry the publisher declared, in minutes, beside how long until this source is read
+    /// again. The number an operator reads is both.
+    pub declared_expiry: Option<u32>,
+    pub interval_minutes: Option<u32>,
+    /// Whether the content this pass made current also reached the disk. A write that fails leaves
+    /// the set current in memory and nothing on disk.
+    pub stored: bool,
 }
 
 /// What the last pass over one source ended as. The four answers a pass gives.
@@ -657,9 +667,30 @@ with no filesystem and no server.
       before the fetch rather than after a 304. A 304 answer ends the pass and republishes the set
       on disk, which matters where the map has no entry for that source yet. The refused body's
       checksum travels on the refusal and lands in `attempts.toml`.
-- [ ] The expiry rule: a declared expiry shortens this source's interval down to
-      `min_refresh_minutes`, a longer one changes nothing, and `refresh_hours` on the source
-      wins over both. The record carries the declared number beside the one in use.
+- [x] The expiry rule: a declared expiry shortens this source's interval down to
+      `min_refresh_minutes`, a longer one changes nothing, and `refresh_hours` on the source wins
+      over both. The record carries the declared number beside the one in use.
+      Each source now has its own due time rather than one interval for the whole pass, so a list
+      declaring an hour is read hourly beside one declaring eight hours. The loop sleeps until the
+      first source is due, computed from the deadlines themselves at the end of the sweep: a
+      version that carried a number from the start of the sweep added the sweep's own work to every
+      interval, so a 70-minute pass over an hourly source started again 130 minutes later. A
+      deadline also carries the settings it was set under, and a source whose URL or compile
+      fingerprint changed is due now: without that, fixing a typo in an address waited a day. Only
+      a host that did not answer gets the half-minute retry. A body that arrived and was refused
+      waits its ordinary interval, because a publisher has to change that body and asking them for
+      it twice a minute is a way for one refused list to hold this server at 30-second requests.
+      The jitter is on the deadline only. Jittering the sleep as well gave a total of up to a fifth
+      where the promise is a tenth. Five findings of the review of this slice are in this paragraph.
+      `refresh_hours` and `min_refresh_minutes` are new keys in
+      `blocking.toml`, with their rows in `manual/configuration.md`, and `refresh_hours` is also a
+      key on a source. Zero is refused for both, because an interval of no time is a fetch in a
+      loop, and the ceiling on the hours is a year. A refusal for a source's own number names the
+      source. The shipped `blocking.toml` documents both settings and the per-source one, and the
+      tests that hold the shipped defaults to the code now cover this file: it stopped being a file
+      of entries only the moment it gained a setting.
+      Live: oisd declares one hour and is read hourly, HaGeZi declares eight and is read every 480
+      minutes, and the record of each carries both numbers.
 - [x] `Sources` and its `ArcSwap`, separate from the policy in the published snapshot. A pass
       whose source left the configuration publishes nothing: the map is narrowed to the sources
       the revision names at the end of every pass, and a pass checks both the key and the origin
@@ -703,8 +734,23 @@ with no filesystem and no server.
       serialization point between activating a revision and writing the content map, which is
       what closes the three windows named above. A test per window, driven by a revision that
       lands inside it.
-- [ ] Delete the three files of a source the configuration no longer names, and keep them for
-      one that is disabled.
+- [x] Delete the three files of a source the configuration no longer names, and keep them for one
+      that is disabled. What is on disk decides which files are left over rather than what the
+      running process has seen: a source removed while the server was stopped is in no pass's
+      memory, and the first version asked memory and left those files for ever. A file whose name is
+      not an id this build accepts is left alone, because it is not a file this server wrote, and
+      that also leaves the temporary file of a write in flight alone. The record of a source that
+      left goes with its files, at the end of a sweep as well as beside each write: a sweep where no
+      source was due never entered the loop that writes one. Nothing is disabled yet, because this
+      build has no switch for it.
+      The directory is opened once with `O_NOFOLLOW` and every file is deleted relative to that
+      descriptor (ADR-030). Deleting by path walked the path again per file, so a link where
+      `blocklists` belongs pointed the deletions at another directory. A source is reported as
+      forgotten only where every file of it went, because the log line otherwise claims a deletion
+      that did not happen and the next pass finds the file and claims it again. Which sources are
+      named is read inside the deletion rather than before it, so a revision landing while this
+      waits for a thread cannot delete the files of a source an operator just added back. Four
+      findings of the review of this slice are in this paragraph.
 - [ ] `GET /api/blocking/sources`, `POST /api/blocking/sources/{id}/refresh` and
       `POST /api/blocking/sources/{id}/accept`, with the roles above.
 - [ ] An ADR extending ADR-025 to the two operator routes here, appended before the command

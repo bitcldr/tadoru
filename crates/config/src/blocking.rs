@@ -3,7 +3,7 @@
 //! Shared. In a cluster every node runs the same copy, because a blocklist is policy rather
 //! than a fact about one machine.
 //!
-//! This file holds entries rather than settings. A `[[source]]` names a published list, and
+//! This file holds mostly entries. A `[[source]]` names a published list, and
 //! `[[block]]` and `[[allow]]` are the names an operator decided about themselves. The
 //! entries are compiled into the four sets of `blocklist` here, while the generation is
 //! checked, for two reasons. A revision that is current has to be one the server can serve,
@@ -17,6 +17,7 @@
 //! See `docs/04-blocking-and-first-deploy/01-blocklist-engine.md`.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use blocklist::{Checksum, Compiler, Exceptions, Line, Reading, Rules, SourceId};
 
@@ -75,6 +76,7 @@ pub struct Source {
     origin: Origin,
     subtree: bool,
     exceptions: Exceptions,
+    refresh: Option<Duration>,
 }
 
 impl Source {
@@ -96,6 +98,14 @@ impl Source {
     /// Whose blocks its own allow rules cancel.
     pub fn exceptions(&self) -> Exceptions {
         self.exceptions
+    }
+
+    /// How long between reads of this one source, where it names a number of its own.
+    ///
+    /// An operator naming a number for one list wins over the file's own number and over the
+    /// expiry the publisher declares (`02-atomic-list-compilation.md`).
+    pub fn refresh(&self) -> Option<Duration> {
+        self.refresh
     }
 
     /// How to read its body, which is what the compiler needs.
@@ -177,18 +187,65 @@ impl Entry {
 /// answers a question about one name and cannot give the list back with its notes, and
 /// `ariadne blocklist export` needs the list. Found by review of a conversion that dropped
 /// every entry.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocking {
     sources: Vec<Source>,
     blocks: Vec<Entry>,
     allows: Vec<Entry>,
     entries: Rules,
+    refresh: Duration,
+    floor: Duration,
 }
+
+impl Default for Blocking {
+    /// Nothing blocked, and the intervals a file that names none gets.
+    ///
+    /// Derived, this gave zero for both, and a default that says "read every source constantly" is
+    /// not the same thing as "this file named no number".
+    fn default() -> Self {
+        Self {
+            sources: Vec::new(),
+            blocks: Vec::new(),
+            allows: Vec::new(),
+            entries: Rules::empty(),
+            refresh: Duration::from_secs(u64::from(REFRESH_HOURS) * 60 * 60),
+            floor: Duration::from_secs(u64::from(MIN_REFRESH_MINUTES) * 60),
+        }
+    }
+}
+
+/// How often a source is read where nothing names another number.
+///
+/// Both publishers declare an expiry in hours and their lists change daily, so a day is the number
+/// that costs a publisher the least while keeping a list fresh enough to be worth having.
+pub const REFRESH_HOURS: u32 = 24;
+
+/// The shortest interval this server uses, whatever a publisher declares.
+///
+/// A list declaring five minutes is read hourly instead. The publisher decides their cadence, and
+/// this machine decides what it can afford (`02-atomic-list-compilation.md`).
+pub const MIN_REFRESH_MINUTES: u32 = 60;
+
+/// The longest interval a file can ask for, in hours.
+///
+/// A year. Past that a number is a mistake rather than a cadence, and a source nobody reads for a
+/// decade is a source nobody notices is gone.
+const MAX_REFRESH_HOURS: u32 = 365 * 24;
 
 impl Blocking {
     /// The lists to block from, in the order the file names them.
     pub fn sources(&self) -> &[Source] {
         &self.sources
+    }
+
+    /// How long between reads of a source that names no number of its own.
+    pub fn refresh(&self) -> Duration {
+        self.refresh
+    }
+
+    /// The shortest interval this server uses, whatever a publisher declares.
+    pub fn refresh_floor(&self) -> Duration {
+        self.floor
     }
 
     /// The operator's own entries, compiled.
@@ -241,6 +298,15 @@ impl Blocking {
         Self::from_text(&text, path)
     }
 
+    /// Every setting whose prose in the default file must state a range, and the range it must
+    /// state. Read by the test that checks the words against the numbers.
+    ///
+    /// `min_refresh_minutes` is not here: its ceiling is whatever `refresh_hours` says, so the
+    /// prose names a setting rather than a number and there is nothing for that test to match.
+    #[cfg(test)]
+    pub(crate) const DOCUMENTED_RANGES: &'static [(&'static str, u64, u64)] =
+        &[("refresh_hours", 1, MAX_REFRESH_HOURS as u64)];
+
     /// Parse and validate text that is this file, without reading a file.
     ///
     /// `ariadne blocklist export` has the text already: it reads what is running out of the
@@ -273,6 +339,26 @@ impl Blocking {
                 ),
             ));
         }
+        let refresh = hours_of(
+            raw.refresh_hours.unwrap_or(REFRESH_HOURS),
+            file,
+            "refresh_hours",
+            None,
+        )?;
+        let floor_minutes = raw.min_refresh_minutes.unwrap_or(MIN_REFRESH_MINUTES);
+        if floor_minutes == 0 || u64::from(floor_minutes) * 60 > refresh.as_secs() {
+            return Err(ConfigError::invalid(
+                file,
+                "min_refresh_minutes",
+                format!(
+                    "is {floor_minutes}, and the shortest interval has to be between one minute \
+                     and the {} hours of `refresh_hours`",
+                    refresh.as_secs() / 3600
+                ),
+            ));
+        }
+        let floor = Duration::from_secs(u64::from(floor_minutes) * 60);
+
         let mut sources: Vec<Source> = Vec::with_capacity(named.len());
         for source in named {
             let checked = source_of(source, file, root)?;
@@ -346,6 +432,8 @@ impl Blocking {
             blocks,
             allows,
             entries: compiler.finish().0,
+            refresh,
+            floor,
         })
     }
 }
@@ -388,12 +476,47 @@ fn source_of(raw: raw::Source, file: &Path, root: &Path) -> Result<Source, Confi
         }
     };
 
+    let refresh = raw
+        .refresh_hours
+        .map(|hours| hours_of(hours, file, "refresh_hours", Some(&id)))
+        .transpose()?;
+
     Ok(Source {
         id,
         origin,
         subtree: raw.subtree.unwrap_or(true),
         exceptions,
+        refresh,
     })
+}
+
+/// A number of hours as a duration, bounded.
+///
+/// Zero is refused rather than read as "always": an interval of no time is a fetch in a loop, which
+/// is a publisher's bill somebody else pays. The ceiling is a year, because past that the number is
+/// a mistake rather than a cadence.
+fn hours_of(
+    hours: u32,
+    file: &Path,
+    setting: &str,
+    who: Option<&SourceId>,
+) -> Result<Duration, ConfigError> {
+    if hours == 0 || hours > MAX_REFRESH_HOURS {
+        // Which source, where the number is a source's own. The file holds up to 64 of them, and a
+        // refusal that says only the key leaves an operator reading all of them. Found by review.
+        let whose = match who {
+            Some(id) => format!("{id}: "),
+            None => String::new(),
+        };
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "{whose}is {hours}, and this server reads a source every 1 to {MAX_REFRESH_HOURS} hours"
+            ),
+        ));
+    }
+    Ok(Duration::from_secs(u64::from(hours) * 60 * 60))
 }
 
 /// One source URL, checked.
@@ -630,6 +753,10 @@ impl From<&Blocking> for raw::Blocking {
                     Exceptions::Source => "source",
                     Exceptions::Global => "global",
                 })),
+                // Hours, the unit the file writes. A source that named none names none here.
+                refresh_hours: source
+                    .refresh
+                    .map(|every| u32::try_from(every.as_secs() / 3600).unwrap_or(u32::MAX)),
             })
             .collect();
         let entries = |kept: &[Entry]| {
@@ -641,6 +768,12 @@ impl From<&Blocking> for raw::Blocking {
                 .collect()
         };
         Self {
+            refresh_hours: Some(
+                u32::try_from(checked.refresh.as_secs() / 3600).unwrap_or(REFRESH_HOURS),
+            ),
+            min_refresh_minutes: Some(
+                u32::try_from(checked.floor.as_secs() / 60).unwrap_or(MIN_REFRESH_MINUTES),
+            ),
             source: Some(source),
             block: Some(entries(&checked.blocks)),
             allow: Some(entries(&checked.allows)),

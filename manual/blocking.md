@@ -41,11 +41,29 @@ A `path` is opened one directory at a time, and a symbolic link at any step stop
 hard link is not a link this can see, so keep the config root to the account that runs the
 server.
 
-The server reads every source at a start, at every change to this file, and then about once
-a day. A day carries up to a tenth of itself as jitter, so every server does not ask its
-publisher at the same moment. A source that did not arrive is tried again in half a minute,
-and the server keeps answering meanwhile. It also keeps whatever that source held, until it
-stops. Nothing is written to disk yet, so a restart fetches every source again.
+The server reads every source at a start and at every change to this file. After that each
+source has its own interval. A publisher declares how long their file stays current, and a
+declaration shorter than `refresh_hours` shortens that source's interval, down to
+`min_refresh_minutes`. So a list that says one hour is read hourly beside one that says eight
+hours. [configuration.md](configuration.md) has both settings and the `refresh_hours` you can put
+on one source, which wins over the other two.
+
+An interval carries up to a tenth of itself as jitter, so every server does not ask its publisher
+at the same moment. A source that did not arrive is tried again in half a minute, and the server
+keeps answering meanwhile with whatever that source held. A body that arrived and was refused
+waits the source's ordinary interval instead: the publisher has to change it, and asking them for
+it twice a minute is a bill they pay for this server's opinion.
+
+A source whose `url` you change is read at once, whatever its interval says. So is one whose
+`subtree` or `exceptions` you change, because those decide what the compiled list holds.
+
+What each source last did is written down. `blocklists/attempts.toml` in the state root holds one
+record per source: when this server last asked, what happened, when it last worked, the numbers a
+gate refused it with, and the body it refused. A source that keeps failing is stale from the last
+time it worked rather than from the last time it was asked.
+
+A source you take out of the file has its content deleted by the pass that notices, and its record
+with it.
 
 ## The two formats read today
 
