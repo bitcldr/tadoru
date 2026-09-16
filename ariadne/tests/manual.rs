@@ -99,7 +99,10 @@ fn design_file(word: &str) -> bool {
             character.is_ascii_alphanumeric() || *character == '-' || *character == '.'
         })
         .collect();
-    let Some(stem) = trimmed.strip_suffix(".md") else {
+    // The trailing stop of the sentence the citation ends, before the suffix is looked for. A
+    // version of this that did not trim it let `(`02-atomic-list-compilation.md`).` through, and
+    // the generated page carried a design file name for a while. Found by review of that page.
+    let Some(stem) = trimmed.trim_end_matches('.').strip_suffix(".md") else {
         return false;
     };
     let mut pieces = stem.split('-');

@@ -46,6 +46,9 @@ Dependency rules that prevent cycles (from external review):
   offer concrete types whose public APIs speak domain types only (ADR-006, ADR-011).
 - `blocklist` is pure, the same way `dns-proto` is: no HTTP, no filesystem, no timer and no
   async. `pipeline` depends on it, so a TLS client must never be in it.
+- `api` depends on `blocklist` for the same reason `config` does: it reports what the compiled sets
+  hold and what the last pass over each source did, and those types are the pure half. Nothing in
+  `api` fetches or writes a list, and it never depends on `blocklist-sources`.
 - `blocklist-sources` is the impure half: the HTTPS client, the file reader and the refresh
   timer. It depends on `blocklist` and on `config`, and nothing on the query path depends on
   it. The binary spawns its task and hands the query path the pointer that task writes to

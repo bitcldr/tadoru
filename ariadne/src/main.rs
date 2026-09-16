@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use std::sync::Arc;
 
+use blocklist::telemetry as blocklist_telemetry;
 use cache::telemetry as cache_telemetry;
 use cache::{Ttl, TtlLimits};
 use clap::Parser;
@@ -635,6 +636,73 @@ fn report_cache_size(runtime: &tokio::runtime::Handle, cache: std::sync::Arc<cac
     });
 }
 
+/// Publish what each blocklist source holds, every ten seconds.
+///
+/// The three gauges of `blocklist::telemetry`. Sampled on a clock rather than set where a pass ends,
+/// because the age of the content changes while nothing happens: a source nobody could reach for a
+/// week is the case the age gauge exists for, and a value written once at the last pass would sit
+/// there saying nothing.
+///
+/// Ten seconds, the same as the cache's own gauges. Reading them is two pointer loads and a walk of
+/// at most 64 sources.
+///
+/// A source an operator removes stops being measured here, and the last value it published stays at
+/// the endpoint until this process ends. The exporter drops a series only on an idle timeout, and
+/// that timeout is by metric kind rather than by name: turning it on would also drop the gauge for
+/// the running revision, which is written when a revision lands, and the one for open TCP
+/// connections, which is written when a connection opens. So the health line is what says which
+/// sources exist, and the manual says so. Raised by review, and this is the answer.
+fn report_blocklists(
+    live: Arc<config::Live>,
+    held: Arc<arc_swap::ArcSwap<blocklist::Sources>>,
+    records: Arc<arc_swap::ArcSwap<blocklist::record::Records>>,
+) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(10));
+        loop {
+            every.tick().await;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| {
+                    i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+                });
+            // The sets the running revision asks for, by the key that carries the compile
+            // settings. The map can hold a set compiled under settings a revision moved away from
+            // until the sweep that narrows it, and publishing that one would report a number no
+            // query can reach. Two sets for one id would also write the gauge twice in one tick,
+            // and whichever went last would win. Found by review.
+            let snapshot = live.snapshot();
+            let sets = held.load();
+            for source in snapshot.blocking.sources() {
+                let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
+                let Some(compiled) = sets.get(&key) else {
+                    continue;
+                };
+                let name = String::from(source.id().as_str());
+                #[allow(clippy::cast_precision_loss)]
+                {
+                    gauge!(blocklist_telemetry::RULES, "source" => name.clone())
+                        .set(compiled.rules.block_rules() as f64);
+                    gauge!(blocklist_telemetry::BYTES, "source" => name)
+                        .set(compiled.rules.bytes() as f64);
+                }
+            }
+            drop(snapshot);
+            // How long since a pass over each source worked. A source that has never worked has no
+            // age rather than an age of zero: zero reads as "checked just now", which is the
+            // opposite of what is true. So nothing is published for it, and a source with no series
+            // is a source that has never worked.
+            for (id, attempt) in records.load().iter() {
+                if let Some(age) = attempt.stale_for(now) {
+                    #[allow(clippy::cast_precision_loss)]
+                    gauge!(blocklist_telemetry::CHECK_AGE, "source" => String::from(id.as_str()))
+                        .set(age as f64);
+                }
+            }
+        }
+    });
+}
+
 /// Turn the forwarder list and its policy into what the pipeline takes.
 fn build_forwarding(settings: &config::Server) -> Forwarding {
     // One upstream per address rather than one holding them all. They are
@@ -885,6 +953,13 @@ async fn run(
     // The management API, on a socket in the runtime directory. Not a port: an
     // interface that can change what a network resolves has no business being
     // reachable from that network by default (`09-http-api.md`).
+    // What the last pass over each source did, in memory. The refresh task publishes it, and both
+    // the health line and the gauges read it without a lock and without a file
+    // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    let records: Arc<arc_swap::ArcSwap<blocklist::record::Records>> = Arc::new(
+        arc_swap::ArcSwap::from_pointee(blocklist::record::Records::new()),
+    );
+
     let api = api::ApiState {
         config: Arc::clone(manager),
         live: Arc::clone(live),
@@ -894,6 +969,10 @@ async fn run(
         hashing: Arc::new(tokio::sync::Semaphore::new(api::HASHING_AT_ONCE)),
         queries,
         query_log,
+        blocking: Some(api::Blocking {
+            held: Arc::clone(compiled),
+            records: Arc::clone(&records),
+        }),
     };
     let socket_dir = runtime_dir.to_path_buf();
     let serving_api = tokio::spawn(async move { api::serve(&socket_dir, api).await });
@@ -920,6 +999,7 @@ async fn run(
                 roots,
                 fetcher,
                 Arc::clone(compiled),
+                Arc::clone(&records),
             ));
             // Watched rather than forgotten. A task nobody joins can panic without a word,
             // and "the blocklists stopped refreshing" is a thing an operator has to be able
@@ -933,6 +1013,7 @@ async fn run(
                 }
             });
         }
+        report_blocklists(Arc::clone(live), Arc::clone(compiled), Arc::clone(&records));
     }
 
     // A listener stopping means the server no longer does what it promises, so

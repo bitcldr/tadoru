@@ -50,6 +50,22 @@ pub enum State {
 }
 
 impl State {
+    /// This state as a metric label, which is the word the record writes.
+    ///
+    /// One name for one thing: the label an operator groups a graph by is the word they read in
+    /// `attempts.toml` (`crate::telemetry`).
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Unchanged => "unchanged",
+            Self::Recompiled => "recompiled",
+            Self::Refused => "refused",
+            Self::Unreachable => "unreachable",
+            Self::Failed => "failed",
+        }
+    }
+
     /// Whether this state is a check of the source that worked.
     ///
     /// Staleness measures the last **successful** check rather than the age of the content. A
@@ -61,6 +77,13 @@ impl State {
         matches!(self, Self::Read | Self::Unchanged)
     }
 }
+
+/// What every source last did, by id.
+///
+/// What `attempts.toml` holds, and what the running server keeps in memory for the health line and
+/// the metrics. A type alias rather than a wrapper: it is a map, and everything that reads it wants
+/// map operations (`02-atomic-list-compilation.md`).
+pub type Records = std::collections::BTreeMap<SourceId, Attempt>;
 
 /// The attempt half of one source's record.
 ///
@@ -111,6 +134,15 @@ pub struct Attempt {
     /// How long until this source is read again, in minutes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval_minutes: Option<u32>,
+    /// The fingerprint of the settings this pass was under.
+    ///
+    /// A record is keyed by id, and a compiled set is keyed by id **and** these settings. Without
+    /// this field, a source whose `subtree` an operator changed reads as "the last pass worked"
+    /// beside a set that is not serving, because that pass was about the settings before the change.
+    /// A reader compares this with what the source names now, and says nothing rather than something
+    /// from another configuration. Found by review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Checksum>,
     /// Whether the content this pass made current also reached the disk.
     ///
     /// A write that fails does not stop a body that passed every gate becoming current in memory,
@@ -147,6 +179,7 @@ impl Attempt {
             duplicate_of: None,
             declared_expiry: None,
             interval_minutes: None,
+            inputs: None,
             stored: true,
         }
     }
@@ -165,6 +198,7 @@ impl Attempt {
             duplicate_of: None,
             declared_expiry: None,
             interval_minutes: None,
+            inputs: None,
             stored: true,
         }
     }
@@ -190,6 +224,7 @@ impl Attempt {
             duplicate_of: None,
             declared_expiry: None,
             interval_minutes: None,
+            inputs: None,
             stored: true,
         }
     }

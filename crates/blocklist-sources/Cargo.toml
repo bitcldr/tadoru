@@ -28,6 +28,8 @@ flate2.workspace = true
 # A `path` source is opened one component at a time, each with `O_NOFOLLOW`, so no step of the
 # path is resolved twice (ADR-030).
 rustix.workspace = true
+# The pass counter, whose name is `blocklist::telemetry`.
+metrics.workspace = true
 
 # The checksum that says an artifact and the body beside it are a matched pair
 # (`docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md`).

@@ -116,6 +116,9 @@ Set `metrics_listen` to move the endpoint, or set it to an empty string to turn 
 Both take effect at the next start, because the exporter takes one address for the life of
 the process. The log records the change.
 
+`dns_blocklist_` and `dns_blocked_total` are the blocking half, and [blocking.md](blocking.md) says
+which of those to alert on.
+
 The metrics report what is happening now. The hourly aggregates in
 [query-log.md](query-log.md) report what happened, on disk, by range. Neither replaces the
 other: the metrics have no history, and the aggregates have no immediacy.

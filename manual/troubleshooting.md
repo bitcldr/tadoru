@@ -57,15 +57,30 @@ running, and the log line says which source and why:
 | `leaves this network or it ends`           | The publisher redirected the fetch to an address in your house. A URL you write can name one, and a redirect cannot |
 | `is a symbolic link`                       | A step of a `path` source is a link. Every step is opened one at a time, and a link stops the read |
 | `is not a regular file`                    | A `path` source names a directory, a pipe or a device      |
-| `is more than ... bytes decoded`           | The body passed the limit while it was read                |
+| `passed the ... bytes one source holds`    | The body passed the limit while it was read, so the read stopped |
+| `bytes decoded, and one source holds`      | A body already on disk, or a file, that is bigger than this source may be |
 | `the fewest this source is allowed`        | The body holds too few block rules to be the list it claims |
 | `percent short`                            | The body reads as fewer rules than its own header declares, so something cut it short |
 | `the least this source may keep`           | The body lost too many of the rules this source had before |
 | `and one set is allowed`                   | The body compiles to more than one set may hold           |
 | `did not accept a connection`              | The publisher's server, this machine's own network, or a resolver that is not answering yet |
 
-A source that is refused keeps whatever it held, and the server keeps answering. Nothing is
-written to disk yet, so a source refused on a first start blocks nothing until it arrives.
+A source that is refused keeps whatever it held, and the server keeps answering. That includes
+what it held before a restart, because a compiled list is written to disk when it passes. So a
+source refused on a first start blocks nothing until it arrives, and one refused later keeps the
+content of the last body that passed.
+
+Ask the server which sources are serving nothing rather than reading the log for it:
+
+```bash
+curl -s --unix-socket ./data/run/api.sock http://localhost/api/health | jq .blocking
+```
+
+`ok` is false while any source is serving no rules, and `empty` names each one with the state of
+its last pass and the numbers it was refused with. The same record is in
+`blocklists/attempts.toml` in the state root. It carries the checksum of the body that was refused
+where this server read the whole body, and a read that stopped at the size limit has none.
+[blocking.md](blocking.md) says which setting changes each of these numbers.
 
 ## Two rules that cannot both hold
 
