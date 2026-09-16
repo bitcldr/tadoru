@@ -867,19 +867,41 @@ with no filesystem and no server.
       `POST /api/blocking/sources/{id}/accept`, with the roles above. **The two `POST` routes are
       what is left**, and the ADR below lands with them.
       `GET /api/blocking/sources` is built. It answers from the two pointers the refresh task
-      publishes and the running configuration, so it reads no file. Per source: the origin, whether
-      the configuration names it, what it is serving and how many rules, what that costs to hold, the
-      state of the last pass, when this server asked, when a pass last worked, when the body arrived,
-      the gate's own numbers, the checksum of the refused body, the duplicate it shares a body with,
-      the interval, the publisher's declared expiry, and the six counts. The role is a reader, and
-      the kernel's word on the socket counts, which is what `ariadne blocklist status` will use.
+      publishes and the running configuration, so the report itself reads no file. A row is three
+      groups rather than one flat list of fields, because they answer three questions: `serving` is
+      the set answering queries now, with the age of the body behind it and that body's counts;
+      `last_attempt` is what the last pass did, with the gate's own numbers and the checksum of the
+      refused body; and `interval_minutes` is how often the source is read. A flat row put the rules
+      of one body beside the declared expiry of another, which review took apart.
       The state is `ok`, `refused` or `empty`, and `refused` is only a gate's refusal. A host that
-      did not answer is `empty`: nothing was read to refuse, and `last_pass` says `unreachable`.
+      did not answer is `empty`: nothing was read to refuse, and the last attempt says `unreachable`.
+      The role is a reader, and the kernel's word on the socket counts. That is ADR-031, appended
+      here rather than borrowed from ADR-025, which says its own list of routes is the whole list.
+      The answer carries the revision it was read under as its entity tag, the same as every other
+      read: what is serving depends on the configuration, so a caller comparing two answers has to
+      know whether the configuration moved between them.
+      A row uses a record only where the record's fingerprint **and** address are the ones the source
+      names now. The fingerprint leaves the URL out on purpose, so that a URL an operator corrected
+      keeps the old content serving, and that makes the fingerprint alone too weak: the record was
+      about another list. So `Attempt` carries the address its pass read from.
+      The age of the body a source serves comes from the artifact that loaded at a start rather than
+      from the record, because a pass whose write to disk failed recorded a body that never reached
+      the disk and a restart then serves the older one.
+      A route that would report numbers nobody is keeping current answers 503 instead: the flag the
+      refresh task's watcher clears is what says which. Four findings of the review of this slice are
+      in this paragraph and the two above it.
       The design listed `fetched_at` and `checked_at` as two fields, and the record only had the
       second. So `Attempt` gained `content_at`, which is when the body a source serves arrived: an
-      origin answering 304 for a year is checked every hour and its body is a year old.
-- [ ] An ADR extending ADR-025 to the two operator routes here, appended before the command
-      line uses them.
+      origin answering 304 for a year is checked every hour and its body is a year old. The sketch of
+      `Attempt` earlier in this file predates that field and the address.
+- [x] An ADR extending ADR-025 to the two operator routes here, appended before the command
+      line uses them. It is ADR-031, and it names the read as well: `reader_or_socket` on
+      `GET /api/blocking/sources` is already an extension of ADR-025, which says its list of routes
+      is the whole list. Review found that, and the answer is the decision rather than a quiet
+      reading. The reason an operator on the machine is the right authority is that they can already
+      do both offline: they own the state root, so they can delete an artifact and restart to force a
+      refetch, and they can write a body into `blocklists/` by hand. What the routes add is not
+      having to stop the server.
 - [ ] `ariadne blocklist status`, `refresh` and `accept`, through the socket where a server is
       running and under the lock where none is, with their rows in `manual/cli.md`.
 - [x] The five metrics, as `blocklist::telemetry`. The names are `dns_blocklist_rules`,

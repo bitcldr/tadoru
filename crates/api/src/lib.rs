@@ -89,6 +89,20 @@ pub struct Blocking {
     pub held: Arc<arc_swap::ArcSwap<blocklist::Sources>>,
     /// What the last pass over each source did.
     pub records: Arc<arc_swap::ArcSwap<blocklist::record::Records>>,
+    /// Whether the task that keeps them current is still running.
+    ///
+    /// It is set false where that task ends, which is a panic inside it. Without it, a report of
+    /// numbers nobody is keeping current reads exactly like a report of numbers somebody is. Found
+    /// by review.
+    pub refreshing: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Blocking {
+    /// Whether anything is keeping the lists current.
+    #[must_use]
+    pub fn refreshing(&self) -> bool {
+        self.refreshing.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 /// The whole API, mounted under `/api`.

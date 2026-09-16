@@ -492,7 +492,9 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // is in the state root, and the refresh task fetches afterwards
     // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`). Found by review.
     let held = manager.snapshot_of(revision)?;
-    runtime.block_on(blocklist_sources::load(
+    // And when the body behind each of them arrived, which a report needs and the record of the
+    // last pass cannot say after a restart (`02-atomic-list-compilation.md`).
+    let loaded = runtime.block_on(blocklist_sources::load(
         &roots,
         held.blocking.sources(),
         &compiled,
@@ -598,6 +600,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             queries: queries.clone(),
             query_log: telemetry.as_ref().map(|telemetry| telemetry.log.clone()),
             compiled: &compiled,
+            loaded,
         },
         &roots.runtime.path,
         stopping,
@@ -916,6 +919,12 @@ struct Serving<'a> {
     query_log: Option<state::QueryLog>,
     /// The compiled blocklists, which the refresh task writes and the query path reads.
     compiled: &'a Arc<arc_swap::ArcSwap<blocklist::Sources>>,
+    /// When the body behind each set that loaded from disk arrived.
+    ///
+    /// From the artifacts themselves rather than from the record of the last pass, which after a
+    /// restart can be about a body that never reached the disk
+    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    loaded: std::collections::BTreeMap<blocklist::SourceId, i64>,
 }
 
 async fn run(
@@ -930,6 +939,7 @@ async fn run(
         queries,
         query_log,
         compiled,
+        loaded,
     } = serving;
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -965,6 +975,10 @@ async fn run(
     // One pass over the sources at a time. The refresh task holds it for a sweep, and a refresh
     // somebody asks for is refused while it does (`02-atomic-list-compilation.md`).
     let passing = Arc::new(blocklist_sources::Passing::new());
+    // Whether that task is still running. A report of numbers nobody keeps current reads exactly
+    // like a report of numbers somebody does, so the route that answers them asks this first. Found
+    // by review.
+    let refreshing = Arc::new(std::sync::atomic::AtomicBool::new(true));
 
     let api = api::ApiState {
         config: Arc::clone(manager),
@@ -978,6 +992,7 @@ async fn run(
         blocking: Some(api::Blocking {
             held: Arc::clone(compiled),
             records: Arc::clone(&records),
+            refreshing: Arc::clone(&refreshing),
         }),
     };
     let socket_dir = runtime_dir.to_path_buf();
@@ -1000,19 +1015,25 @@ async fn run(
         {
             let live = Arc::clone(live);
             let roots = manager.roots().clone();
-            let refreshing = tokio::spawn(blocklist_sources::keep_current(
+            let task = tokio::spawn(blocklist_sources::keep_current(
                 live,
                 roots,
                 fetcher,
                 Arc::clone(compiled),
                 Arc::clone(&records),
                 Arc::clone(&passing),
+                loaded,
             ));
             // Watched rather than forgotten. A task nobody joins can panic without a word,
             // and "the blocklists stopped refreshing" is a thing an operator has to be able
             // to find in the log.
+            let alive = Arc::clone(&refreshing);
             tokio::spawn(async move {
-                match refreshing.await {
+                let ended = task.await;
+                // Whatever ended it, nothing is fetching a source now, and the routes that report
+                // the sources say so rather than answering numbers nobody keeps current.
+                alive.store(false, std::sync::atomic::Ordering::Relaxed);
+                match ended {
                     Ok(()) => tracing::info!("the blocklist refresh task ended"),
                     Err(error) => {
                         tracing::error!(%error, "the blocklist refresh task stopped, and no source will be fetched again");
