@@ -787,11 +787,24 @@ impl ConfigManager {
                 // The other order let `/health` report a revision the pipeline
                 // had not loaded yet. Both are inside the lock, so no other
                 // command interleaves either way. Found by review.
-                if let Some(commit) = &self.commit {
-                    commit(&snapshot);
-                }
-                if let Some(live) = &self.live {
-                    live.publish(snapshot.clone());
+                //
+                // And both inside `publish_after`, which holds the publishing
+                // lock over the pair. The query path starts answering under the
+                // new revision inside the commit, so a second writer reading
+                // `Live` between the commit and the swap read a revision that
+                // was already over
+                // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+                // Found by review.
+                match (&self.commit, &self.live) {
+                    (commit, Some(live)) => {
+                        live.publish_after(snapshot.clone(), |snapshot| {
+                            if let Some(commit) = commit {
+                                commit(snapshot);
+                            }
+                        });
+                    }
+                    (Some(commit), None) => commit(&snapshot),
+                    (None, None) => {}
                 }
 
                 self.control
