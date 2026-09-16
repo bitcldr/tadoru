@@ -134,6 +134,14 @@ pub struct Attempt {
     /// How long until this source is read again, in minutes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval_minutes: Option<u32>,
+    /// When the body this source serves arrived, in seconds since the epoch.
+    ///
+    /// Not the same as `succeeded_at`, which is when a pass over the source last worked. An origin
+    /// that answers "your copy is current" for a year is checked every hour and its body is a year
+    /// old, and an operator reading a report needs both numbers
+    /// (`02-atomic-list-compilation.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_at: Option<i64>,
     /// The fingerprint of the settings this pass was under.
     ///
     /// A record is keyed by id, and a compiled set is keyed by id **and** these settings. Without
@@ -179,6 +187,7 @@ impl Attempt {
             duplicate_of: None,
             declared_expiry: None,
             interval_minutes: None,
+            content_at: None,
             inputs: None,
             stored: true,
         }
@@ -198,6 +207,7 @@ impl Attempt {
             duplicate_of: None,
             declared_expiry: None,
             interval_minutes: None,
+            content_at: None,
             inputs: None,
             stored: true,
         }
@@ -224,6 +234,7 @@ impl Attempt {
             duplicate_of: None,
             declared_expiry: None,
             interval_minutes: None,
+            content_at: None,
             inputs: None,
             stored: true,
         }
@@ -238,6 +249,11 @@ impl Attempt {
     pub fn after(mut self, before: Option<&Self>) -> Self {
         if self.succeeded_at.is_none() {
             self.succeeded_at = before.and_then(|before| before.succeeded_at);
+        }
+        // The body this source serves is the one it had, whatever this pass did, so its age is
+        // carried the same way. A pass that read a body sets this itself and this leaves it alone.
+        if self.content_at.is_none() {
+            self.content_at = before.and_then(|before| before.content_at);
         }
         // A refusal names one body, and the latest refusal is the one recorded. A pass that could
         // not reach the source refused nothing, so the body an earlier pass refused is still the

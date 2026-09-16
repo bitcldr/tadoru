@@ -55,6 +55,7 @@ pub fn router() -> Router<ApiState> {
         .route("/tokens/{token}", axum::routing::delete(revoke_token))
         .route("/queries", get(queries))
         .route("/queries/redact", post(redact))
+        .route("/blocking/sources", get(blocking_sources))
         .route("/stats/hourly", get(hourly))
         .route("/stats/top", get(top))
 }
@@ -79,6 +80,7 @@ pub const PATHS: &[&str] = &[
     "/api/queries/redact",
     "/api/stats/hourly",
     "/api/stats/top",
+    "/api/blocking/sources",
 ];
 
 /// Whether the server is answering, and what it is answering with.
@@ -262,6 +264,200 @@ fn blocking_health(blocking: &Blocking, sources: &[config::blocking::Source]) ->
         serving: sources.len() - empty.len(),
         empty,
     }
+}
+
+/// One blocklist source, as an operator reads it.
+///
+/// Everything the answer to "why is this list not blocking" needs, without reading a file: what the
+/// configuration says, what is serving, when the body arrived, when a pass last worked, and the
+/// numbers a gate refused it with.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SourceReport {
+    /// The id the configuration gave it, which is the `block_list` column of a blocked query's row.
+    pub id: String,
+    /// Where it comes from: the URL, or the path inside the config root.
+    pub origin: String,
+    /// Whether the running configuration names it. Always true today, because nothing is disabled
+    /// yet: a source is in this list because the configuration holds it.
+    pub enabled: bool,
+    /// What this source is serving: `ok`, `refused` or `empty`.
+    ///
+    /// `ok` means a set of its rules is answering queries. `refused` means it is serving nothing and
+    /// a gate refused the body it read, which is the case an operator can decide about. `empty` is
+    /// every other way of serving nothing: a source nothing has read yet, one whose host did not
+    /// answer, and one whose body this build could not read. `last_pass` and `problem` say which.
+    pub state: String,
+    /// Block rules in the set that is answering, and nothing where it is serving none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<u32>,
+    /// What that set costs to hold, in bytes.
+    ///
+    /// Beside the rule count because the two answer different questions. The sum over the sources is
+    /// what an operator on a small machine reads before adding another list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<usize>,
+    /// What the last pass over it ended as: `read`, `unchanged`, `recompiled`, `refused`,
+    /// `unreachable` or `failed`.
+    ///
+    /// Absent where no pass has run under the settings this source names now, which is a source
+    /// somebody just added and one whose settings just changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_pass: Option<String>,
+    /// When this server last asked the source, in seconds since the epoch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<i64>,
+    /// When a pass over it last worked, in seconds since the epoch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub succeeded_at: Option<i64>,
+    /// When the body it serves arrived, in seconds since the epoch.
+    ///
+    /// Not the same as `succeeded_at`. An origin that answers "your copy is current" for a year is
+    /// checked every hour and its body is a year old.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<i64>,
+    /// Why the last pass kept nothing, where it kept nothing. A gate's own numbers, or what could
+    /// not be reached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// The body a gate refused, hashed, where this server read the whole of it.
+    ///
+    /// What `POST /api/blocking/sources/{id}/accept` names. A read that stopped at the size limit
+    /// has none, because half a body has no checksum.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+    /// The source that already held this body, where two sources hold one list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duplicate_of: Option<String>,
+    /// How long until this source is read again, in minutes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interval_minutes: Option<u32>,
+    /// The expiry the publisher declares, in minutes, where they declare one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub declared_expiry: Option<u32>,
+    /// What the reader made of the body that is serving.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counts: Option<SourceCounts>,
+}
+
+/// What the reader made of one body.
+///
+/// The six numbers the log line carries, so a report and a log line say the same thing. `rules`
+/// beside them is the count after the repeats are dropped.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SourceCounts {
+    /// Lines in the body, which is what `wc -l` says.
+    pub lines: u32,
+    /// Lines the reader was meant to make a rule of.
+    pub candidates: u32,
+    /// Lines whose name was already there.
+    pub duplicates: u32,
+    /// Comments, blank lines and real hosts mappings.
+    pub ignored: u32,
+    /// Lines in a syntax this build does not read.
+    pub unsupported: u32,
+    /// Lines that look like a rule and hold no usable name.
+    pub invalid: u32,
+}
+
+/// What every blocklist source is doing.
+///
+/// The answer to "why is this list not blocking", in one read. It comes from the two pointers the
+/// refresh task publishes and the running configuration, so it touches no file: an operator asking
+/// this in a loop costs a walk of at most 64 sources.
+#[utoipa::path(
+    get,
+    path = "/api/blocking/sources",
+    tag = "blocking",
+    responses(
+        (status = 200, body = Vec<SourceReport>, description = "Every source the configuration names", example = json!([{"id": "hagezi-pro", "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", "enabled": true, "state": "ok", "rules": 224572, "bytes": 5187248, "last_pass": "read", "checked_at": 1789137416, "succeeded_at": 1789137416, "fetched_at": 1789137416, "interval_minutes": 480, "declared_expiry": 480, "counts": {"lines": 224585, "candidates": 224572, "duplicates": 0, "ignored": 13, "unsupported": 0, "invalid": 0}}])),
+        (status = 401, body = Problem, description = "No credentials, or credentials this server does not accept"),
+        (status = 403, body = Problem, description = "A caller whose role does not include this"),
+        (status = 503, body = Problem, description = "This build keeps no lists current, so there is nothing to report"),
+    ),
+)]
+async fn blocking_sources(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+) -> axum::response::Response {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
+        return problem.into_response();
+    }
+    let Some(blocking) = state.blocking.as_ref() else {
+        return Problem::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "blocking-not-running",
+            "nothing keeps the blocklists current",
+            "this build of the server runs no refresh task, so there is nothing to report",
+        )
+        .into_response();
+    };
+
+    let snapshot = state.live.snapshot();
+    let held = blocking.held.load();
+    let records = blocking.records.load();
+    let mut reports = Vec::with_capacity(snapshot.blocking.sources().len());
+    for source in snapshot.blocking.sources() {
+        let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
+        let serving = held.get(&key);
+        // A record about the settings this source names now, and nothing where the settings just
+        // changed: that record is about the list as it used to be compiled.
+        let last = records
+            .get(source.id())
+            .filter(|attempt| attempt.inputs == Some(source.inputs()));
+        let state = match (serving.is_some(), last.map(|attempt| attempt.state)) {
+            (true, _) => "ok",
+            // A gate refused the body, which is the one an operator can look at and accept. A host
+            // that did not answer is not a refusal: nothing was read to refuse.
+            (false, Some(blocklist::record::State::Refused)) => "refused",
+            (false, _) => "empty",
+        };
+        reports.push(SourceReport {
+            id: String::from(source.id().as_str()),
+            origin: match source.origin() {
+                config::blocking::Origin::Url(url) => url.clone(),
+                config::blocking::Origin::Path(path) => path.display().to_string(),
+            },
+            enabled: true,
+            state: String::from(state),
+            rules: serving
+                .map(|compiled| u32::try_from(compiled.rules.block_rules()).unwrap_or(u32::MAX)),
+            bytes: serving.map(|compiled| compiled.rules.bytes()),
+            last_pass: last.map(|attempt| String::from(attempt.state.label())),
+            checked_at: last.map(|attempt| attempt.checked_at),
+            succeeded_at: last.and_then(|attempt| attempt.succeeded_at),
+            fetched_at: last.and_then(|attempt| attempt.content_at),
+            problem: last.and_then(|attempt| {
+                attempt
+                    .problem
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .or_else(|| attempt.unreachable.clone())
+            }),
+            refused: last.and_then(|attempt| attempt.refused.map(|body| body.to_string())),
+            duplicate_of: last.and_then(|attempt| {
+                attempt
+                    .duplicate_of
+                    .as_ref()
+                    .map(|id| String::from(id.as_str()))
+            }),
+            interval_minutes: last.and_then(|attempt| attempt.interval_minutes),
+            declared_expiry: last.and_then(|attempt| attempt.declared_expiry),
+            counts: serving.map(|compiled| SourceCounts {
+                lines: compiled.counts.lines,
+                candidates: compiled.counts.candidates,
+                duplicates: compiled.counts.duplicates,
+                ignored: compiled.counts.ignored,
+                unsupported: compiled.counts.unsupported,
+                invalid: compiled.counts.invalid,
+            }),
+        });
+    }
+    drop(records);
+    drop(held);
+    drop(snapshot);
+
+    Json(reports).into_response()
 }
 
 /// A read, with the revision it answered from as its entity tag.
@@ -3227,6 +3423,7 @@ fn now_seconds() -> i64 {
 #[openapi(
     paths(
         health,
+        blocking_sources,
         openapi,
         read_server,
         patch_server,
@@ -3260,6 +3457,8 @@ fn now_seconds() -> i64 {
         Failure,
         BlockingHealth,
         EmptySource,
+        SourceReport,
+        SourceCounts,
         Revision,
         Applied,
         Problem,
@@ -3585,6 +3784,26 @@ mod tests {
         };
         let health = blocking_health(&blocking, changed.sources());
         assert_eq!(health.empty[0].state.as_deref(), Some("refused"));
+    }
+
+    /// A build with no refresh task behind it says so rather than answering an empty list.
+    ///
+    /// An empty list is a server with no sources configured, and "nothing keeps them current" is a
+    /// different thing. A caller that could not tell them apart would report a server with no lists
+    /// as a server with no blocking.
+    #[tokio::test]
+    async fn the_sources_route_says_when_nothing_keeps_them_current() {
+        let (_dir, router, _) = served();
+        let (status, body) = call(
+            &router,
+            signed()
+                .uri("/api/blocking/sources")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("blocking-not-running"), "{body}");
     }
 
     /// A read answers from the snapshot, which is what the server is running.

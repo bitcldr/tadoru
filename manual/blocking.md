@@ -199,6 +199,22 @@ in `empty` while the first pass runs. A source with nothing on disk yet is, and 
 has to be compiled again. In that last case `state` is absent: the pass this server remembers was
 about the settings before your change.
 
+One source at a time, with everything the record holds:
+
+```bash
+curl -s --unix-socket ./data/run/api.sock -H "authorization: Bearer $TOK" \
+  http://localhost/api/blocking/sources | jq '.[] | {id, state, rules, problem}'
+```
+
+That answer holds, per source: what it is serving and how many rules, when this server last asked,
+when a pass last worked, when the body it serves arrived, the numbers a gate refused it with, the
+checksum of the refused body, and the six counts of the body that is serving. `state` is `ok` while
+it is serving, `refused` where a gate refused the body it read, and `empty` for every other way of
+serving nothing. [api.md](api.md) has every field.
+
+The body's age and the last successful check are two numbers on purpose. A publisher who answers
+"your copy is current" for a month is checked every hour, and their file is a month old.
+
 Five metrics carry the same thing over time, at the endpoint [install.md](install.md) names:
 
 | Metric                              | Is                                                        |

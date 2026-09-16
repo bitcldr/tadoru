@@ -864,7 +864,20 @@ with no filesystem and no server.
       waits for a thread cannot delete the files of a source an operator just added back. Four
       findings of the review of this slice are in this paragraph.
 - [ ] `GET /api/blocking/sources`, `POST /api/blocking/sources/{id}/refresh` and
-      `POST /api/blocking/sources/{id}/accept`, with the roles above.
+      `POST /api/blocking/sources/{id}/accept`, with the roles above. **The two `POST` routes are
+      what is left**, and the ADR below lands with them.
+      `GET /api/blocking/sources` is built. It answers from the two pointers the refresh task
+      publishes and the running configuration, so it reads no file. Per source: the origin, whether
+      the configuration names it, what it is serving and how many rules, what that costs to hold, the
+      state of the last pass, when this server asked, when a pass last worked, when the body arrived,
+      the gate's own numbers, the checksum of the refused body, the duplicate it shares a body with,
+      the interval, the publisher's declared expiry, and the six counts. The role is a reader, and
+      the kernel's word on the socket counts, which is what `ariadne blocklist status` will use.
+      The state is `ok`, `refused` or `empty`, and `refused` is only a gate's refusal. A host that
+      did not answer is `empty`: nothing was read to refuse, and `last_pass` says `unreachable`.
+      The design listed `fetched_at` and `checked_at` as two fields, and the record only had the
+      second. So `Attempt` gained `content_at`, which is when the body a source serves arrived: an
+      origin answering 304 for a year is checked every hour and its body is a year old.
 - [ ] An ADR extending ADR-025 to the two operator routes here, appended before the command
       line uses them.
 - [ ] `ariadne blocklist status`, `refresh` and `accept`, through the socket where a server is
