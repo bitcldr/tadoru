@@ -30,7 +30,7 @@ pub const MAGIC: [u8; 4] = *b"ARBL";
 ///
 /// A file of another version is not read. It is not an error either: the body beside it is
 /// compiled again, which costs a sort and no network request.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// The most an artifact this build reads can be.
 ///
@@ -119,17 +119,12 @@ pub struct Local {
 /// One number called `unsupported` cannot answer "nine modifier rules and 22 regular
 /// expressions", and that is the answer an operator wants when a list stops working. Every one
 /// of these is zero until that feature reads Adblock Plus syntax. The fields are here now
-/// because the format is what a later build has to read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Unread {
-    pub modifier: u32,
-    pub regex: u32,
-    pub wildcard: u32,
-    pub leading_dot: u32,
-    pub cosmetic: u32,
-    pub url: u32,
-    pub other: u32,
-}
+/// How many lines of each shape a body held, as the artifact writes them.
+///
+/// The reader's own tally (`crate::line::UnreadCounts`), under the name this format has used since
+/// version 1. One type rather than two that hold the same seven numbers: the counts an operator reads
+/// and the counts on disk are the same counts (`03-abp-syntax.md`).
+pub type Unread = crate::line::UnreadCounts;
 
 /// What the artifact says about the body it was compiled from.
 ///
@@ -232,6 +227,11 @@ pub fn encode(compiled: &Compiled, record: &Record) -> Vec<u8> {
         counts.ignored,
         counts.unsupported,
         counts.invalid,
+        // Version 2 added these two. A `$badfilter` line is a rule the publisher wrote that removes
+        // another rule they wrote, so a record of what a body held has to say how many went
+        // (`03-abp-syntax.md`).
+        counts.cancelled,
+        counts.cancels_unmatched,
     ] {
         out.extend_from_slice(&number.to_le_bytes());
     }
@@ -327,7 +327,8 @@ pub fn decode(bytes: &[u8]) -> Result<Artifact, ArtifactProblem> {
     let fetched = i64::from_le_bytes(read.array::<8>()?);
     let body_hash = Checksum::new(read.array::<32>()?);
 
-    let counts = Counts {
+    let mut counts = Counts {
+        unread: Unread::default(),
         lines: read.number()?,
         candidates: read.number()?,
         rules: read.number()?,
@@ -335,6 +336,8 @@ pub fn decode(bytes: &[u8]) -> Result<Artifact, ArtifactProblem> {
         ignored: read.number()?,
         unsupported: read.number()?,
         invalid: read.number()?,
+        cancelled: read.number()?,
+        cancels_unmatched: read.number()?,
     };
     let unread = Unread {
         modifier: read.number()?,
@@ -345,6 +348,9 @@ pub fn decode(bytes: &[u8]) -> Result<Artifact, ArtifactProblem> {
         url: read.number()?,
         other: read.number()?,
     };
+    // The breakdown belongs to the counts as well as to the record: one tally, read once. A reader of
+    // the counts alone would otherwise see a total with no shapes behind it.
+    counts.unread = unread;
     let declared = read.number()?;
     let expires = read.number()?;
     let title = read.some("title")?;
@@ -974,9 +980,9 @@ mod tests {
             let len = u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
             at += 4 + len as usize;
         }
-        // `local`, `fetched`, the body checksum, the counts, the unread counts, and the two
-        // numbers the header declares.
-        at += 8 + 8 + 8 + 32 + (7 * 4) + (7 * 4) + 4 + 4;
+        // `local`, `fetched`, the body checksum, the nine counts, the seven unread counts, and the
+        // two numbers the header declares.
+        at += 8 + 8 + 8 + 32 + (9 * 4) + (7 * 4) + 4 + 4;
         // The title and the version.
         for _ in 0..2 {
             let len = u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
