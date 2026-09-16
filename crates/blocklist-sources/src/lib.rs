@@ -19,4 +19,4 @@ mod store;
 // shapes inside them are this crate's business. Found by review of a module list that was
 // public for no caller.
 pub use fetch::Fetcher;
-pub use refresh::{keep_current, load};
+pub use refresh::{Passing, keep_current, load};

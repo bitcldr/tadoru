@@ -240,6 +240,54 @@ enum Arrived {
 ///
 /// The first pass is immediate and unjittered: an operator who names a list wants to know now
 /// whether this machine can fetch it.
+/// Whoever is passing over the sources, so two passes never run at once.
+///
+/// One pass at a time and the sources inside it in order (`02-atomic-list-compilation.md`). The
+/// reason is not correctness of the map: a pass publishes one source at a time and the gates hold
+/// each body to what is serving. It is the machine. A sweep is a fetch and a sort per source, and two
+/// sweeps at once on a homelab is a refresh an operator notices in their answers.
+///
+/// The refresh task holds it for a whole sweep. A refresh somebody asks for while a sweep runs is
+/// refused rather than queued: a caller who waited would hold a request open for as long as a sweep
+/// takes, and the honest answer is "a pass is running, and it is doing what you asked".
+#[derive(Debug)]
+pub struct Passing {
+    /// One permit. `Semaphore` rather than a `Mutex`, because the interesting operation is
+    /// `try_acquire`: a caller that cannot have it needs to be told so rather than to wait.
+    one: tokio::sync::Semaphore,
+}
+
+impl Default for Passing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Passing {
+    /// Nobody passing.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            one: tokio::sync::Semaphore::new(1),
+        }
+    }
+
+    /// Wait for the pass to be ours, which is what the refresh task does.
+    ///
+    /// `None` where the guard was closed, which nothing does today.
+    pub async fn hold(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        self.one.acquire().await.ok()
+    }
+
+    /// Take the pass where nobody else has it, and answer `None` where somebody has.
+    ///
+    /// What a refresh somebody asked for calls, so the answer to "refresh this now" during a sweep
+    /// is a refusal an operator can read rather than a wait.
+    pub fn try_hold(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        self.one.try_acquire().ok()
+    }
+}
+
 /// When one source is next due, and what settings that was decided under.
 ///
 /// The settings travel with the time because a deadline is only good for the source it was set for.
@@ -274,6 +322,7 @@ pub async fn keep_current(
     fetcher: Option<Fetcher>,
     held: Arc<ArcSwap<Sources>>,
     reported: Arc<ArcSwap<record::Records>>,
+    passing: Arc<Passing>,
 ) {
     // What is on disk was loaded before the listeners were bound, by the caller. Doing it here
     // would be a window: this task starts after the listeners, so the first queries of every
@@ -303,6 +352,13 @@ pub async fn keep_current(
         if sources.is_empty() {
             tracing::debug!("no blocklist source is configured, so there is nothing to fetch");
         }
+        // One pass at a time. Held for the whole sweep, so a refresh somebody asks for while this
+        // runs is refused rather than run beside it (`02-atomic-list-compilation.md`).
+        let Some(sweeping) = passing.hold().await else {
+            tracing::warn!("nothing will pass over the blocklist sources again");
+            return;
+        };
+
         // What the last pass over each source did, so a pass that fails keeps the time an earlier
         // one worked. Staleness is measured from that, and one failure would otherwise make every
         // source look as though it never worked (`02-atomic-list-compilation.md`).
@@ -395,21 +451,49 @@ pub async fn keep_current(
                 "when this blocklist source is read again"
             );
 
-            // Whether the configuration still names this source, with this fingerprint and this
-            // address. A pass that started before a change publishes nothing, and it writes no
-            // record either: a record saying a source was read is a record about the settings that
-            // read it. Found by review of a check the publish had and the record did not.
-            let snapshot = live.snapshot();
-            let still_wanted = snapshot.blocking.sources().iter().any(|named| {
-                named.id() == source.id()
-                    && named.inputs() == source.inputs()
-                    && named.origin() == source.origin()
-                    // And under the same numbers. A pass that gated a body against the numbers of
-                    // an older revision publishes content this one may refuse, and the next pass
-                    // over that source is a day away. Found by review.
-                    && snapshot.blocking.limits_for(named) == limits
+            // Whether the configuration still names this source, with this fingerprint, this
+            // address and these numbers, and the publish that follows from it. Both inside
+            // `while_current`, so no revision lands between the answer and the store: one that did
+            // made a set current under a revision that never asked for it, and the next pass over
+            // that source was a day away. That is the serialization point the design asks for
+            // (`02-atomic-list-compilation.md`).
+            //
+            // A pass that started before a change publishes nothing, and it writes no record
+            // either: a record saying a source was read is a record about the settings that read it.
+            // Found by review of a check the publish had and the record did not.
+            //
+            // One source at a time becomes current, which is the swap this feature is named for:
+            // until it happens, a request answers from the set that was there. Copying the map is
+            // what lets a request read it without a lock.
+            //
+            // A pass that read a body, and a pass whose origin said the body here is current, both
+            // publish. The second one publishes what is already on disk, which matters where the map
+            // has no entry for this source yet. Found by review.
+            let publishing = matches!(&outcome, Outcome::Read { .. } | Outcome::Unchanged { .. });
+            // The map a publish replaced comes back out of the lock and is dropped after it. A
+            // store drops the old pointer where it goes, and the last reference to a map of
+            // compiled sets is tens of megabytes of free: work that has nothing to do with
+            // publishing, done while a revision waits for the lock. Found by review.
+            let (still_wanted, replaced) = live.while_current(|snapshot| {
+                let wanted = snapshot.blocking.sources().iter().any(|named| {
+                    named.id() == source.id()
+                        && named.inputs() == source.inputs()
+                        && named.origin() == source.origin()
+                        // And under the same numbers. A pass that gated a body against the numbers
+                        // of an older revision publishes content this one may refuse. Found by
+                        // review.
+                        && snapshot.blocking.limits_for(named) == limits
+                });
+                let mut replaced = None;
+                if wanted
+                    && publishing
+                    && let Some(compiled) = compiled.take()
+                {
+                    replaced = Some(held.swap(Arc::new(held.load().with(Arc::new(compiled)))));
+                }
+                (wanted, replaced)
             });
-            drop(snapshot);
+            drop(replaced);
             if !still_wanted {
                 tracing::debug!(
                     source = source.id().as_str(),
@@ -417,22 +501,6 @@ pub async fn keep_current(
                 );
                 say(source, &outcome);
                 continue;
-            }
-            // One source at a time becomes current, which is the swap this feature is named
-            // for: until it happens, a request answers from the set that was there. Copying the
-            // map is what lets a request read it without a lock.
-            //
-            // Nothing is published for a source the configuration no longer names, or under a
-            // key no revision asks for. A pass that started before a change would otherwise
-            // publish a set that revision never wanted, and re-adding the source later would
-            // hand out that stale content. Found by review.
-            // A pass that read a body, and a pass whose origin said the body here is current.
-            // The second one publishes what is already on disk, which matters where the map has
-            // no entry for this source yet. Found by review.
-            if matches!(&outcome, Outcome::Read { .. } | Outcome::Unchanged { .. })
-                && let Some(compiled) = compiled.take()
-            {
-                held.store(Arc::new(held.load().with(Arc::new(compiled))));
             }
             // Every pass that knows what body this source holds, whether it read one or was told
             // the one on disk is current. Only a pass that read something counted before, and a
@@ -555,21 +623,26 @@ pub async fn keep_current(
         // At the end rather than at the start. Narrowing first took the old set away before the
         // new one existed, so a request under the revision that named the old one found nothing
         // and forwarded a name it was told to block. Found by review.
-        let snapshot = live.snapshot();
-        held.store(Arc::new(
-            held.load().only(&keys(snapshot.blocking.sources())),
-        ));
-
-        // And the files of a source nobody names any more, deleted by the pass that notices. It is
-        // generated state that nothing points at, and a file for a source nobody configured is one
-        // somebody has to explain later (`02-atomic-list-compilation.md`).
-        let named: Vec<blocklist::SourceId> = snapshot
-            .blocking
-            .sources()
-            .iter()
-            .map(|source| source.id().clone())
-            .collect();
-        drop(snapshot);
+        // Under the same lock as a publish, so a revision cannot land between reading which keys it
+        // names and narrowing the map to them. One that did dropped the set of a source the new
+        // revision names, and the next pass fetched it again (`02-atomic-list-compilation.md`).
+        // The ids come out of the same closure, so the narrowing of the map and the list of what to
+        // keep on disk are the same revision's answer.
+        let (named, replaced): (Vec<blocklist::SourceId>, _) = live.while_current(|snapshot| {
+            let replaced = held.swap(Arc::new(
+                held.load().only(&keys(snapshot.blocking.sources())),
+            ));
+            let named = snapshot
+                .blocking
+                .sources()
+                .iter()
+                .map(|source| source.id().clone())
+                .collect();
+            (named, replaced)
+        });
+        // Outside the lock, for the same reason as the publish above: dropping the map this
+        // replaced can free every set that left the configuration.
+        drop(replaced);
         // What is on disk decides which files are left over, not what this process has seen. A
         // source removed while the server was stopped is in no pass's memory, and the first version
         // of this asked memory and left those files for ever. Found by running it.
@@ -630,6 +703,10 @@ pub async fn keep_current(
         }
 
         ran_for = running.max(ran_for);
+
+        // The sweep is over, so a refresh somebody asks for can have the pass. Before the sleep
+        // rather than after it: the wait is not a pass.
+        drop(sweeping);
 
         // How long until the first source is due. From the deadlines themselves rather than from a
         // number this sweep carried, so the work the sweep did comes off the wait: a 70-minute pass
@@ -1996,6 +2073,28 @@ mod tests {
             ),
             "a floor somebody lowered is tried now"
         );
+    }
+
+    /// One pass at a time: a second one is refused rather than run beside the first.
+    ///
+    /// A refresh somebody asks for during a sweep gets the refusal, and the honest reason is that a
+    /// pass is running and it is doing what they asked (`02-atomic-list-compilation.md`).
+    #[tokio::test]
+    async fn a_second_pass_is_refused_while_one_runs() {
+        let passing = Passing::new();
+        let sweeping = passing.hold().await.expect("the pass");
+        assert!(
+            passing.try_hold().is_none(),
+            "two passes over the sources at once"
+        );
+
+        drop(sweeping);
+        let asked = passing.try_hold().expect("the pass, now that it is free");
+        assert!(
+            passing.try_hold().is_none(),
+            "and the one who took it holds it"
+        );
+        drop(asked);
     }
 
     /// The jitter is inside the tenth it promises.

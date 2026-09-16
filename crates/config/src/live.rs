@@ -65,6 +65,18 @@ impl Snapshot {
 pub struct Live {
     current: ArcSwap<Snapshot>,
     changed: watch::Sender<u64>,
+    /// Held while a revision takes effect, and by a second writer that publishes something keyed
+    /// to a revision.
+    ///
+    /// The configuration is not the only thing published: the compiled blocklists are a second map,
+    /// with a second writer, and a pass over a source decides whether the current revision still
+    /// names that source and then stores its set. A revision landing between the decision and the
+    /// store makes the set current under a revision that never asked for it
+    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    ///
+    /// Nothing on the query path takes it. A query reads pointers, and a report that waited for a
+    /// writer would put the cost of publishing on the thing being published.
+    publishing: std::sync::Mutex<()>,
 }
 
 impl Live {
@@ -93,6 +105,7 @@ impl Live {
         Self {
             current: ArcSwap::from_pointee(snapshot),
             changed: watch::Sender::new(revision),
+            publishing: std::sync::Mutex::new(()),
         }
     }
 
@@ -116,17 +129,85 @@ impl Live {
     /// signal reads the pointer, so the other order would wake it to read what
     /// it had already seen.
     pub fn publish(&self, snapshot: Snapshot) {
+        self.publish_after(snapshot, |_| {});
+    }
+
+    /// Make the query path use this snapshot, then put it in force here.
+    ///
+    /// `activate` is what makes the new revision the one queries are answered under: it reloads the
+    /// pipeline and reconciles the listeners. It runs before the pointer moves, so a reader that
+    /// sees a published revision sees one the query path is already using. The other order let
+    /// `/health` report a revision the pipeline had not loaded yet.
+    ///
+    /// Both are inside the publishing lock, and that is the point of this method rather than a
+    /// `publish` a caller wraps. The query path starts using the new revision inside `activate`, so a
+    /// lock that covered only the pointer swap left a gap where a second writer read the old revision
+    /// while queries were already answered under the new one. It published content for an address
+    /// that revision had moved (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`). Found
+    /// by review.
+    ///
+    /// So `activate` runs with the lock held, and it is the one thing here that is not a pointer
+    /// swap: it can bind a socket. The only other taker of this lock is a writer of something keyed
+    /// to a revision, which waits those milliseconds. No query waits for it.
+    pub fn publish_after(&self, snapshot: Snapshot, activate: impl FnOnce(&Snapshot)) {
         let revision = snapshot.revision;
+        let held = self.hold();
+        activate(&snapshot);
         self.current.store(Arc::new(snapshot));
+        drop(held);
         // A send with no receivers is not a failure. Nothing has to be
         // reconciled on a server with no listeners to reconcile, and the
         // pointer is published either way.
+        //
+        // After the lock rather than inside it: whoever wakes up takes the same lock, and waking
+        // them while it is held is a wake-up straight into a wait.
         let _ = self.changed.send(revision);
     }
 
     /// A receiver that wakes when a new revision is published.
     pub fn changed(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
+    }
+
+    /// Run this work with the revision held still.
+    ///
+    /// For a writer of something keyed to a revision. It reads what is current, decides, and
+    /// publishes, and this is what stops a revision landing in the middle of those three steps
+    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    ///
+    /// A closure rather than a returned guard, so the lock cannot be held across an await: this is a
+    /// blocking lock, and the work inside it is a pointer swap rather than anything that waits. A
+    /// caller that needs to fetch or read a file does that outside and calls this with the answer.
+    ///
+    /// Do not publish inside it. The lock is not reentrant, so a closure that calls `publish` or
+    /// `while_current` again waits for itself for ever. Nothing here can stop that at compile time,
+    /// so it is written down instead.
+    pub fn while_current<T>(&self, work: impl FnOnce(&Snapshot) -> T) -> T {
+        let held = self.hold();
+        let snapshot = self.load();
+        let answer = work(&snapshot);
+        drop(snapshot);
+        drop(held);
+        answer
+    }
+
+    /// The publishing lock, taken, poisoned or not.
+    ///
+    /// Poison says a panic happened while somebody held it, and the question is whether that leaves
+    /// anything half done. Here it does not. Each critical section is one decision and one pointer
+    /// swap: a panic before the swap leaves the pointer as it was, and a panic after it leaves the
+    /// new value in force, which is the same two states an ordinary return leaves. There is no
+    /// sequence of stores to be caught between.
+    ///
+    /// So the lock is taken rather than refused, because a writer that panicked once must not stop
+    /// every later revision from being published. A caller whose own critical section is more than
+    /// that pair would need a different answer, and this comment is the place that would change.
+    /// Review argued the first version's reason, that the value inside is `()`, said nothing. It was
+    /// right.
+    fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.publishing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -165,6 +246,105 @@ mod tests {
 
         assert_eq!(held.revision, 1, "the value a reader holds was rewritten");
         assert_eq!(live.revision(), 2);
+    }
+
+    /// A revision cannot land while a second writer is publishing something keyed to one.
+    ///
+    /// The compiled blocklists are that second thing: a pass reads which sources this revision
+    /// names and then stores its set, and a revision landing between the two makes content current
+    /// under a revision that never asked for it
+    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    #[test]
+    fn a_revision_waits_for_a_writer_that_holds_the_current_one() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let live = std::sync::Arc::new(Live::new(snapshot(1)));
+        let published = std::sync::Arc::new(AtomicBool::new(false));
+        let inside = std::sync::Arc::new(AtomicBool::new(false));
+
+        let publisher = {
+            let live = std::sync::Arc::clone(&live);
+            let published = std::sync::Arc::clone(&published);
+            let inside = std::sync::Arc::clone(&inside);
+            std::thread::spawn(move || {
+                // Wait until the other writer is inside its work, so the publish really does meet
+                // the lock rather than arriving before it.
+                while !inside.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                live.publish(snapshot(2));
+                published.store(true, Ordering::SeqCst);
+            })
+        };
+
+        live.while_current(|held| {
+            assert_eq!(held.revision, 1);
+            inside.store(true, Ordering::SeqCst);
+            // Long enough that a publish which does not wait would land inside this.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(
+                !published.load(Ordering::SeqCst),
+                "a revision landed while a writer held the current one"
+            );
+            assert_eq!(
+                live.revision(),
+                1,
+                "the revision changed underneath the writer"
+            );
+        });
+
+        publisher.join().expect("the publisher finished");
+        assert_eq!(
+            live.revision(),
+            2,
+            "and it lands as soon as the work is done"
+        );
+    }
+
+    /// The work that makes a revision current runs inside the same lock as the swap.
+    ///
+    /// The query path starts answering under the new revision inside that work, so a writer of
+    /// something keyed to a revision must not be able to read the older one while it runs. A lock
+    /// that covered only the swap left exactly that gap
+    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`). Found by review.
+    #[test]
+    fn a_writer_cannot_read_a_revision_while_another_is_taking_effect() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let live = std::sync::Arc::new(Live::new(snapshot(1)));
+        let activating = std::sync::Arc::new(AtomicBool::new(false));
+        let read = std::sync::Arc::new(AtomicBool::new(false));
+
+        let reader = {
+            let live = std::sync::Arc::clone(&live);
+            let activating = std::sync::Arc::clone(&activating);
+            let read = std::sync::Arc::clone(&read);
+            std::thread::spawn(move || {
+                while !activating.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                // Whatever this reads, it reads with nobody in the middle of an activation.
+                let seen = live.while_current(|snapshot| snapshot.revision);
+                read.store(true, Ordering::SeqCst);
+                seen
+            })
+        };
+
+        live.publish_after(snapshot(2), |snapshot| {
+            assert_eq!(snapshot.revision, 2, "the one taking effect");
+            activating.store(true, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(
+                !read.load(Ordering::SeqCst),
+                "a writer read a revision while another was taking effect"
+            );
+        });
+
+        let seen = reader.join().expect("the reader finished");
+        assert_eq!(
+            seen, 2,
+            "and what it reads afterwards is the revision that took effect"
+        );
     }
 
     #[tokio::test]

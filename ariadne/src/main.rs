@@ -507,8 +507,11 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         // revision is one the query path is already running, and a start that
         // published first said otherwise for as long as the commit took. Found by
         // review.
-        reload.commit(&snapshot);
-        live.publish(snapshot.clone());
+        //
+        // The commit and the publish are one critical section, so a writer of
+        // something keyed to a revision cannot read the revision before this one
+        // while queries are already answered under this one. Found by review.
+        live.publish_after(snapshot.clone(), |snapshot| reload.commit(snapshot));
     }
 
     if listeners.serving() == 0 {
@@ -959,6 +962,9 @@ async fn run(
     let records: Arc<arc_swap::ArcSwap<blocklist::record::Records>> = Arc::new(
         arc_swap::ArcSwap::from_pointee(blocklist::record::Records::new()),
     );
+    // One pass over the sources at a time. The refresh task holds it for a sweep, and a refresh
+    // somebody asks for is refused while it does (`02-atomic-list-compilation.md`).
+    let passing = Arc::new(blocklist_sources::Passing::new());
 
     let api = api::ApiState {
         config: Arc::clone(manager),
@@ -1000,6 +1006,7 @@ async fn run(
                 fetcher,
                 Arc::clone(compiled),
                 Arc::clone(&records),
+                Arc::clone(&passing),
             ));
             // Watched rather than forgotten. A task nobody joins can panic without a word,
             // and "the blocklists stopped refreshing" is a thing an operator has to be able
