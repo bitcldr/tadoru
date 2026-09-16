@@ -20,15 +20,36 @@
 //! nothing here decompresses anything and the checksum over it compares content rather than
 //! compression (`02-atomic-list-compilation.md`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use blocklist::artifact::{self, Artifact, Record};
+use blocklist::record::Attempt;
 use blocklist::{Compiled, SourceId};
 
 use crate::fetch::Problem;
 
 /// The directory under the state root that holds both files of every source.
 pub const DIRECTORY: &str = "blocklists";
+
+/// The file holding what the last pass over each source did.
+///
+/// One file for every source rather than one each. A source checked every hour and refused every
+/// hour writes 24 records a day, and rewriting its 50 megabytes of compiled set for each of them is
+/// work nobody asked for (`02-atomic-list-compilation.md`).
+pub const ATTEMPTS: &str = "attempts.toml";
+
+/// The most sources one record file names.
+///
+/// The same bound `blocking.toml` puts on how many sources there are, so a file naming more is one
+/// this build did not write.
+const MAX_RECORDS: usize = 64;
+
+/// The most `attempts.toml` can be.
+///
+/// One record is a few hundred bytes and a file names 64 sources, so this is room for all of them
+/// with a refusal message each. A file past it is one this build did not write.
+const MAX_ATTEMPTS_BYTES: u64 = 256 * 1024;
 
 /// The most a stored body can be, which is the gate on a fetched one.
 ///
@@ -71,6 +92,29 @@ pub struct Held {
     pub body: Option<Vec<u8>>,
 }
 
+/// Make the directory both files live in, and flush the entry for it.
+///
+/// `create_dir_all` leaves the state root's own entry for this directory in the page cache, so a
+/// crash can lose the directory and every file this pass wrote into it. `write_durably` flushes the
+/// directory the file is in, which is this one, and nothing flushed the one above it. Found by
+/// review.
+fn make_directory(state_root: &Path) -> Result<PathBuf, Problem> {
+    let directory = state_root.join(DIRECTORY);
+    let fresh = !directory.exists();
+    std::fs::create_dir_all(&directory).map_err(|error| {
+        Problem::Unreachable(format!(
+            "{} is not a directory this server can make: {error}",
+            directory.display()
+        ))
+    })?;
+    if fresh && let Ok(root) = std::fs::File::open(state_root) {
+        // A flush that fails here costs the directory entry after a crash, which costs a fetch. The
+        // write itself has not happened yet, so this is not the caller's answer.
+        let _ = root.sync_all();
+    }
+    Ok(directory)
+}
+
 /// Write the body and then the artifact, both durably.
 ///
 /// The artifact is written second because it is the commit point. A restart part way through finds
@@ -83,13 +127,7 @@ pub fn publish(
     body: &[u8],
 ) -> Result<Paths, Problem> {
     let paths = Paths::of(state_root, &compiled.id);
-    let directory = state_root.join(DIRECTORY);
-    std::fs::create_dir_all(&directory).map_err(|error| {
-        Problem::Unreachable(format!(
-            "{} is not a directory this server can make: {error}",
-            directory.display()
-        ))
-    })?;
+    make_directory(state_root)?;
 
     write_durably(&paths.body, body)?;
     write_durably(&paths.artifact, &artifact::encode(compiled, record))?;
@@ -152,6 +190,148 @@ pub fn held(state_root: &Path, id: &SourceId) -> Result<Held, Missing> {
     Ok(Held { artifact, body })
 }
 
+/// What the last pass over every source did, read from the state root.
+///
+/// A file that is not there is no records, which is every first start. A file this build cannot
+/// read is also no records, with a line in the log: the records are a report rather than something
+/// the server needs, so a damaged one is replaced by the next pass rather than stopping anything.
+pub fn attempts(state_root: &Path) -> BTreeMap<SourceId, Attempt> {
+    let path = state_root.join(DIRECTORY).join(ATTEMPTS);
+    let bytes = match read_bounded(&path, MAX_ATTEMPTS_BYTES) {
+        Ok(bytes) => bytes,
+        Err(missing) => {
+            if missing.worth_saying() {
+                tracing::warn!(reason = %missing, "the record of blocklist attempts was not read");
+            }
+            return BTreeMap::new();
+        }
+    };
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => {
+            tracing::warn!(
+                path = %path.display(),
+                reason = %error,
+                "the record of blocklist attempts is not text"
+            );
+            return BTreeMap::new();
+        }
+    };
+    // Record by record, so one this build cannot read costs that record rather than the file. A
+    // newer build writing a gate or a state this one does not know would otherwise take the whole
+    // history with it. Found by review.
+    let held: toml::Value = match toml::from_str(&text) {
+        Ok(held) => held,
+        Err(error) => {
+            tracing::warn!(
+                path = %path.display(),
+                reason = %error,
+                "the record of blocklist attempts is not TOML, so the next pass writes it again"
+            );
+            return BTreeMap::new();
+        }
+    };
+    let rows = held
+        .get("source")
+        .and_then(toml::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if rows.len() > MAX_RECORDS {
+        tracing::warn!(
+            path = %path.display(),
+            records = rows.len(),
+            limit = MAX_RECORDS,
+            "the record of blocklist attempts names more sources than this server carries"
+        );
+        return BTreeMap::new();
+    }
+
+    let now = unix_time();
+    let mut records = BTreeMap::new();
+    for row in rows {
+        let attempt: Attempt = match row.clone().try_into() {
+            Ok(attempt) => attempt,
+            Err(error) => {
+                tracing::warn!(
+                    reason = %error,
+                    "one blocklist attempt record does not read, and the rest are kept"
+                );
+                continue;
+            }
+        };
+        // A record whose fields disagree with its state says two things, and a report would show
+        // both. Found by review.
+        if !attempt.consistent() {
+            tracing::warn!(
+                source = attempt.id.as_str(),
+                state = ?attempt.state,
+                "a blocklist attempt record disagrees with itself, so it was dropped"
+            );
+            continue;
+        }
+        // A record from ahead of this clock is a record whose times mean nothing here. Keeping it
+        // would suppress staleness for as long as the wall clock takes to catch up, which is what
+        // an alert reads. Found by review.
+        if attempt.from_the_future(now) {
+            tracing::warn!(
+                source = attempt.id.as_str(),
+                checked_at = attempt.checked_at,
+                now,
+                "a blocklist attempt record is dated ahead of this clock, so it was dropped"
+            );
+            continue;
+        }
+        // Two records for one source is a file nobody should have written, and taking the last
+        // silently is how the wrong one wins. Found by review.
+        if records.insert(attempt.id.clone(), attempt).is_some() {
+            tracing::warn!(
+                path = %path.display(),
+                "the record of blocklist attempts names one source twice, so none of it was used"
+            );
+            return BTreeMap::new();
+        }
+    }
+    records
+}
+
+/// Seconds since the epoch. A clock before 1970 gives zero rather than a panic.
+fn unix_time() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// Write what the last pass over every source did.
+///
+/// The whole file each time, durably, in the order of the ids. It is small, it is read by a person
+/// and by the API, and one order makes two writes of the same state the same bytes.
+pub fn write_attempts(
+    state_root: &Path,
+    records: &BTreeMap<SourceId, Attempt>,
+) -> Result<(), Problem> {
+    let directory = make_directory(state_root)?;
+
+    let file = Attempts {
+        source: records.values().cloned().collect(),
+    };
+    let text = toml::to_string_pretty(&file).map_err(|error| {
+        Problem::Unreachable(format!(
+            "the record of blocklist attempts does not write: {error}"
+        ))
+    })?;
+    write_durably(&directory.join(ATTEMPTS), text.as_bytes())
+}
+
+/// `attempts.toml` as the file holds it: one array of records.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct Attempts {
+    /// One `[[source]]` per source, the same word `blocking.toml` uses for one.
+    #[serde(default)]
+    source: Vec<Attempt>,
+}
+
 /// Why there is nothing on disk to use.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Missing {
@@ -181,26 +361,27 @@ impl Missing {
 fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, Missing> {
     use std::io::Read as _;
 
-    let found = std::fs::metadata(path).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => Missing::Absent {
-            path: path.to_path_buf(),
-        },
-        _ => Missing::Unreadable {
-            path: path.to_path_buf(),
-            why: format!("does not read: {error}"),
-        },
+    // No link, and no waiting. These are files this server wrote in a directory it owns, and a
+    // named pipe called `attempts.toml` would otherwise hold the refresh task open for ever
+    // waiting for a writer that never comes. The same rule the config root's own walk follows
+    // (ADR-030). Found by review.
+    let file = open_plainly(path)?;
+    let found = file.metadata().map_err(|error| Missing::Unreadable {
+        path: path.to_path_buf(),
+        why: format!("does not read: {error}"),
     })?;
+    if !found.is_file() {
+        return Err(Missing::Unreadable {
+            path: path.to_path_buf(),
+            why: String::from("is not a regular file"),
+        });
+    }
     if found.len() > limit {
         return Err(Missing::Unreadable {
             path: path.to_path_buf(),
             why: format!("is {} bytes, and this build reads {limit}", found.len()),
         });
     }
-
-    let file = std::fs::File::open(path).map_err(|error| Missing::Unreadable {
-        path: path.to_path_buf(),
-        why: format!("does not read: {error}"),
-    })?;
     let mut bytes = Vec::with_capacity(usize::try_from(found.len()).unwrap_or(0));
     file.take(limit)
         .read_to_end(&mut bytes)
@@ -209,6 +390,46 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, Missing> {
             why: format!("does not read: {error}"),
         })?;
     Ok(bytes)
+}
+
+/// One file, opened without following a link and without waiting for a writer.
+#[cfg(unix)]
+fn open_plainly(path: &Path) -> Result<std::fs::File, Missing> {
+    use rustix::fs::{Mode, OFlags};
+
+    let open = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map_err(|error| match error {
+        rustix::io::Errno::NOENT => Missing::Absent {
+            path: path.to_path_buf(),
+        },
+        rustix::io::Errno::LOOP => Missing::Unreadable {
+            path: path.to_path_buf(),
+            why: String::from("is a symbolic link, and this server wrote a file here"),
+        },
+        other => Missing::Unreadable {
+            path: path.to_path_buf(),
+            why: format!("does not read: {other}"),
+        },
+    })?;
+    Ok(std::fs::File::from(open))
+}
+
+/// The same, on a platform without those flags.
+#[cfg(not(unix))]
+fn open_plainly(path: &Path) -> Result<std::fs::File, Missing> {
+    std::fs::File::open(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => Missing::Absent {
+            path: path.to_path_buf(),
+        },
+        _ => Missing::Unreadable {
+            path: path.to_path_buf(),
+            why: format!("does not read: {error}"),
+        },
+    })
 }
 
 /// Write these bytes to this path, all of them or none, and durably.
@@ -407,6 +628,210 @@ mod tests {
             missing.to_string().contains("names the source theirs"),
             "{missing}"
         );
+    }
+
+    /// The record of every source reads back as what was written.
+    #[test]
+    fn the_record_of_a_pass_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            attempts(dir.path()).is_empty(),
+            "a first start has no records, and that is not an error"
+        );
+
+        let mut records = BTreeMap::new();
+        records.insert(
+            SourceId::new("good").unwrap(),
+            Attempt::worked(
+                SourceId::new("good").unwrap(),
+                blocklist::record::State::Read,
+                1_789_000_000,
+            ),
+        );
+        records.insert(
+            SourceId::new("cut-short").unwrap(),
+            Attempt::refused(
+                SourceId::new("cut-short").unwrap(),
+                1_789_000_001,
+                blocklist::gate::Refusal::Drifted {
+                    declared: 1000,
+                    rules: 200,
+                    short: 80,
+                    limit: 5,
+                },
+                Some(blocklist::Checksum::new([4u8; 32])),
+            ),
+        );
+        write_attempts(dir.path(), &records).unwrap();
+
+        let read = attempts(dir.path());
+        assert_eq!(read, records);
+
+        // It is a file a person reads, so the numbers are in it as numbers.
+        let text =
+            std::fs::read_to_string(dir.path().join(DIRECTORY).join(ATTEMPTS)).expect("the file");
+        assert!(text.contains("id = \"cut-short\""), "{text}");
+        assert!(text.contains("declared = 1000"), "{text}");
+        assert!(
+            text.contains(&blocklist::Checksum::new([4u8; 32]).to_string()),
+            "{text}"
+        );
+    }
+
+    /// A record file this build cannot read is replaced rather than fatal.
+    ///
+    /// The records are a report. A damaged one costs the history of what was refused, and the next
+    /// pass writes it again, so nothing about it is worth stopping a server for.
+    #[test]
+    fn a_record_file_that_does_not_read_is_no_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join(DIRECTORY);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join(ATTEMPTS), b"this is not toml { ][").unwrap();
+        assert!(attempts(dir.path()).is_empty());
+
+        // And one naming an id this build refuses is the same answer, because an id names a file.
+        std::fs::write(
+            directory.join(ATTEMPTS),
+            b"[[source]]\nid = \"../../etc\"\nchecked_at = 1\nstate = \"read\"\n",
+        )
+        .unwrap();
+        assert!(
+            attempts(dir.path()).is_empty(),
+            "an id that names a path is not an id"
+        );
+    }
+
+    /// A record for a source nobody configured is not written again.
+    ///
+    /// The pass narrows the records to the sources the revision names, the same way it narrows the
+    /// content map. Tested here because the file is what shows it. Found by review.
+    #[test]
+    fn a_record_is_only_as_long_as_the_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut records = BTreeMap::new();
+        for id in ["one", "two"] {
+            records.insert(
+                SourceId::new(id).unwrap(),
+                Attempt::worked(
+                    SourceId::new(id).unwrap(),
+                    blocklist::record::State::Read,
+                    1000,
+                ),
+            );
+        }
+        write_attempts(dir.path(), &records).unwrap();
+
+        // The pass keeps what the configuration names.
+        records.retain(|id, _| id.as_str() == "one");
+        write_attempts(dir.path(), &records).unwrap();
+
+        let read = attempts(dir.path());
+        assert_eq!(read.len(), 1);
+        assert!(read.contains_key(&SourceId::new("one").unwrap()));
+        let text =
+            std::fs::read_to_string(dir.path().join(DIRECTORY).join(ATTEMPTS)).expect("the file");
+        assert!(!text.contains("two"), "{text}");
+    }
+
+    /// One record this build cannot read costs that record and not the file.
+    ///
+    /// A newer build writing a gate or a state this one does not know would otherwise take the whole
+    /// history with it. Found by review.
+    #[test]
+    fn one_record_that_does_not_read_leaves_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join(DIRECTORY);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join(ATTEMPTS),
+            b"[[source]]\nid = \"good\"\nchecked_at = 1000\nstate = \"read\"\n\
+              succeeded_at = 1000\n\n\
+              [[source]]\nid = \"newer\"\nchecked_at = 1000\nstate = \"whatever-comes-next\"\n",
+        )
+        .unwrap();
+
+        let read = attempts(dir.path());
+        assert_eq!(read.len(), 1, "the record this build knows is kept");
+        assert!(read.contains_key(&SourceId::new("good").unwrap()));
+    }
+
+    /// A record file that says two things about one source is not used at all.
+    ///
+    /// Taking the last one silently is how the wrong one wins. Found by review.
+    #[test]
+    fn a_record_file_naming_one_source_twice_is_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join(DIRECTORY);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join(ATTEMPTS),
+            b"[[source]]\nid = \"one\"\nchecked_at = 1000\nstate = \"read\"\n\n\
+              [[source]]\nid = \"one\"\nchecked_at = 2000\nstate = \"unreachable\"\n\
+              unreachable = \"down\"\n",
+        )
+        .unwrap();
+        assert!(attempts(dir.path()).is_empty());
+    }
+
+    /// A record dated ahead of this clock is dropped rather than trusted.
+    #[test]
+    fn a_record_from_the_future_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join(DIRECTORY);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join(ATTEMPTS),
+            b"[[source]]\nid = \"ahead\"\nchecked_at = 99999999999\nstate = \"read\"\n\
+              succeeded_at = 99999999999\n",
+        )
+        .unwrap();
+        assert!(
+            attempts(dir.path()).is_empty(),
+            "a success in the future would hold staleness at zero"
+        );
+    }
+
+    /// A named pipe where a record should be does not hold the refresh task open.
+    ///
+    /// Opening one the ordinary way waits for a writer that never comes, and the pass waits with
+    /// it. Found by review.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_not_a_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join(DIRECTORY);
+        std::fs::create_dir_all(&directory).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(directory.join(ATTEMPTS))
+            .status()
+            .expect("mkfifo runs on every Unix");
+        assert!(made.success(), "mkfifo said {made}");
+
+        // The test itself is the assertion: with a blocking open this never returns.
+        assert!(attempts(dir.path()).is_empty());
+    }
+
+    /// A record reached through a symbolic link is not read.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_behind_a_link_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(
+            outside.path().join("somebody.toml"),
+            b"[[source]]\nid = \"theirs\"\nchecked_at = 1000\nstate = \"read\"\n",
+        )
+        .unwrap();
+        let directory = dir.path().join(DIRECTORY);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("somebody.toml"),
+            directory.join(ATTEMPTS),
+        )
+        .unwrap();
+
+        assert!(attempts(dir.path()).is_empty());
     }
 
     /// A file bigger than this build reads is refused before it is read.

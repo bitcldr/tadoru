@@ -365,7 +365,9 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "criterion",
+ "serde",
  "thiserror",
+ "toml",
 ]
 
 [[package]]
@@ -383,10 +385,12 @@ dependencies = [
  "rcgen",
  "rustix",
  "rustls-native-certs",
+ "serde",
  "tempfile",
  "thiserror",
  "tokio",
  "tokio-rustls",
+ "toml",
  "tracing",
 ]
 

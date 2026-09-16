@@ -33,6 +33,11 @@ rustix.workspace = true
 # (`docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
 blake3.workspace = true
 
+# `attempts.toml` is a record an operator reads, so it is TOML like every other file this server
+# writes for a person (`docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+toml.workspace = true
+serde.workspace = true
+
 # One error enum for the crate (`00-project/06-rust-style.md`).
 thiserror.workspace = true
 # `macros` for the `select!` in the refresh loop, which the workspace's own feature list was

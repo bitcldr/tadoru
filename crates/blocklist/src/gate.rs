@@ -110,7 +110,10 @@ impl Default for Limits {
 ///
 /// Every one carries its numbers, so a log line and an API field say "3 rules, and the floor is
 /// 100" rather than "refused".
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize, serde::Deserialize)]
+// Kebab-case, because `attempts.toml` is a file a person reads and `not-a-list` is a phrase where
+// `notalist` is a puzzle.
+#[serde(rename_all = "kebab-case", tag = "gate")]
 pub enum Refusal {
     /// The decoded body is bigger than a source may be.
     #[error("its body is {bytes} bytes decoded, and one source holds {limit}")]
