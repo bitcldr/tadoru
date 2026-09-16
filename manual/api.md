@@ -100,6 +100,18 @@ curl -s --unix-socket $S \
 
 ```json
 {
+  "blocking": {
+    "empty": [
+      {
+        "id": "hagezi-pro",
+        "problem": "it holds 3 block rules, and the fewest this source is allowed is 100",
+        "state": "refused"
+      }
+    ],
+    "ok": false,
+    "serving": 1,
+    "sources": 2
+  },
   "last_failure": {
     "at": 1789137416,
     "problem": "server.toml, setting max_retries: 20 is outside 0 to 10",
@@ -1118,6 +1130,22 @@ What a change answers with.
 | `revision` | integer | yes | The revision the change became. |
 | `still_stored` | array of [`StillStored`](#schema-stillstored) | no | What the rows already written still carry. Present for a change that turned a privacy setting off. Turning `store_names` off stops new rows carrying the name. It does not erase the ones already there, so this field names what is left. |
 
+<a id="schema-blockinghealth"></a>
+
+### BlockingHealth
+
+Whether every list this server was told to block from is blocking.
+
+A dashboard showing green while nothing is blocked is a dashboard hiding this feature failing, so
+a source serving no rules makes this not ok.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `empty` | array of [`EmptySource`](#schema-emptysource) | no | The sources that are serving nothing, with what the last pass over each of them said. Empty where every source is serving. A start that has not finished its first pass has every source in here, which is the honest answer for those few seconds. |
+| `ok` | boolean | yes | Whether every configured source is serving rules. |
+| `serving` | integer | yes | How many of them are serving rules right now. |
+| `sources` | integer | yes | How many sources the running configuration names. |
+
 <a id="schema-changeaccount"></a>
 
 ### ChangeAccount
@@ -1141,6 +1169,18 @@ A new token, shown once.
 | `id` | string | yes | The public half, which is what the list shows and what revoking it names. |
 | `token` | string | yes | The only copy that will ever exist. It is not stored and cannot be read again. |
 
+<a id="schema-emptysource"></a>
+
+### EmptySource
+
+One source that is serving nothing, and why.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | string | yes | The id the configuration gave it. |
+| `problem` | string | no | Why, in the words the log used. A gate's refusal with its numbers, or what could not be reached. Absent where the last pass worked, which is a source that holds nothing to serve. |
+| `state` | string | no | What the last pass over it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`. Absent where no pass has run under the settings this source names now, which is a source somebody just added and one whose settings just changed. |
+
 <a id="schema-failure"></a>
 
 ### Failure
@@ -1161,6 +1201,7 @@ Whether the server is answering, and what it is answering with.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `blocking` | [`BlockingHealth`](#schema-blockinghealth) | no |  |
 | `last_failure` | [`Failure`](#schema-failure) | no |  |
 | `listen` | array of string | yes | The addresses this node answers DNS on. |
 | `live` | boolean | yes | Always `true` in a response: a server that cannot answer this does not answer at all, which is the only honest liveness check. |
@@ -1175,7 +1216,7 @@ One hour of the aggregates.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `blocked` | integer | yes | How many of them a blocklist answered. Zero in this build, which blocks nothing yet. |
+| `blocked` | integer | yes | How many of them a blocklist answered. |
 | `cached` | integer | yes | How many the cache answered without asking anybody. |
 | `failed` | integer | yes | How many failed: SERVFAIL, a timeout, or no upstream that answered. |
 | `hour` | integer | yes | The start of the hour, in milliseconds since the Unix epoch. |
@@ -1314,7 +1355,7 @@ One name or client in a top list.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `blocked` | integer | yes | How many of those a blocklist answered. Zero in this build, which blocks nothing yet. |
+| `blocked` | integer | yes | How many of those a blocklist answered. |
 | `key` | string | yes | The name or the address, or `other` for everything the list left out. That row is what makes the totals add up. |
 | `queries` | integer | yes | How many queries that name or client accounted for in the range. |
 

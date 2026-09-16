@@ -11,6 +11,11 @@ description = "The management API: HTTP over a Unix socket, every change a comma
 axum.workspace = true
 ariadne-core.workspace = true
 config.workspace = true
+# The health line reports what the compiled sets hold and what the last pass over each source did.
+# The pure half only: nothing here fetches or writes a list (ADR-029).
+blocklist.workspace = true
+# Those two are published with one pointer swap by the task that keeps them current.
+arc-swap.workspace = true
 state.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

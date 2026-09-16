@@ -69,6 +69,26 @@ pub struct ApiState {
     /// through the writer thread so that thread stays the only writer
     /// (`12-privacy-levels.md`).
     pub query_log: Option<state::QueryLog>,
+    /// What the blocking half of the server is serving, for the health line.
+    ///
+    /// `None` where nothing keeps the lists current, which is a build of the API without the
+    /// refresh task behind it: the tests here, and any future caller that mounts the router on its
+    /// own. The health line then says nothing about blocking rather than saying it is broken.
+    pub blocking: Option<Blocking>,
+}
+
+/// The two things a report about blocking reads, both without a lock.
+///
+/// The compiled sets and the record of what each pass did. Both are published by the refresh task
+/// with one pointer swap, so a handler reads them without waiting for anything and without touching
+/// a file: `/api/health` needs no credentials, and a file read per request on that endpoint is a
+/// lever anybody can pull (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+#[derive(Clone)]
+pub struct Blocking {
+    /// The compiled set of every source that is serving one.
+    pub held: Arc<arc_swap::ArcSwap<blocklist::Sources>>,
+    /// What the last pass over each source did.
+    pub records: Arc<arc_swap::ArcSwap<blocklist::record::Records>>,
 }
 
 /// The whole API, mounted under `/api`.
@@ -543,6 +563,7 @@ pub(crate) mod testing {
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
             queries: None,
             query_log: None,
+            blocking: None,
         };
         (dir, state, manager, token)
     }
@@ -666,6 +687,7 @@ pub(crate) mod testing {
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
             query_log: Some(telemetry.log.clone()),
+            blocking: None,
             queries: Some(Arc::new(telemetry.store)),
         };
         (dir, state, manager, whole.expose().to_string(), writer)

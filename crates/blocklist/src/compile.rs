@@ -575,6 +575,14 @@ impl Sources {
     pub fn keys(&self) -> impl Iterator<Item = &SourceKey> {
         self.by_key.keys()
     }
+
+    /// Every set in it.
+    ///
+    /// What a report of what each source holds reads. The key carries the id as well, and this
+    /// answers with the set, which is what the numbers come from.
+    pub fn sets(&self) -> impl Iterator<Item = &std::sync::Arc<Compiled>> {
+        self.by_key.values()
+    }
 }
 
 /// A body on its way to four sets.

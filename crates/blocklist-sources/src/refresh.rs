@@ -273,6 +273,7 @@ pub async fn keep_current(
     roots: Roots,
     fetcher: Option<Fetcher>,
     held: Arc<ArcSwap<Sources>>,
+    reported: Arc<ArcSwap<record::Records>>,
 ) {
     // What is on disk was loaded before the listeners were bound, by the caller. Doing it here
     // would be a window: this task starts after the listeners, so the first queries of every
@@ -306,16 +307,32 @@ pub async fn keep_current(
         // one worked. Staleness is measured from that, and one failure would otherwise make every
         // source look as though it never worked (`02-atomic-list-compilation.md`).
         let state = roots.state.path.clone();
-        let mut records = match tokio::task::spawn_blocking(move || store::attempts(&state)).await {
-            Ok(records) => records,
-            Err(error) => {
-                tracing::warn!(
-                    reason = %error,
-                    "reading the record of blocklist attempts did not finish"
-                );
-                std::collections::BTreeMap::new()
+        let stored: record::Records =
+            match tokio::task::spawn_blocking(move || store::attempts(&state)).await {
+                Ok(records) => records,
+                Err(error) => {
+                    tracing::warn!(
+                        reason = %error,
+                        "reading the record of blocklist attempts did not finish"
+                    );
+                    record::Records::new()
+                }
+            };
+        // What is on disk, with anything newer this process already knows kept. A write that failed
+        // leaves the file behind what memory holds, and a version of this that took the file over
+        // memory reported the older pass for as long as the write kept failing. Found by review.
+        let mut records = reported.load().as_ref().clone();
+        for (id, attempt) in stored {
+            if records
+                .get(&id)
+                .is_none_or(|held| held.checked_at < attempt.checked_at)
+            {
+                records.insert(id, attempt);
             }
-        };
+        }
+        // Published before the first pass of this run, so the health line and the gauges carry what
+        // the run before it found rather than nothing until a source finishes. Found by review.
+        reported.store(Arc::new(records.clone()));
 
         // One list under two names counts its names twice in every report an operator reads. It is
         // a mistake rather than a hazard, so it is a warning and the pass carries on
@@ -484,9 +501,19 @@ pub async fn keep_current(
             attempt.interval_minutes = u32::try_from(every.as_secs() / 60)
                 .ok()
                 .filter(|every| *every > 0);
+            // Which settings this pass was under. A reader comparing it with what the source names
+            // now can tell a record about this configuration from one about the configuration before
+            // it (`02-atomic-list-compilation.md`). Found by review.
+            attempt.inputs = Some(source.inputs());
             if let Outcome::Read { stored, .. } = &outcome {
                 attempt.stored = *stored;
             }
+            metrics::counter!(
+                blocklist::telemetry::PASSES,
+                "source" => String::from(source.id().as_str()),
+                "outcome" => attempt.state.label(),
+            )
+            .increment(1);
             records.insert(source.id().clone(), attempt);
 
             // Written as soon as this source is done rather than at the end of the sweep. The
@@ -500,6 +527,9 @@ pub async fn keep_current(
             // Nothing here is disabled: this build has no switch for that, and the task that adds
             // one keeps a disabled source's files (`02-atomic-list-compilation.md`).
             records.retain(|id, _| sources.iter().any(|source| source.id() == id));
+            // And in memory, for the health line and the gauges. Reading the file per request would
+            // put a file read on an endpoint anybody can call (`02-atomic-list-compilation.md`).
+            reported.store(Arc::new(records.clone()));
             let state = roots.state.path.clone();
             let writing = records.clone();
             let written =
@@ -586,6 +616,7 @@ pub async fn keep_current(
         // source came due.
         if records.keys().any(|id| !named.contains(id)) {
             records.retain(|id, _| named.contains(id));
+            reported.store(Arc::new(records.clone()));
             let state = roots.state.path.clone();
             let writing = records.clone();
             let written =
