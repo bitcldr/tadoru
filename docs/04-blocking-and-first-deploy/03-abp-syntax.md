@@ -61,9 +61,17 @@ A rule is read where its pattern is a name and nothing else.
 | --------------------- | ---------------------------------------------- |
 | `\|\|name^`           | A subtree block on `name`                      |
 | `\|\|name`            | A subtree block on `name`                      |
+| `\|\|name^\|`          | The same. The trailing `\|` is the end anchor   |
 | `@@\|\|name^`         | A subtree allow on `name`                      |
 | `@@\|\|name`          | A subtree allow on `name`                      |
+| `@@\|\|name^\|`        | The same                                       |
 | `\|\|name^$badfilter` | Cancels the rule for `name` inside this source |
+
+The end anchor was not in this table until the fixtures were read. `|` at the end of a pattern says
+the address ends there, and for a name lookup that is the same statement the caret makes about the
+host. 194 of the AdGuard DNS filter's 207 exceptions are written `@@||name^|`, and a reader without
+this counted every one of them as a rule about a URL. So the measurement below, which says 186 are
+plain, was counting `^|` as something else.
 
 `||` anchors the pattern at a name boundary, which is what makes the rule about a name
 rather than about a substring. `^` is the separator character, and at the end of a host
@@ -191,6 +199,16 @@ draft of this file claimed otherwise.
 compiler therefore reads a source in two steps: rules and cancellations first, then the
 cancellations applied, then the sets built.
 
+Three things about a cancellation are narrower or wider than the Adblock language, and each is
+deliberate. It cancels **inside its own source**, which is the scope an exception has here as well:
+one publisher's opinion about another publisher's list is not something to apply silently, and an
+operator who wants a name allowed everywhere writes it in their own entries. It cancels a rule
+**about that name**, whatever line wrote it, rather than a filter with matching text: the four sets
+hold names and not the text a publisher typed, and inside one source `||x^` and `*.x` are the same
+statement about x. And it cancels an **exception** as well as a block, which the first draft of this
+file left out: a cancelled exception that keeps allowing a name is the failure that matters, and
+taking an exception out can only make this server block more. Review named all three.
+
 `Counts` gains the breakdown of what was not read, and so does the artifact
 (`02-atomic-list-compilation.md`). One number called `unsupported` cannot answer "nine
 modifier rules and 22 regular expressions", which is the answer an operator needs. The
@@ -204,8 +222,9 @@ fn read_abp(line: &[u8]) -> Line;
 /// `01-blocklist-engine.md`.
 pub enum Line {
     // ...
-    /// A `$badfilter` line: remove this rule from this source before building the sets.
-    Cancel { name: Name, subtree: bool },
+    /// A `$badfilter` line: remove this rule from this source before building the sets. `allow`
+    /// says which side it cancels, so `@@||name^$badfilter` takes out the exception.
+    Cancel { name: Name, subtree: bool, allow: bool },
     /// A line this build does not read, and which shape it was.
     Unsupported(Unread),
 }
@@ -232,22 +251,56 @@ it end with `^`, and are the bytes between them name characters. That is one pas
 
 ## Tasks
 
-- [ ] `read_abp` for the forms in the table, with the name going through the same checks
-      every source name goes through.
-- [ ] Any modifier other than `$badfilter` means the line is counted, whether it is a block
-      or an exception.
-- [ ] `$badfilter` produces a cancellation, and the compile applies a source's cancellations
-      before it builds the sets. A cancellation that matches nothing is counted.
-- [ ] `Counts` and the artifact carry the `Unread` breakdown, with the format version bumped
-      in `02-atomic-list-compilation.md`.
-- [ ] The `Unread` shapes and their counts, reported per source through
-      `GET /api/blocking/sources`.
-- [ ] `format = "abp"`, and `auto` reading these forms without being told.
-- [ ] Fixtures from the three real lists, with their headers, and a test that each one
-      compiles to the count its header declares.
-- [ ] The fuzz target for `read_line` gains Adblock seeds.
-- [ ] `manual/blocking.md` says which forms are read, and that a browser list is the wrong
-      file. `manual/configuration.md` gains `format = "abp"`.
+- [x] `read_abp` for the forms in the table, with the name going through the same checks
+      every source name goes through. It is one function over one line, and the classifier hands a
+      line to it where the line carries a mark of that syntax: those marks are not name characters,
+      so nothing else holds them.
+- [x] Any modifier other than `$badfilter` means the line is counted, whether it is a block
+      or an exception. `$badfilter` beside another modifier is counted as well: two modifiers, and
+      the second one is not read, so the line is not either. The spelling is the syntax's own, so
+      `$BADFILTER` is a modifier this build does not know rather than a cancellation.
+- [x] `$badfilter` produces a cancellation, and the compile applies a source's cancellations
+      before it builds the sets. A cancellation that matches nothing is counted, over the
+      cancellations as a set: a list that writes the same one twice cancels one rule, and counting
+      lines said one of the two matched nothing. Found by review.
+      A cancellation waits in the compiler until the sets are built, because a set is a sorted arena
+      and a name cannot leave one afterwards. `Building::build_without` drops the cancelled names
+      during the one sort it already does, and says how many left. One name written twice is
+      cancelled once, so the count is of rules rather than of lines.
+- [x] `Counts` and the artifact carry the `Unread` breakdown, with the format version bumped
+      in `02-atomic-list-compilation.md`. The artifact already wrote seven unread counts, so the
+      breakdown needed no new field there: what the bump to version 2 adds is the two cancellation
+      counts. `Unread` is the shape of one line and `UnreadCounts` is the tally of them, and the
+      artifact uses the reader's own tally rather than a second struct holding the same seven
+      numbers. The pass writes the tally the reader counted: a version of it wrote zeros there, so
+      the breakdown lived until the next start and no further. Found by review.
+      `READER_VERSION` moves with this, because `auto` reads lines it used to count. A set compiled
+      by the reader before it is not the set this build makes of the same bytes, and the fingerprint
+      is what says so.
+- [x] The `Unread` shapes and their counts, reported per source through
+      `GET /api/blocking/sources`, inside the counts of the body that is serving, beside the two
+      cancellation counts.
+- [x] `format = "abp"`, and `auto` reading these forms without being told. It is a key on a
+      source, with its row in `manual/configuration.md`, and it is in the fingerprint a compiled set
+      is keyed by: a source read as Adblock is not the set read as names.
+- [x] Fixtures from the three real lists, with their headers, and a test that each one
+      compiles to the numbers it holds. `crates/blocklist/tests/adblock_lists.rs`, over samples in
+      `tests/lists/`: oisd small at its plain URL, HaGeZi's `adblock/pro.txt`, and the AdGuard DNS
+      filter. The AdGuard sample keeps every line that is not a plain block, because a sample of one
+      in two hundred would hold none of the shapes this feature is about.
+      A test cannot compare a sample against the count its header declares: the header counts the
+      whole list. So the sample tests count what the sample holds, and the nightly workflow fetches
+      the whole files and holds the reader to those: nothing invalid, under one percent unread, and a
+      rule count that says the list arrived. Both numbers were counted twice, once by the reader and
+      once by a script written from this file, and the disagreement is what found the end anchor.
+      The whole-file test passed against the three lists as published on 2026-09-16: 55,907 rules
+      from oisd, 226,255 from HaGeZi and 179,851 from AdGuard.
+- [x] The fuzz target for `read_line` gains Adblock seeds, and its settings byte now chooses the
+      dialect as well as the `subtree` rule, so both readers meet the fuzzer. A cancellation's name is
+      held to the same rules as a rule's name.
+- [x] `manual/blocking.md` says which forms are read, which are counted and why, and that the
+      answer to a browser list is a DNS list from the same publisher. `manual/configuration.md` has
+      `format`.
 
 ## Testing
 

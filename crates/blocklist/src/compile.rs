@@ -152,6 +152,23 @@ pub struct Counts {
     pub unsupported: u32,
     /// Lines that look like a rule and are not a usable name.
     pub invalid: u32,
+    /// Which shapes the unsupported lines were.
+    ///
+    /// The same total as `unsupported`, broken down. A source of Adblock rules and a source of
+    /// element-hiding rules both read as "unsupported" without this, and one of them is a list this
+    /// server can never use (`03-abp-syntax.md`).
+    pub unread: crate::line::UnreadCounts,
+    /// Rules a `$badfilter` line took out of this source.
+    ///
+    /// Beside the counts of what arrived, because a cancellation is a line the publisher wrote that
+    /// removes another line they wrote. A cancellation that matched nothing is in
+    /// `cancels_unmatched`.
+    pub cancelled: u32,
+    /// Cancellations that matched no rule in this source.
+    ///
+    /// A publisher cancelling a rule they took out already, or a rule in another list. It is counted
+    /// rather than refused: the list is still a list (`03-abp-syntax.md`).
+    pub cancels_unmatched: u32,
 }
 
 /// Which rule answered, and where it came from.
@@ -376,7 +393,10 @@ fn found<'a>(exact: &'a Names, subtree: &'a Names, key: &Key) -> Option<Matched<
 /// reader is a set built under rules nobody is running, and the fingerprint is what says so
 /// (`02-atomic-list-compilation.md`). `config` puts this in the hash, because `config` is what
 /// hashes the rest of the inputs.
-pub const READER_VERSION: u32 = 1;
+/// Version 2 reads the Adblock Plus forms, which version 1 counted as unsupported
+/// (`03-abp-syntax.md`). A body compiled by version 1 holds none of those rules, so a set from it is
+/// not the set this build would make of the same bytes. Found by review.
+pub const READER_VERSION: u32 = 2;
 
 /// A fingerprint of the inputs a compiled set was made from.
 ///
@@ -613,6 +633,26 @@ pub struct Compiler {
     allow_exact: Building,
     allow_subtree: Building,
     counts: Counts,
+    /// The rules a `$badfilter` line takes out of this source, kept until the sets are built.
+    ///
+    /// A cancellation is not a rule and not a line to ignore, so it cannot go into a set and be
+    /// removed later: the sets are sorted arenas. It waits here, and `finish` builds each set without
+    /// the names it names (`03-abp-syntax.md`).
+    cancels: Vec<(Name, bool, bool)>,
+}
+
+/// The cancellations of one kind, sorted, to look a name up in.
+///
+/// Two of them because a cancellation says whether it covers the names under the name, the same as
+/// the rule it cancels. A duplicate cancellation is dropped by the sort, and the count of what was
+/// cut comes from the sets rather than from here.
+fn sorted_names(cancels: &[(Name, bool, bool)], subtree: bool, allow: bool) -> Names {
+    let wanted: Vec<&[u8]> = cancels
+        .iter()
+        .filter(|(_, covers, side)| *covers == subtree && *side == allow)
+        .map(|(name, _, _)| name.encoded())
+        .collect();
+    Names::sorted(wanted).unwrap_or_else(|_| Names::empty())
 }
 
 impl Compiler {
@@ -623,6 +663,7 @@ impl Compiler {
             block_subtree: Building::new(),
             allow_exact: Building::new(),
             allow_subtree: Building::new(),
+            cancels: Vec::new(),
             counts: Counts::default(),
         }
     }
@@ -695,8 +736,21 @@ impl Compiler {
                 self.counts.ignored = self.counts.ignored.saturating_add(1);
                 Ok(())
             }
-            Line::Unsupported => {
+            Line::Unsupported(shape) => {
                 self.counts.unsupported = self.counts.unsupported.saturating_add(1);
+                // And which shape it was, because "nine modifier rules and 22 regular expressions"
+                // is the answer an operator needs (`03-abp-syntax.md`).
+                self.counts.unread.saw(shape);
+                Ok(())
+            }
+            // A `$badfilter` rule, which is not a rule. It is kept until the sets are built, and
+            // then it takes the matching block out of this source.
+            Line::Cancel {
+                name,
+                subtree,
+                allow,
+            } => {
+                self.cancels.push((name, subtree, allow));
                 Ok(())
             }
             Line::Invalid(_) => {
@@ -711,10 +765,22 @@ impl Compiler {
     /// `rules` and `duplicates` are known here rather than while reading, because
     /// de-duplication happens when the sets are sorted.
     pub fn finish(self) -> (Rules, Counts) {
-        let (block_exact, first) = self.block_exact.build();
-        let (block_subtree, second) = self.block_subtree.build();
-        let (allow_exact, third) = self.allow_exact.build();
-        let (allow_subtree, fourth) = self.allow_subtree.build();
+        // The cancellations, as two sorted sets to look a name up in. A `$badfilter` cancels a block
+        // inside its own source, which is the scope the modifier has (`03-abp-syntax.md`).
+        let block_exact_cancels = sorted_names(&self.cancels, false, false);
+        let block_subtree_cancels = sorted_names(&self.cancels, true, false);
+        let allow_exact_cancels = sorted_names(&self.cancels, false, true);
+        let allow_subtree_cancels = sorted_names(&self.cancels, true, true);
+
+        let (block_exact, first, cut_one) = self.block_exact.build_without(&block_exact_cancels);
+        let (block_subtree, second, cut_two) =
+            self.block_subtree.build_without(&block_subtree_cancels);
+        // An exception a `$badfilter` cancelled goes the same way. Taking an exception out can only
+        // make this server block more, which is the safe direction, and leaving it in kept allowing a
+        // name the publisher had cancelled. Found by review.
+        let (allow_exact, third, cut_three) = self.allow_exact.build_without(&allow_exact_cancels);
+        let (allow_subtree, fourth, cut_four) =
+            self.allow_subtree.build_without(&allow_subtree_cancels);
 
         let rules = Rules {
             block_exact,
@@ -723,6 +789,25 @@ impl Compiler {
             allow_subtree,
         };
         let mut counts = self.counts;
+        counts.cancelled = cut_one
+            .saturating_add(cut_two)
+            .saturating_add(cut_three)
+            .saturating_add(cut_four);
+        // A cancellation that took nothing out. The publisher cancelled a rule they had already
+        // removed, or one another list holds.
+        //
+        // Counted over the cancellations as a set rather than as lines. A list that writes the same
+        // `$badfilter` twice cancels one rule, and counting the lines said one of the two matched
+        // nothing. Found by review.
+        let asked = u32::try_from(
+            block_exact_cancels
+                .len()
+                .saturating_add(block_subtree_cancels.len())
+                .saturating_add(allow_exact_cancels.len())
+                .saturating_add(allow_subtree_cancels.len()),
+        )
+        .unwrap_or(u32::MAX);
+        counts.cancels_unmatched = asked.saturating_sub(counts.cancelled);
         counts.rules = u32::try_from(rules.len()).unwrap_or(u32::MAX);
         counts.duplicates = first
             .saturating_add(second)
@@ -843,6 +928,88 @@ mod tests {
     }
 
     /// Every count is reported, from a body holding one of each.
+    /// A `$badfilter` line takes the rule it names out of this source.
+    ///
+    /// The publisher wrote both lines. Reading the cancellation as a block would turn it into the
+    /// thing it was cancelling, and ignoring it would leave the rule they meant to remove
+    /// (`03-abp-syntax.md`).
+    #[test]
+    fn a_cancellation_removes_the_rule_it_names() {
+        let body = "\
+||one.example.com^
+||two.example.com^
+||two.example.com^$badfilter
+||nothing.example.com^$badfilter
+";
+        let (rules, counts) = compiled(body, Reading::default());
+        assert_eq!(counts.rules, 1, "the cancelled rule is not in the set");
+        assert_eq!(counts.cancelled, 1);
+        assert_eq!(
+            counts.cancels_unmatched, 1,
+            "a cancellation for a rule this source never held"
+        );
+        assert!(matches!(
+            rules.decide(&key("one.example.com")),
+            Decision::Blocked(_)
+        ));
+        assert!(matches!(
+            rules.decide(&key("two.example.com")),
+            Decision::Unlisted
+        ));
+        // And the cancellation is not a rule of its own: nothing under it is blocked either.
+        assert!(matches!(
+            rules.decide(&key("under.two.example.com")),
+            Decision::Unlisted
+        ));
+    }
+
+    /// A cancellation takes one rule out however many times the list wrote it.
+    #[test]
+    fn a_cancellation_covers_the_repeats_of_a_rule() {
+        let body = "\
+||two.example.com^
+||two.example.com^
+||two.example.com^$badfilter
+";
+        let (rules, counts) = compiled(body, Reading::default());
+        assert_eq!(counts.rules, 0);
+        assert_eq!(counts.duplicates, 1, "the list wrote the rule twice");
+        assert_eq!(counts.cancelled, 1, "and one rule left the set");
+        assert_eq!(counts.cancels_unmatched, 0);
+        assert!(matches!(
+            rules.decide(&key("two.example.com")),
+            Decision::Unlisted
+        ));
+    }
+
+    /// The breakdown of what was not read, per shape.
+    #[test]
+    fn the_shapes_not_read_are_counted_apart() {
+        let body = "\
+||ads.example.com^$important
+/^ads[0-9]+\\.example\\.com/
+||ads.*.example.com^
+.ads.example.com^
+example.com##.ad
+|http://ads.example.com/x
+local=/ads.example.com/
+";
+        let (_, counts) = compiled(body, Reading::default());
+        assert_eq!(counts.unsupported, 7);
+        assert_eq!(counts.unread.modifier, 1);
+        assert_eq!(counts.unread.regex, 1);
+        assert_eq!(counts.unread.wildcard, 1);
+        assert_eq!(counts.unread.leading_dot, 1);
+        assert_eq!(counts.unread.cosmetic, 1);
+        assert_eq!(counts.unread.url, 1);
+        assert_eq!(counts.unread.other, 1);
+        assert_eq!(
+            counts.unread.total(),
+            counts.unsupported,
+            "the shapes add up to the total"
+        );
+    }
+
     #[test]
     fn every_count_is_reported() {
         let body = "\
@@ -860,13 +1027,16 @@ not a rule at all
             counts.candidates, 4,
             "two names, an Adblock rule and a line that is not a rule"
         );
-        assert_eq!(counts.rules, 1);
+        assert_eq!(
+            counts.rules, 2,
+            "the name and the Adblock rule, which `03-abp-syntax.md` reads"
+        );
         assert_eq!(counts.duplicates, 1);
         assert_eq!(
             counts.ignored, 3,
             "the comment, the blank line and the mapping"
         );
-        assert_eq!(counts.unsupported, 1);
+        assert_eq!(counts.unsupported, 0);
         assert_eq!(counts.invalid, 1);
     }
 

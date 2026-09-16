@@ -401,6 +401,35 @@ pub struct SourceCounts {
     pub unsupported: u32,
     /// Lines that look like a rule and hold no usable name.
     pub invalid: u32,
+    /// Rules a `$badfilter` line in the same list took out.
+    pub cancelled: u32,
+    /// Cancellations that matched no rule in this list.
+    pub cancels_unmatched: u32,
+    /// Which shapes the unsupported lines were.
+    pub unread: UnreadCounts,
+}
+
+/// How many lines of each shape a body held that this build does not read.
+///
+/// One number called `unsupported` cannot answer "nine modifier rules and 22 regular expressions",
+/// and those are two different lists: the first is a DNS list with a few rules this build skips, and
+/// the second wants patterns.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct UnreadCounts {
+    /// Rules carrying a modifier this build does not read, such as `$important` or `$dnstype`.
+    pub modifier: u32,
+    /// Regular expressions.
+    pub regex: u32,
+    /// Patterns with a wildcard in them.
+    pub wildcard: u32,
+    /// Patterns that start with a dot, which mean the names under a name and not the name.
+    pub leading_dot: u32,
+    /// Rules about an element on a page, which a name lookup cannot honor.
+    pub cosmetic: u32,
+    /// Rules about a URL: a path, a scheme or a port. The same.
+    pub url: u32,
+    /// Shapes this build has no name for, which includes the dnsmasq form.
+    pub other: u32,
 }
 
 /// What every blocklist source is doing.
@@ -506,6 +535,17 @@ fn report_of(
                 ignored: compiled.counts.ignored,
                 unsupported: compiled.counts.unsupported,
                 invalid: compiled.counts.invalid,
+                cancelled: compiled.counts.cancelled,
+                cancels_unmatched: compiled.counts.cancels_unmatched,
+                unread: UnreadCounts {
+                    modifier: compiled.counts.unread.modifier,
+                    regex: compiled.counts.unread.regex,
+                    wildcard: compiled.counts.unread.wildcard,
+                    leading_dot: compiled.counts.unread.leading_dot,
+                    cosmetic: compiled.counts.unread.cosmetic,
+                    url: compiled.counts.unread.url,
+                    other: compiled.counts.unread.other,
+                },
             },
         }),
         last_attempt: last.map(|attempt| LastAttempt {

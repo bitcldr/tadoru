@@ -277,6 +277,19 @@ impl Building {
     /// this. The number of repeats is what an operator compares against the count the
     /// publisher declares (`01-blocklist-engine.md`).
     pub fn build(self) -> (Names, u32) {
+        let (names, duplicates, _) = self.build_without(&Names::empty());
+        (names, duplicates)
+    }
+
+    /// The same, without the names this set holds and something cancelled.
+    ///
+    /// The third number is how many names were taken out, which is not the same as how many
+    /// cancellations there were: a cancellation can name a rule this source never held, and one name
+    /// written twice is cancelled once (`03-abp-syntax.md`).
+    ///
+    /// The names go out during the sort rather than before it, because that is the one pass over the
+    /// arena. A body of two million names is one sort and one lookup per name.
+    pub fn build_without(self, cancelled: &Names) -> (Names, u32, u32) {
         let count = self.ends.len();
         let mut order: Vec<u32> = (0..count).filter_map(|at| u32::try_from(at).ok()).collect();
         order.sort_unstable_by(|left, right| self.entry(*left).cmp(self.entry(*right)));
@@ -285,11 +298,19 @@ impl Building {
         let mut offsets: Vec<u32> = Vec::with_capacity(count + 1);
         offsets.push(0);
         let mut duplicates: u32 = 0;
+        let mut cut: u32 = 0;
         let mut previous: Option<u32> = None;
         for at in order {
             let entry = self.entry(at);
             if previous.is_some_and(|before| self.entry(before) == entry) {
                 duplicates = duplicates.saturating_add(1);
+                continue;
+            }
+            // A rule the same source cancelled. It is counted once, whatever the repeats were,
+            // because one rule left the set.
+            if !cancelled.is_empty() && cancelled.holds(entry) {
+                cut = cut.saturating_add(1);
+                previous = Some(at);
                 continue;
             }
             buffer.extend_from_slice(entry);
@@ -307,6 +328,7 @@ impl Building {
                 offsets: offsets.into_boxed_slice(),
             },
             duplicates,
+            cut,
         )
     }
 

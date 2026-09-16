@@ -415,6 +415,7 @@ mod tests {
             ignored: lines.saturating_sub(candidates),
             unsupported: 0,
             invalid,
+            ..Counts::default()
         }
     }
 

@@ -37,9 +37,21 @@ jobs:
           curl -sS --fail --retry 3 -o lists/oisd-domainswild.txt https://small.oisd.nl/domainswild
           curl -sS --fail --retry 3 -o lists/oisd-domainswild2.txt \
             https://small.oisd.nl/domainswild2
+          # And the three Adblock lists, which `03-abp-syntax.md` reads. The AdGuard DNS filter
+          # is the one with the rare shapes in it: exceptions, `$badfilter`, regular expressions.
+          curl -sS --fail --retry 3 -o lists/oisd-abp.txt https://small.oisd.nl/
+          curl -sS --fail --retry 3 -o lists/hagezi-abp.txt \
+            https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt
+          curl -sS --fail --retry 3 -o lists/adguard-dns.txt \
+            https://filters.adtidy.org/extension/chromium/filters/15.txt
           wc -l lists/*
 
       - name: Read them
         env:
           ARIADNE_REAL_LISTS: lists
         run: cargo test -p blocklist --test real_lists -- --ignored --nocapture
+
+      - name: Read the Adblock lists
+        env:
+          ARIADNE_REAL_LISTS: lists
+        run: cargo test -p blocklist --test adblock_lists -- --ignored --nocapture
