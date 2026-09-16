@@ -169,6 +169,62 @@ list. And the expiry is what a publisher says about how often their file changes
 Two sources holding the same body is a warning rather than a refusal. It is one list under two
 names, which counts its names twice in every report.
 
+## Watching it from outside
+
+Ask the server whether every list is blocking:
+
+```bash
+curl -s --unix-socket ./data/run/api.sock http://localhost/api/health | jq .blocking
+{
+  "ok": false,
+  "sources": 2,
+  "serving": 1,
+  "empty": [
+    {
+      "id": "hagezi-pro",
+      "state": "refused",
+      "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"
+    }
+  ]
+}
+```
+
+`ok` is false while any source is serving no rules, and `empty` names each one with what its last
+pass said. This part of the answer needs no credentials, the same as the rest of that page, so a
+monitoring system can read it.
+
+A source whose compiled list is on disk is serving from the first query after a start, so it is not
+in `empty` while the first pass runs. A source with nothing on disk yet is, and so is one whose
+`subtree` or `exceptions` you just changed, because the list it serves is compiled from those and
+has to be compiled again. In that last case `state` is absent: the pass this server remembers was
+about the settings before your change.
+
+Five metrics carry the same thing over time, at the endpoint [install.md](install.md) names:
+
+| Metric                              | Is                                                        |
+| ----------------------------------- | --------------------------------------------------------- |
+| `dns_blocklist_rules`               | Rules the source is serving, by source                    |
+| `dns_blocklist_bytes`               | What its compiled list costs to hold, by source           |
+| `dns_blocklist_check_age_seconds`   | How long since a pass over it worked, by source           |
+| `dns_blocklist_passes_total`        | Passes over it, by source and by what the pass ended as    |
+| `dns_blocked_total`                 | Blocked answers, by group and by the source that held the rule |
+
+Alert on `dns_blocklist_check_age_seconds`. A source that cannot be reached keeps serving what it
+had, which is right for an afternoon and wrong for a month, and this is the number that says which.
+A source that has never worked publishes no value at all rather than zero, because zero reads as
+"checked just now". A publisher that answers "your copy is current" counts as a check that worked,
+so this number stays low for a list whose body is old on purpose.
+
+A source you take out of the file stops being measured, and the last value it published stays at the
+endpoint until the server restarts. So the health line above, not a dashboard, is what says which
+sources this server has.
+
+`dns_blocked_total` carries `source="(entries)"` for one of your own rules, since those belong to no
+list, and `group="default"` until a policy per client arrives. The brackets keep it apart from a list
+you call `entries`.
+
+`dns_blocklist_` is the four numbers per source, and `dns_blocked_total` is the one about answers.
+
 ## What a blocked answer is
 
 | Question            | Answer                                     |

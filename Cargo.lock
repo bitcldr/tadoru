@@ -96,8 +96,10 @@ dependencies = [
 name = "api"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "ariadne-core",
  "axum",
+ "blocklist",
  "config",
  "hyper",
  "hyper-util",
@@ -382,6 +384,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "metrics",
  "rcgen",
  "rustix",
  "rustls-native-certs",

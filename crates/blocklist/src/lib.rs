@@ -34,6 +34,7 @@ mod line;
 mod name;
 pub mod record;
 mod set;
+pub mod telemetry;
 
 pub use compile::{
     Checksum, Compiled, Compiler, Counts, Decision, Exceptions, IdProblem, Matched, READER_VERSION,
