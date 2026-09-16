@@ -497,6 +497,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let loaded = runtime.block_on(blocklist_sources::load(
         &roots,
         held.blocking.sources(),
+        &held.blocking,
         &compiled,
     ));
 
@@ -966,6 +967,20 @@ async fn run(
     // The management API, on a socket in the runtime directory. Not a port: an
     // interface that can change what a network resolves has no business being
     // reachable from that network by default (`09-http-api.md`).
+    // The blocklist sources, fetched on their own timer. It is not a listener: a source that
+    // cannot be fetched is a warning and the server keeps answering, so this task is spawned
+    // and never awaited (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    // A machine with no usable certificate store fetches nothing over HTTPS, and it can still
+    // read a file source in its own config root. So the fetcher is optional rather than a gate
+    // on the whole task. Found by review.
+    let fetcher = match blocklist_sources::Fetcher::new(env!("CARGO_PKG_VERSION")) {
+        Ok(fetcher) => Some(fetcher),
+        Err(why) => {
+            tracing::warn!(reason = %why, "no blocklist source can be fetched over https");
+            None
+        }
+    };
+
     // What the last pass over each source did, in memory. The refresh task publishes it, and both
     // the health line and the gauges read it without a lock and without a file
     // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
@@ -980,6 +995,18 @@ async fn run(
     // by review.
     let refreshing = Arc::new(std::sync::atomic::AtomicBool::new(true));
 
+    // What one pass over one source needs, held by the refresh task and by the API. A refresh
+    // somebody asks for is the same pass with the same publishing rules, so it is the same handle
+    // (`02-atomic-list-compilation.md`).
+    let refresher = Arc::new(blocklist_sources::Refresher::new(
+        Arc::clone(live),
+        manager.roots().clone(),
+        fetcher,
+        Arc::clone(compiled),
+        Arc::clone(&records),
+        Arc::clone(&passing),
+    ));
+
     let api = api::ApiState {
         config: Arc::clone(manager),
         live: Arc::clone(live),
@@ -993,35 +1020,16 @@ async fn run(
             held: Arc::clone(compiled),
             records: Arc::clone(&records),
             refreshing: Arc::clone(&refreshing),
+            refresher: Some(Arc::clone(&refresher)),
         }),
     };
     let socket_dir = runtime_dir.to_path_buf();
     let serving_api = tokio::spawn(async move { api::serve(&socket_dir, api).await });
 
-    // The blocklist sources, fetched on their own timer. It is not a listener: a source that
-    // cannot be fetched is a warning and the server keeps answering, so this task is spawned
-    // and never awaited (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
-    // A machine with no usable certificate store fetches nothing over HTTPS, and it can still
-    // read a file source in its own config root. So the fetcher is optional rather than a gate
-    // on the whole task. Found by review.
-    let fetcher = match blocklist_sources::Fetcher::new(env!("CARGO_PKG_VERSION")) {
-        Ok(fetcher) => Some(fetcher),
-        Err(why) => {
-            tracing::warn!(reason = %why, "no blocklist source can be fetched over https");
-            None
-        }
-    };
     {
         {
-            let live = Arc::clone(live);
-            let roots = manager.roots().clone();
             let task = tokio::spawn(blocklist_sources::keep_current(
-                live,
-                roots,
-                fetcher,
-                Arc::clone(compiled),
-                Arc::clone(&records),
-                Arc::clone(&passing),
+                Arc::clone(&refresher),
                 loaded,
             ));
             // Watched rather than forgotten. A task nobody joins can panic without a word,

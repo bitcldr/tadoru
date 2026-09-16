@@ -897,14 +897,18 @@ Decided 2026-09-16, with the routes that report and refresh a blocklist source.
   1. The peer credential proves a caller for `GET /api/blocking/sources`,
      `POST /api/blocking/sources/{id}/refresh` and `POST /api/blocking/sources/{id}/accept`, and
      for no other route this phase adds.
-  2. The rest of ADR-025 applies unchanged: two uids count, the role is `operator`, a credential
-     that arrives wins over the kernel's word, and the actor recorded is `uid:998` rather than a
-     name.
-  3. `accept` is in the list on purpose. It publishes a body no gate approved, and the operator who
-     can do that over the socket is the operator who can already write that body into
-     `blocklists/` with the server stopped. What the route adds is that they do not have to stop the
-     server, and that the body they accept is the one the record named rather than whatever the
-     publisher serves next.
+  2. The rest of ADR-025 applies unchanged: two uids count, the role is `operator`, and a credential
+     that arrives wins over the kernel's word. The actor is recorded as `uid:998` rather than a name,
+     in the log line for the pass. Not in the audit trail: that trail is for configuration commands,
+     and a refresh changes no file an operator wrote. Review found the first version of this bullet
+     claiming a record that nothing wrote.
+  3. `accept` is in the list on purpose. It publishes a body the continuity gate refused, and the
+     operator who can do that over the socket is the operator who can already put
+     `min_share_percent = 0` on that source and let the next pass publish it. That is the offline
+     equivalent, and it is a wider hole than the route: the setting stays until somebody removes it,
+     and the route is one body named by its checksum. The first version of this bullet said they could
+     write the body into `blocklists/` by hand, which is false: the artifact is the commit point and
+     nothing writes one but this server. Found by review.
 - **Why not a token for these:** a token is right for a program and wrong for a person at a shell.
   The workflow these routes exist for is "a list stopped working, and I am on the machine". A
   credential requirement there produces one of two things: an operator who makes an account to read
@@ -915,9 +919,13 @@ Decided 2026-09-16, with the routes that report and refresh a blocklist source.
     socket counts. It reports the origins of every list, the checksums of refused bodies and the
     reasons a fetch failed, which is why it still needs a caller rather than being open like
     `/api/health`.
-  - The two `POST` routes are bounded by the pass guard rather than by the credential. One pass at a
-    time, so a caller who asks twice is refused the second time
-    (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+  - The two `POST` routes are bounded by the pass guard rather than by the credential, and the guard
+    bounds passes at once rather than passes per hour: a caller who asks twice at once is refused the
+    second time, and a caller who asks once a second in turn is not
+    (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`). What that costs is this server
+    asking a publisher repeatedly, and who can do it is somebody who can already edit the
+    configuration. Review named the gap, and the answer is that this is a decision about who rather
+    than about how often.
   - A container that shares the runtime directory without the state root gains a refresh it does not
     have offline, which is the same consequence ADR-025 wrote down for the configuration routes and
     the same answer: nothing ships such an arrangement.

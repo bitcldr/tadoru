@@ -57,9 +57,10 @@ Four routes answer without credentials: `GET /api/health`, `GET /api/openapi.jso
 `POST /api/setup` and `POST /api/session`. Everything else answers 401 without one.
 
 One credential is not a header. A caller on the management socket whose user is the one the
-server runs as, or root, is accepted as an operator for the configuration and revision
-routes. That is what `ariadne config apply` uses, and it is why those commands need no
-token. Every other route still wants a header or a cookie.
+server runs as, or root, is accepted as an operator for the configuration routes, the
+revision routes and the blocking routes. That is what `ariadne config apply` and
+`ariadne blocklist status` use, and it is why those commands need no token. Every other
+route still wants a header or a cookie.
 
 Every failure is a problem document (RFC 9457), as `application/problem+json`. That
 includes a body this server cannot read: one that is not JSON, one whose JSON a route
@@ -1137,7 +1138,81 @@ curl -s --unix-socket $S -H "$A" \
 ]
 ```
 
+### POST /api/blocking/sources/{id}/accept
+
+Serve the body a gate refused, because an operator looked at it and decided.
+
+The body is the one the record named, by its checksum. A publisher who changed their file between
+the operator reading that number and this fetch gets the ordinary gates instead: what was accepted
+was that body and not that address (`blocklist::gate::Refusal::Changed`).
+
+The four gates about content are not asked again, because the operator answered them. The two
+about bytes stay: they are what this machine can hold and read back.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id the configuration gave the source |
+| body | `checksum` | string | yes | The checksum the record shows for the refused body, as 64 hexadecimal characters. Required rather than convenient. It names one body rather than "whatever arrives next", so an accept cannot become a habit that turns the gate off, and a sweep that refused a different body in the meantime is a refusal rather than a body nobody looked at. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`SourceReport`](#schema-sourcereport) as `application/json` | The pass ran, and this is the source afterwards |
+| 202 | [`Problem`](#schema-problem) as `application/json` | The pass is taking longer than this request waits, and carries on |
+| 400 | [`Problem`](#schema-problem) as `application/json` | No checksum, or text that is not one |
+| 401 | [`Problem`](#schema-problem) as `application/json` | No credentials, or credentials this server does not accept |
+| 403 | [`Problem`](#schema-problem) as `application/json` | A caller whose role does not include this |
+| 404 | [`Problem`](#schema-problem) as `application/json` | The running configuration names no such source |
+| 409 | [`Problem`](#schema-problem) as `application/json` | A pass is running, nothing was refused, the refused body is another one, or the configuration moved |
+| 500 | [`Problem`](#schema-problem) as `application/json` | The pass ended without an answer |
+| 503 | [`Problem`](#schema-problem) as `application/json` | Nothing keeps the lists current, so there is nothing to accept |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  http://localhost/api/blocking/sources/{id}/accept
+```
+
+### POST /api/blocking/sources/{id}/refresh
+
+Read one source now, whatever its interval says.
+
+One pass at a time, so a refresh asked for while a sweep runs is refused rather than queued: a
+caller who waited would hold this request open for as long as a sweep takes, and the pass that is
+running is doing what they asked.
+
+The answer is the row this source has afterwards, which is the same shape `GET
+/api/blocking/sources` gives. A caller that asked for a refresh wants to know what it did.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id the configuration gave the source |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`SourceReport`](#schema-sourcereport) as `application/json` | The pass ran, and this is the source afterwards |
+| 202 | [`Problem`](#schema-problem) as `application/json` | The pass is taking longer than this request waits, and carries on |
+| 401 | [`Problem`](#schema-problem) as `application/json` | No credentials, or credentials this server does not accept |
+| 403 | [`Problem`](#schema-problem) as `application/json` | A caller whose role does not include this |
+| 404 | [`Problem`](#schema-problem) as `application/json` | The running configuration names no such source |
+| 409 | [`Problem`](#schema-problem) as `application/json` | A pass is already running, or the configuration moved while it ran |
+| 500 | [`Problem`](#schema-problem) as `application/json` | The pass ended without an answer |
+| 503 | [`Problem`](#schema-problem) as `application/json` | Nothing keeps the lists current, so there is nothing to refresh |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  http://localhost/api/blocking/sources/{id}/refresh
+```
+
 ## Schemas
+
+<a id="schema-accepting"></a>
+
+### Accepting
+
+The body an operator accepted, named by its checksum.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `checksum` | string | yes | The checksum the record shows for the refused body, as 64 hexadecimal characters. Required rather than convenient. It names one body rather than "whatever arrives next", so an accept cannot become a habit that turns the gate off, and a sweep that refused a different body in the meantime is a refusal rather than a body nobody looked at. |
 
 <a id="schema-accountchangerow"></a>
 
