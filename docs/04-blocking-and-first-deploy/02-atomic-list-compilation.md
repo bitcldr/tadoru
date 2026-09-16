@@ -928,8 +928,36 @@ with no filesystem and no server.
       do both offline: they own the state root, so they can delete an artifact and restart to force a
       refetch, and they can write a body into `blocklists/` by hand. What the routes add is not
       having to stop the server.
-- [ ] `ariadne blocklist status`, `refresh` and `accept`, through the socket where a server is
+- [x] `ariadne blocklist status`, `refresh` and `accept`, through the socket where a server is
       running and under the lock where none is, with their rows in `manual/cli.md`.
+      `status` prints a block per source rather than a row of columns: a row would need the widest URL
+      and the longest refusal in it, and a refusal is a sentence. A refused body is printed with the
+      `accept` command that takes it, so an operator copies the line rather than the checksum.
+      Both paths answer from the same record. The socket gives the route's own JSON, and with nothing
+      running the command reads `attempts.toml` and the artifacts itself, under the state root's lock
+      so a server cannot start half way through. `blocklist-sources` exports two read-only functions
+      for that (`recorded` and `stored`), which is less than exporting the store.
+      The offline path reads the **generation** rather than the checkout in the config root. The
+      generation is what the server runs and what the artifacts were compiled under, so a pass under
+      an unapplied checkout would write an artifact the next start refuses. It also holds a stored
+      artifact to the numbers this configuration uses, the same way a start does, so `status` cannot
+      say `ok` about a set a start would refuse. And a record file that is there and unreadable is
+      said out loud, because a command line installs no log subscriber and the operator would
+      otherwise read "nothing has read it yet" about a file that is broken. Four findings of the
+      review of this slice are in this paragraph.
+      A row from the server has to carry an id and a state, and anything else it says is optional: a
+      field this build does not know is one it ignores, and a row with neither of those two is a
+      server this build cannot read rather than a source holding nothing. The date in the output is
+      bounded to the years a date can have, and the byte count carries a decimal, because `2097151`
+      printed as `1 MiB` understates the memory somebody is deciding about.
+      An offline `refresh` or `accept` builds what one pass needs and runs the same `Refresher::one`
+      the server would: the fetch, the gates, the artifact on disk and the record beside it. The
+      compiled set it publishes lives as long as the command, which is what a pass with no server to
+      serve it means.
+      Live, both ways: a source with nothing read, a refresh that read 200 rules, a file cut to 50
+      refused by the continuity gate with both numbers, an accept of the wrong checksum refused with
+      the one it holds, an accept of the right one serving the 50, and the same four against a running
+      server over its socket.
 - [x] The five metrics, as `blocklist::telemetry`. The names are `dns_blocklist_rules`,
       `dns_blocklist_bytes`, `dns_blocklist_check_age_seconds`, `dns_blocklist_passes_total` and
       `dns_blocked_total`. The `ariadne_` prefix this file wrote is not the convention
@@ -959,9 +987,11 @@ with no filesystem and no server.
       needs, and holds the encoder and the decoder to each other. 30.8 million runs found no
       crash, and it is in both CI fuzz matrices. Its seeds are written by the encoder:
       `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p blocklist seeds`.
-- [ ] `manual/blocking.md` gains the refusals. The way past the continuity gate is there:
-      `min_share_percent = 0` on that source, beside the table naming the setting behind each gate.
-      `manual/troubleshooting.md` gains the refusals an operator meets.
+- [x] `manual/blocking.md` gains the refusals: a table of the six gates with the setting behind
+      each, what a refusal keeps, and the two ways past the continuity gate, which are
+      `min_share_percent = 0` for a publisher who rewrites their list and `blocklist accept` for one
+      body. `manual/troubleshooting.md` has the refusals an operator meets, the log line each one
+      reads as, and where the record on disk is.
 
 ## Testing
 
