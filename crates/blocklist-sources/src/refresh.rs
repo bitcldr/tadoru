@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use blocklist::{Compiled, Compiler, Counts, Rules, Sources, artifact, gate};
+use blocklist::{Compiled, Compiler, Counts, Rules, Sources, artifact, gate, record};
 use config::blocking::{Origin, Source};
 use config::{Live, Roots};
 
@@ -67,6 +67,18 @@ pub enum Outcome {
     Read {
         counts: Counts,
         body: blocklist::Checksum,
+        /// Whether this pass asked the source for the body it read.
+        ///
+        /// False where the body was already on disk and this build compiled it again, which is what
+        /// a change to the reader causes. That is not a check of the source, and a record that
+        /// counted it as one would report a host that has been down for a week as fresh. Found by
+        /// review.
+        asked: bool,
+        /// Whether the content also reached the disk.
+        ///
+        /// A write that fails leaves the set current in memory and nothing on disk, so the record
+        /// says which. Found by review.
+        stored: bool,
     },
     /// The origin says the body this server has is current. Nothing was read.
     ///
@@ -79,9 +91,23 @@ pub enum Outcome {
     /// The gate's own value rather than its message. The attempt record and the API both carry the
     /// numbers, and turning them into a sentence here would leave nothing to carry
     /// (`02-atomic-list-compilation.md`). Found by review.
-    Refused(gate::Refusal),
+    Refused {
+        why: gate::Refusal,
+        /// The body a gate refused, where this server read one whole.
+        ///
+        /// It is what `ariadne blocklist accept` names, and what makes a source publishing the same
+        /// refused body every hour one line in a record rather than a mystery. `None` where the
+        /// refusal happened before a whole body arrived, which is the size gate
+        /// (`02-atomic-list-compilation.md`).
+        body: Option<blocklist::Checksum>,
+    },
     /// The source could not be reached at all.
     Unreachable(String),
+    /// A body arrived and this build could not read it.
+    ///
+    /// The host answered, so this is a defect here rather than a problem there, and an operator
+    /// reading a record needs to know which. Found by review of one state that covered both.
+    Failed(String),
 }
 
 /// Publish what is already on disk, so a start blocks before it fetches anything.
@@ -191,12 +217,27 @@ pub async fn keep_current(
         if sources.is_empty() {
             tracing::debug!("no blocklist source is configured, so there is nothing to fetch");
         }
+        // What the last pass over each source did, so a pass that fails keeps the time an earlier
+        // one worked. Staleness is measured from that, and one failure would otherwise make every
+        // source look as though it never worked (`02-atomic-list-compilation.md`).
+        let state = roots.state.path.clone();
+        let mut records = match tokio::task::spawn_blocking(move || store::attempts(&state)).await {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(
+                    reason = %error,
+                    "reading the record of blocklist attempts did not finish"
+                );
+                std::collections::BTreeMap::new()
+            }
+        };
+
         let mut waiting = INTERVAL;
         // One list under two names counts its names twice in every report an operator reads. It is
         // a mistake rather than a hazard, so it is a warning and the pass carries on
         // (`02-atomic-list-compilation.md`). The comparison is over the sources of one pass,
         // because that is when every checksum is fresh.
-        let mut bodies: std::collections::BTreeMap<blocklist::Checksum, String> =
+        let mut bodies: std::collections::BTreeMap<blocklist::Checksum, blocklist::SourceId> =
             std::collections::BTreeMap::new();
         for source in &sources {
             // What this source is serving now, under the key this revision names. It is what the
@@ -208,8 +249,31 @@ pub async fn keep_current(
             // A source that did not arrive is tried again soon rather than tomorrow. The first
             // pass of a boot often runs before the network is up, and waiting a day for that is
             // a server that blocks nothing all day (`02-atomic-list-compilation.md`).
-            if matches!(outcome, Outcome::Unreachable(_) | Outcome::Refused(_)) {
+            if matches!(
+                outcome,
+                Outcome::Unreachable(_) | Outcome::Failed(_) | Outcome::Refused { .. }
+            ) {
                 waiting = waiting.min(RETRY);
+            }
+
+            // Whether the configuration still names this source, with this fingerprint and this
+            // address. A pass that started before a change publishes nothing, and it writes no
+            // record either: a record saying a source was read is a record about the settings that
+            // read it. Found by review of a check the publish had and the record did not.
+            let snapshot = live.snapshot();
+            let still_wanted = snapshot.blocking.sources().iter().any(|named| {
+                named.id() == source.id()
+                    && named.inputs() == source.inputs()
+                    && named.origin() == source.origin()
+            });
+            drop(snapshot);
+            if !still_wanted {
+                tracing::debug!(
+                    source = source.id().as_str(),
+                    "a source finished after the configuration moved on, so nothing was kept for it"
+                );
+                say(source, &outcome);
+                continue;
             }
             // One source at a time becomes current, which is the swap this feature is named
             // for: until it happens, a request answers from the set that was there. Copying the
@@ -225,24 +289,7 @@ pub async fn keep_current(
             if matches!(&outcome, Outcome::Read { .. } | Outcome::Unchanged { .. })
                 && let Some(compiled) = compiled.take()
             {
-                let key = blocklist::SourceKey::of(&compiled);
-                let snapshot = live.snapshot();
-                // The key, and the body's home as well. The home is deliberately not in the
-                // fingerprint, so a pass that fetched the old address of a source would
-                // otherwise publish that body under a key the new revision also names. Found by
-                // review.
-                let still_wanted = snapshot.blocking.sources().iter().any(|named| {
-                    blocklist::SourceKey::new(named.id().clone(), named.inputs()) == key
-                        && named.origin() == source.origin()
-                });
-                match still_wanted {
-                    true => held.store(Arc::new(held.load().with(Arc::new(compiled)))),
-                    false => tracing::debug!(
-                        source = compiled.id.as_str(),
-                        "a source finished after the configuration moved on, so nothing was \
-                         published for it"
-                    ),
-                }
+                held.store(Arc::new(held.load().with(Arc::new(compiled))));
             }
             // Every pass that knows what body this source holds, whether it read one or was told
             // the one on disk is current. Only a pass that read something counted before, and a
@@ -250,21 +297,93 @@ pub async fn keep_current(
             let checksum = match &outcome {
                 Outcome::Read { body, .. } => Some(*body),
                 Outcome::Unchanged { body } => *body,
-                Outcome::Refused(_) | Outcome::Unreachable(_) => None,
+                Outcome::Refused { .. } | Outcome::Unreachable(_) | Outcome::Failed(_) => None,
             };
+            let mut duplicate_of = None;
             if let Some(body) = &checksum {
                 match bodies.get(body) {
-                    Some(first) => tracing::warn!(
-                        source = source.id().as_str(),
-                        same_as = first.as_str(),
-                        checksum = %body,
-                        "two blocklist sources hold the same body, so their names are counted twice"
-                    ),
+                    Some(first) => {
+                        tracing::warn!(
+                            source = source.id().as_str(),
+                            same_as = first.as_str(),
+                            checksum = %body,
+                            "two blocklist sources hold the same body, so their names are counted \
+                             twice"
+                        );
+                        duplicate_of = Some(first.clone());
+                    }
                     None => {
-                        bodies.insert(*body, source.id().as_str().to_string());
+                        bodies.insert(*body, source.id().clone());
                     }
                 }
             }
+
+            // One record per source per pass, whatever happened. It is what an operator reads when
+            // a list stops working: when this server last asked, what happened, and which body it
+            // refused.
+            let now = unix_time();
+            let before = records.get(source.id());
+            let mut attempt = match &outcome {
+                Outcome::Read { asked, .. } => {
+                    // A body compiled again out of the one on disk is not a check of the source.
+                    // Nothing was asked of it, so a host that has been down for a week would
+                    // otherwise read as fresh after a change to this build. Found by review.
+                    let state = match asked {
+                        true => record::State::Read,
+                        false => record::State::Recompiled,
+                    };
+                    record::Attempt::worked(source.id().clone(), state, now)
+                }
+                Outcome::Unchanged { .. } => {
+                    record::Attempt::worked(source.id().clone(), record::State::Unchanged, now)
+                }
+                Outcome::Refused { why, body } => {
+                    record::Attempt::refused(source.id().clone(), now, why.clone(), *body)
+                }
+                Outcome::Unreachable(why) => {
+                    record::Attempt::unreachable(source.id().clone(), now, why.clone())
+                }
+                Outcome::Failed(why) => record::Attempt::gave_up(
+                    source.id().clone(),
+                    now,
+                    record::State::Failed,
+                    why.clone(),
+                ),
+            }
+            .after(before);
+            attempt.duplicate_of = duplicate_of;
+            if let Outcome::Read { stored, .. } = &outcome {
+                attempt.stored = *stored;
+            }
+            records.insert(source.id().clone(), attempt);
+
+            // Written as soon as this source is done rather than at the end of the sweep. The
+            // content of a source becomes current the moment its pass finishes, so a crash later in
+            // the sweep would otherwise leave new content beside a record of the pass before it, and
+            // the success and the refused body it names would both be lost. The file is a few
+            // hundred bytes per source. Found by review.
+            //
+            // Narrowed to the sources this revision names, the same way the content map is. A
+            // record for a source nobody configured is a file somebody has to explain later.
+            // Nothing here is disabled: this build has no switch for that, and the task that adds
+            // one keeps a disabled source's files (`02-atomic-list-compilation.md`).
+            records.retain(|id, _| sources.iter().any(|source| source.id() == id));
+            let state = roots.state.path.clone();
+            let writing = records.clone();
+            let written =
+                tokio::task::spawn_blocking(move || store::write_attempts(&state, &writing)).await;
+            match written {
+                Ok(Ok(())) => {}
+                Ok(Err(problem)) => tracing::warn!(
+                    reason = %problem,
+                    "the record of blocklist attempts was not written"
+                ),
+                Err(error) => tracing::warn!(
+                    reason = %error,
+                    "writing the record of blocklist attempts did not finish"
+                ),
+            }
+
             say(source, &outcome);
         }
         // Now that the pass is done, a set nobody asks for any more stops answering: a source
@@ -450,7 +569,12 @@ pub async fn pass(
                 }
                 Err(Problem::TooLarge { bytes, limit }) => {
                     return (
-                        Outcome::Refused(gate::Refusal::TooLarge { bytes, limit }),
+                        // No checksum: the read stopped at the limit, so this server never held
+                        // the whole body to hash.
+                        Outcome::Refused {
+                            why: gate::Refusal::TooLarge { bytes, limit },
+                            body: None,
+                        },
                         None,
                     );
                 }
@@ -470,7 +594,12 @@ pub async fn pass(
                 // than reported as a file that could not be reached. Found by review.
                 Ok(Err(Problem::TooLarge { bytes, limit })) => {
                     return (
-                        Outcome::Refused(gate::Refusal::TooLarge { bytes, limit }),
+                        // No checksum: the read stopped at the limit, so this server never held
+                        // the whole body to hash.
+                        Outcome::Refused {
+                            why: gate::Refusal::TooLarge { bytes, limit },
+                            body: None,
+                        },
                         None,
                     );
                 }
@@ -511,6 +640,9 @@ async fn read_and_publish(
     named: String,
     current: Option<Rules>,
 ) -> (Outcome, Option<Compiled>) {
+    // Whether this pass asked the source for these bytes. A stored body is one this server already
+    // had, so nothing was asked and the record says so.
+    let asked = !matches!(arrived, Arrived::Stored { .. });
     // The bytes to read, and what the record beside them will say. A stored body keeps the record
     // it already had: it is the same body, and its validators still belong to it.
     let (body, mut record) = match arrived {
@@ -562,6 +694,10 @@ async fn read_and_publish(
     record.title = declared.title.clone();
     record.listver = declared.version.clone();
 
+    // The body's own checksum, before any gate can refuse it. It is what says two sources hold one
+    // list, and it is the body a refusal names so the same one is recognized next time.
+    let checksum = record.body;
+
     let reading = source.reading();
     let origin = source.origin().clone();
     // One copy of the bytes, read on one thread and written on another. A blocklist body is
@@ -584,12 +720,20 @@ async fn read_and_publish(
 
     let (rules, counts) = match read {
         Ok(Ok(Ok(read))) => read,
-        Ok(Ok(Err(why))) => return (Outcome::Refused(why), None),
+        Ok(Ok(Err(why))) => {
+            return (
+                Outcome::Refused {
+                    why,
+                    body: Some(checksum),
+                },
+                None,
+            );
+        }
         // A set that outgrew what a `u32` addresses. A gate refuses a source long before this, so
         // it is the same answer said the way the type can.
         Ok(Err(error)) => {
             return (
-                Outcome::Unreachable(format!("this build could not compile the body: {error}")),
+                Outcome::Failed(format!("this build could not compile the body: {error}")),
                 None,
             );
         }
@@ -597,7 +741,7 @@ async fn read_and_publish(
         // reached. Saying so is what makes it findable. Found by review.
         Err(error) => {
             return (
-                Outcome::Unreachable(format!("this build could not read the body: {error}")),
+                Outcome::Failed(format!("this build could not read the body: {error}")),
                 None,
             );
         }
@@ -614,10 +758,6 @@ async fn read_and_publish(
     };
     record.unread = artifact::Unread::default();
 
-    // The body's own checksum, kept before the record goes to the writer. It is what says two
-    // sources hold one list.
-    let checksum = record.body;
-
     // The gates that need the compiled set, and the two that need what this source is serving
     // now: how many of its rules the new body still holds, and how far below the publisher's own
     // count it reads. A refused body changes nothing, so the source keeps what it had.
@@ -629,7 +769,13 @@ async fn read_and_publish(
         size,
         &limits,
     ) {
-        return (Outcome::Refused(why), None);
+        return (
+            Outcome::Refused {
+                why,
+                body: Some(checksum),
+            },
+            None,
+        );
     }
 
     // The body first and the artifact second, both durable, and only after the gates passed. The
@@ -646,25 +792,33 @@ async fn read_and_publish(
     let stored = compiled.clone();
     let written =
         tokio::task::spawn_blocking(move || store::publish(&state, &stored, &record, &body)).await;
-    match written {
-        Ok(Ok(_)) => {}
-        Ok(Err(problem)) => tracing::warn!(
-            source = source.id().as_str(),
-            reason = %problem,
-            "a blocklist source was read and not written to disk, so the next start fetches it \
-             again"
-        ),
-        Err(error) => tracing::warn!(
-            source = source.id().as_str(),
-            reason = %error,
-            "writing a blocklist source to disk did not finish"
-        ),
-    }
+    let kept = match written {
+        Ok(Ok(_)) => true,
+        Ok(Err(problem)) => {
+            tracing::warn!(
+                source = source.id().as_str(),
+                reason = %problem,
+                "a blocklist source was read and not written to disk, so the next start fetches \
+                 it again"
+            );
+            false
+        }
+        Err(error) => {
+            tracing::warn!(
+                source = source.id().as_str(),
+                reason = %error,
+                "writing a blocklist source to disk did not finish"
+            );
+            false
+        }
+    };
 
     (
         Outcome::Read {
             counts,
             body: checksum,
+            asked,
+            stored: kept,
         },
         Some(compiled),
     )
@@ -929,7 +1083,7 @@ fn say(source: &Source, outcome: &Outcome) {
         // "keeps what it had" is what this says once a compiled set is kept
         // (`02-atomic-list-compilation.md`). Nothing is kept yet, so the message does not
         // claim it. Found by review.
-        Outcome::Refused(why) => tracing::warn!(
+        Outcome::Refused { why, .. } => tracing::warn!(
             source = id,
             reason = %why,
             "a blocklist source was refused, so it keeps the content it had"
@@ -937,7 +1091,13 @@ fn say(source: &Source, outcome: &Outcome) {
         Outcome::Unreachable(why) => tracing::warn!(
             source = id,
             reason = why.as_str(),
-            "a blocklist source could not be reached"
+            "a blocklist source could not be reached, so it keeps the content it had"
+        ),
+        // A defect here rather than a problem there, so it says so rather than blaming the host.
+        Outcome::Failed(why) => tracing::error!(
+            source = id,
+            reason = why.as_str(),
+            "this build could not read what a blocklist source answered"
         ),
     }
 }
@@ -1015,9 +1175,12 @@ mod tests {
         // Then the sample, whose header declares the whole published file's count.
         std::fs::copy(&published, root.join("blocklists/ours.txt")).unwrap();
         let (outcome, compiled) = pass(None, &source, &roots, Some(&serving)).await;
-        let Outcome::Refused(why) = &outcome else {
+        let Outcome::Refused { why, body } = &outcome else {
             panic!("a sample of a published body was not refused: {outcome:?}");
         };
+        // The refusal names the body it refused, which is what a record carries so the same one is
+        // recognized next time.
+        assert!(body.is_some(), "a refused body was not named");
         // The gate's own value, so the numbers are there to read rather than words to parse.
         assert!(
             matches!(

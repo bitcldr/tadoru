@@ -487,9 +487,24 @@ pub struct Attempt {
     pub id: SourceId,
     pub checked_at: i64,
     pub state: State,
+    /// When a pass over it last worked. What staleness is measured from, and `None` for a source
+    /// that has never arrived. This field was not in the first draft, and without it one failed
+    /// pass makes every source look as though it never worked.
+    pub succeeded_at: Option<i64>,
     pub problem: Option<Refusal>,
+    /// What could not be reached, where that is what happened. `Refusal` is about a body that
+    /// arrived, so a host that is down needs its own field.
+    pub unreachable: Option<String>,
     /// The body this server refused, so the same one is recognized next time.
     pub refused: Option<Checksum>,
+}
+
+/// What the last pass over one source ended as. The four answers a pass gives.
+pub enum State {
+    Read,
+    Unchanged,
+    Refused,
+    Unreachable,
 }
 
 /// Why a compiled set was not made current.
@@ -589,7 +604,7 @@ with no filesystem and no server.
       The last of those is not in the list above: a set in another order is not a crash, it is a
       name that stops being blocked, which is worse to find out about.
 - [x] The three new paths in `00-project/05-storage-layout.md`, with scope, cost and secrecy
-      per row. `attempts.toml` has its row and not its writer yet, which is the task below it.
+      per row.
 - [x] The durable artifact write, which returns the flush error rather than warning. It is
       `store::publish`: a temporary file, a flush, a rename, and a flush of the directory whose
       failure is returned. The difference from `config::atomic::write` is beside it. For a config
@@ -640,8 +655,8 @@ with no filesystem and no server.
       where the URL they came from is the URL now configured, because a validator belongs to a
       resource. A stored body compiled under other settings is read again with no request, decided
       before the fetch rather than after a 304. A 304 answer ends the pass and republishes the set
-      on disk, which matters where the map has no entry for that source yet. (The refused body's
-      checksum waits for `attempts.toml`, which is its own task below.)
+      on disk, which matters where the map has no entry for that source yet. The refused body's
+      checksum travels on the refusal and lands in `attempts.toml`.
 - [ ] The expiry rule: a declared expiry shortens this source's interval down to
       `min_refresh_minutes`, a longer one changes nothing, and `refresh_hours` on the source
       wins over both. The record carries the declared number beside the one in use.
@@ -658,6 +673,29 @@ with no filesystem and no server.
       which compiles its body again with no request. The backoff is the fixed half minute the
       retry interval already carried rather than a growing one, because a source that is down
       stays down for hours and a homelab gains nothing from the arithmetic.
+- [x] `attempts.toml`: one record per source, written at the end of every pass. This task was not
+      in the list, and two ticked tasks above pointed at it as though it were. Added here rather
+      than left implied.
+      The types are `blocklist::record`, so whoever reports them does not depend on the crate that
+      fetches. `Attempt` carries when this server last asked, what happened, when a pass last
+      **worked**, the gate's own refusal with its numbers, and the body a gate refused. A pass that
+      failed keeps the time an earlier pass worked, because staleness is measured from that and one
+      failure would otherwise make every source look as though it had never worked. A pass that
+      could not reach a source keeps the body an earlier pass refused, because that is the body
+      `accept` names.
+      `State` is the four answers a pass gives, and `Unchanged` counts as a success: a source that
+      answers 304 for a year is current, and its content is a year old.
+      The file is written as soon as each source is done, not at the end of the sweep: the content
+      of a source becomes current the moment its pass finishes, so a crash later in the sweep would
+      leave new content beside the record of the pass before it. It is read at the start of a sweep,
+      record by record, so a record this build cannot read costs that record rather than the file.
+      What is refused as it is read: an id the configuration check refuses, because an id names a
+      file; a file naming more sources than this server carries; two records for one source; a
+      record whose fields disagree with its state; and a record dated ahead of this clock, which
+      would otherwise hold staleness at zero until the wall clock caught up.
+      Losing the file costs the history rather than nothing: every source reads as never checked
+      until the next pass, and the checksum an `accept` would name is gone. Five findings of the
+      review of this slice are in this paragraph.
 - [ ] The blocking line in `/api/health`, degraded while an enabled source is empty.
 - [ ] One pass at a time, sources sequential, the compile on a blocking thread, and a manual
       refresh refused while a pass runs.
