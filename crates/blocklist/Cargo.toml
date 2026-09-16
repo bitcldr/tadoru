@@ -12,8 +12,15 @@ thiserror.workspace = true
 # crate pure: no file is opened here.
 blake3.workspace = true
 
+# The record of a pass is a file an operator reads, so its shape carries the derives that write it
+# (`docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md`). Serializing bytes is not IO,
+# so this crate stays pure: `blocklist-sources` is what opens the file.
+serde.workspace = true
+
 [dev-dependencies]
 criterion.workspace = true
+# The record's own round trip through the format it is stored in.
+toml.workspace = true
 
 # The matcher choice is a measurement rather than an argument
 # (`docs/04-blocking-and-first-deploy/01-blocklist-engine.md`). `harness = false` because

@@ -32,6 +32,7 @@ pub mod gate;
 pub mod header;
 mod line;
 mod name;
+pub mod record;
 mod set;
 
 pub use compile::{
