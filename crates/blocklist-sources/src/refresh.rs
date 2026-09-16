@@ -77,6 +77,11 @@ pub enum Outcome {
         /// What shortens this source's interval, where the publisher asks for less than the
         /// configuration does (`02-atomic-list-compilation.md`).
         expires: Option<u32>,
+        /// When the body this compiled arrived, in seconds since the epoch.
+        ///
+        /// The body's own age, which is a different question from when a pass last worked. A body
+        /// compiled again out of the one on disk keeps the time that body arrived.
+        fetched: i64,
     },
     /// The origin says the body this server has is current. Nothing was read.
     ///
@@ -88,6 +93,8 @@ pub enum Outcome {
         /// The expiry the stored body's own header declared, in minutes. A 304 reads no header, so
         /// this is the one the artifact remembers.
         expires: Option<u32>,
+        /// When the body this source serves arrived, which is not now.
+        fetched: Option<i64>,
     },
     /// The body arrived and is not a list this server will use.
     ///
@@ -573,6 +580,18 @@ pub async fn keep_current(
             // now can tell a record about this configuration from one about the configuration before
             // it (`02-atomic-list-compilation.md`). Found by review.
             attempt.inputs = Some(source.inputs());
+            // And how old the body it serves is, which is a different question from when a pass
+            // last worked. A pass that read nothing leaves the time an earlier one recorded, which
+            // `after` carries forward (`02-atomic-list-compilation.md`).
+            // A pass that read nothing keeps what `after` carried forward, because the body it
+            // serves is still the body it had.
+            attempt.content_at = match &outcome {
+                Outcome::Read { fetched, .. } => Some(*fetched),
+                Outcome::Unchanged { fetched, .. } => (*fetched).or(attempt.content_at),
+                Outcome::Refused { .. } | Outcome::Unreachable(_) | Outcome::Failed(_) => {
+                    attempt.content_at
+                }
+            };
             if let Outcome::Read { stored, .. } = &outcome {
                 attempt.stored = *stored;
             }
@@ -888,8 +907,18 @@ pub async fn pass(
                 Ok(Fetched::NotModified) => {
                     let body = held.as_ref().map(|held| held.artifact.record.body);
                     let expires = held.as_ref().and_then(|held| held.artifact.record.expires);
+                    // When the body arrived, which is not now: the origin said the copy here is
+                    // current, so its age is the age it had.
+                    let fetched = held.as_ref().map(|held| held.artifact.record.fetched);
                     let compiled = held.map(|held| held.artifact.compiled(source.exceptions()));
-                    return (Outcome::Unchanged { body, expires }, compiled);
+                    return (
+                        Outcome::Unchanged {
+                            body,
+                            expires,
+                            fetched,
+                        },
+                        compiled,
+                    );
                 }
                 Err(Problem::TooLarge { bytes, limit }) => {
                     return (
@@ -1111,6 +1140,9 @@ async fn read_and_publish(
     // memory and the disk disagree until then, and the warning below is what says so.
     let state = roots.state.path.clone();
     let stored = compiled.clone();
+    // When this body arrived, kept before the record moves into the writer. It is what a report
+    // says about the age of the content, beside when a pass last worked.
+    let fetched = record.fetched;
     let written =
         tokio::task::spawn_blocking(move || store::publish(&state, &stored, &record, &body)).await;
     let kept = match written {
@@ -1141,6 +1173,7 @@ async fn read_and_publish(
             asked,
             stored: kept,
             expires: declared_for,
+            fetched,
         },
         Some(compiled),
     )

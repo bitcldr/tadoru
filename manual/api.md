@@ -1084,6 +1084,57 @@ curl -s --unix-socket $S -H "$A" \
 ]
 ```
 
+## Blocking
+
+### GET /api/blocking/sources
+
+What every blocklist source is doing.
+
+The answer to "why is this list not blocking", in one read. It comes from the two pointers the
+refresh task publishes and the running configuration, so it touches no file: an operator asking
+this in a loop costs a walk of at most 64 sources.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | array of [`SourceReport`](#schema-sourcereport) as `application/json` | Every source the configuration names |
+| 401 | [`Problem`](#schema-problem) as `application/json` | No credentials, or credentials this server does not accept |
+| 403 | [`Problem`](#schema-problem) as `application/json` | A caller whose role does not include this |
+| 503 | [`Problem`](#schema-problem) as `application/json` | This build keeps no lists current, so there is nothing to report |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/blocking/sources
+```
+
+```json
+[
+  {
+    "bytes": 5187248,
+    "checked_at": 1789137416,
+    "counts": {
+      "candidates": 224572,
+      "duplicates": 0,
+      "ignored": 13,
+      "invalid": 0,
+      "lines": 224585,
+      "unsupported": 0
+    },
+    "declared_expiry": 480,
+    "enabled": true,
+    "fetched_at": 1789137416,
+    "id": "hagezi-pro",
+    "interval_minutes": 480,
+    "last_pass": "read",
+    "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt",
+    "rules": 224572,
+    "state": "ok",
+    "succeeded_at": 1789137416
+  }
+]
+```
+
 ## Schemas
 
 <a id="schema-accountchangerow"></a>
@@ -1431,6 +1482,53 @@ What a first boot is asked for: the token, and who the first administrator is.
 | `password` | string | yes | Their password, at least 12 characters. There are no rules about which characters: length is what makes a password hard to guess. |
 | `token` | string | yes | The token from the file in the state root. |
 | `user` | string | yes | The name the first administrator will have: lower case letters, digits, and `-` `_` `.`, at most 64 characters. |
+
+<a id="schema-sourcecounts"></a>
+
+### SourceCounts
+
+What the reader made of one body.
+
+The six numbers the log line carries, so a report and a log line say the same thing. `rules`
+beside them is the count after the repeats are dropped.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `candidates` | integer | yes | Lines the reader was meant to make a rule of. |
+| `duplicates` | integer | yes | Lines whose name was already there. |
+| `ignored` | integer | yes | Comments, blank lines and real hosts mappings. |
+| `invalid` | integer | yes | Lines that look like a rule and hold no usable name. |
+| `lines` | integer | yes | Lines in the body, which is what `wc -l` says. |
+| `unsupported` | integer | yes | Lines in a syntax this build does not read. |
+
+<a id="schema-sourcereport"></a>
+
+### SourceReport
+
+One blocklist source, as an operator reads it.
+
+Everything the answer to "why is this list not blocking" needs, without reading a file: what the
+configuration says, what is serving, when the body arrived, when a pass last worked, and the
+numbers a gate refused it with.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `bytes` | integer | no | What that set costs to hold, in bytes. Beside the rule count because the two answer different questions. The sum over the sources is what an operator on a small machine reads before adding another list. |
+| `checked_at` | integer | no | When this server last asked the source, in seconds since the epoch. |
+| `counts` | [`SourceCounts`](#schema-sourcecounts) | no |  |
+| `declared_expiry` | integer | no | The expiry the publisher declares, in minutes, where they declare one. |
+| `duplicate_of` | string | no | The source that already held this body, where two sources hold one list. |
+| `enabled` | boolean | yes | Whether the running configuration names it. Always true today, because nothing is disabled yet: a source is in this list because the configuration holds it. |
+| `fetched_at` | integer | no | When the body it serves arrived, in seconds since the epoch. Not the same as `succeeded_at`. An origin that answers "your copy is current" for a year is checked every hour and its body is a year old. |
+| `id` | string | yes | The id the configuration gave it, which is the `block_list` column of a blocked query's row. |
+| `interval_minutes` | integer | no | How long until this source is read again, in minutes. |
+| `last_pass` | string | no | What the last pass over it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`. Absent where no pass has run under the settings this source names now, which is a source somebody just added and one whose settings just changed. |
+| `origin` | string | yes | Where it comes from: the URL, or the path inside the config root. |
+| `problem` | string | no | Why the last pass kept nothing, where it kept nothing. A gate's own numbers, or what could not be reached. |
+| `refused` | string | no | The body a gate refused, hashed, where this server read the whole of it. What `POST /api/blocking/sources/{id}/accept` names. A read that stopped at the size limit has none, because half a body has no checksum. |
+| `rules` | integer | no | Block rules in the set that is answering, and nothing where it is serving none. |
+| `state` | string | yes | What this source is serving: `ok`, `refused` or `empty`. `ok` means a set of its rules is answering queries. `refused` means it is serving nothing and a gate refused the body it read, which is the case an operator can decide about. `empty` is every other way of serving nothing: a source nothing has read yet, one whose host did not answer, and one whose body this build could not read. `last_pass` and `problem` say which. |
+| `succeeded_at` | integer | no | When a pass over it last worked, in seconds since the epoch. |
 
 <a id="schema-stillstored"></a>
 
