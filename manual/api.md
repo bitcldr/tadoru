@@ -1091,8 +1091,8 @@ curl -s --unix-socket $S -H "$A" \
 What every blocklist source is doing.
 
 The answer to "why is this list not blocking", in one read. It comes from the two pointers the
-refresh task publishes and the running configuration, so it touches no file: an operator asking
-this in a loop costs a walk of at most 64 sources.
+refresh task publishes and the running configuration, so the report itself reads no file: the
+credential a caller sends is read from `auth.sqlite` the same as on every other route.
 
 This takes no parameters and no body.
 
@@ -1100,8 +1100,7 @@ This takes no parameters and no body.
 | --- | --- | --- |
 | 200 | array of [`SourceReport`](#schema-sourcereport) as `application/json` | Every source the configuration names |
 | 401 | [`Problem`](#schema-problem) as `application/json` | No credentials, or credentials this server does not accept |
-| 403 | [`Problem`](#schema-problem) as `application/json` | A caller whose role does not include this |
-| 503 | [`Problem`](#schema-problem) as `application/json` | This build keeps no lists current, so there is nothing to report |
+| 503 | [`Problem`](#schema-problem) as `application/json` | Nothing keeps the lists current, so there is nothing to report |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -1111,26 +1110,29 @@ curl -s --unix-socket $S -H "$A" \
 ```json
 [
   {
-    "bytes": 5187248,
-    "checked_at": 1789137416,
-    "counts": {
-      "candidates": 224572,
-      "duplicates": 0,
-      "ignored": 13,
-      "invalid": 0,
-      "lines": 224585,
-      "unsupported": 0
-    },
-    "declared_expiry": 480,
-    "enabled": true,
-    "fetched_at": 1789137416,
     "id": "hagezi-pro",
     "interval_minutes": 480,
-    "last_pass": "read",
+    "last_attempt": {
+      "at": 1789137416,
+      "declared_expiry": 480,
+      "state": "read",
+      "succeeded_at": 1789137416
+    },
     "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt",
-    "rules": 224572,
-    "state": "ok",
-    "succeeded_at": 1789137416
+    "serving": {
+      "bytes": 5187248,
+      "counts": {
+        "candidates": 224572,
+        "duplicates": 0,
+        "ignored": 13,
+        "invalid": 0,
+        "lines": 224585,
+        "unsupported": 0
+      },
+      "fetched_at": 1789137416,
+      "rules": 224572
+    },
+    "state": "ok"
   }
 ]
 ```
@@ -1288,6 +1290,23 @@ Who somebody is, after they proved it.
 | `id` | string | yes | The account's immutable identifier, which is what a change to this account names. |
 | `role` | string | yes | `admin`, `operator` or `viewer`. |
 | `user` | string | yes | The name that account logs in with. |
+
+<a id="schema-lastattempt"></a>
+
+### LastAttempt
+
+What the last pass over one source did.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `at` | integer | yes | When that pass ran, in seconds since the epoch. A recompile of the stored body is a pass, and nothing was asked of the source in it. |
+| `declared_expiry` | integer | no | The expiry the publisher declared in the body that pass read, in minutes. |
+| `problem` | string | no | Why that pass kept nothing, where it kept nothing. A gate's own numbers, or what could not be reached. |
+| `refused` | string | no | The body that pass refused, hashed, where this server read the whole of it. What `POST /api/blocking/sources/{id}/accept` names. A read that stopped at the size limit has none, because half a body has no checksum. |
+| `same_body_as` | string | no | Another source that held the same body in that pass. One list under two names counts its names twice in every report. It is what that pass saw rather than a statement about now: two sources read in different passes are not compared. |
+| `state` | string | yes | What it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`. |
+| `stored` | boolean | no | Whether the content that pass made current also reached the disk. False is a full disk or a permission: the set is serving and a restart will not have it. |
+| `succeeded_at` | integer | no | When the source itself last answered, in seconds since the epoch. A 304 counts, because the origin answered. A recompile of the stored body does not: nothing was asked of the source, and counting it would report a host that has been down for a week as fresh. |
 
 <a id="schema-login"></a>
 
@@ -1471,6 +1490,19 @@ One revision, as the history shows it.
 | `store_names` | boolean | no | Whether the query log stores the name that was asked for. On by default, and turning it off stops new rows carrying it. |
 | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
 
+<a id="schema-serving"></a>
+
+### Serving
+
+The set of one source that is answering queries.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `bytes` | integer | yes | What it costs to hold, in bytes. The sum over the sources is what an operator on a small machine reads before adding another list. |
+| `counts` | [`SourceCounts`](#schema-sourcecounts) | yes | What the reader made of that body. |
+| `fetched_at` | integer | no | When the body it was compiled from arrived, in seconds since the epoch. The body's own age. An origin that answers "your copy is current" for a year is checked every hour and its body is a year old, so this and `last_attempt.succeeded_at` are two numbers. Absent where this server cannot say which body is serving, which is a restart after a pass whose write to disk failed. |
+| `rules` | integer | yes | Block rules in it. |
+
 <a id="schema-setup"></a>
 
 ### Setup
@@ -1489,8 +1521,9 @@ What a first boot is asked for: the token, and who the first administrator is.
 
 What the reader made of one body.
 
-The six numbers the log line carries, so a report and a log line say the same thing. `rules`
-beside them is the count after the repeats are dropped.
+The same six numbers the log line for that source carries, so a report and a log line say the
+same thing. `rules` is beside them in `serving`, because it is the count after the repeats are
+dropped rather than something the reader counted.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -1507,28 +1540,19 @@ beside them is the count after the repeats are dropped.
 
 One blocklist source, as an operator reads it.
 
-Everything the answer to "why is this list not blocking" needs, without reading a file: what the
-configuration says, what is serving, when the body arrived, when a pass last worked, and the
-numbers a gate refused it with.
+Three groups, because the fields answer three different questions and a flat row made them look
+like one. What is serving, what the last pass did, and when the next one is. A row that mixed
+them said "224,572 rules" beside "the publisher declares 480 minutes" for two different bodies.
+Found by review.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `bytes` | integer | no | What that set costs to hold, in bytes. Beside the rule count because the two answer different questions. The sum over the sources is what an operator on a small machine reads before adding another list. |
-| `checked_at` | integer | no | When this server last asked the source, in seconds since the epoch. |
-| `counts` | [`SourceCounts`](#schema-sourcecounts) | no |  |
-| `declared_expiry` | integer | no | The expiry the publisher declares, in minutes, where they declare one. |
-| `duplicate_of` | string | no | The source that already held this body, where two sources hold one list. |
-| `enabled` | boolean | yes | Whether the running configuration names it. Always true today, because nothing is disabled yet: a source is in this list because the configuration holds it. |
-| `fetched_at` | integer | no | When the body it serves arrived, in seconds since the epoch. Not the same as `succeeded_at`. An origin that answers "your copy is current" for a year is checked every hour and its body is a year old. |
 | `id` | string | yes | The id the configuration gave it, which is the `block_list` column of a blocked query's row. |
-| `interval_minutes` | integer | no | How long until this source is read again, in minutes. |
-| `last_pass` | string | no | What the last pass over it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`. Absent where no pass has run under the settings this source names now, which is a source somebody just added and one whose settings just changed. |
-| `origin` | string | yes | Where it comes from: the URL, or the path inside the config root. |
-| `problem` | string | no | Why the last pass kept nothing, where it kept nothing. A gate's own numbers, or what could not be reached. |
-| `refused` | string | no | The body a gate refused, hashed, where this server read the whole of it. What `POST /api/blocking/sources/{id}/accept` names. A read that stopped at the size limit has none, because half a body has no checksum. |
-| `rules` | integer | no | Block rules in the set that is answering, and nothing where it is serving none. |
-| `state` | string | yes | What this source is serving: `ok`, `refused` or `empty`. `ok` means a set of its rules is answering queries. `refused` means it is serving nothing and a gate refused the body it read, which is the case an operator can decide about. `empty` is every other way of serving nothing: a source nothing has read yet, one whose host did not answer, and one whose body this build could not read. `last_pass` and `problem` say which. |
-| `succeeded_at` | integer | no | When a pass over it last worked, in seconds since the epoch. |
+| `interval_minutes` | integer | no | How often this source is read, in minutes. The interval the last pass decided on, which is the source's own number, or the file's shortened by what the publisher declares. Not the time left before the next read, and not the half minute a source that did not answer is tried again on. |
+| `last_attempt` | [`LastAttempt`](#schema-lastattempt) | no |  |
+| `origin` | string | yes | Where it reads from now: the URL, or the path inside the config root. |
+| `serving` | [`Serving`](#schema-serving) | no |  |
+| `state` | string | yes | What this source is serving: `ok`, `refused` or `empty`. `ok` means a set of its rules is answering queries. `refused` means it is serving nothing and a gate refused the body it read, which is the case an operator can decide about. `empty` is every other way of serving nothing: a source nothing has read yet, one whose host did not answer, and one whose body this build could not read. `last_attempt` says which. |
 
 <a id="schema-stillstored"></a>
 

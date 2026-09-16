@@ -880,3 +880,46 @@ Decided 2026-09-15, while closing the two hardenings `01-blocklist-engine.md` as
     `lstat` walk, which leaves the race, and says so in a comment rather than pretending.
   - The next caller that needs `openat`, `fstatat` or `renameat` has a crate to use rather than a
     decision to make again.
+
+## ADR-031: The kernel's word on the socket also proves an operator for the blocklist routes (extends ADR-025)
+
+Decided 2026-09-16, with the routes that report and refresh a blocklist source.
+
+- **Context:** ADR-025 admits the kernel's peer credential on the socket for the configuration
+  routes and the revisions routes, and says "for nothing else". The blocking routes are neither.
+  So `ariadne blocklist status` and `ariadne blocklist refresh` against a running server would
+  need a token, which means a homelab operator with a shell needs an account before they can read
+  why a list stopped blocking. The same operator can already do both without the API: they own the
+  state root, so they can delete a compiled artifact and restart to force a refetch, and they can
+  edit `blocking.toml`. Extending an ADR by using it for something it excludes is how a decision
+  stops meaning anything, so this is a decision of its own rather than a quiet reading of that one.
+- **Decision:**
+  1. The peer credential proves a caller for `GET /api/blocking/sources`,
+     `POST /api/blocking/sources/{id}/refresh` and `POST /api/blocking/sources/{id}/accept`, and
+     for no other route this phase adds.
+  2. The rest of ADR-025 applies unchanged: two uids count, the role is `operator`, a credential
+     that arrives wins over the kernel's word, and the actor recorded is `uid:998` rather than a
+     name.
+  3. `accept` is in the list on purpose. It publishes a body no gate approved, and the operator who
+     can do that over the socket is the operator who can already write that body into
+     `blocklists/` with the server stopped. What the route adds is that they do not have to stop the
+     server, and that the body they accept is the one the record named rather than whatever the
+     publisher serves next.
+- **Why not a token for these:** a token is right for a program and wrong for a person at a shell.
+  The workflow these routes exist for is "a list stopped working, and I am on the machine". A
+  credential requirement there produces one of two things: an operator who makes an account to read
+  a report, or an operator who reads the state root's files by hand. Neither is better than the
+  kernel saying who connected.
+- **Consequences:**
+  - `GET /api/blocking/sources` is a read, so it follows ADR-025's reads: a reader role, and the
+    socket counts. It reports the origins of every list, the checksums of refused bodies and the
+    reasons a fetch failed, which is why it still needs a caller rather than being open like
+    `/api/health`.
+  - The two `POST` routes are bounded by the pass guard rather than by the credential. One pass at a
+    time, so a caller who asks twice is refused the second time
+    (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+  - A container that shares the runtime directory without the state root gains a refresh it does not
+    have offline, which is the same consequence ADR-025 wrote down for the configuration routes and
+    the same answer: nothing ships such an arrangement.
+  - When a TCP listener arrives with TLS (ADR-018), this does not travel with it, for ADR-025's
+    reason. The kernel has nothing to say about a caller on a network address.

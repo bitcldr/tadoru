@@ -142,6 +142,14 @@ pub struct Attempt {
     /// (`02-atomic-list-compilation.md`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_at: Option<i64>,
+    /// Where this pass read from: the URL, or the path inside the config root.
+    ///
+    /// Beside the fingerprint because the fingerprint does not carry it. A URL an operator corrects
+    /// leaves the old content serving, so the compiled bytes do not depend on the address, and a
+    /// record about the address before the correction is not a record about this source any more.
+    /// Found by review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     /// The fingerprint of the settings this pass was under.
     ///
     /// A record is keyed by id, and a compiled set is keyed by id **and** these settings. Without
@@ -188,6 +196,7 @@ impl Attempt {
             declared_expiry: None,
             interval_minutes: None,
             content_at: None,
+            origin: None,
             inputs: None,
             stored: true,
         }
@@ -208,6 +217,7 @@ impl Attempt {
             declared_expiry: None,
             interval_minutes: None,
             content_at: None,
+            origin: None,
             inputs: None,
             stored: true,
         }
@@ -235,6 +245,7 @@ impl Attempt {
             declared_expiry: None,
             interval_minutes: None,
             content_at: None,
+            origin: None,
             inputs: None,
             stored: true,
         }
