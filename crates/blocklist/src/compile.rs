@@ -52,6 +52,25 @@ impl core::fmt::Display for IdProblem {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceId(String);
 
+impl serde::Serialize for SourceId {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        out.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SourceId {
+    /// Through the same check a configuration file goes through, because an id names a file. A
+    /// record somebody edited by hand can hold anything, and `../../etc` as an id would decide
+    /// where a file is written.
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+
+        let text = String::deserialize(from)?;
+        Self::new(&text)
+            .map_err(|problem| D::Error::custom(format!("{text} is not an id: {problem}")))
+    }
+}
+
 impl SourceId {
     /// The longest id, in bytes.
     pub const MAX: usize = 40;
@@ -380,6 +399,39 @@ impl Checksum {
 
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
+    }
+}
+
+impl serde::Serialize for Checksum {
+    /// Hexadecimal, which is what a record on disk carries and what an operator copies into
+    /// `ariadne blocklist accept`.
+    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        out.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Checksum {
+    /// The same hexadecimal, back. Anything else is a refusal rather than a checksum of zeroes: a
+    /// wrong one would say a body this server never saw is the one it refused.
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+
+        let text = String::deserialize(from)?;
+        if text.len() != 64 {
+            return Err(D::Error::custom(format!(
+                "a checksum is 64 hexadecimal characters, and this is {}",
+                text.len()
+            )));
+        }
+        let mut bytes = [0u8; 32];
+        for (at, byte) in bytes.iter_mut().enumerate() {
+            let piece = text
+                .get(at * 2..at * 2 + 2)
+                .ok_or_else(|| D::Error::custom("a checksum is 64 hexadecimal characters"))?;
+            *byte = u8::from_str_radix(piece, 16)
+                .map_err(|_| D::Error::custom(format!("{piece} is not hexadecimal")))?;
+        }
+        Ok(Self(bytes))
     }
 }
 
