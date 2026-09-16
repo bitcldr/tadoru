@@ -95,6 +95,12 @@ pub struct Blocking {
     /// numbers nobody is keeping current reads exactly like a report of numbers somebody is. Found
     /// by review.
     pub refreshing: Arc<std::sync::atomic::AtomicBool>,
+    /// One pass over one source, for a refresh somebody asks for.
+    ///
+    /// The same handle the refresh task uses, so a refresh over the API and a refresh on the timer
+    /// are the same pass with the same publishing rules
+    /// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+    pub refresher: Option<Arc<blocklist_sources::Refresher>>,
 }
 
 impl Blocking {

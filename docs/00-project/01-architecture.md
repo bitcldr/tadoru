@@ -47,8 +47,14 @@ Dependency rules that prevent cycles (from external review):
 - `blocklist` is pure, the same way `dns-proto` is: no HTTP, no filesystem, no timer and no
   async. `pipeline` depends on it, so a TLS client must never be in it.
 - `api` depends on `blocklist` for the same reason `config` does: it reports what the compiled sets
-  hold and what the last pass over each source did, and those types are the pure half. Nothing in
-  `api` fetches or writes a list, and it never depends on `blocklist-sources`.
+  hold and what the last pass over each source did, and those types are the pure half. It also
+  depends on `blocklist-sources`, for one call: the pass a route asks for
+  (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`). The refresh task owns that work, so
+  a route asks it rather than reaching the files itself, which is the same shape as a route asking the
+  config manager for a revision rather than writing a file. The sentence here said `api` never depends
+  on `blocklist-sources`, which was written for the reporting route and claimed too much: review found
+  it one slice later. The rule that matters is ADR-029's, and it is unchanged. Nothing on the query
+  path depends on `blocklist-sources`: `pipeline` depends on `blocklist` and never on `api`.
 - `blocklist-sources` is the impure half: the HTTPS client, the file reader and the refresh
   timer. It depends on `blocklist` and on `config`, and nothing on the query path depends on
   it. The binary spawns its task and hands the query path the pointer that task writes to

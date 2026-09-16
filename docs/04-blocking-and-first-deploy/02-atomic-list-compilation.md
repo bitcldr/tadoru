@@ -816,16 +816,12 @@ with no filesystem and no server.
       that publishes in that moment can read as serving nothing beside a record whose pass worked.
       One pointer for both would put a report's reader in front of the sets every query reads, and
       the query path is the authority on what a query finds. The line agrees again one sweep later.
-- [ ] One pass at a time, sources sequential, the compile on a blocking thread, and a manual
-      refresh refused while a pass runs. **What is left is the refusal**, because nothing asks for a
-      refresh yet: the route below is what calls the guard, and this task is ticked with it.
-      The guard is built. It is `blocklist_sources::Passing`, one permit that the refresh task holds
-      for a whole sweep. A refresh somebody asks for calls `try_hold` and is refused rather than
-      queued: a caller who waited would hold a request open for as long as a sweep takes, and the
-      honest answer is that a pass is running and it is doing what they asked. The route has to hold
-      an **owned** permit and do the work in a task of its own, because a caller that goes away
-      cancels the handler and a borrowed permit would go with it while the pass it started carried on.
-      Found by review.
+- [x] One pass at a time, sources sequential, the compile on a blocking thread, and a manual
+      refresh refused while a pass runs. The guard is `blocklist_sources::Passing`, one permit that
+      the refresh task holds for a whole sweep. A refresh somebody asks for calls `try_hold` and is
+      refused with 409 rather than queued: a caller who waited would hold a request open for as long
+      as a sweep takes, and the honest answer is that a pass is running and it is doing what they
+      asked.
       The reason for one at a time is the machine rather than the map. A pass publishes one source at
       a time and every gate holds a body to what is serving, so two sweeps would be correct and
       expensive: a sweep is a fetch and a sort per source, and two at once on a homelab is a refresh
@@ -863,9 +859,39 @@ with no filesystem and no server.
       named is read inside the deletion rather than before it, so a revision landing while this
       waits for a thread cannot delete the files of a source an operator just added back. Four
       findings of the review of this slice are in this paragraph.
-- [ ] `GET /api/blocking/sources`, `POST /api/blocking/sources/{id}/refresh` and
-      `POST /api/blocking/sources/{id}/accept`, with the roles above. **The two `POST` routes are
-      what is left**, and the ADR below lands with them.
+- [x] `GET /api/blocking/sources`, `POST /api/blocking/sources/{id}/refresh` and
+      `POST /api/blocking/sources/{id}/accept`, with the roles above.
+      The two `POST` routes are one pass over one source, and they run the same pass the sweep runs:
+      `blocklist_sources::Refresher` holds what a pass needs, the refresh task takes it for the loop,
+      and the API takes it for a route. Two copies of "fetch, gate, publish, record" would be two
+      places to forget one of the rules.
+      A refresh answers the row that source has afterwards, which is the shape the list gives, because
+      a caller who asked for a refresh wants to know what it did. It is refused with 409 while a pass
+      is running, and it does not move the source's own due time: a refresh somebody asks for is extra
+      rather than a reschedule.
+      An accept names the body it accepts, by the checksum the record shows, and the caller sends it:
+      a route that took "whatever is refused now" would publish a body nobody looked at, because a
+      sweep can refuse a different body between an operator reading the number and asking for it. A
+      body refused now that is not the one named is a conflict that says which one it is holding.
+      It passes the continuity gate and nothing else, which is what this file says two sections above.
+      The first version turned four gates off, and review pointed out that the gates stop at the first
+      refusal: the operator had read one of the four and would have been accepting the other three
+      unread. It sends no validators and does not read the body on disk, because the body an operator
+      accepted is one this server refused and never stored.
+      An artifact on disk is held to the numbers this configuration uses before it is served, at a
+      start and on a 304. Without that, a limit an operator lowered never reached a source whose origin
+      keeps saying "your copy is current", and a pass that published under a revision that is over kept
+      being served from disk. Found by review.
+      A refresh that finished under a revision that is over answers a conflict rather than a row: what
+      the caller asked for did not happen. A pass that takes longer than the request waits answers 202
+      and carries on, because the layer above would otherwise answer its own empty 503 at thirty
+      seconds while a fetch has sixty. The record a manual pass writes keeps the interval the sweep is
+      using rather than a freshly computed one, and says nothing about duplicates, because that
+      comparison belongs to a sweep. Six findings of the review of this slice are in this paragraph and
+      the two above it.
+      Live: a refresh of a current source answered `unchanged`, a refresh of a source nobody
+      configured answered 404, an accept of a source the continuity gate refused published its rules,
+      and an accept where nothing was refused said so.
       `GET /api/blocking/sources` is built. It answers from the two pointers the refresh task
       publishes and the running configuration, so the report itself reads no file. A row is three
       groups rather than one flat list of fields, because they answer three questions: `serving` is
