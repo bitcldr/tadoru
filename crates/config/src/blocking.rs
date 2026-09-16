@@ -77,6 +77,7 @@ pub struct Source {
     subtree: bool,
     exceptions: Exceptions,
     refresh: Option<Duration>,
+    thresholds: Thresholds,
 }
 
 impl Source {
@@ -195,6 +196,7 @@ pub struct Blocking {
     entries: Rules,
     refresh: Duration,
     floor: Duration,
+    thresholds: Thresholds,
 }
 
 impl Default for Blocking {
@@ -210,6 +212,7 @@ impl Default for Blocking {
             entries: Rules::empty(),
             refresh: Duration::from_secs(u64::from(REFRESH_HOURS) * 60 * 60),
             floor: Duration::from_secs(u64::from(MIN_REFRESH_MINUTES) * 60),
+            thresholds: Thresholds::default(),
         }
     }
 }
@@ -226,11 +229,75 @@ pub const REFRESH_HOURS: u32 = 24;
 /// this machine decides what it can afford (`02-atomic-list-compilation.md`).
 pub const MIN_REFRESH_MINUTES: u32 = 60;
 
+/// The most bytes a compiled set may be allowed to take, as the file's own unit.
+///
+/// `usize` where the gates hold it, because a length is what it is, and `u64` here because that is
+/// what a number in a file is read as.
+const COMPILED_CEILING: u64 = blocklist::gate::Limits::COMPILED_BYTES_CEILING as u64;
+
 /// The longest interval a file can ask for, in hours.
 ///
 /// A year. Past that a number is a mistake rather than a cadence, and a source nobody reads for a
 /// decade is a source nobody notices is gone.
 const MAX_REFRESH_HOURS: u32 = 365 * 24;
+
+/// The numbers a body is held to, as far as one file or one source names them.
+///
+/// Every field is optional because there are three answers to "what is the floor for this source":
+/// the source's own number, the file's number, and the default for the kind of source it is. A
+/// missing number here means "the next answer down" rather than a value
+/// (`02-atomic-list-compilation.md`).
+///
+/// The defaults themselves live with the gates, in `blocklist::gate::Limits`, because the gates are
+/// what they are for. This type carries only what somebody wrote in a file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Thresholds {
+    bytes: Option<u64>,
+    invalid_percent: Option<u32>,
+    rules: Option<u32>,
+    share_percent: Option<u32>,
+    compiled_bytes: Option<u64>,
+    drift_percent: Option<u32>,
+}
+
+impl Thresholds {
+    /// The numbers to hold this source to, with this file's numbers behind them.
+    ///
+    /// The order is the source, then the file, then the default for the kind of source, for all six.
+    /// A number an operator wrote for one list is the most specific thing they said, so it wins, and
+    /// a number they wrote for the file is what they said about every list.
+    ///
+    /// The kind of source decides the defaults and nothing else. The first version also let a `path`
+    /// source ignore the file's `min_rules`, because the floor is there for a published list
+    /// answering with a maintenance page. Review pointed out that a number written at the top of a
+    /// file and quietly ignored for one source is worse than a refusal an operator can read: the
+    /// refusal names the source and both numbers, and `min_rules` on that source is the answer to it
+    /// (`02-atomic-list-compilation.md`).
+    fn over(self, file: Self, kind: blocklist::gate::Limits) -> blocklist::gate::Limits {
+        blocklist::gate::Limits {
+            bytes: self.bytes.or(file.bytes).unwrap_or(kind.bytes),
+            invalid_percent: self
+                .invalid_percent
+                .or(file.invalid_percent)
+                .unwrap_or(kind.invalid_percent),
+            rules: self.rules.or(file.rules).unwrap_or(kind.rules),
+            share_percent: self
+                .share_percent
+                .or(file.share_percent)
+                .unwrap_or(kind.share_percent),
+            compiled_bytes: usize::try_from(
+                self.compiled_bytes
+                    .or(file.compiled_bytes)
+                    .unwrap_or_else(|| u64::try_from(kind.compiled_bytes).unwrap_or(u64::MAX)),
+            )
+            .unwrap_or(kind.compiled_bytes),
+            drift_percent: self
+                .drift_percent
+                .or(file.drift_percent)
+                .unwrap_or(kind.drift_percent),
+        }
+    }
+}
 
 impl Blocking {
     /// The lists to block from, in the order the file names them.
@@ -246,6 +313,28 @@ impl Blocking {
     /// The shortest interval this server uses, whatever a publisher declares.
     pub fn refresh_floor(&self) -> Duration {
         self.floor
+    }
+
+    /// The numbers this file holds a published source to, before any source names its own.
+    ///
+    /// What the file itself asks for, which is what a report of the settings says. A source with a
+    /// number of its own is `limits_for`.
+    pub fn limits(&self) -> blocklist::gate::Limits {
+        self.thresholds
+            .over(Thresholds::default(), blocklist::gate::Limits::published())
+    }
+
+    /// The numbers to hold one of this file's sources to.
+    ///
+    /// The source's own number, then this file's, then the default for the kind of source. A
+    /// published list and a file in the config root have different defaults for the floor on rules,
+    /// so the kind is what decides where nothing is written (`02-atomic-list-compilation.md`).
+    pub fn limits_for(&self, source: &Source) -> blocklist::gate::Limits {
+        let kind = match source.origin {
+            Origin::Url(_) => blocklist::gate::Limits::published(),
+            Origin::Path(_) => blocklist::gate::Limits::from_a_file(),
+        };
+        source.thresholds.over(self.thresholds, kind)
     }
 
     /// The operator's own entries, compiled.
@@ -304,8 +393,27 @@ impl Blocking {
     /// `min_refresh_minutes` is not here: its ceiling is whatever `refresh_hours` says, so the
     /// prose names a setting rather than a number and there is nothing for that test to match.
     #[cfg(test)]
-    pub(crate) const DOCUMENTED_RANGES: &'static [(&'static str, u64, u64)] =
-        &[("refresh_hours", 1, MAX_REFRESH_HOURS as u64)];
+    pub(crate) const DOCUMENTED_RANGES: &'static [(&'static str, u64, u64)] = &[
+        ("refresh_hours", 1, MAX_REFRESH_HOURS as u64),
+        (
+            "max_source_bytes",
+            blocklist::gate::Limits::BYTES_FLOOR,
+            blocklist::gate::Limits::BYTES_CEILING,
+        ),
+        ("max_invalid_percent", 0, 100),
+        (
+            "min_rules",
+            1,
+            blocklist::gate::Limits::RULES_CEILING as u64,
+        ),
+        ("min_share_percent", 0, 100),
+        (
+            "max_compiled_bytes",
+            blocklist::gate::Limits::BYTES_FLOOR,
+            COMPILED_CEILING,
+        ),
+        ("max_count_drift_percent", 0, 100),
+    ];
 
     /// Parse and validate text that is this file, without reading a file.
     ///
@@ -358,6 +466,20 @@ impl Blocking {
             ));
         }
         let floor = Duration::from_secs(u64::from(floor_minutes) * 60);
+
+        // The numbers the gates are held to, where this file names any. Each one is checked here so
+        // that a revision carrying a number no gate could use is refused rather than serving
+        // (`02-atomic-list-compilation.md`).
+        let thresholds = thresholds_of(
+            raw.max_source_bytes,
+            raw.max_invalid_percent,
+            raw.min_rules,
+            raw.min_share_percent,
+            raw.max_compiled_bytes,
+            raw.max_count_drift_percent,
+            file,
+            None,
+        )?;
 
         let mut sources: Vec<Source> = Vec::with_capacity(named.len());
         for source in named {
@@ -434,6 +556,7 @@ impl Blocking {
             entries: compiler.finish().0,
             refresh,
             floor,
+            thresholds,
         })
     }
 }
@@ -481,13 +604,135 @@ fn source_of(raw: raw::Source, file: &Path, root: &Path) -> Result<Source, Confi
         .map(|hours| hours_of(hours, file, "refresh_hours", Some(&id)))
         .transpose()?;
 
+    let thresholds = thresholds_of(
+        raw.max_source_bytes,
+        raw.max_invalid_percent,
+        raw.min_rules,
+        raw.min_share_percent,
+        raw.max_compiled_bytes,
+        raw.max_count_drift_percent,
+        file,
+        Some(&id),
+    )?;
+
     Ok(Source {
         id,
         origin,
         subtree: raw.subtree.unwrap_or(true),
         exceptions,
         refresh,
+        thresholds,
     })
+}
+
+/// The six numbers a body is held to, checked.
+///
+/// One function for the file's own numbers and for a source's, because they are the same six
+/// settings with the same bounds. `who` is the source, where these are a source's numbers, so a
+/// refusal names it: a file holds up to 64 sources and a message naming only the key leaves an
+/// operator reading all of them.
+///
+/// Every bound has a low end as well as a high one. Zero bytes and zero rules are not settings an
+/// operator means: they are a source that can never pass, and a gate nothing passes blocks nothing
+/// (`02-atomic-list-compilation.md`).
+#[allow(clippy::too_many_arguments)]
+fn thresholds_of(
+    bytes: Option<u64>,
+    invalid_percent: Option<u32>,
+    rules: Option<u32>,
+    share_percent: Option<u32>,
+    compiled_bytes: Option<u64>,
+    drift_percent: Option<u32>,
+    file: &Path,
+    who: Option<&SourceId>,
+) -> Result<Thresholds, ConfigError> {
+    Ok(Thresholds {
+        bytes: bytes
+            .map(|value| {
+                bounded(
+                    value,
+                    blocklist::gate::Limits::BYTES_FLOOR,
+                    blocklist::gate::Limits::BYTES_CEILING,
+                    "bytes of body",
+                    file,
+                    "max_source_bytes",
+                    who,
+                )
+            })
+            .transpose()?,
+        invalid_percent: percent(invalid_percent, file, "max_invalid_percent", who)?,
+        rules: rules
+            .map(|value| {
+                bounded(
+                    u64::from(value),
+                    1,
+                    u64::from(blocklist::gate::Limits::RULES_CEILING),
+                    "rules",
+                    file,
+                    "min_rules",
+                    who,
+                )
+                .map(|value| u32::try_from(value).unwrap_or(blocklist::gate::Limits::RULES_CEILING))
+            })
+            .transpose()?,
+        share_percent: percent(share_percent, file, "min_share_percent", who)?,
+        compiled_bytes: compiled_bytes
+            .map(|value| {
+                bounded(
+                    value,
+                    blocklist::gate::Limits::BYTES_FLOOR,
+                    COMPILED_CEILING,
+                    "bytes of compiled set",
+                    file,
+                    "max_compiled_bytes",
+                    who,
+                )
+            })
+            .transpose()?,
+        drift_percent: percent(drift_percent, file, "max_count_drift_percent", who)?,
+    })
+}
+
+/// One number inside its bounds, or the refusal that says which bound it passed.
+fn bounded(
+    value: u64,
+    low: u64,
+    high: u64,
+    what: &str,
+    file: &Path,
+    setting: &str,
+    who: Option<&SourceId>,
+) -> Result<u64, ConfigError> {
+    if value < low || value > high {
+        let whose = match who {
+            Some(id) => format!("{id}: "),
+            None => String::new(),
+        };
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!("{whose}is {value}, and this server holds a source to {low} to {high} {what}"),
+        ));
+    }
+    Ok(value)
+}
+
+/// One percentage, which is nothing above a hundred.
+///
+/// Zero is allowed. `min_share_percent = 0` is how an operator turns the continuity gate off for a
+/// publisher who rewrites their list, and `max_invalid_percent = 0` is a list that has to be perfect.
+fn percent(
+    value: Option<u32>,
+    file: &Path,
+    setting: &str,
+    who: Option<&SourceId>,
+) -> Result<Option<u32>, ConfigError> {
+    value
+        .map(|value| {
+            bounded(u64::from(value), 0, 100, "percent", file, setting, who)
+                .map(|value| u32::try_from(value).unwrap_or(100))
+        })
+        .transpose()
 }
 
 /// A number of hours as a duration, bounded.
@@ -757,6 +1002,15 @@ impl From<&Blocking> for raw::Blocking {
                 refresh_hours: source
                     .refresh
                     .map(|every| u32::try_from(every.as_secs() / 3600).unwrap_or(u32::MAX)),
+                // A number this source named, and nothing where it named none. Writing the
+                // default back would turn "the file decides" into "this source decides", which
+                // an export then makes permanent.
+                max_source_bytes: source.thresholds.bytes,
+                max_invalid_percent: source.thresholds.invalid_percent,
+                min_rules: source.thresholds.rules,
+                min_share_percent: source.thresholds.share_percent,
+                max_compiled_bytes: source.thresholds.compiled_bytes,
+                max_count_drift_percent: source.thresholds.drift_percent,
             })
             .collect();
         let entries = |kept: &[Entry]| {
@@ -774,6 +1028,12 @@ impl From<&Blocking> for raw::Blocking {
             min_refresh_minutes: Some(
                 u32::try_from(checked.floor.as_secs() / 60).unwrap_or(MIN_REFRESH_MINUTES),
             ),
+            max_source_bytes: checked.thresholds.bytes,
+            max_invalid_percent: checked.thresholds.invalid_percent,
+            min_rules: checked.thresholds.rules,
+            min_share_percent: checked.thresholds.share_percent,
+            max_compiled_bytes: checked.thresholds.compiled_bytes,
+            max_count_drift_percent: checked.thresholds.drift_percent,
             source: Some(source),
             block: Some(entries(&checked.blocks)),
             allow: Some(entries(&checked.allows)),
@@ -794,6 +1054,129 @@ mod tests {
 
     fn key(text: &str) -> Key {
         Key::from(&Name::new(text.as_bytes()).expect("a name"))
+    }
+
+    /// The numbers a body is held to: the source's, then the file's, then the kind's default.
+    #[test]
+    fn a_threshold_comes_from_the_source_then_the_file_then_the_kind() {
+        let file = checked(
+            r#"
+min_rules = 40
+max_invalid_percent = 30
+
+[[source]]
+id = "theirs"
+url = "https://lists.example.com/l.txt"
+
+[[source]]
+id = "strict"
+url = "https://lists.example.com/s.txt"
+min_rules = 5000
+max_invalid_percent = 1
+
+[[source]]
+id = "ours"
+path = "blocklists/ours.txt"
+"#,
+        )
+        .expect("a checked file");
+
+        let of = |id: &str| {
+            let source = file
+                .sources()
+                .iter()
+                .find(|source| source.id().as_str() == id)
+                .expect("the source");
+            file.limits_for(source)
+        };
+
+        // The file's numbers, where the source names none.
+        assert_eq!(of("theirs").rules, 40);
+        assert_eq!(of("theirs").invalid_percent, 30);
+        // And the defaults for everything the file names none of.
+        assert_eq!(of("theirs").bytes, blocklist::gate::Limits::BYTES);
+        assert_eq!(
+            of("theirs").share_percent,
+            blocklist::gate::Limits::SHARE_PERCENT
+        );
+
+        // The source's own numbers win.
+        assert_eq!(of("strict").rules, 5000);
+        assert_eq!(of("strict").invalid_percent, 1);
+
+        // A file in the config root is held to the file's numbers the same as anybody else. Its
+        // default floor is the one rule of a file somebody typed, and that is a default rather than
+        // an exception: a number at the top of the file wins over it. Found by review.
+        assert_eq!(of("ours").rules, 40);
+        assert_eq!(of("ours").invalid_percent, 30);
+        let bare_file = checked(
+            r#"
+[[source]]
+id = "ours"
+path = "blocklists/ours.txt"
+"#,
+        )
+        .expect("a checked file");
+        assert_eq!(
+            bare_file.limits_for(&bare_file.sources()[0]).rules,
+            blocklist::gate::Limits::RULES_FROM_A_FILE,
+            "a file in the config root is what somebody typed"
+        );
+
+        // Nothing named at all is the published defaults.
+        let bare = checked(
+            r#"
+[[source]]
+id = "theirs"
+url = "https://lists.example.com/l.txt"
+"#,
+        )
+        .expect("a checked file");
+        assert_eq!(
+            bare.limits_for(&bare.sources()[0]),
+            blocklist::gate::Limits::published()
+        );
+    }
+
+    /// A threshold outside its bounds is refused, and the message names the source.
+    #[test]
+    fn a_threshold_outside_its_bounds_is_refused() {
+        let of = |line: &str| {
+            checked(&format!(
+                "[[source]]\nid = \"theirs\"\nurl = \"https://lists.example.com/l.txt\"\n{line}\n"
+            ))
+            .expect_err("a number no gate could use")
+            .to_string()
+        };
+
+        // A percentage above a hundred is a gate nothing passes.
+        let said = of("max_invalid_percent = 101");
+        assert!(said.contains("theirs"), "{said}");
+        assert!(said.contains("101"), "{said}");
+        assert!(said.contains("max_invalid_percent"), "{said}");
+
+        // A floor of no rules is a body that can never fail, which is not a floor.
+        assert!(of("min_rules = 0").contains("min_rules"));
+        // And a floor past every published list is one nothing passes.
+        assert!(of("min_rules = 20000000").contains("min_rules"));
+        // A body of no bytes, and a body bigger than this machine holds.
+        assert!(of("max_source_bytes = 0").contains("max_source_bytes"));
+        assert!(of("max_source_bytes = 1099511627776").contains("max_source_bytes"));
+        assert!(of("max_compiled_bytes = 0").contains("max_compiled_bytes"));
+        assert!(of("min_share_percent = 200").contains("min_share_percent"));
+        assert!(of("max_count_drift_percent = 101").contains("max_count_drift_percent"));
+
+        // The file's own numbers are held to the same bounds, and that refusal names no source.
+        let said = checked("max_invalid_percent = 101\n").expect_err("the same bound");
+        assert!(said.to_string().contains("101"), "{said}");
+
+        // Zero is a number an operator can mean for the two shares. It turns the continuity gate
+        // off for a publisher who rewrites their list.
+        let file = checked(
+            "min_share_percent = 0\n\n[[source]]\nid = \"theirs\"\nurl = \"https://l.example.com/l\"\n",
+        )
+        .expect("zero is a share somebody means");
+        assert_eq!(file.limits_for(&file.sources()[0]).share_percent, 0);
     }
 
     /// A file with every field set reads into the value the server runs on.
@@ -1137,8 +1520,11 @@ name = "clicks.example.com"
     /// time a write path used it.
     #[test]
     fn a_checked_value_turns_back_into_the_shape_of_the_file() {
-        let text = "[[source]]\nid = \"one\"\nurl = \"https://example.com/a\"\n\
-                    exceptions = \"global\"\n\
+        let text = "max_invalid_percent = 9\nmin_rules = 7\n\
+                    [[source]]\nid = \"one\"\nurl = \"https://example.com/a\"\n\
+                    exceptions = \"global\"\nmin_share_percent = 3\n\
+                    max_source_bytes = 2048\nmax_compiled_bytes = 4096\n\
+                    max_count_drift_percent = 11\nmax_invalid_percent = 12\nmin_rules = 13\n\
                     [[block]]\nname = \"ads.example.net\"\nnote = \"the television\"\n\
                     [[allow]]\nname = \"clicks.example.com\"\n";
         let blocking = checked(text).expect("a good file");
@@ -1150,6 +1536,23 @@ name = "clicks.example.com"
             assert_eq!(source[0].id.as_deref(), Some("one"));
             assert_eq!(source[0].exceptions.as_deref(), Some("global"));
             assert_eq!(source[0].path, None);
+            // Every number the source named, and nothing it did not. A conversion that wrote a
+            // default back would turn "the file decides this" into "this source decides this", and
+            // an export of the file would make that permanent. Found by review.
+            assert_eq!(source[0].min_share_percent, Some(3));
+            assert_eq!(source[0].max_source_bytes, Some(2048));
+            assert_eq!(source[0].max_compiled_bytes, Some(4096));
+            assert_eq!(source[0].max_count_drift_percent, Some(11));
+            assert_eq!(source[0].max_invalid_percent, Some(12));
+            assert_eq!(source[0].min_rules, Some(13));
+
+            // And the file's own two, with the four it did not name still absent.
+            assert_eq!(raw.max_invalid_percent, Some(9));
+            assert_eq!(raw.min_rules, Some(7));
+            assert_eq!(raw.max_source_bytes, None);
+            assert_eq!(raw.min_share_percent, None);
+            assert_eq!(raw.max_compiled_bytes, None);
+            assert_eq!(raw.max_count_drift_percent, None);
 
             let block = raw.block.as_ref().expect("the block entries");
             assert_eq!(block.len(), 1);

@@ -46,13 +46,6 @@ pub const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// (`01-blocklist-engine.md`).
 const JITTER: u32 = 10;
 
-/// The most decoded bytes one source may hold.
-///
-/// The biggest list on offer is Hagezi's threat feed at about 46 megabytes of text, so this is
-/// room for it and a bound on what a source can ask this machine to hold
-/// (`02-atomic-list-compilation.md`).
-pub const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
-
 /// How long one fetch may take.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -110,6 +103,13 @@ pub enum Outcome {
         /// refusal happened before a whole body arrived, which is the size gate
         /// (`02-atomic-list-compilation.md`).
         body: Option<blocklist::Checksum>,
+        /// The expiry the publisher declared in the body this refused, in minutes.
+        ///
+        /// A refused body still says when the publisher changes their file, and the fix for
+        /// whatever the gate refused arrives on that cadence. So a list declaring an hour is asked
+        /// again in an hour rather than tomorrow. `None` where no header was read, which is a
+        /// refusal from before the body was whole.
+        expires: Option<u32>,
     },
     /// The source could not be reached at all.
     Unreachable(String),
@@ -152,13 +152,9 @@ fn declared_expiry(outcome: &Outcome) -> Option<u32> {
     match outcome {
         Outcome::Read { expires, .. } => *expires,
         Outcome::Unchanged { expires, .. } => *expires,
-        Outcome::Refused { .. } | Outcome::Unreachable(_) | Outcome::Failed(_) => None,
+        Outcome::Refused { expires, .. } => *expires,
+        Outcome::Unreachable(_) | Outcome::Failed(_) => None,
     }
-}
-
-/// The blocking configuration of the revision that is running.
-fn snapshot_of(live: &Arc<Live>) -> config::blocking::Blocking {
-    live.snapshot().blocking.clone()
 }
 
 /// Publish what is already on disk, so a start blocks before it fetches anything.
@@ -250,6 +246,9 @@ enum Arrived {
 /// A URL edit, or a change to a setting the compiled bytes depend on, makes the source due now: the
 /// old deadline was for the old address (`02-atomic-list-compilation.md`). Found by review, which
 /// pointed out that fixing a typo in a URL waited a day.
+/// The numbers the gates hold the source to are in it for the same reason. An operator who lowers a
+/// floor is fixing a refusal they just read, and a version of this that kept the deadline made them
+/// wait a day to find out whether the fix worked. Found by review.
 #[derive(Debug, Clone)]
 struct Deadline {
     /// When the source is next read.
@@ -258,12 +257,14 @@ struct Deadline {
     inputs: blocklist::Checksum,
     /// The place it was set to read from.
     origin: Origin,
+    /// The numbers a body of this source has to pass.
+    limits: gate::Limits,
 }
 
 impl Deadline {
-    /// Whether this deadline is still one for this source.
-    fn stands_for(&self, source: &Source) -> bool {
-        self.inputs == source.inputs() && &self.origin == source.origin()
+    /// Whether this deadline is still one for this source under these numbers.
+    fn stands_for(&self, source: &Source, limits: gate::Limits) -> bool {
+        self.inputs == source.inputs() && &self.origin == source.origin() && self.limits == limits
     }
 }
 
@@ -293,7 +294,11 @@ pub async fn keep_current(
         // afterwards marked a revision that landed while the pass ran as one this had already
         // done, and its change then waited a day. Found by review.
         let running = live.revision();
-        let sources: Vec<Source> = live.snapshot().blocking.sources().to_vec();
+        // One snapshot for the whole sweep. A source and the numbers it is held to have to come
+        // from the same revision: reading the sources here and the file's numbers again later
+        // combined a source from one revision with a threshold from another. Found by review.
+        let blocking = live.snapshot().blocking.clone();
+        let sources: Vec<Source> = blocking.sources().to_vec();
         if sources.is_empty() {
             tracing::debug!("no blocklist source is configured, so there is nothing to fetch");
         }
@@ -328,9 +333,10 @@ pub async fn keep_current(
             // settings changed, the source is due now, because the old deadline was for the old
             // address. Waiting a day to fetch a URL somebody just fixed is the bug review found
             // here (`02-atomic-list-compilation.md`).
+            let limits = blocking.limits_for(source);
             if let Some(deadline) = due.get(source.id())
                 && deadline.at > tokio::time::Instant::now()
-                && deadline.stands_for(source)
+                && deadline.stands_for(source, limits)
             {
                 continue;
             }
@@ -340,10 +346,7 @@ pub async fn keep_current(
             let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
             let serving = held.load().get(&key).map(|set| set.rules.clone());
             let (outcome, mut compiled) =
-                pass(fetcher.as_ref(), source, &roots, serving.as_ref()).await;
-            // A source that did not arrive is tried again soon rather than tomorrow. The first
-            // pass of a boot often runs before the network is up, and waiting a day for that is
-            // a server that blocks nothing all day (`02-atomic-list-compilation.md`).
+                pass(fetcher.as_ref(), source, &roots, serving.as_ref(), limits).await;
             // When this source is next due, and how long that leaves before the next wake-up. A
             // source that did not arrive is tried again soon rather than tomorrow: the first pass
             // of a boot often runs before the network is up, and waiting a day for that is a
@@ -356,7 +359,7 @@ pub async fn keep_current(
             // refused body could hold this server at 30-second requests. Found by review.
             let every = match matches!(outcome, Outcome::Unreachable(_)) {
                 true => RETRY,
-                false => interval_for(source, &snapshot_of(&live), declared_expiry(&outcome)),
+                false => interval_for(source, &blocking, declared_expiry(&outcome)),
             };
             let wait = next(every);
             due.insert(
@@ -365,6 +368,7 @@ pub async fn keep_current(
                     at: tokio::time::Instant::now() + wait,
                     inputs: source.inputs(),
                     origin: source.origin().clone(),
+                    limits,
                 },
             );
             tracing::debug!(
@@ -383,6 +387,10 @@ pub async fn keep_current(
                 named.id() == source.id()
                     && named.inputs() == source.inputs()
                     && named.origin() == source.origin()
+                    // And under the same numbers. A pass that gated a body against the numbers of
+                    // an older revision publishes content this one may refuse, and the next pass
+                    // over that source is a day away. Found by review.
+                    && snapshot.blocking.limits_for(named) == limits
             });
             drop(snapshot);
             if !still_wanted {
@@ -455,7 +463,7 @@ pub async fn keep_current(
                 Outcome::Unchanged { .. } => {
                     record::Attempt::worked(source.id().clone(), record::State::Unchanged, now)
                 }
-                Outcome::Refused { why, body } => {
+                Outcome::Refused { why, body, .. } => {
                     record::Attempt::refused(source.id().clone(), now, why.clone(), *body)
                 }
                 Outcome::Unreachable(why) => {
@@ -643,6 +651,7 @@ pub async fn pass(
     source: &Source,
     roots: &Roots,
     serving: Option<&Rules>,
+    limits: gate::Limits,
 ) -> (Outcome, Option<Compiled>) {
     // What this source has on disk. Reading it is a file of tens of megabytes and a hash over it,
     // so it happens on a blocking thread rather than on the runtime's own.
@@ -707,6 +716,7 @@ pub async fn pass(
             },
             named,
             None,
+            limits,
         )
         .await;
     }
@@ -745,7 +755,7 @@ pub async fn pass(
                 url: url.clone(),
                 etag: validators.and_then(|record| record.etag.clone()),
                 modified: validators.and_then(|record| record.modified.clone()),
-                limit: MAX_SOURCE_BYTES,
+                limit: limits.bytes,
                 timeout: FETCH_TIMEOUT,
             };
             match fetcher.fetch(&asking).await {
@@ -778,8 +788,10 @@ pub async fn pass(
                         // No checksum: the read stopped at the limit, so this server never held
                         // the whole body to hash.
                         Outcome::Refused {
-                            why: gate::Refusal::TooLarge { bytes, limit },
+                            why: gate::Refusal::TooLargeToRead { read: bytes, limit },
                             body: None,
+                            // No header either: the read stopped at the limit.
+                            expires: None,
                         },
                         None,
                     );
@@ -792,9 +804,8 @@ pub async fn pass(
             // thread stalls every query that thread was going to answer. Found by review.
             let root = roots.config.path.clone();
             let inside = path.clone();
-            match tokio::task::spawn_blocking(move || read_source(&root, &inside, MAX_SOURCE_BYTES))
-                .await
-            {
+            let cap = limits.bytes;
+            match tokio::task::spawn_blocking(move || read_source(&root, &inside, cap)).await {
                 Ok(Ok((bytes, local))) => Arrived::File { bytes, local },
                 // The same answers a fetch gives, so a file past the limit is refused rather
                 // than reported as a file that could not be reached. Found by review.
@@ -803,8 +814,10 @@ pub async fn pass(
                         // No checksum: the read stopped at the limit, so this server never held
                         // the whole body to hash.
                         Outcome::Refused {
-                            why: gate::Refusal::TooLarge { bytes, limit },
+                            why: gate::Refusal::TooLargeToRead { read: bytes, limit },
                             body: None,
+                            // No header either: the read stopped at the limit.
+                            expires: None,
                         },
                         None,
                     );
@@ -820,21 +833,12 @@ pub async fn pass(
         }
     };
 
-    read_and_publish(source, roots, fetched, named, baseline).await
+    read_and_publish(source, roots, fetched, named, baseline, limits).await
 }
-
-/// What a source of this kind is allowed to be.
 ///
 /// A file in the config root differs from a published list in one number: the floor. Three names
 /// somebody typed are three names they meant, and a published body of three names is a body that
 /// arrived broken (`02-atomic-list-compilation.md`).
-fn limits_for(origin: &Origin) -> gate::Limits {
-    match origin {
-        Origin::Url(_) => gate::Limits::published(),
-        Origin::Path(_) => gate::Limits::from_a_file(),
-    }
-}
-
 /// Read a body, gate it, compile it, and write the pair.
 ///
 /// The second half of a pass, and its own function because two doors reach it: a body that
@@ -845,6 +849,7 @@ async fn read_and_publish(
     arrived: Arrived,
     named: String,
     current: Option<Rules>,
+    limits: gate::Limits,
 ) -> (Outcome, Option<Compiled>) {
     // Whether this pass asked the source for these bytes. A stored body is one this server already
     // had, so nothing was asked and the record says so.
@@ -907,12 +912,10 @@ async fn read_and_publish(
     let declared_for = record.expires;
 
     let reading = source.reading();
-    let origin = source.origin().clone();
     // One copy of the bytes, read on one thread and written on another. A blocklist body is
     // megabytes, so cloning it to hand to the writer is a copy nobody needs.
     let body = Arc::new(body);
     let reading_body = Arc::clone(&body);
-    let limits = limits_for(&origin);
     let size = u64::try_from(body.len()).unwrap_or(u64::MAX);
     let read = tokio::task::spawn_blocking(move || {
         let mut compiler = Compiler::new(reading);
@@ -933,6 +936,7 @@ async fn read_and_publish(
                 Outcome::Refused {
                     why,
                     body: Some(checksum),
+                    expires: declared_for,
                 },
                 None,
             );
@@ -981,6 +985,7 @@ async fn read_and_publish(
             Outcome::Refused {
                 why,
                 body: Some(checksum),
+                expires: declared_for,
             },
             None,
         );
@@ -1316,29 +1321,6 @@ fn say(source: &Source, outcome: &Outcome) {
 mod tests {
     use super::*;
 
-    fn published() -> Origin {
-        Origin::Url(String::from("https://example.com/l"))
-    }
-
-    fn ours() -> Origin {
-        Origin::Path(std::path::PathBuf::from("blocklists/ours.txt"))
-    }
-
-    /// A source of only allow rules blocks nothing, whatever its rule count says.
-    ///
-    /// The gates themselves are unit-tested in `blocklist::gate`, which is where they live: they
-    /// are a function of their arguments and nothing else. What is left here is that this crate
-    /// calls them with the right arguments, which a pass over a real body is what shows.
-    #[test]
-    fn the_limits_a_source_is_held_to_follow_its_kind() {
-        assert_eq!(limits_for(&published()).rules, gate::Limits::RULES);
-        assert_eq!(
-            limits_for(&ours()).rules,
-            gate::Limits::RULES_FROM_A_FILE,
-            "a file in the config root is what somebody typed"
-        );
-    }
-
     /// A body far short of the count its own header declares is refused, with both numbers.
     ///
     /// The sampled fixture is that shape already: a published header over a sample of the body
@@ -1375,7 +1357,7 @@ mod tests {
         // from nothing. Found by review of a test that began with an empty state root.
         let good: String = (0..500).map(|at| format!("n{at}.example.com\n")).collect();
         std::fs::write(root.join("blocklists/ours.txt"), &good).unwrap();
-        let (first, held_now) = pass(None, &source, &roots, None).await;
+        let (first, held_now) = pass(None, &source, &roots, None, gate::Limits::published()).await;
         assert!(matches!(first, Outcome::Read { .. }), "{first:?}");
         let serving = held_now.expect("a compiled set").rules;
         let paths = store::Paths::of(&roots.state.path, source.id());
@@ -1383,8 +1365,15 @@ mod tests {
 
         // Then the sample, whose header declares the whole published file's count.
         std::fs::copy(&published, root.join("blocklists/ours.txt")).unwrap();
-        let (outcome, compiled) = pass(None, &source, &roots, Some(&serving)).await;
-        let Outcome::Refused { why, body } = &outcome else {
+        let (outcome, compiled) = pass(
+            None,
+            &source,
+            &roots,
+            Some(&serving),
+            gate::Limits::published(),
+        )
+        .await;
+        let Outcome::Refused { why, body, .. } = &outcome else {
             panic!("a sample of a published body was not refused: {outcome:?}");
         };
         // The refusal names the body it refused, which is what a record carries so the same one is
@@ -1456,7 +1445,7 @@ mod tests {
             config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
         let source = blocking.sources().first().expect("the source").clone();
 
-        let (outcome, _) = pass(None, &source, &roots, None).await;
+        let (outcome, _) = pass(None, &source, &roots, None, gate::Limits::published()).await;
         assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
 
         let found = store::held(&roots.state.path, source.id()).expect("a pair");
@@ -1548,7 +1537,7 @@ mod tests {
             config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
         let source = blocking.sources().first().expect("the source");
 
-        let (outcome, compiled) = pass(None, source, &roots, None).await;
+        let (outcome, compiled) = pass(None, source, &roots, None, gate::Limits::published()).await;
         let Outcome::Read { counts, .. } = &outcome else {
             panic!("a published list did not read: {outcome:?}");
         };
@@ -1607,7 +1596,8 @@ mod tests {
         let source = blocking.sources().first().expect("the source").clone();
 
         // The pass, which reads the file and writes the pair.
-        let (outcome, compiled) = pass(None, &source, &roots, None).await;
+        let (outcome, compiled) =
+            pass(None, &source, &roots, None, gate::Limits::published()).await;
         assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
         let compiled = compiled.expect("a compiled set");
 
@@ -1951,15 +1941,29 @@ mod tests {
             at: tokio::time::Instant::now() + Duration::from_secs(3600),
             inputs: before.inputs(),
             origin: before.origin().clone(),
+            limits: gate::Limits::published(),
         };
-        assert!(deadline.stands_for(&before));
+        let same = gate::Limits::published();
+        assert!(deadline.stands_for(&before, same));
         assert!(
-            !deadline.stands_for(&of("https://lists.example.com/two.txt", true)),
+            !deadline.stands_for(&of("https://lists.example.com/two.txt", true), same),
             "a URL somebody fixed is read now rather than tomorrow"
         );
         assert!(
-            !deadline.stands_for(&of("https://lists.example.com/one.txt", false)),
+            !deadline.stands_for(&of("https://lists.example.com/one.txt", false), same),
             "a compile setting that changed empties the source until it is read again"
+        );
+        // A threshold an operator just changed is read now as well. They are fixing a refusal they
+        // read a minute ago, and a day is not an answer to that. Found by review.
+        assert!(
+            !deadline.stands_for(
+                &before,
+                gate::Limits {
+                    rules: 40,
+                    ..gate::Limits::published()
+                }
+            ),
+            "a floor somebody lowered is tried now"
         );
     }
 

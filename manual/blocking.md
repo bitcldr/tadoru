@@ -140,22 +140,27 @@ space in it. `invalid` in the thousands is not a list at all.
 Six gates decide whether a new body is worth serving, and a body that fails one keeps what the
 source had. The log line names the numbers, so you can see which gate and by how much:
 
-| The gate               | Refuses a body that                                                    |
-| ---------------------- | ---------------------------------------------------------------------- |
-| Size                   | Holds more than 64 mebibytes of text                                   |
-| Not a list             | Has more than one rule line in five that is not a name                 |
-| Floor                  | Compiles to fewer than 100 block rules. A file of your own needs 1      |
-| Declared count         | Arrives with more than 5 percent fewer rule lines than its header declares |
-| Continuity             | Keeps fewer than half the rules the source had before                   |
-| Compiled size          | Compiles to more than 256 mebibytes                                     |
+| The gate               | Refuses a body that                                                    | The setting               |
+| ---------------------- | ---------------------------------------------------------------------- | ------------------------- |
+| Size                   | Holds more than 64 mebibytes of text                                   | `max_source_bytes`        |
+| Not a list             | Has more than one rule line in five that is not a name                 | `max_invalid_percent`     |
+| Floor                  | Compiles to fewer than 100 block rules. A file of your own needs 1      | `min_rules`               |
+| Declared count         | Arrives with more than 5 percent fewer rule lines than its header declares | `max_count_drift_percent` |
+| Continuity             | Keeps fewer than half the rules the source had before                   | `min_share_percent`       |
+| Compiled size          | Compiles to more than 256 mebibytes                                     | `max_compiled_bytes`      |
+
+Each of those six is a setting in `blocking.toml` and a key on one source, and a source's own
+number wins. So a publisher who lists forty names gets `min_rules = 40` on their own source and
+everybody else keeps the hundred. [configuration.md](configuration.md) has the defaults and the
+ranges.
 
 A rule line is any line the reader was meant to make a rule of, so a comment and a blank line
 count towards neither side of that share. A hosts line naming three names is three rule lines.
 
 An error page from a publisher's web server fails the second gate, and usually the third as well.
 A download a proxy cut short fails the fourth, which is the one the others let through. A
-publisher who cleaned their list fails the fifth, and the way past that is coming with the rest of
-the blocking work.
+publisher who cleaned their list fails the fifth, and `min_share_percent = 0` on that source is how
+you let them.
 
 The publisher's own header adds three facts. The count is the gate above. The title and the
 version go in the record, so a question about one bad rule starts with which version of which
