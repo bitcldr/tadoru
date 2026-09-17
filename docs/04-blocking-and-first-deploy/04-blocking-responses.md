@@ -35,7 +35,7 @@ Three documents carry the rules this feature has to keep.
 [RFC 8020](https://datatracker.ietf.org/doc/html/rfc8020) says what NXDOMAIN means for the
 names under the one asked for.
 
-### The three modes
+### The four modes
 
 `blocking.toml` carries the mode, and this feature carries one for the whole server.
 `06-client-groups.md` makes it a setting per group, which needs the groups it builds. Until
@@ -324,13 +324,21 @@ server already promises.
 
 ## Tasks
 
-- [ ] `Blocked` and its modes. The `zero` mode arrived with the blocking test in
+- [x] `Blocked` and its modes. The `zero` mode arrived with the blocking test in
       `01-blocklist-engine.md`, with the per-type table above: A, AAAA, both for ANY, an empty
-      NOERROR for every other type, and a refused transfer. What is left is the choice, which is
-      `nxdomain` and `address` and the setting that picks one.
-- [ ] `answer_ttl_seconds`, default 2, bounded to 86400, with its row in
-      `manual/configuration.md`. It is the lifetime of the address records and the TXT report,
-      and a negative answer carries none.
+      NOERROR for every other type, and a refused transfer. `nodata`, `nxdomain` and `address`
+      fill out the rest. `Blocked` lives in `core`, not `blocklist`. `config` and `pipeline` both
+      need it, and neither depends on the other. So it settles once by the read of
+      `blocking.toml` rather than by either crate on its own. `06-client-groups.md` names the
+      same home ahead of this task.
+      `mode` is the setting that chooses one, with `block_v4` and `block_v6` for `address`. The
+      server refuses either address where `mode` is not `address`. It also refuses `address` with
+      neither set. A setting it does not act on is a setting that lies.
+      A transfer stays refused whatever the mode is. This server holds no zone to transfer either
+      way.
+- [x] `answer_ttl_seconds`, default 2, bounded to 86400, with its row in
+      `manual/configuration.md`. It is the lifetime of the address records today. The TXT report
+      below will use the same number once it exists, and a negative answer carries none either way.
 - [x] The flags and the absent SOA, with the reasoning in a comment that names this file. A test
       reads a positive and a negative blocked answer, because a SOA is what a client caches on a
       negative one.
@@ -359,7 +367,7 @@ server already promises.
 
 ## Testing
 
-- **Every mode answers every type.** A, AAAA, MX and TXT against each of the three modes,
+- **Every mode answers every type.** A, AAAA, MX and TXT against each of the four modes,
   which is the table above as a test.
 - **`zero` answers the null address and NODATA.** `0.0.0.0` for A, `::` for AAAA, and NOERROR
   with no records for MX.

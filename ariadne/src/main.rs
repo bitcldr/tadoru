@@ -742,6 +742,10 @@ fn build_settings(settings: &config::Server, blocking: &config::Blocking) -> pip
         // request never reads a set built for settings nobody is running
         // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
         blocking: pipeline::Blocking {
+            answer: blocking.blocked(),
+            // `blocking.toml` bounds `answer_ttl_seconds` to a day, which is inside what `Ttl::new`
+            // accepts, so this cannot fail.
+            ttl: Ttl::new(blocking.answer_ttl()).expect("blocking.toml bounds this to a day"),
             entries: std::sync::Arc::new(blocking.entries().clone()),
             sources: blocking
                 .sources()

@@ -101,6 +101,38 @@ their cadence and this machine decides what it can afford.
 
 `refresh_hours` on a source wins over both. That is an operator naming a number for one list.
 
+Four settings decide what a client hears for a blocked name, and for how long:
+
+```toml
+mode = "zero"
+answer_ttl_seconds = 2
+```
+
+| Key                   | Default   | Range                    | What it does                                             |
+| --------------------- | --------- | ------------------------ | --------------------------------------------------------- |
+| `mode`                | `"zero"`  | `zero`, `nodata`, `nxdomain`, `address` | What to answer for a name a rule blocks       |
+| `block_v4`            |           | An IPv4 address          | The address to answer for A, where `mode` is `address`    |
+| `block_v6`            |           | An IPv6 address          | The address to answer for AAAA, where `mode` is `address` |
+| `answer_ttl_seconds`  | `2`       | 0 to 86400               | How long a `zero` or `address` answer lives               |
+
+`zero` answers `0.0.0.0` for A and `::` for AAAA, and an empty answer for anything else. It is
+the default because it keeps a client talking to this server. A browser with its own resolver
+reads `nxdomain` as a broken one and looks for another. `nodata` answers nothing at all, for
+every type including addresses. That is what a blocker rule asks for with `;reply=NODATA`.
+`nxdomain` says the name does not exist, for every type. A resolver can take that to mean that
+nothing under the name exists either, so it blocks harder and can break a name nobody blocked.
+`address` answers one address you choose, or both. With only `block_v4` or only `block_v6` set,
+the other type gets an empty answer instead of a guess.
+
+The server refuses `block_v4` or `block_v6` where `mode` is not `address`. It also refuses
+`mode = "address"` with neither address set. A setting the server does not act on is a setting
+that lies.
+
+`answer_ttl_seconds` is short on purpose. An operator allows a name, and a client holding a five
+minute answer keeps failing for five minutes. At two seconds it works before they finish reading
+the page. The cost is one query per client every two seconds for a name that stays blocked. A
+blocked answer costs only a few microseconds, because nothing asks an upstream for it.
+
 Six more settings decide whether a body that arrived is worth serving. A body that fails one is
 not served and the source keeps what it had, so these are what stop a maintenance page or a
 download a proxy cut short from becoming a list that blocks almost nothing.
@@ -155,19 +187,23 @@ A source that cannot be fetched, or that holds too little to be a list, is a war
 than a stop, and the server keeps answering. A machine whose certificate store this build
 cannot read fetches nothing over HTTPS, and it still reads a `path` source.
 
-A name a rule blocks answers `0.0.0.0` for an A question, `::` for AAAA, and both for ANY.
-Those records live two seconds, so an allow entry works before you finish reading this page.
-Every other type gets an empty answer and a zone transfer is refused, and neither carries a
-lifetime. Ask about a blocked name to see it:
+Ask about a blocked name to see the default shape:
 
 ```bash
 dig @127.0.0.1 -p 5300 ads.example.com A +short
 ```
 
-The answer is not cached, so turning a rule off takes effect at once. The query log row for a
-blocked query says which list and which rule, which [query-log.md](query-log.md) shows.
-Choosing NXDOMAIN or an address of your own instead of `0.0.0.0` arrives with the rest of the
-blocking work.
+This server caches nothing here. Turning a rule off, or changing `mode`, takes effect at once.
+The query log row for a blocked query says which list and which rule, which
+[query-log.md](query-log.md) shows.
+
+An `address` mode with both families set looks like this:
+
+```toml
+mode = "address"
+block_v4 = "192.0.2.1"
+block_v6 = "2001:db8::1"
+```
 
 A source is a list somebody publishes. It needs an id you choose and one place to read
 from:

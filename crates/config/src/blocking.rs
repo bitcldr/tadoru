@@ -204,6 +204,8 @@ pub struct Blocking {
     refresh: Duration,
     floor: Duration,
     thresholds: Thresholds,
+    blocked: ariadne_core::Blocked,
+    answer_ttl: u32,
 }
 
 impl Default for Blocking {
@@ -220,6 +222,8 @@ impl Default for Blocking {
             refresh: Duration::from_secs(u64::from(REFRESH_HOURS) * 60 * 60),
             floor: Duration::from_secs(u64::from(MIN_REFRESH_MINUTES) * 60),
             thresholds: Thresholds::default(),
+            blocked: ariadne_core::Blocked::default(),
+            answer_ttl: ANSWER_TTL_SECONDS,
         }
     }
 }
@@ -241,6 +245,20 @@ pub const MIN_REFRESH_MINUTES: u32 = 60;
 /// `usize` where the gates hold it, because a length is what it is, and `u64` here because that is
 /// what a number in a file is read as.
 const COMPILED_CEILING: u64 = blocklist::gate::Limits::COMPILED_BYTES_CEILING as u64;
+
+/// How long a blocked answer lives, in seconds, where the file names no number.
+///
+/// Two, which is what a common blocker uses and for the same reason: an operator adds an allow entry, and a
+/// client holding a five minute answer keeps failing for five minutes. The cost is one query per
+/// client per two seconds for a name that stays blocked, and a blocked answer is built from memory
+/// (`04-blocking-responses.md`).
+pub const ANSWER_TTL_SECONDS: u32 = 2;
+
+/// The longest a blocked answer may live, in seconds.
+///
+/// A day. Past that an answer outlives most reasons somebody had for it, and unblocking a name stops
+/// meaning anything for the clients that hold one.
+const MAX_ANSWER_TTL_SECONDS: u32 = 86_400;
 
 /// The longest interval a file can ask for, in hours.
 ///
@@ -320,6 +338,16 @@ impl Blocking {
     /// The shortest interval this server uses, whatever a publisher declares.
     pub fn refresh_floor(&self) -> Duration {
         self.floor
+    }
+
+    /// What to answer for a name a rule blocks.
+    pub fn blocked(&self) -> ariadne_core::Blocked {
+        self.blocked
+    }
+
+    /// How long a blocked answer lives, in seconds.
+    pub fn answer_ttl(&self) -> u32 {
+        self.answer_ttl
     }
 
     /// The numbers this file holds a published source to, before any source names its own.
@@ -420,6 +448,7 @@ impl Blocking {
             COMPILED_CEILING,
         ),
         ("max_count_drift_percent", 0, 100),
+        ("answer_ttl_seconds", 0, MAX_ANSWER_TTL_SECONDS as u64),
     ];
 
     /// Parse and validate text that is this file, without reading a file.
@@ -473,6 +502,25 @@ impl Blocking {
             ));
         }
         let floor = Duration::from_secs(u64::from(floor_minutes) * 60);
+
+        // What a blocked answer is, and how long it lives.
+        let blocked = blocked_of(
+            raw.mode.as_deref(),
+            raw.block_v4.as_deref(),
+            raw.block_v6.as_deref(),
+            file,
+        )?;
+        let answer_ttl = raw.answer_ttl_seconds.unwrap_or(ANSWER_TTL_SECONDS);
+        if answer_ttl > MAX_ANSWER_TTL_SECONDS {
+            return Err(ConfigError::invalid(
+                file,
+                "answer_ttl_seconds",
+                format!(
+                    "is {answer_ttl}, and a blocked answer lives 0 to {MAX_ANSWER_TTL_SECONDS} \
+                     seconds"
+                ),
+            ));
+        }
 
         // The numbers the gates are held to, where this file names any. Each one is checked here so
         // that a revision carrying a number no gate could use is refused rather than serving
@@ -564,7 +612,95 @@ impl Blocking {
             refresh,
             floor,
             thresholds,
+            blocked,
+            answer_ttl,
         })
+    }
+}
+
+/// What to answer for a blocked name, checked.
+///
+/// The mode and the two addresses are three keys and one answer. An address written where the mode is
+/// not `address` is a refusal rather than a value nothing reads: an operator who wrote it meant it,
+/// and a setting the server ignores is a setting that lies (`04-blocking-responses.md`).
+fn blocked_of(
+    mode: Option<&str>,
+    v4: Option<&str>,
+    v6: Option<&str>,
+    file: &Path,
+) -> Result<ariadne_core::Blocked, ConfigError> {
+    // The word is checked before either address is parsed, so a wrong mode is never hidden
+    // behind an address error: one typo does not cost a second round trip to find the other.
+    let mode = match mode {
+        None => "zero",
+        Some(word @ ("zero" | "nodata" | "nxdomain" | "address")) => word,
+        Some(other) => {
+            return Err(ConfigError::invalid(
+                file,
+                "mode",
+                format!("{other} is not `zero`, `nodata`, `nxdomain` or `address`"),
+            ));
+        }
+    };
+
+    let address = |text: Option<&str>,
+                   key: &'static str|
+     -> Result<Option<std::net::IpAddr>, ConfigError> {
+        text.map(|text| {
+            text.parse::<std::net::IpAddr>()
+                .map_err(|_| ConfigError::invalid(file, key, format!("{text} is not an address")))
+        })
+        .transpose()
+    };
+    let four = match address(v4, "block_v4")? {
+        Some(std::net::IpAddr::V4(four)) => Some(four),
+        Some(std::net::IpAddr::V6(_)) => {
+            return Err(ConfigError::invalid(
+                file,
+                "block_v4",
+                String::from("holds an IPv6 address, and `block_v6` is where that goes"),
+            ));
+        }
+        None => None,
+    };
+    let six = match address(v6, "block_v6")? {
+        Some(std::net::IpAddr::V6(six)) => Some(six),
+        Some(std::net::IpAddr::V4(_)) => {
+            return Err(ConfigError::invalid(
+                file,
+                "block_v6",
+                String::from("holds an IPv4 address, and `block_v4` is where that goes"),
+            ));
+        }
+        None => None,
+    };
+
+    match mode {
+        "zero" | "nodata" | "nxdomain" if four.is_some() || six.is_some() => {
+            Err(ConfigError::invalid(
+                file,
+                "mode",
+                format!("is `{mode}`, and an address is only answered where it is `address`"),
+            ))
+        }
+        "zero" => Ok(ariadne_core::Blocked::Zero),
+        "nodata" => Ok(ariadne_core::Blocked::NoData),
+        "nxdomain" => Ok(ariadne_core::Blocked::NxDomain),
+        // The one word left, checked above against the same four: `address`.
+        _ => match (four, six) {
+            (Some(four), Some(six)) => Ok(ariadne_core::Blocked::Both(four, six)),
+            (Some(four), None) => Ok(ariadne_core::Blocked::V4(four)),
+            (None, Some(six)) => Ok(ariadne_core::Blocked::V6(six)),
+            // An address mode with no address answers nothing at all, which is `nodata` written the
+            // long way round. A refusal says which key is missing instead.
+            (None, None) => Err(ConfigError::invalid(
+                file,
+                "mode",
+                String::from(
+                    "is `address`, so `block_v4` or `block_v6` has to name the address to answer",
+                ),
+            )),
+        },
     }
 }
 
@@ -1052,6 +1188,27 @@ impl From<&Blocking> for raw::Blocking {
             min_refresh_minutes: Some(
                 u32::try_from(checked.floor.as_secs() / 60).unwrap_or(MIN_REFRESH_MINUTES),
             ),
+            mode: Some(String::from(match checked.blocked {
+                ariadne_core::Blocked::Zero => "zero",
+                ariadne_core::Blocked::NoData => "nodata",
+                ariadne_core::Blocked::NxDomain => "nxdomain",
+                ariadne_core::Blocked::V4(_)
+                | ariadne_core::Blocked::V6(_)
+                | ariadne_core::Blocked::Both(..) => "address",
+            })),
+            block_v4: match checked.blocked {
+                ariadne_core::Blocked::V4(four) | ariadne_core::Blocked::Both(four, _) => {
+                    Some(four.to_string())
+                }
+                _ => None,
+            },
+            block_v6: match checked.blocked {
+                ariadne_core::Blocked::V6(six) | ariadne_core::Blocked::Both(_, six) => {
+                    Some(six.to_string())
+                }
+                _ => None,
+            },
+            answer_ttl_seconds: Some(checked.answer_ttl),
             max_source_bytes: checked.thresholds.bytes,
             max_invalid_percent: checked.thresholds.invalid_percent,
             min_rules: checked.thresholds.rules,
@@ -1201,6 +1358,122 @@ url = "https://lists.example.com/l.txt"
         )
         .expect("zero is a share somebody means");
         assert_eq!(file.limits_for(&file.sources()[0]).share_percent, 0);
+    }
+
+    /// Each mode word answers a name the way its own name says.
+    #[test]
+    fn each_mode_word_answers_the_way_its_name_says() {
+        assert_eq!(checked("").unwrap().blocked(), ariadne_core::Blocked::Zero);
+        assert_eq!(
+            checked("mode = \"zero\"").unwrap().blocked(),
+            ariadne_core::Blocked::Zero
+        );
+        assert_eq!(
+            checked("mode = \"nodata\"").unwrap().blocked(),
+            ariadne_core::Blocked::NoData
+        );
+        assert_eq!(
+            checked("mode = \"nxdomain\"").unwrap().blocked(),
+            ariadne_core::Blocked::NxDomain
+        );
+        assert_eq!(
+            checked("mode = \"address\"\nblock_v4 = \"10.0.0.1\"\n")
+                .unwrap()
+                .blocked(),
+            ariadne_core::Blocked::V4(std::net::Ipv4Addr::new(10, 0, 0, 1))
+        );
+        assert_eq!(
+            checked("mode = \"address\"\nblock_v6 = \"fd00::1\"\n")
+                .unwrap()
+                .blocked(),
+            ariadne_core::Blocked::V6(std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1))
+        );
+        assert_eq!(
+            checked("mode = \"address\"\nblock_v4 = \"10.0.0.1\"\nblock_v6 = \"fd00::1\"\n")
+                .unwrap()
+                .blocked(),
+            ariadne_core::Blocked::Both(
+                std::net::Ipv4Addr::new(10, 0, 0, 1),
+                std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1)
+            )
+        );
+    }
+
+    /// An address is refused unless the mode is `address`, in both directions: with the mode
+    /// unset, and with it named as one of the other three.
+    #[test]
+    fn an_address_where_the_mode_does_not_call_for_one_is_refused() {
+        for mode in [
+            "",
+            "mode = \"zero\"",
+            "mode = \"nodata\"",
+            "mode = \"nxdomain\"",
+        ] {
+            let said = checked(&format!("{mode}\nblock_v4 = \"10.0.0.1\"\n"))
+                .expect_err("an address nothing answers with")
+                .to_string();
+            assert!(said.contains("mode"), "{said}");
+            assert!(said.contains("address"), "{said}");
+        }
+    }
+
+    /// `address` with neither address set answers nothing, which is `nodata` written the long
+    /// way round, so the file says which key is missing instead.
+    #[test]
+    fn an_address_mode_with_no_address_is_refused() {
+        let said = checked("mode = \"address\"\n")
+            .expect_err("no address to answer with")
+            .to_string();
+        assert!(said.contains("mode"), "{said}");
+        assert!(said.contains("block_v4"), "{said}");
+    }
+
+    /// An address of the wrong family is refused, and the refusal names the other key.
+    #[test]
+    fn an_address_in_the_wrong_family_is_refused() {
+        let said = checked("mode = \"address\"\nblock_v4 = \"fd00::1\"\n")
+            .expect_err("an IPv6 address in the v4 key")
+            .to_string();
+        assert!(said.contains("block_v4"), "{said}");
+        assert!(said.contains("block_v6"), "{said}");
+
+        let said = checked("mode = \"address\"\nblock_v6 = \"10.0.0.1\"\n")
+            .expect_err("an IPv4 address in the v6 key")
+            .to_string();
+        assert!(said.contains("block_v6"), "{said}");
+        assert!(said.contains("block_v4"), "{said}");
+    }
+
+    /// A mode word this build does not know is refused, whatever address settings ride with it.
+    #[test]
+    fn an_unrecognized_mode_word_is_refused() {
+        let said = checked("mode = \"quiet\"")
+            .expect_err("not one of the four words")
+            .to_string();
+        assert!(said.contains("mode"), "{said}");
+        assert!(said.contains("quiet"), "{said}");
+
+        // An invalid mode is reported even when an address error would also apply: the mode is
+        // checked first, so one typo does not hide the other.
+        let said = checked("mode = \"quiet\"\nblock_v4 = \"not an address\"\n")
+            .expect_err("the mode is wrong first")
+            .to_string();
+        assert!(said.contains("mode"), "{said}");
+    }
+
+    /// `answer_ttl_seconds` takes any second from none to a day, and refuses past it.
+    #[test]
+    fn answer_ttl_seconds_is_bounded_to_a_day() {
+        assert_eq!(checked("answer_ttl_seconds = 0").unwrap().answer_ttl(), 0);
+        assert_eq!(
+            checked("answer_ttl_seconds = 86400").unwrap().answer_ttl(),
+            86400
+        );
+        let said = checked("answer_ttl_seconds = 86401")
+            .expect_err("a day and a second")
+            .to_string();
+        assert!(said.contains("answer_ttl_seconds"), "{said}");
+        assert!(said.contains("86401"), "{said}");
     }
 
     /// A file with every field set reads into the value the server runs on.

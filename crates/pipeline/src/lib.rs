@@ -157,8 +157,15 @@ pub struct Settings {
 /// (`01-blocklist-engine.md`). The sources are named rather than carried: the sets themselves
 /// are in the refresh task's map, and this says which of them this revision asked for and what
 /// settings it asked for them under.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocking {
+    /// What to answer for a name a rule blocks.
+    ///
+    /// One value rather than a mode beside optional addresses, checked where the file is read
+    /// (`ariadne_core::Blocked`).
+    pub answer: ariadne_core::Blocked,
+    /// How long a blocked answer lives.
+    pub ttl: Ttl,
     /// The operator's own block and allow entries, which beat every list.
     pub entries: Arc<blocklist::Rules>,
     /// The sources this revision names, in the order it names them. A key is the id and the
@@ -166,6 +173,21 @@ pub struct Blocking {
     /// settings is a set this revision cannot find
     /// (`02-atomic-list-compilation.md`).
     pub sources: Vec<blocklist::SourceKey>,
+}
+
+impl Default for Blocking {
+    /// Nothing blocked, answered the way a file that names nothing asks for.
+    ///
+    /// Hand-written because a `Ttl` has no default: zero seconds is a lifetime somebody means, and
+    /// deriving it would have made "nothing said" and "cache this for no time" the same value.
+    fn default() -> Self {
+        Self {
+            answer: ariadne_core::Blocked::default(),
+            ttl: BLOCKED_TTL,
+            entries: Arc::default(),
+            sources: Vec::new(),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -811,7 +833,14 @@ impl DnsService {
                         ),
                 )
                 .increment(1);
-                Some(Answer::blocked(question, &matched, record, name))
+                Some(Answer::blocked(
+                    question,
+                    &matched,
+                    record,
+                    name,
+                    blocking.answer,
+                    blocking.ttl,
+                ))
             }
             // Allowed by a rule and unlisted are the same answer here: the query goes on the
             // way it would have without any list.
@@ -1224,17 +1253,20 @@ struct Blocked {
 /// entry, and a client holding a five minute answer keeps failing for five minutes. The cost is
 /// one query per client per two seconds for a name that stays blocked, and a blocked answer is
 /// built from memory (`04-blocking-responses.md`).
-fn blocked_record<'a>(question: &Question<'a>, rdata: RData<'a>) -> Record<'a> {
+fn blocked_record<'a>(question: &Question<'a>, rdata: RData<'a>, ttl: Ttl) -> Record<'a> {
     Record {
         name: question.name.clone(),
         class: Class::IN,
-        ttl: BLOCKED_TTL,
+        ttl,
         rdata,
     }
 }
 
-/// How long a blocked answer lives.
-const BLOCKED_TTL: Ttl = match Ttl::new(2) {
+/// How long a blocked answer lives where nothing says otherwise.
+///
+/// The same number `config::blocking::ANSWER_TTL_SECONDS` is, for a caller that builds an answer
+/// without a configuration: the tests here, and `Settings::default`.
+pub const BLOCKED_TTL: Ttl = match Ttl::new(2) {
     Some(ttl) => ttl,
     None => Ttl::ZERO,
 };
@@ -1277,6 +1309,8 @@ impl<'a> Answer<'a> {
         matched: &blocklist::Matched<'_>,
         record: bool,
         name: bool,
+        answer: ariadne_core::Blocked,
+        ttl: Ttl,
     ) -> Self {
         // The strings for the log row, and only where a row will carry them. Rendering them for
         // every blocked answer allocated on a path that answers from memory. Found by review.
@@ -1284,28 +1318,54 @@ impl<'a> Answer<'a> {
             list: matched.id.map(|id| id.as_str().to_string()),
             rule: name.then(|| matched.rule()),
         });
+        // A transfer is refused whatever the mode says. This server holds no zone for the name, so
+        // it has nothing to transfer, and REFUSED is what a server says about a transfer it does not
+        // serve.
+        if matches!(question.qtype, RecordType::AXFR | RecordType::IXFR) {
+            return Self {
+                source: Source::Blocked,
+                // A refused transfer is still a blocked query, so its row says which rule refused
+                // it. The early return used to drop that. Found by review.
+                blocked,
+                ..Self::code(Rcode::REFUSED)
+            };
+        }
+        // NXDOMAIN says the name does not exist, for every type. It blocks harder and breaks harder:
+        // a resolver may take it as "and nothing under it exists either" (RFC 8020), so one blocked
+        // name can take a name under it that nobody blocked (`04-blocking-responses.md`).
+        if matches!(answer, ariadne_core::Blocked::NxDomain) {
+            return Self {
+                source: Source::Blocked,
+                blocked,
+                ..Self::code(Rcode::NXDOMAIN)
+            };
+        }
+
+        // The addresses this mode answers with, per family. `None` means an empty answer for that
+        // family, which is what a mode with one address does for the other one: a server answering
+        // an A record for an AAAA question is a server nobody can debug.
+        let (four, six) = match answer {
+            ariadne_core::Blocked::Zero => (
+                Some(std::net::Ipv4Addr::UNSPECIFIED),
+                Some(std::net::Ipv6Addr::UNSPECIFIED),
+            ),
+            ariadne_core::Blocked::NoData | ariadne_core::Blocked::NxDomain => (None, None),
+            ariadne_core::Blocked::V4(four) => (Some(four), None),
+            ariadne_core::Blocked::V6(six) => (None, Some(six)),
+            ariadne_core::Blocked::Both(four, six) => (Some(four), Some(six)),
+        };
         let records = match question.qtype {
-            RecordType::AXFR | RecordType::IXFR => {
-                return Self {
-                    source: Source::Blocked,
-                    // A refused transfer is still a blocked query, so its row says which rule
-                    // refused it. The early return used to drop that. Found by review.
-                    blocked,
-                    ..Self::code(Rcode::REFUSED)
-                };
-            }
-            RecordType::A => vec![blocked_record(
-                question,
-                RData::A(std::net::Ipv4Addr::UNSPECIFIED),
-            )],
-            RecordType::AAAA => vec![blocked_record(
-                question,
-                RData::Aaaa(std::net::Ipv6Addr::UNSPECIFIED),
-            )],
-            RecordType::ANY => vec![
-                blocked_record(question, RData::A(std::net::Ipv4Addr::UNSPECIFIED)),
-                blocked_record(question, RData::Aaaa(std::net::Ipv6Addr::UNSPECIFIED)),
-            ],
+            RecordType::A => four
+                .map(|four| vec![blocked_record(question, RData::A(four), ttl)])
+                .unwrap_or_default(),
+            RecordType::AAAA => six
+                .map(|six| vec![blocked_record(question, RData::Aaaa(six), ttl)])
+                .unwrap_or_default(),
+            RecordType::ANY => four
+                .map(|four| blocked_record(question, RData::A(four), ttl))
+                .into_iter()
+                .chain(six.map(|six| blocked_record(question, RData::Aaaa(six), ttl)))
+                .collect(),
             // Every other type gets an empty answer: NOERROR with no records, which RFC 2308
             // section 2.2 calls NODATA. A blocked MX query answering an address is a mail
             // server that is not one.
@@ -1677,6 +1737,8 @@ mod tests {
             1,
             Settings {
                 blocking: Blocking {
+                    answer: ariadne_core::Blocked::default(),
+                    ttl: BLOCKED_TTL,
                     entries: Arc::new(entries),
                     sources: vec![blocklist::SourceKey::new(id, inputs)],
                 },
@@ -1828,7 +1890,14 @@ mod tests {
                 subtree: true,
             };
 
-            let answer = Answer::blocked(&message.questions[0], &matched, true, true);
+            let answer = Answer::blocked(
+                &message.questions[0],
+                &matched,
+                true,
+                true,
+                ariadne_core::Blocked::default(),
+                BLOCKED_TTL,
+            );
             assert_eq!(answer.rcode, Rcode::REFUSED);
             assert_eq!(
                 answer.source,
@@ -1845,7 +1914,14 @@ mod tests {
             );
 
             // And with names off, the rule goes and the list stays.
-            let quiet = Answer::blocked(&message.questions[0], &matched, true, false);
+            let quiet = Answer::blocked(
+                &message.questions[0],
+                &matched,
+                true,
+                false,
+                ariadne_core::Blocked::default(),
+                BLOCKED_TTL,
+            );
             assert_eq!(
                 quiet.blocked,
                 Some(Blocked {
@@ -1853,6 +1929,134 @@ mod tests {
                     rule: None,
                 })
             );
+        }
+    }
+
+    /// Each of the four modes answers the way `04-blocking-responses.md` says.
+    ///
+    /// `Answer::blocked` is a pure function of its arguments, so this holds it to the per-type
+    /// table directly rather than through the whole pipeline. A zone transfer stays refused
+    /// whatever the mode is, because this server holds no zone to transfer either way.
+    #[test]
+    fn each_mode_answers_the_way_the_design_says() {
+        let matched = blocklist::Matched {
+            id: None,
+            name: b"\x03ads\x07example\x03com",
+            subtree: true,
+        };
+        let name = b"\x03ads\x07example\x03com\x00";
+
+        // One answer, from one mode, for one type.
+        let query_of =
+            |name: &[u8], qtype: RecordType, mode: ariadne_core::Blocked| -> Answer<'static> {
+                let query = query_for(name, qtype);
+                let message = Message::parse(&query).expect("a query").into_owned();
+                Answer::blocked(
+                    &message.questions[0],
+                    &matched,
+                    false,
+                    false,
+                    mode,
+                    BLOCKED_TTL,
+                )
+            };
+
+        // Two types with no special case, standing in for "anything else".
+        const OTHER_TYPES: [RecordType; 2] = [RecordType::MX, RecordType::TXT];
+
+        // zero: the null address for A and AAAA, both for ANY, empty for anything else.
+        let a = query_of(name, RecordType::A, ariadne_core::Blocked::Zero);
+        assert_eq!(a.rcode, Rcode::NOERROR);
+        assert_eq!(
+            a.records[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED)
+        );
+        let aaaa = query_of(name, RecordType::AAAA, ariadne_core::Blocked::Zero);
+        assert_eq!(
+            aaaa.records[0].rdata,
+            RData::Aaaa(std::net::Ipv6Addr::UNSPECIFIED)
+        );
+        let any = query_of(name, RecordType::ANY, ariadne_core::Blocked::Zero);
+        assert_eq!(
+            any.records.iter().map(|r| &r.rdata).collect::<Vec<_>>(),
+            vec![
+                &RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+                &RData::Aaaa(std::net::Ipv6Addr::UNSPECIFIED)
+            ],
+            "ANY gets both null addresses"
+        );
+        for qtype in OTHER_TYPES {
+            let answer = query_of(name, qtype, ariadne_core::Blocked::Zero);
+            assert_eq!(answer.rcode, Rcode::NOERROR, "{qtype:?}");
+            assert!(answer.records.is_empty(), "{qtype:?}");
+        }
+
+        // nodata: empty for every type, addresses included.
+        for qtype in [RecordType::A, RecordType::AAAA, RecordType::ANY]
+            .into_iter()
+            .chain(OTHER_TYPES)
+        {
+            let answer = query_of(name, qtype, ariadne_core::Blocked::NoData);
+            assert_eq!(answer.rcode, Rcode::NOERROR, "{qtype:?}");
+            assert!(
+                answer.records.is_empty(),
+                "{qtype:?}: nodata answers nothing"
+            );
+        }
+
+        // nxdomain: that response code for every type.
+        for qtype in [RecordType::A, RecordType::AAAA, RecordType::ANY]
+            .into_iter()
+            .chain(OTHER_TYPES)
+        {
+            let answer = query_of(name, qtype, ariadne_core::Blocked::NxDomain);
+            assert_eq!(answer.rcode, Rcode::NXDOMAIN, "{qtype:?}");
+            assert!(answer.records.is_empty());
+        }
+
+        // address, v4 only: the other family gets an empty answer rather than a guess.
+        let four = std::net::Ipv4Addr::new(10, 0, 0, 1);
+        let a = query_of(name, RecordType::A, ariadne_core::Blocked::V4(four));
+        assert_eq!(a.records[0].rdata, RData::A(four));
+        let aaaa = query_of(name, RecordType::AAAA, ariadne_core::Blocked::V4(four));
+        assert!(aaaa.records.is_empty(), "no AAAA address was configured");
+        let any = query_of(name, RecordType::ANY, ariadne_core::Blocked::V4(four));
+        assert_eq!(any.records.len(), 1, "only the configured family answers");
+        assert_eq!(any.records[0].rdata, RData::A(four));
+
+        // address, v6 only: the other family gets an empty answer rather than a guess.
+        let six = std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
+        let a = query_of(name, RecordType::A, ariadne_core::Blocked::V6(six));
+        assert!(a.records.is_empty(), "no A address was configured");
+        let aaaa = query_of(name, RecordType::AAAA, ariadne_core::Blocked::V6(six));
+        assert_eq!(aaaa.records[0].rdata, RData::Aaaa(six));
+        let any = query_of(name, RecordType::ANY, ariadne_core::Blocked::V6(six));
+        assert_eq!(any.records.len(), 1, "only the configured family answers");
+        assert_eq!(any.records[0].rdata, RData::Aaaa(six));
+
+        // address, both families.
+        let both = ariadne_core::Blocked::Both(four, six);
+        let a = query_of(name, RecordType::A, both);
+        assert_eq!(a.records[0].rdata, RData::A(four));
+        let aaaa = query_of(name, RecordType::AAAA, both);
+        assert_eq!(aaaa.records[0].rdata, RData::Aaaa(six));
+        let any = query_of(name, RecordType::ANY, both);
+        assert_eq!(
+            any.records.iter().map(|r| &r.rdata).collect::<Vec<_>>(),
+            vec![&RData::A(four), &RData::Aaaa(six)]
+        );
+
+        // A transfer is refused whatever the mode is, because there is no zone either way.
+        for qtype in [RecordType::AXFR, RecordType::IXFR] {
+            for mode in [
+                ariadne_core::Blocked::Zero,
+                ariadne_core::Blocked::NoData,
+                ariadne_core::Blocked::NxDomain,
+                ariadne_core::Blocked::Both(four, six),
+            ] {
+                let answer = query_of(name, qtype, mode);
+                assert_eq!(answer.rcode, Rcode::REFUSED, "{qtype:?} {mode:?}");
+            }
         }
     }
 
@@ -1899,6 +2103,8 @@ mod tests {
             2,
             Settings {
                 blocking: Blocking {
+                    answer: ariadne_core::Blocked::default(),
+                    ttl: BLOCKED_TTL,
                     entries: Arc::new(blocklist::Rules::empty()),
                     sources: vec![blocklist::SourceKey::new(
                         id,
