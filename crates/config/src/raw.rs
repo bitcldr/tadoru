@@ -111,6 +111,17 @@ pub struct Blocking {
     /// An hour by default. The publisher decides their cadence and this machine decides what it
     /// can afford.
     pub min_refresh_minutes: Option<u32>,
+    /// What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an
+    /// empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is
+    /// what keeps a client talking to this server.
+    pub mode: Option<String>,
+    /// The IPv4 address to answer with, where the mode is `address`.
+    pub block_v4: Option<String>,
+    /// The IPv6 address to answer with, where the mode is `address`.
+    pub block_v6: Option<String>,
+    /// How long a blocked answer lives, in seconds. Two by default: an operator who allows a
+    /// name waits that long rather than five minutes.
+    pub answer_ttl_seconds: Option<u32>,
     /// The most decoded bytes one source's body may hold. 64 mebibytes by default.
     pub max_source_bytes: Option<u64>,
     /// How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an
@@ -217,6 +228,10 @@ mod tests {
         let example = Blocking {
             refresh_hours: Some(24),
             min_refresh_minutes: Some(60),
+            mode: Some(String::from("zero")),
+            block_v4: Some(String::from("0.0.0.0")),
+            block_v6: Some(String::from("::")),
+            answer_ttl_seconds: Some(2),
             max_source_bytes: Some(1),
             max_invalid_percent: Some(1),
             min_rules: Some(1),
