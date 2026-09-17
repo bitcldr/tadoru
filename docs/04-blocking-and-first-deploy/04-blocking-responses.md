@@ -372,8 +372,11 @@ server already promises.
       this server spells it, and nothing name-bearing where `store_names` is false. The three
       columns are on `/api/queries` as well, and the privacy filter clears `block_rule` beside
       the name rather than clearing the list and the group, which carry no name.
-- [ ] The `policy` column on `telemetry.sqlite`, as an append-only migration, holding
-      `applied`, `bypassed` or `disabled`.
+- [x] The `policy` column on `telemetry.sqlite`, as an append-only migration, holding
+      `applied`, `bypassed` or `disabled`. `applied` is a query the test ran for, whichever way
+      it answered. The other two say why it did not run at all. The column arrives with a
+      default, because this is the first one added to a table the first migration already
+      shipped.
 - [x] A carrier for the decision from the blocking test to the log row in `pipeline`. It is
       `Blocked` on the answer and `Outcome` into the row builder, and it is built only where a
       row will be written.

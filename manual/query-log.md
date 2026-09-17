@@ -20,6 +20,16 @@ in `blocking.toml`, because that rule is yours rather than a list's. The group i
 until there is more than one. With `store_names` off, the rule is left out as well as the name:
 a rule is a name, and a server told not to store one must not store the other.
 
+Every row also carries `policy`, which says whether the blocking test ran at all. `applied` is
+a query it ran for, whether or not a rule matched it, and it also covers a malformed query the
+test never reached. `bypassed` is a client in `bypass`, which the test skipped entirely.
+`disabled` arrives with the switch that turns blocking off for a while, and nothing writes it
+yet. The three columns above can be empty under `applied` too, so `policy` names only one
+reason among them.
+
+A row written before this column existed reads `applied`, because nothing recorded what a
+build that old did not know to ask.
+
 There is a column for the upstream that answered, and nothing fills it in yet. The reply
 does not carry which address gave it, and reporting that is still to be built.
 
