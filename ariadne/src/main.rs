@@ -105,6 +105,17 @@ enum Command {
         #[command(subcommand)]
         what: cli::BlocklistCommand,
     },
+    /// Turn blocking off for a while, or on again, on a server that is running.
+    ///
+    /// Runtime state rather than configuration: it lives in memory, and a restart brings
+    /// blocking back whatever this asked for. There is no offline form of these commands,
+    /// because there is no file behind the switch to change with the server stopped.
+    // The design is `04-blocking-and-first-deploy/04-blocking-responses.md`. It is not in the
+    // doc comment above, because that comment is what `--help` prints.
+    Blocking {
+        #[command(subcommand)]
+        what: cli::BlockingCommand,
+    },
     /// Write one archive holding what a rebuilt server needs.
     Backup {
         #[arg(long, value_name = "PATH")]
@@ -209,6 +220,20 @@ fn main() -> std::process::ExitCode {
         return cli::blocklist(what, &roots);
     }
 
+    // The disable switch, which is runtime state a running server holds and nothing else
+    // does, so there is no offline path to fall back to (`04-blocking-responses.md`).
+    if let Some(Command::Blocking { what }) = args.command.clone() {
+        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
+            Ok(bootstrap) => bootstrap,
+            Err(error) => {
+                eprintln!("ariadne blocking: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let roots = Roots::resolve(&args.roots(), &bootstrap);
+        return cli::blocking(what, &roots);
+    }
+
     // A backup or a restore, which are the other two things this binary does
     // besides serving and reading the configuration (`14-backup-restore.md`).
     if let Some(command) = args.command.clone()
@@ -237,7 +262,10 @@ fn main() -> std::process::ExitCode {
 /// The backup and restore commands, as the archive module takes them.
 fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
     match command {
-        Command::Config { .. } | Command::Accounts { .. } | Command::Blocklist { .. } => None,
+        Command::Config { .. }
+        | Command::Accounts { .. }
+        | Command::Blocklist { .. }
+        | Command::Blocking { .. } => None,
         Command::Backup {
             output,
             include_telemetry,
@@ -342,9 +370,13 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // until a source is fetched, and a server with no source reads it and blocks nothing
     // (`02-atomic-list-compilation.md`).
     let compiled = Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty()));
+    // Whether blocking is on, read by every query and written by `/api/blocking/state`. On by
+    // default, and a restart always starts here (`04-blocking-responses.md`).
+    let switch = Arc::new(arc_swap::ArcSwap::from_pointee(ariadne_core::Switch::On));
     let mut service = DnsService::new()
         .with_cache(Arc::clone(&cache))
-        .with_sources(Arc::clone(&compiled));
+        .with_sources(Arc::clone(&compiled))
+        .with_switch(Arc::clone(&switch));
     if let Some(telemetry) = &telemetry {
         service = service.with_query_log(telemetry.log.clone());
     }
@@ -601,6 +633,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             queries: queries.clone(),
             query_log: telemetry.as_ref().map(|telemetry| telemetry.log.clone()),
             compiled: &compiled,
+            switch: &switch,
             loaded,
         },
         &roots.runtime.path,
@@ -639,6 +672,28 @@ fn report_cache_size(runtime: &tokio::runtime::Handle, cache: std::sync::Arc<cac
                 gauge!(cache_telemetry::ENTRIES).set(cache.len() as f64);
                 gauge!(cache_telemetry::BYTES).set(cache.accounted_bytes() as f64);
             }
+        }
+    });
+}
+
+/// Publish whether blocking is off, every ten seconds.
+///
+/// Sampled on a clock rather than written where the switch changes, for the same reason the
+/// blocklist ages are: the value changes while nothing happens. A timed disable ends when its
+/// deadline passes, and no request has to arrive for that. Writing the gauge on the query path
+/// left a disable on a quiet server reading 0, which is the case the gauge exists for. Found by
+/// review.
+///
+/// This reads the switch and does not write it. Normalizing an expired `OffUntil` back to `On`
+/// stays with the request that notices, so the log line that says blocking is back keeps one
+/// writer (`04-blocking-responses.md`).
+fn report_switch(switch: Arc<arc_swap::ArcSwap<ariadne_core::Switch>>) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(10));
+        loop {
+            every.tick().await;
+            let off = switch.load().is_off(std::time::Instant::now());
+            gauge!(telemetry::BLOCKING_DISABLED).set(f64::from(u8::from(off)));
         }
     });
 }
@@ -926,6 +981,8 @@ struct Serving<'a> {
     query_log: Option<state::QueryLog>,
     /// The compiled blocklists, which the refresh task writes and the query path reads.
     compiled: &'a Arc<arc_swap::ArcSwap<blocklist::Sources>>,
+    /// Whether blocking is on, which the query path reads and `/api/blocking/state` writes.
+    switch: &'a Arc<arc_swap::ArcSwap<ariadne_core::Switch>>,
     /// When the body behind each set that loaded from disk arrived.
     ///
     /// From the artifacts themselves rather than from the record of the last pass, which after a
@@ -946,6 +1003,7 @@ async fn run(
         queries,
         query_log,
         compiled,
+        switch,
         loaded,
     } = serving;
     let snapshot = live.snapshot();
@@ -1028,7 +1086,11 @@ async fn run(
             refreshing: Arc::clone(&refreshing),
             refresher: Some(Arc::clone(&refresher)),
         }),
+        switch: Arc::clone(switch),
     };
+    // Outside the refresh-task block below, because the switch exists whether or not anything
+    // is keeping a list current.
+    report_switch(Arc::clone(switch));
     let socket_dir = runtime_dir.to_path_buf();
     let serving_api = tokio::spawn(async move { api::serve(&socket_dir, api).await });
 

@@ -931,3 +931,52 @@ Decided 2026-09-16, with the routes that report and refresh a blocklist source.
     the same answer: nothing ships such an arrangement.
   - When a TCP listener arrives with TLS (ADR-018), this does not travel with it, for ADR-025's
     reason. The kernel has nothing to say about a caller on a network address.
+
+## ADR-032: The kernel's word on the socket also proves an operator for the disable switch (extends ADR-025)
+
+Decided 2026-09-17, with the route that reads and writes whether blocking is on.
+
+- **Context:** ADR-025 admits the kernel's peer credential for the configuration routes and the
+  revisions routes. ADR-031 admits it for three routes about a blocklist source, and names no
+  other route it covers. `04-blocking-responses.md` adds a third kind of route:
+  `GET /api/blocking/state` and `PUT /api/blocking/state`, for the switch that turns blocking off
+  for a while. Whether the kernel's word proves a caller here is a decision of its own, the same
+  reason ADR-031 was.
+- **Why this one is not a close call:** the workflow this switch exists for is ADR-031's own,
+  word for word: an operator on the machine, with something broken in front of them. The uid
+  already has the power this route grants, and it has it in a worse form. Somebody who can edit
+  `blocking.toml` writes `bypass = ["0.0.0.0/0", "::/0"]` and stops every block for every
+  client. That is the offline equivalent, and `manual/configuration.md` names it. It is durable,
+  it survives a restart, and it is a configuration revision that another node converges on.
+  The route grants the narrower form of the same power. It lives in memory, a timed disable is
+  bounded to a day, and a restart ends it. So this is ADR-025's premise rather than an exception
+  to it. Refusing the peer credential here withholds nothing. It sends the operator to the wider
+  tool instead, or to making an account first.
+- **The draft this replaced:** the first version argued that the switch has no offline
+  equivalent at all. It concluded that refusing the credential left making an account as the
+  only way in. Review found the bypass list, which is exactly such an equivalent. The corrected
+  argument is the stronger one, because it puts this route inside ADR-025 rather than beside it.
+- **Decision:**
+  1. The peer credential proves a caller for `GET /api/blocking/state` and
+     `PUT /api/blocking/state`, and for no other route this phase adds.
+  2. The rest of ADR-025 applies unchanged: two uids count, the role is `operator`, and a
+     credential that arrives wins over the kernel's word. The actor is recorded as `uid:998`
+     rather than a name, in the log line the write leaves.
+  3. Not in the audit trail, the same reason a refresh is not. That trail is for configuration
+     commands, and the switch is not a revision (`04-blocking-responses.md`). The log line is the
+     record. It carries the caller and the length asked for. Both ends of the pair are at `warn`,
+     so one level holds the disable and the enable that ended it. A first version logged the
+     enable at `info` and the length nowhere. Review found it, and half a trail is not one.
+- **Consequences:**
+  - `GET /api/blocking/state` is a read, so it follows ADR-025's reads: a reader role, and the
+    socket counts.
+  - `PUT /api/blocking/state` is bounded by the setting's own rule, a day at most for a timed
+    disable, rather than by anything this ADR adds. An untimed disable is not bounded, and
+    `04-blocking-responses.md` says why that is the safe direction rather than a hole this
+    decision opens.
+  - A container that shares the runtime directory without the state root gains the switch. It
+    does not gain the bypass list, which needs the config root. So it gains the bounded form of
+    the power without the durable one, which is the safer half. This is the same consequence
+    ADR-025 wrote down, and the same answer: nothing ships such an arrangement.
+  - When a TCP listener arrives with TLS (ADR-018), this does not travel with it, for ADR-025's
+    reason. The kernel has nothing to say about a caller on a network address.

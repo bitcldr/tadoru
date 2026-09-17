@@ -64,6 +64,10 @@ pub fn router() -> Router<ApiState> {
             "/blocking/sources/{id}/accept",
             post(accept_blocklist_source),
         )
+        .route(
+            "/blocking/state",
+            get(blocking_state).put(set_blocking_state),
+        )
         .route("/stats/hourly", get(hourly))
         .route("/stats/top", get(top))
 }
@@ -91,6 +95,7 @@ pub const PATHS: &[&str] = &[
     "/api/blocking/sources",
     "/api/blocking/sources/{id}/refresh",
     "/api/blocking/sources/{id}/accept",
+    "/api/blocking/state",
 ];
 
 /// Whether the server is answering, and what it is answering with.
@@ -115,6 +120,12 @@ pub struct Health {
     /// What the lists are doing, where this build keeps them current.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocking: Option<BlockingHealth>,
+    /// The disable switch, absent while it is on.
+    ///
+    /// The same reason as `last_failure`: a dashboard alerts on this appearing rather than on
+    /// reading its value, so the common case, blocking on, says nothing about the switch at all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocking_disabled: Option<BlockingState>,
 }
 
 /// Whether every list this server was told to block from is blocking.
@@ -221,6 +232,14 @@ async fn health(State(state): State<ApiState>) -> axum::response::Response {
                 .blocking
                 .as_ref()
                 .map(|blocking| blocking_health(blocking, snapshot.blocking.sources())),
+            blocking_disabled: {
+                // One reading of the clock for the test and for the body. Two readings let a
+                // disable expire between them, which put `state: "on"` inside a field that is
+                // absent while blocking is on. Found by review.
+                let switch = **state.switch.load();
+                let now = std::time::Instant::now();
+                switch.is_off(now).then(|| blocking_state_of(switch, now))
+            },
         }),
     )
 }
@@ -281,7 +300,9 @@ fn blocking_health(blocking: &Blocking, sources: &[config::blocking::Source]) ->
 /// Three groups, because the fields answer three different questions and a flat row made them look
 /// like one. What is serving, what the last pass did, and when the next one is. A row that mixed
 /// them said "224,572 rules" beside "the publisher declares 480 minutes" for two different bodies.
-/// Found by review.
+//
+// The line above this one used to end "Found by review", and `manual/api.md` printed it. A page
+// for whoever runs the server carries the reason and not where the reason came from.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SourceReport {
     /// The id the configuration gave it, which is the `block_list` column of a blocked query's row.
@@ -860,6 +881,189 @@ async fn pass_over_one(
     let revision = snapshot.revision;
     drop(snapshot);
     tagged(revision, Json(report))
+}
+
+/// Whether blocking is on, and until when it is not.
+///
+/// Not tagged with a revision: the switch is runtime state a restart forgets, not a generation, so it has no entity tag to send back in `If-Match` (`04-blocking-responses.md`).
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct BlockingState {
+    /// `on` or `off`.
+    pub state: String,
+    /// Seconds left on a timed disable. Absent for `on` and for an untimed one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_seconds: Option<u64>,
+}
+
+/// The switch, as of one reading of the clock.
+///
+/// `now` is the caller's, rather than one this function takes, so a caller that has already
+/// tested `is_off` describes the same instant it tested. `/health` read the clock twice, and a
+/// switch that expired between the two reads put `state: "on"` inside a field that promises to
+/// be absent while blocking is on. Found by review.
+///
+/// A timed disable past its deadline reads as `on` here. Nothing owns a timer, so this read
+/// finds what the query path's own read finds, and writing the pointer back is not this
+/// route's work.
+fn blocking_state_of(switch: ariadne_core::Switch, now: std::time::Instant) -> BlockingState {
+    match switch.is_off(now) {
+        false => BlockingState {
+            state: String::from("on"),
+            remaining_seconds: None,
+        },
+        true => BlockingState {
+            state: String::from("off"),
+            remaining_seconds: switch.remaining(now).map(|left| left.as_secs()),
+        },
+    }
+}
+
+/// Whether blocking is on, and until when it is not.
+///
+/// A reader's credentials, the same as the blocklist reads beside it. The switch is not a
+/// secret: `/api/health` carries it too, and that route is open. What this rule buys is one
+/// answer to "who reads this API", rather than a route with its own (ADR-032).
+#[utoipa::path(
+    get,
+    path = "/api/blocking/state",
+    tag = "blocking",
+    responses(
+        (status = 200, body = BlockingState, description = "The switch, right now", example = json!({"state": "off", "remaining_seconds": 542})),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
+    ),
+)]
+async fn blocking_state(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+) -> axum::response::Response {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, now_seconds()) {
+        return problem.into_response();
+    }
+    Json(blocking_state_of(
+        **state.switch.load(),
+        std::time::Instant::now(),
+    ))
+    .into_response()
+}
+
+/// What `PUT /api/blocking/state` asks for.
+///
+/// Unknown fields are refused, which no other body on this API does. The reason is what a
+/// typo costs here: `{"disabled": true, "seonds": 600}` read leniently leaves `seconds` unset,
+/// and unset means off until an `enable`. A misspelling that turns a ten-minute disable into an
+/// unbounded one is worse than a refusal naming the field.
+//
+// This doc comment reaches `manual/api.md`, so it says why rather than where the rule came
+// from. Review found the typo case, and the manual is not the place for that.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetBlockingState {
+    /// `true` to turn blocking off, `false` to turn it back on.
+    pub disabled: bool,
+    /// How long to stay off, from 1 to 86400 seconds. Absent means until an `enable`. Refused
+    /// together with `disabled: false`, because there is no length to turn blocking on for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u64>,
+}
+
+/// The most a timed disable can ask for.
+const MAX_DISABLE_SECONDS: u64 = 86400;
+
+/// Turn blocking off for a while, or on again.
+///
+/// Runtime state rather than configuration: it lives in memory, and a restart brings blocking
+/// back whatever this asked for. What makes an untimed disable safe is that it is loud, and this
+/// route is one of the four places that say so (`04-blocking-responses.md`).
+/// The audit trail for a disable is the log line with the caller's id and the length asked for.
+/// The switch is not a revision, so it has no audit row of its own (ADR-032).
+#[utoipa::path(
+    put,
+    path = "/api/blocking/state",
+    tag = "blocking",
+    request_body(content = SetBlockingState, description = "Turn it off, for a while or until an enable, or turn it on", example = json!({"disabled": true, "seconds": 600})),
+    responses(
+        (status = 200, body = BlockingState, description = "The switch, after this request", example = json!({"state": "off", "remaining_seconds": 600})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "No body, or a body that is not JSON"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller whose role does not include this"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A field missing, a field this body does not take, `seconds` outside 1 to 86400, or `seconds` together with `disabled: false`"),
+    ),
+)]
+async fn set_blocking_state(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    // Read after the credential is checked below, so a stranger learns about their rights
+    // rather than about their JSON (the same order `set_password` and `create_account` use).
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let caller = match auth::writer_or_socket(&state, &headers, local, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    let asked: SetBlockingState = match crate::problem::json_of(&headers, &body) {
+        Ok(asked) => asked,
+        Err(problem) => return problem.into_response(),
+    };
+
+    // One reading of the clock for the deadline this sets and for the answer that describes it,
+    // so a caller asking for 600 seconds is told 600 rather than 599.
+    let now = std::time::Instant::now();
+    let new = match (asked.disabled, asked.seconds) {
+        (true, None) => ariadne_core::Switch::OffUntilRestart,
+        (true, Some(seconds)) if (1..=MAX_DISABLE_SECONDS).contains(&seconds) => {
+            ariadne_core::Switch::OffUntil(now + std::time::Duration::from_secs(seconds))
+        }
+        (true, Some(seconds)) => {
+            return unusable_switch(format!(
+                "seconds: {seconds} is outside 1 to {MAX_DISABLE_SECONDS}"
+            ))
+            .into_response();
+        }
+        (false, None) => ariadne_core::Switch::On,
+        // Refused rather than ignored. A caller who sent both asked for two different things,
+        // and answering "blocking is on" to a body that also names a length is an answer they
+        // did not ask about. Found by review.
+        (false, Some(_)) => {
+            return unusable_switch(
+                "seconds: turning blocking on takes no length. Send `disabled: true` with \
+                 `seconds`, or `disabled: false` on its own",
+            )
+            .into_response();
+        }
+    };
+    state.switch.store(std::sync::Arc::new(new));
+
+    // Both ends at the same level, because half a trail is not one: an operator reading `warn`
+    // has to see the enable that ended the disable above it. The length is on the line as well,
+    // so the record says what was asked for rather than only that something was. Found by
+    // review.
+    match asked.seconds {
+        Some(seconds) if asked.disabled => {
+            tracing::warn!(caller = %caller.id, seconds, "blocking turned off for a while");
+        }
+        _ if asked.disabled => {
+            tracing::warn!(caller = %caller.id, "blocking turned off until an enable");
+        }
+        _ => tracing::warn!(caller = %caller.id, "blocking turned on"),
+    }
+
+    Json(blocking_state_of(new, now)).into_response()
+}
+
+/// A body this route read but cannot use.
+///
+/// 422 rather than 400, the same as an account this server cannot carry: the JSON parsed, and
+/// what is wrong is the value in it.
+fn unusable_switch(detail: impl Into<String>) -> Problem {
+    Problem::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "unusable-switch",
+        "That is not a switch this server can set",
+        detail,
+    )
 }
 
 /// A read, with the revision it answered from as its entity tag.
@@ -3835,6 +4039,8 @@ fn now_seconds() -> i64 {
         blocking_sources,
         refresh_blocklist_source,
         accept_blocklist_source,
+        blocking_state,
+        set_blocking_state,
         openapi,
         read_server,
         patch_server,
@@ -3873,6 +4079,8 @@ fn now_seconds() -> i64 {
         Serving,
         LastAttempt,
         Accepting,
+        BlockingState,
+        SetBlockingState,
         Revision,
         Applied,
         Problem,
@@ -4010,6 +4218,16 @@ mod tests {
 
     fn get(path: &str) -> Request<Body> {
         signed().uri(path).body(Body::empty()).unwrap()
+    }
+
+    /// A signed write of the disable switch, with this body.
+    fn put_switch(body: &str) -> Request<Body> {
+        signed()
+            .method("PUT")
+            .uri("/api/blocking/state")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
     }
 
     /// Every route is in the schema. A route without an entry is a route nobody
@@ -4490,6 +4708,244 @@ mod tests {
         }
     }
 
+    /// A read answers what the switch holds, and a write changes it: on by default, off until
+    /// an enable is asked for, and on again once it is.
+    #[tokio::test]
+    async fn a_caller_reads_and_changes_the_switch() {
+        let (_dir, router, _) = served();
+
+        let (status, body) = call(&router, get("/api/blocking/state")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, r#"{"state":"on"}"#);
+
+        let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, r#"{"state":"off"}"#);
+
+        let (status, body) = call(&router, get("/api/blocking/state")).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "a read agrees with what the write did"
+        );
+        assert_eq!(body, r#"{"state":"off"}"#);
+
+        let (status, body) = call(&router, put_switch(r#"{"disabled": false}"#)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, r#"{"state":"on"}"#);
+
+        // And a read after the enable. Without this the test passed on a route that answered the
+        // enable and left the switch off. Found by review.
+        let (status, body) = call(&router, get("/api/blocking/state")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, r#"{"state":"on"}"#, "the enable is what a read finds");
+    }
+
+    /// A timed disable answers with how long it has left, and a caller reading it back gets the
+    /// same number, give or take the time the two requests took.
+    #[tokio::test]
+    async fn a_timed_disable_reports_what_is_left() {
+        let (_dir, router, _) = served();
+        let (status, body) =
+            call(&router, put_switch(r#"{"disabled": true, "seconds": 600}"#)).await;
+        assert_eq!(status, StatusCode::OK);
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(answered["state"], "off");
+        assert_eq!(
+            answered["remaining_seconds"], 600,
+            "the deadline and the answer come from one reading of the clock: {body}"
+        );
+
+        // Read back through the switch rather than out of the answer the write built. A route
+        // that answered correctly and stored nothing passed the first half of this test. Found by
+        // review.
+        let (status, body) = call(&router, get("/api/blocking/state")).await;
+        assert_eq!(status, StatusCode::OK);
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(answered["state"], "off");
+        let remaining = answered["remaining_seconds"]
+            .as_u64()
+            .expect("a number of seconds left");
+        assert!(remaining > 0 && remaining <= 600, "{remaining}");
+    }
+
+    /// A timed disable outside 1 to 86400 seconds is refused, with the bound in the message. Both
+    /// ends of the range are taken. An untimed disable is not refused, because it is the safety
+    /// valve a timed one cannot be.
+    #[tokio::test]
+    async fn a_timed_disable_outside_the_range_is_refused() {
+        let (_dir, router, _) = served();
+        for seconds in [0_u64, 86401] {
+            let body = format!(r#"{{"disabled": true, "seconds": {seconds}}}"#);
+            let (status, answered) = call(&router, put_switch(&body)).await;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{seconds}: {answered}"
+            );
+            assert!(
+                answered.contains(&seconds.to_string()) && answered.contains("86400"),
+                "the refusal names what was asked for and the bound: {answered}"
+            );
+        }
+        // Both ends of the range are inside it. Zero and a day and a second are the two the code
+        // gets wrong when the comparison is the wrong one. Found by review.
+        for seconds in [1_u64, 86400] {
+            let body = format!(r#"{{"disabled": true, "seconds": {seconds}}}"#);
+            let (status, answered) = call(&router, put_switch(&body)).await;
+            assert_eq!(status, StatusCode::OK, "{seconds}: {answered}");
+            let answered: serde_json::Value = serde_json::from_str(&answered).unwrap();
+            assert_eq!(answered["state"], "off");
+            assert_eq!(answered["remaining_seconds"], seconds);
+        }
+        let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, r#"{"state":"off"}"#, "an untimed disable stands");
+    }
+
+    /// A body this route cannot use is refused, and the refusal says which part.
+    ///
+    /// The misspelled field is the case this route is stricter than the rest of the API for. A
+    /// body read leniently leaves `seconds` unset, and unset means off until an enable, so a typo
+    /// turns a ten-minute disable into an unbounded one. Found by review.
+    #[tokio::test]
+    async fn a_switch_body_this_route_cannot_use_is_refused() {
+        let (_dir, router, _) = served();
+
+        let (status, body) =
+            call(&router, put_switch(r#"{"disabled": true, "seonds": 600}"#)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(
+            body.contains("seonds"),
+            "the refusal names the field: {body}"
+        );
+
+        // A length with an enable asks for two things at once.
+        let (status, body) = call(
+            &router,
+            put_switch(r#"{"disabled": false, "seconds": 600}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.contains("unusable-switch"), "{body}");
+
+        // No `disabled` at all. Read fine, and not a switch.
+        let (status, body) = call(&router, put_switch("{}")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+        // Not JSON, which is the other refusal: 400 for a body nobody can read.
+        let (status, body) = call(&router, put_switch("{")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        // JSON, sent as something else.
+        let (status, body) = call(
+            &router,
+            signed()
+                .method("PUT")
+                .uri("/api/blocking/state")
+                .header("content-type", "text/plain")
+                .body(Body::from(r#"{"disabled": true}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{body}");
+
+        // And blocking is still on after all five, because a refusal changes nothing.
+        let (_, body) = call(&router, get("/api/blocking/state")).await;
+        assert_eq!(body, r#"{"state":"on"}"#);
+    }
+
+    /// The route writes the pointer the rest of the server reads.
+    ///
+    /// `main.rs` clones one `Arc<ArcSwap<Switch>>` into this state and into the pipeline, so a
+    /// write here is a change the query path finds. This holds the route to writing that pointer
+    /// rather than to answering as though it had. Found by review.
+    #[tokio::test]
+    async fn the_route_writes_the_switch_the_server_reads() {
+        let (_dir, state, _manager, _token) = crate::testing::served();
+        let shared = std::sync::Arc::clone(&state.switch);
+        let router = crate::router(state);
+        assert_eq!(**shared.load(), ariadne_core::Switch::On);
+
+        let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(**shared.load(), ariadne_core::Switch::OffUntilRestart);
+
+        let (status, body) =
+            call(&router, put_switch(r#"{"disabled": true, "seconds": 600}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(matches!(**shared.load(), ariadne_core::Switch::OffUntil(_)));
+
+        let (status, body) = call(&router, put_switch(r#"{"disabled": false}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(**shared.load(), ariadne_core::Switch::On);
+    }
+
+    /// A timed disable past its deadline reads as on, on the route and in the health line.
+    ///
+    /// Nothing owns a timer, so the deadline passing is not an event anything acts on. Every read
+    /// compares against the clock, and this test sets a deadline in the past rather than waiting
+    /// for one. Found by review.
+    #[tokio::test]
+    async fn an_expired_timed_disable_reads_as_on() {
+        let (_dir, state, _manager, _token) = crate::testing::served();
+        let past = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(1))
+            .expect("the process has been running for a second");
+        state
+            .switch
+            .store(std::sync::Arc::new(ariadne_core::Switch::OffUntil(past)));
+        let router = crate::router(state);
+
+        let (status, body) = call(&router, get("/api/blocking/state")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, r#"{"state":"on"}"#);
+
+        let (_, body) = call(&router, get("/api/health")).await;
+        let health: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(health.get("blocking_disabled").is_none(), "{health}");
+    }
+
+    /// Changing the switch needs a caller who may write, the same as the two blocklist routes
+    /// above it. Reading it takes any role, the same as `/api/blocking/sources`.
+    ///
+    /// Three callers, because a test that only refuses a viewer passes on a route that refuses
+    /// everybody. The socket caller is the one ADR-032 is about: no credential at all, and the
+    /// kernel's word is what makes them an operator. Found by review.
+    #[tokio::test]
+    async fn changing_the_switch_needs_more_than_a_reader() {
+        let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
+        let router = crate::router(state);
+        let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let (status, body) = call(&router, get("/api/blocking/state")).await;
+        assert_eq!(status, StatusCode::OK, "a viewer reads the switch");
+        assert_eq!(body, r#"{"state":"on"}"#, "and the refusal changed nothing");
+
+        let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Operator);
+        let router = crate::router(state);
+        let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
+        assert_eq!(status, StatusCode::OK, "an operator turns it off: {body}");
+
+        // The account behind the token is a viewer on purpose. What the server accepts here is
+        // the connection, so a pass that needed the token would be the wrong pass.
+        let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
+        let router = crate::router(state);
+        let mut request = Request::builder()
+            .method("PUT")
+            .uri("/api/blocking/state")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"disabled": true}"#))
+            .unwrap();
+        request.extensions_mut().insert(crate::Local {
+            uid: 998,
+            pid: None,
+        });
+        let (status, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::OK, "the socket caller turns it off");
+        assert_eq!(body, r#"{"state":"off"}"#);
+    }
+
     /// A build with no refresh task behind it says so rather than answering an empty list.
     ///
     /// An empty list is a server with no sources configured, and "nothing keeps them current" is a
@@ -4520,6 +4976,40 @@ mod tests {
         let health: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(health["live"], true);
         assert_eq!(health["revision"], 1);
+        assert!(health.get("blocking_disabled").is_none(), "{health}");
+    }
+
+    /// The health line says nothing about the switch while it is on, and says so once it is
+    /// off, the same fact `GET /api/blocking/state` gives a caller who asks it directly.
+    #[tokio::test]
+    async fn the_health_line_says_when_blocking_is_off() {
+        let (_dir, router, _) = served();
+        // The write is read rather than discarded. A version of this test threw the status away,
+        // so a route that refused every disable still passed it. Found by review.
+        let (status, body) =
+            call(&router, put_switch(r#"{"disabled": true, "seconds": 600}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = call(&router, get("/api/health")).await;
+        assert_eq!(status, StatusCode::OK);
+        let health: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(health["blocking_disabled"]["state"], "off");
+        let left = health["blocking_disabled"]["remaining_seconds"]
+            .as_u64()
+            .expect("a number of seconds left");
+        assert!(left > 0 && left <= 600, "{health}");
+
+        // The same fact the route gives a caller who asks about the switch directly.
+        let (_, body) = call(&router, get("/api/blocking/state")).await;
+        let direct: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(direct["state"], "off");
+
+        // And the field goes away again, rather than staying with `state: "on"` inside it.
+        let (status, body) = call(&router, put_switch(r#"{"disabled": false}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = call(&router, get("/api/health")).await;
+        let health: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(health.get("blocking_disabled").is_none(), "{health}");
     }
 
     /// One setting changed, and the rest of the file left alone. The comments are

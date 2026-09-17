@@ -259,6 +259,37 @@ comment.
 
 `export` reads the file in the config root, so it works while the server runs.
 
+## `ariadne blocking`
+
+Turn blocking off for a while, or on again, on a server that is running.
+[blocking.md](blocking.md) says what the switch is and why an untimed disable is safe.
+
+```bash
+# Off for ten minutes, then on again with no further command.
+ariadne blocking disable 10m
+
+# Off until you say otherwise.
+ariadne blocking disable
+
+# On again now.
+ariadne blocking enable
+
+# Whether it is on, and how much longer it is off if it is not.
+ariadne blocking status
+```
+
+| Command             | Arguments                              | Options |
+| -------------------- | --------------------------------------- | ------- |
+| `blocking disable`  | A duration, or none for until an `enable` |         |
+| `blocking enable`   |                                          |         |
+| `blocking status`   |                                          |         |
+
+A duration is a number and a unit: `10m` for minutes, `2h` for hours, `600s` for seconds. A
+timed disable longer than a day is refused, with the bound in the message.
+
+None of these three has an offline form. The switch lives in the memory of a running server
+and nothing else. A server that is not running has no switch for a command to reach.
+
 ## `ariadne backup` and `ariadne restore`
 
 [backup.md](backup.md) says what the archive holds and what a restore replaces.
