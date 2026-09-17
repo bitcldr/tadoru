@@ -746,6 +746,7 @@ fn build_settings(settings: &config::Server, blocking: &config::Blocking) -> pip
             // `blocking.toml` bounds `answer_ttl_seconds` to a day, which is inside what `Ttl::new`
             // accepts, so this cannot fail.
             ttl: Ttl::new(blocking.answer_ttl()).expect("blocking.toml bounds this to a day"),
+            report: blocking.block_report(),
             entries: std::sync::Arc::new(blocking.entries().clone()),
             sources: blocking
                 .sources()

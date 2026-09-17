@@ -34,7 +34,7 @@ pub use resolver::Upstream;
 
 use dns_proto::{
     Class, Edns, MAX_MESSAGE_LEN, Message, MessageKind, Name, Opcode, Question, RData, Rcode,
-    Record, RecordType, Ttl,
+    Record, RecordType, Ttl, TxtData,
 };
 
 /// How the query reached us.
@@ -166,6 +166,8 @@ pub struct Blocking {
     pub answer: ariadne_core::Blocked,
     /// How long a blocked answer lives.
     pub ttl: Ttl,
+    /// Whether a TXT question about a blocked name answers with the list and the rule.
+    pub report: bool,
     /// The operator's own block and allow entries, which beat every list.
     pub entries: Arc<blocklist::Rules>,
     /// The sources this revision names, in the order it names them. A key is the id and the
@@ -184,6 +186,7 @@ impl Default for Blocking {
         Self {
             answer: ariadne_core::Blocked::default(),
             ttl: BLOCKED_TTL,
+            report: true,
             entries: Arc::default(),
             sources: Vec::new(),
         }
@@ -840,6 +843,7 @@ impl DnsService {
                     name,
                     blocking.answer,
                     blocking.ttl,
+                    blocking.report,
                 ))
             }
             // Allowed by a rule and unlisted are the same answer here: the query goes on the
@@ -1262,6 +1266,47 @@ fn blocked_record<'a>(question: &Question<'a>, rdata: RData<'a>, ttl: Ttl) -> Re
     }
 }
 
+/// The string a TXT question about a blocked name answers with.
+///
+/// One RFC 1035 section 3.3.14 character string, 255 octets at most. A source id is 40 bytes at
+/// most and a rule is a name, so an ordinary answer fits with room. A rule too long for it is
+/// cut, and the string ends `...`, so nobody reads a cut rule as the whole one. The report is
+/// never split into a second string, because a client reading the first string alone reads half
+/// a sentence (`04-blocking-responses.md`).
+fn report_of(matched: &blocklist::Matched<'_>) -> String {
+    const MAX_OCTETS: usize = 255;
+    let list = matched
+        .id
+        .map(blocklist::SourceId::as_str)
+        .unwrap_or(blocklist::telemetry::OWN_ENTRIES);
+    let mut text = format!("blocked by ariadne: list {list}, rule {}", matched.rule());
+    if text.len() > MAX_OCTETS {
+        let mut end = MAX_OCTETS - 3;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str("...");
+    }
+    text
+}
+
+/// The TXT record a blocked name answers with, where the report is on.
+fn report_record<'a>(
+    question: &Question<'a>,
+    matched: &blocklist::Matched<'_>,
+    ttl: Ttl,
+) -> Record<'a> {
+    let text = report_of(matched);
+    let mut bytes = Vec::with_capacity(text.len() + 1);
+    bytes.push(u8::try_from(text.len()).expect("cut to 255 octets or fewer above"));
+    bytes.extend_from_slice(text.as_bytes());
+    let txt = TxtData::new(&bytes)
+        .expect("one length-prefixed string")
+        .into_owned();
+    blocked_record(question, RData::Txt(txt), ttl)
+}
+
 /// How long a blocked answer lives where nothing says otherwise.
 ///
 /// The same number `config::blocking::ANSWER_TTL_SECONDS` is, for a caller that builds an answer
@@ -1311,6 +1356,7 @@ impl<'a> Answer<'a> {
         name: bool,
         answer: ariadne_core::Blocked,
         ttl: Ttl,
+        report: bool,
     ) -> Self {
         // The strings for the log row, and only where a row will carry them. Rendering them for
         // every blocked answer allocated on a path that answers from memory. Found by review.
@@ -1328,6 +1374,17 @@ impl<'a> Answer<'a> {
                 // it. The early return used to drop that. Found by review.
                 blocked,
                 ..Self::code(Rcode::REFUSED)
+            };
+        }
+        // A TXT question about a blocked name explains itself, whatever the mode says for every
+        // other type. This runs ahead of the mode below, so `nxdomain` does not hide the report
+        // (`04-blocking-responses.md`).
+        if report && question.qtype == RecordType::TXT {
+            return Self {
+                source: Source::Blocked,
+                records: vec![report_record(question, matched, ttl)],
+                blocked,
+                ..Self::code(Rcode::NOERROR)
             };
         }
         // NXDOMAIN says the name does not exist, for every type. It blocks harder and breaks harder:
@@ -1739,6 +1796,7 @@ mod tests {
                 blocking: Blocking {
                     answer: ariadne_core::Blocked::default(),
                     ttl: BLOCKED_TTL,
+                    report: true,
                     entries: Arc::new(entries),
                     sources: vec![blocklist::SourceKey::new(id, inputs)],
                 },
@@ -1853,12 +1911,26 @@ mod tests {
         let any = answer_from(&service, &query_for(name, RecordType::ANY)).await;
         assert_eq!(any.answers.len(), 2, "ANY gets both addresses");
 
-        // Every other type is an empty answer: NOERROR with no records, which RFC 2308
-        // section 2.2 calls NODATA. A blocked MX answering an address is a mail server that is
-        // not one.
+        // Every other type is an empty answer, except the one TXT carves out below: NOERROR
+        // with no records, which RFC 2308 section 2.2 calls NODATA. A blocked MX answering an
+        // address is a mail server that is not one.
         let mx = answer_from(&service, &query_for(name, RecordType::MX)).await;
         assert_eq!(mx.rcode(), Rcode::NOERROR);
         assert!(mx.answers.is_empty());
+
+        // TXT explains the block instead, through the whole pipeline and back off the wire,
+        // and it lives the same configured lifetime the address records do.
+        let txt = answer_from(&service, &query_for(name, RecordType::TXT)).await;
+        assert_eq!(txt.rcode(), Rcode::NOERROR);
+        assert_eq!(txt.answers.len(), 1);
+        assert_eq!(txt.answers[0].ttl.seconds(), 2);
+        let RData::Txt(report) = &txt.answers[0].rdata else {
+            panic!("TXT rdata that is not TXT");
+        };
+        assert_eq!(
+            report.strings().next().expect("one string"),
+            b"blocked by ariadne: list ours, rule *.ads.example.com"
+        );
 
         // A zone transfer is refused. This server holds no zone for the name.
         let axfr = answer_from(&service, &query_for(name, RecordType::AXFR)).await;
@@ -1897,6 +1969,7 @@ mod tests {
                 true,
                 ariadne_core::Blocked::default(),
                 BLOCKED_TTL,
+                true,
             );
             assert_eq!(answer.rcode, Rcode::REFUSED);
             assert_eq!(
@@ -1921,6 +1994,7 @@ mod tests {
                 false,
                 ariadne_core::Blocked::default(),
                 BLOCKED_TTL,
+                true,
             );
             assert_eq!(
                 quiet.blocked,
@@ -1936,7 +2010,9 @@ mod tests {
     ///
     /// `Answer::blocked` is a pure function of its arguments, so this holds it to the per-type
     /// table directly rather than through the whole pipeline. A zone transfer stays refused
-    /// whatever the mode is, because this server holds no zone to transfer either way.
+    /// whatever the mode is, because this server holds no zone to transfer either way. The report
+    /// is off throughout, because `the_txt_report_explains_the_block` is where that is tested,
+    /// and this table is what a TXT question falls through to where it is.
     #[test]
     fn each_mode_answers_the_way_the_design_says() {
         let matched = blocklist::Matched {
@@ -1958,6 +2034,7 @@ mod tests {
                     false,
                     mode,
                     BLOCKED_TTL,
+                    false,
                 )
             };
 
@@ -2060,6 +2137,128 @@ mod tests {
         }
     }
 
+    /// The TXT report explains a block, and it does so ahead of the mode below it.
+    #[test]
+    fn the_txt_report_explains_the_block() {
+        let name = b"\x03ads\x07example\x03com\x00";
+        let query_of = |matched: &blocklist::Matched<'_>,
+                        mode: ariadne_core::Blocked,
+                        report: bool|
+         -> Answer<'static> {
+            let query = query_for(name, RecordType::TXT);
+            let message = Message::parse(&query).expect("a query").into_owned();
+            Answer::blocked(
+                &message.questions[0],
+                matched,
+                false,
+                false,
+                mode,
+                BLOCKED_TTL,
+                report,
+            )
+        };
+        let text_of = |answer: &Answer<'_>| -> String {
+            let RData::Txt(txt) = &answer.records[0].rdata else {
+                panic!("a TXT answer that is not TXT rdata");
+            };
+            let string = txt.strings().next().expect("one string");
+            assert!(txt.strings().nth(1).is_none(), "a second string");
+            String::from_utf8(string.to_vec()).expect("ascii")
+        };
+
+        let id = blocklist::SourceId::new("hagezi-pro").expect("an id");
+        let matched = blocklist::Matched {
+            id: Some(&id),
+            name: b"\x03com\x07example\x03ads",
+            subtree: false,
+        };
+
+        // On, the report explains the block for every mode, including the one that would
+        // otherwise answer NXDOMAIN for every other type.
+        for mode in [
+            ariadne_core::Blocked::Zero,
+            ariadne_core::Blocked::NoData,
+            ariadne_core::Blocked::NxDomain,
+            ariadne_core::Blocked::V4(std::net::Ipv4Addr::new(10, 0, 0, 1)),
+        ] {
+            let answer = query_of(&matched, mode, true);
+            assert_eq!(answer.rcode, Rcode::NOERROR, "{mode:?}");
+            assert_eq!(
+                text_of(&answer),
+                "blocked by ariadne: list hagezi-pro, rule ads.example.com"
+            );
+        }
+
+        // Off, a TXT question gets whatever the mode says for any other type: an empty answer
+        // for `zero`, and NXDOMAIN for `nxdomain`.
+        let off = query_of(&matched, ariadne_core::Blocked::Zero, false);
+        assert_eq!(off.rcode, Rcode::NOERROR);
+        assert!(off.records.is_empty());
+        let off = query_of(&matched, ariadne_core::Blocked::NxDomain, false);
+        assert_eq!(off.rcode, Rcode::NXDOMAIN);
+
+        // The operator's own entries belong to no list, so the report says so rather than
+        // naming one.
+        let own = blocklist::Matched {
+            id: None,
+            name: b"\x03net\x07example\x04mine",
+            subtree: true,
+        };
+        let answer = query_of(&own, ariadne_core::Blocked::Zero, true);
+        assert_eq!(
+            text_of(&answer),
+            "blocked by ariadne: list (entries), rule *.mine.example.net"
+        );
+
+        // A rule too long for one 255 octet string is cut, and the string ends `...`. The name
+        // is at the real wire limit: four labels summing to 254 bytes, one below what RFC 1035
+        // section 3.1 allows once the root is added. The report is never split into a second
+        // string, which `text_of` above already checked.
+        let mut long = Vec::new();
+        for len in [63u8, 63, 63, 61] {
+            long.push(len);
+            long.extend(std::iter::repeat_n(b'a', usize::from(len)));
+        }
+        let long_matched = blocklist::Matched {
+            id: Some(&id),
+            name: &long,
+            subtree: false,
+        };
+        let answer = query_of(&long_matched, ariadne_core::Blocked::Zero, true);
+        let text = text_of(&answer);
+        assert_eq!(text.len(), 255, "cut to the octet limit exactly");
+        assert!(text.ends_with("..."), "{text}");
+
+        // A label that is not valid UTF-8 decodes to one three byte replacement character per
+        // byte (`String::from_utf8_lossy`). The cut has to land inside one of those rather than
+        // between two, so the fixture is not safe by luck: the assertion below fails loudly if
+        // it ever stops landing there.
+        let short_id = blocklist::SourceId::new("hz").expect("an id");
+        let mut invalid = Vec::new();
+        for _ in 0..2 {
+            invalid.push(63u8);
+            invalid.extend(std::iter::repeat_n(0xFFu8, 63));
+        }
+        let invalid_matched = blocklist::Matched {
+            id: Some(&short_id),
+            name: &invalid,
+            subtree: false,
+        };
+        let full = format!(
+            "blocked by ariadne: list {}, rule {}",
+            short_id.as_str(),
+            invalid_matched.rule()
+        );
+        assert!(
+            !full.is_char_boundary(255 - 3),
+            "the fixture needs to land the cut inside a replacement character"
+        );
+        let answer = query_of(&invalid_matched, ariadne_core::Blocked::Zero, true);
+        let text = text_of(&answer);
+        assert!(text.len() <= 255, "{}", text.len());
+        assert!(text.ends_with("..."), "{text}");
+    }
+
     /// The operator's own entries beat every list, in both directions.
     #[tokio::test]
     async fn the_operators_own_entries_win() {
@@ -2105,6 +2304,7 @@ mod tests {
                 blocking: Blocking {
                     answer: ariadne_core::Blocked::default(),
                     ttl: BLOCKED_TTL,
+                    report: true,
                     entries: Arc::new(blocklist::Rules::empty()),
                     sources: vec![blocklist::SourceKey::new(
                         id,

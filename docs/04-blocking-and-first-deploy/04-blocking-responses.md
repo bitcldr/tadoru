@@ -155,14 +155,23 @@ house which policy the house put it under. Review raised the leak, and the answe
 less rather than to set it behind a switch.
 
 One TXT character string holds at most 255 octets
-([RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) section 3.3.14). A source id is 40
-bytes at most and a rule is a name, so the string fits with room. A rule too long for it is cut, and the
-string ends with `...`, so nobody reads a cut rule as the whole one. The report is
-never split into two strings, because a client reading the first string alone reads half a
-sentence.
+([RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) section 3.3.14). An ordinary rule
+fits it with room, but the longest name and the longest source id together do not. A rule too
+long for it is cut, and the string ends with `...`, so nobody reads a cut rule as the whole one.
+The report is never split into two strings, because a client reading the first string alone
+reads half a sentence.
 
-The report is on by default, and `block_report = false` turns it off. With it off, a TXT
-question gets whatever the mode says for "any other type", which is an empty answer.
+The report is on by default, and `block_report = false` turns it off. Off, a TXT question gets
+whatever the mode says for a type it has no answer of its own for. That is an empty answer
+under `zero`, `nodata` and `address`. It is NXDOMAIN under `nxdomain`.
+
+The report answers ahead of `nxdomain`, so a TXT question about a name that mode denies gets
+the report instead. RFC 2308 negative caching is keyed on the name, not the type. A resolver
+that cached the NXDOMAIN from an earlier A query can still answer a later TXT query from that
+cache, without asking again. This server sends no SOA either way. A resolver that follows RFC
+2308 does not cache the NXDOMAIN at all, and reaches the report on its next query. One that does
+not is hiding the report behind a cache it had no signal to keep. That is the same cost
+`nxdomain` already carries above.
 
 ### Clients that are never blocked
 
@@ -342,8 +351,11 @@ server already promises.
 - [x] The flags and the absent SOA, with the reasoning in a comment that names this file. A test
       reads a positive and a negative blocked answer, because a SOA is what a client caches on a
       negative one.
-- [ ] The TXT report, on by default, naming the list and the rule and not the group, cut to
-      255 octets with `...`.
+- [x] The TXT report, on by default, naming the list and the rule and not the group, cut to
+      255 octets with `...`. It runs ahead of the mode, which is why `nxdomain` answers NXDOMAIN
+      for TXT only where the report is off. An entry of the operator's own belongs to no list. The
+      string names it `blocklist::telemetry::OWN_ENTRIES` in place of one, the same word the
+      blocking counter already uses for the same case.
 - [ ] `bypass`, by address and by subnet, and a log row with no block columns for a bypassed
       client.
 - [ ] The disable switch: `Switch` in an `ArcSwap`, lazy expiry, `ariadne blocking disable
