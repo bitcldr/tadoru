@@ -126,6 +126,12 @@ pub struct DnsService {
     /// reasons: the policy changes when a revision does, and this changes when a source is
     /// fetched. A request reads both once (`02-atomic-list-compilation.md`).
     sources: Arc<ArcSwap<blocklist::Sources>>,
+    /// Whether blocking is on, read once per query beside the policy.
+    ///
+    /// Its own pointer rather than part of the policy: it is runtime state that a restart
+    /// forgets, not a generation, and `api` writes it directly without depending on this crate
+    /// (`04-blocking-responses.md`).
+    switch: Arc<ArcSwap<ariadne_core::Switch>>,
 }
 
 /// The settings a generation gives the query path.
@@ -358,6 +364,7 @@ impl DnsService {
             })),
             queries: None,
             sources: Arc::new(ArcSwap::from_pointee(blocklist::Sources::empty())),
+            switch: Arc::new(ArcSwap::from_pointee(ariadne_core::Switch::On)),
         }
     }
 
@@ -368,6 +375,16 @@ impl DnsService {
     #[must_use]
     pub fn with_sources(mut self, sources: Arc<ArcSwap<blocklist::Sources>>) -> Self {
         self.sources = sources;
+        self
+    }
+
+    /// Read and write the disable switch through this pointer.
+    ///
+    /// `api` owns the other end of it. A server with no route wired to it, which is every test
+    /// that does not ask for one, reads `On` and never turns itself off.
+    #[must_use]
+    pub fn with_switch(mut self, switch: Arc<ArcSwap<ariadne_core::Switch>>) -> Self {
+        self.switch = switch;
         self
     }
 
@@ -560,8 +577,10 @@ impl DnsService {
         // built from two configurations (`07-hot-reload.md`).
         let policy = self.policy.load_full();
 
-        // Fixed before `decide` runs, so the in-memory work it does counts against the same
-        // budget a slow resolution would, rather than stretching it. Found by review.
+        // Fixed before `decide` runs, so the time `decide` spends leaves the resolution below
+        // less of the budget rather than adding to it. A relative timeout here started counting
+        // after the decision and gave a slow query the whole budget on top. This does not bound
+        // `decide` itself, which awaits nothing and answers from memory. Found by review.
         let deadline = tokio::time::Instant::now() + policy.settings.deadline;
 
         // Whether the blocking policy applied to this query, decided before anything is
@@ -761,6 +780,12 @@ impl DnsService {
             );
         }
 
+        // The switch, ahead of bypass and the lists: an operator who turned blocking off for a
+        // while means off for everybody, not off for everybody the file does not already name.
+        if self.switch_is_off() {
+            return (None, state::telemetry::Policy::Disabled);
+        }
+
         // The blocking test, after the checks above and before the cache below. Two things
         // follow from that place (`01-blocklist-engine.md`). A blocked name never reaches an
         // upstream, which is the privacy half of blocking: with the test after the cache, the
@@ -828,6 +853,31 @@ impl DnsService {
             ttl: Ttl::new(300).unwrap_or(Ttl::ZERO),
             rdata: RData::A([127, 0, 0, 1].into()),
         }])
+    }
+
+    /// Whether blocking is off right now.
+    ///
+    /// Nothing owns a timer (`04-blocking-responses.md`): a timed disable expires by being
+    /// read, and this is the read. Past its deadline, the first call to notice writes it back
+    /// to `On` and logs the line that says blocking is back. Every later call finds `On`
+    /// already there and says nothing, because the swap failed on a pointer that had moved.
+    ///
+    /// The gauge is not written here. `report_switch` in the binary samples it on its own clock,
+    /// the same as the cache and blocklist gauges, because the switch changes while no query
+    /// arrives: a disable on a quiet server left the gauge reading 0 until traffic came. Found
+    /// by review.
+    fn switch_is_off(&self) -> bool {
+        let current = self.switch.load();
+        let off = current.is_off(std::time::Instant::now());
+        if !off && matches!(**current, ariadne_core::Switch::OffUntil(_)) {
+            let previous = self
+                .switch
+                .compare_and_swap(&current, Arc::new(ariadne_core::Switch::On));
+            if Arc::ptr_eq(&previous, &current) {
+                tracing::info!("blocking is on again: the timed disable ended");
+            }
+        }
+        off
     }
 
     /// What the blocklists say about this question, where they say anything.
@@ -2183,6 +2233,130 @@ mod tests {
 
         let rows = wait_for_rows(&telemetry.store, 1);
         assert_eq!(rows[0].policy, state::telemetry::Policy::Bypassed);
+    }
+
+    /// The switch off answers a name a list otherwise blocks as though nothing was configured at
+    /// all, and the row says `disabled` rather than leaving the block columns empty for no
+    /// stated reason.
+    ///
+    /// Both positions of the switch, in one test and against one service. Only the `off` half
+    /// used to be here, which a build that never blocked anything passed. Found by review.
+    #[tokio::test]
+    async fn while_the_switch_is_off_a_blocked_name_answers_normally() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let switch = Arc::new(ArcSwap::from_pointee(ariadne_core::Switch::OffUntilRestart));
+        let service = blocking(&["ads.example.com"], &[], &[], &[])
+            .with_switch(Arc::clone(&switch))
+            .with_query_log(telemetry.log.clone());
+        let query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+        // No upstream is configured, so a name this build does not block resolves to the
+        // ordinary answer for one nothing serves, rather than to the blocked address.
+        assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+
+        // The control: the same service and the same name, with the switch on. Without this the
+        // NXDOMAIN above proves only that something answered.
+        switch.store(Arc::new(ariadne_core::Switch::On));
+        let blocked = answer_from(&service, &query).await;
+        assert_eq!(
+            blocked.answers[0].rdata,
+            RData::A([0, 0, 0, 0].into()),
+            "the switch on blocks the same name the switch off let through"
+        );
+
+        // Newest first, so the second query's row comes back before the first's.
+        let rows = wait_for_rows(&telemetry.store, 2);
+        assert_eq!(rows[0].policy, state::telemetry::Policy::Applied);
+        assert_eq!(rows[0].block_list.as_deref(), Some("ours"));
+        // The rule as this server spells it, which is not the line the source held: a domain
+        // rule covers the name and everything under it, so the row reads `*.ads.example.com`.
+        assert_eq!(rows[0].block_rule.as_deref(), Some("*.ads.example.com"));
+        assert_eq!(rows[1].policy, state::telemetry::Policy::Disabled);
+        assert_eq!(rows[1].block_list, None);
+        assert_eq!(rows[1].block_rule, None);
+    }
+
+    /// A timed disable expires by being read: the first query inside the deadline is not
+    /// blocked, and the next one after it passes is blocked again with no further command and
+    /// no timer anywhere.
+    #[tokio::test]
+    async fn a_timed_disable_expires_on_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let switch = Arc::new(ArcSwap::from_pointee(ariadne_core::Switch::OffUntil(
+            std::time::Instant::now() + Duration::from_millis(300),
+        )));
+        let service = blocking(&["ads.example.com"], &[], &[], &[])
+            .with_switch(Arc::clone(&switch))
+            .with_query_log(telemetry.log.clone());
+        let query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
+
+        let before = answer_from(&service, &query).await;
+        assert_eq!(before.rcode(), Rcode::NXDOMAIN, "still inside the deadline");
+        // A read inside the deadline leaves the pointer alone, so the deadline is still there to
+        // pass. Without this a switch that normalized eagerly would pass the rest of the test.
+        assert!(matches!(**switch.load(), ariadne_core::Switch::OffUntil(_)));
+
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let after = answer_from(&service, &query).await;
+        assert_eq!(
+            after.answers[0].rdata,
+            RData::A([0, 0, 0, 0].into()),
+            "the deadline passed, so the block is back"
+        );
+        // The read past the deadline wrote the pointer back, which is the swap in
+        // `switch_is_off`. Deleting that swap left this test passing on the answer alone, because
+        // `is_off` computes the same result every time without it. Found by review.
+        assert_eq!(
+            **switch.load(),
+            ariadne_core::Switch::On,
+            "the expiring read normalized the pointer, so nothing re-derives the deadline"
+        );
+
+        // Newest first, so the second query's row comes back before the first's.
+        let rows = wait_for_rows(&telemetry.store, 2);
+        assert_eq!(rows[0].policy, state::telemetry::Policy::Applied);
+        assert_eq!(rows[1].policy, state::telemetry::Policy::Disabled);
+    }
+
+    /// The switch is read once per query, before anything is awaited, the same guarantee
+    /// `a_bypassed_clients_policy_survives_a_timeout` proves for bypass: a resolution that
+    /// spends the whole deadline cannot lose the decision that blocking was off for this query.
+    #[tokio::test]
+    async fn the_switchs_decision_survives_a_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let dead = Upstream::udp([socket.local_addr().unwrap()]);
+        let service = blocking(&["ads.example.com"], &[], &[], &[])
+            .with_switch(Arc::new(ArcSwap::from_pointee(
+                ariadne_core::Switch::OffUntilRestart,
+            )))
+            .with_upstreams(vec![dead])
+            .with_deadline(Duration::from_millis(300))
+            .with_query_log(telemetry.log.clone());
+
+        let query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
+        let mut out = Vec::new();
+        let started = std::time::Instant::now();
+        let outcome = service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let took = started.elapsed();
+        assert_eq!(outcome, Response::Answered);
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
+        // The SERVFAIL came from the deadline rather than from anything answering, which is the
+        // whole point: a SERVFAIL this query reached at once would prove nothing about a decision
+        // surviving a timeout. Found by review.
+        assert!(
+            took >= Duration::from_millis(300),
+            "the query returned in {took:?}, so nothing timed out"
+        );
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].policy, state::telemetry::Policy::Disabled);
     }
 
     /// A malformed query never reaches the blocking test, and its row still reads `applied`:

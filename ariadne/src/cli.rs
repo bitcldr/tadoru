@@ -128,6 +128,25 @@ impl Which {
     }
 }
 
+/// What `ariadne blocking` can do.
+///
+/// The switch is runtime state rather than configuration (`04-blocking-and-first-deploy/04-blocking-responses.md`).
+/// It lives in the memory of a running server, so none of these has an offline form: a server
+/// that is not running has no switch for a command to reach.
+#[derive(Debug, Clone, Subcommand)]
+pub enum BlockingCommand {
+    /// Turn blocking off, for a while or until an `enable`.
+    Disable {
+        /// How long to stay off, as a number and a unit: `10m`, `2h`, `600s`. Off until an
+        /// `enable` with nothing said here. Bounded to 24 hours.
+        duration: Option<String>,
+    },
+    /// Turn blocking on again.
+    Enable,
+    /// Say whether blocking is on, and how much longer it is off if it is not.
+    Status,
+}
+
 /// What a backup or a restore is asked for.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum ArchiveCommand {
@@ -785,6 +804,120 @@ pub fn blocklist(command: BlocklistCommand, roots: &Roots) -> std::process::Exit
             eprintln!("ariadne blocklist: {problem}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+/// Turn blocking off for a while, or on again, on a server that is running.
+///
+/// No offline path, unlike every other command in this file: the switch is runtime state with
+/// no file behind it, so a server that is not running has nothing for this to reach.
+pub fn blocking(command: BlockingCommand, roots: &Roots) -> std::process::ExitCode {
+    let outcome = match answering(roots) {
+        Ok(Some(server)) => blocking_online(&server, command),
+        Ok(None) => Err(String::from(
+            "no server is answering on this runtime directory, and the switch has no file to \
+             read or write without one",
+        )),
+        Err(problem) => Err(problem),
+    };
+    match outcome {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(problem) => {
+            eprintln!("ariadne blocking: {problem}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn blocking_online(
+    server: &crate::socket::Running,
+    command: BlockingCommand,
+) -> Result<(), String> {
+    let body = match command {
+        BlockingCommand::Disable { duration } => {
+            let seconds = duration.as_deref().map(parse_duration).transpose()?;
+            match seconds {
+                Some(seconds) => format!(r#"{{"disabled": true, "seconds": {seconds}}}"#),
+                None => String::from(r#"{"disabled": true}"#),
+            }
+        }
+        BlockingCommand::Enable => String::from(r#"{"disabled": false}"#),
+        BlockingCommand::Status => {
+            let answer = asking(server.read("/api/blocking/state"))?;
+            if !answer.ok() {
+                return Err(answer.problem());
+            }
+            return say_switch(&answer.body);
+        }
+    };
+    let answer = asking(server.change("PUT", "/api/blocking/state", &body, None))?;
+    if !answer.ok() {
+        return Err(answer.problem());
+    }
+    say_switch(&answer.body)
+}
+
+/// A number and a unit, as seconds: `10m` is 600, `2h` is 7200, `600s` is 600.
+///
+/// One letter, so a caller who means minutes cannot silently mean seconds. The bound on how
+/// long a timed disable runs is the server's, and this only turns words into seconds for it to
+/// test.
+fn parse_duration(text: &str) -> Result<u64, String> {
+    let bad = || {
+        format!(
+            "{text} is not a duration. Write a number and a unit, one of s, m or h: 10m, 2h or \
+             600s"
+        )
+    };
+    let (count, scale) = match text.strip_suffix('s') {
+        Some(count) => (count, 1),
+        None => match text.strip_suffix('m') {
+            Some(count) => (count, 60),
+            None => match text.strip_suffix('h') {
+                Some(count) => (count, 3600),
+                None => return Err(bad()),
+            },
+        },
+    };
+    let count: u64 = count.parse().map_err(|_| bad())?;
+    // Checked, because the multiplication is where a large number goes wrong rather than where
+    // it is read. `5124095576030432h` panicked in a debug build, and in a release build it
+    // wrapped to 3584 seconds and the server accepted it. Found by review.
+    count.checked_mul(scale).ok_or_else(|| {
+        format!("{text} is longer than any disable this server takes. The most is 24 hours")
+    })
+}
+
+/// What the switch is doing, from the server's own JSON.
+fn say_switch(body: &str) -> Result<(), String> {
+    let answered: serde_json::Value = serde_json::from_str(body)
+        .map_err(|error| format!("the server's answer is not the switch's state: {error}"))?;
+    // An answer this build does not recognize is refused rather than read as `on`. Printing
+    // "blocking is on" for a word nobody understood is the wrong direction for a switch whose
+    // whole job is to be loud about being off. Found by review.
+    match answered["state"].as_str() {
+        Some("off") => match answered["remaining_seconds"].as_u64() {
+            Some(seconds) => println!("blocking is off, for {} more", duration_as_words(seconds)),
+            None => println!("blocking is off, until an enable"),
+        },
+        Some("on") => println!("blocking is on"),
+        other => {
+            return Err(format!(
+                "the server says the switch is {}, which this build does not understand",
+                other.unwrap_or("nothing")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Seconds as a person reads them, rounded to the unit that keeps one decimal meaningful.
+fn duration_as_words(seconds: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    match seconds {
+        under_minute if under_minute < 60 => format!("{under_minute} seconds"),
+        under_hour if under_hour < 3600 => format!("{:.1} minutes", under_hour as f64 / 60.0),
+        other => format!("{:.1} hours", other as f64 / 3600.0),
     }
 }
 
@@ -2590,6 +2723,63 @@ mod tests {
         // The case review found: this is nearly two mebibytes, and the first version said one.
         assert_eq!(super::bytes_as_words(2_097_151), "2.0 MiB");
         assert_eq!(super::bytes_as_words(1_572_864), "1.5 MiB");
+    }
+
+    /// A disable duration is a number and one letter, and a number too large is refused rather
+    /// than wrapped.
+    ///
+    /// The overflow is the case review found. `5124095576030432h` panicked in a debug build, and
+    /// in a release build it wrapped to 3584 seconds, which the server accepted as a disable of
+    /// under an hour.
+    #[test]
+    fn a_duration_is_read_or_refused() {
+        assert_eq!(super::parse_duration("600s"), Ok(600));
+        assert_eq!(super::parse_duration("10m"), Ok(600));
+        assert_eq!(super::parse_duration("2h"), Ok(7200));
+        assert_eq!(
+            super::parse_duration("0s"),
+            Ok(0),
+            "the server holds the bound"
+        );
+
+        for text in ["10", "10x", "m", "-1m", "1.5h", ""] {
+            let refused = super::parse_duration(text).expect_err(text);
+            assert!(refused.contains("is not a duration"), "{text}: {refused}");
+        }
+
+        let refused = super::parse_duration("5124095576030432h").expect_err("an overflow");
+        assert!(refused.contains("24 hours"), "{refused}");
+        let refused = super::parse_duration("18446744073709551615m").expect_err("an overflow");
+        assert!(refused.contains("24 hours"), "{refused}");
+    }
+
+    /// The switch's state is printed for a word this build knows, and refused for one it does not.
+    ///
+    /// The refusal is the case review found. A version of this read anything but `off` as `on`,
+    /// so a newer server answering a third word made the command print "blocking is on" while
+    /// blocking was off.
+    #[test]
+    fn an_answer_about_the_switch_is_read_or_refused() {
+        super::say_switch(r#"{"state": "on"}"#).expect("on");
+        super::say_switch(r#"{"state": "off"}"#).expect("off until an enable");
+        super::say_switch(r#"{"state": "off", "remaining_seconds": 600}"#).expect("a timed one");
+
+        let refused = super::say_switch(r#"{"state": "paused"}"#).expect_err("a third word");
+        assert!(refused.contains("paused"), "{refused}");
+        let refused = super::say_switch("{}").expect_err("no state at all");
+        assert!(refused.contains("nothing"), "{refused}");
+        let refused = super::say_switch("{").expect_err("not JSON");
+        assert!(refused.contains("not the switch"), "{refused}");
+    }
+
+    /// Seconds become words at the unit that keeps the number readable.
+    #[test]
+    fn a_duration_is_printed_at_a_readable_unit() {
+        assert_eq!(super::duration_as_words(59), "59 seconds");
+        assert_eq!(super::duration_as_words(60), "1.0 minutes");
+        assert_eq!(super::duration_as_words(3599), "60.0 minutes");
+        assert_eq!(super::duration_as_words(3600), "1.0 hours");
+        assert_eq!(super::duration_as_words(86400), "24.0 hours");
     }
 
     use super::*;

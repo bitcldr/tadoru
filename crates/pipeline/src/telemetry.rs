@@ -50,6 +50,10 @@ pub const TCP_REFUSED: &str = "dns_tcp_connections_refused_total";
 /// `09-http-api.md` builds `/health` it is the only place that says so.
 pub const RUNNING_REVISION: &str = "dns_config_running_revision";
 
+/// 1 while blocking is off, 0 while it is on, so a dashboard shows a disable that outlives the
+/// operator who typed it.
+pub const BLOCKING_DISABLED: &str = "dns_blocking_disabled";
+
 /// Bucket edges for [`QUERY_DURATION`], in seconds.
 ///
 /// The default buckets of most exporters start at a few milliseconds, which is
@@ -79,6 +83,7 @@ mod tests {
         TCP_REFUSED,
         FORWARD_FAILURES,
         RUNNING_REVISION,
+        BLOCKING_DISABLED,
     ];
 
     /// Counters, named apart from the rest because only they end in `_total`.

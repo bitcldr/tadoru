@@ -9,6 +9,7 @@ pub mod command;
 pub mod ip_net;
 pub mod key;
 pub mod secret;
+pub mod switch;
 pub mod value;
 pub mod verifier;
 
@@ -18,6 +19,7 @@ pub use command::{ChangeOrigin, CommandId, CommandState};
 pub use ip_net::IpNet;
 pub use key::{CacheKey, Generation};
 pub use secret::Secret;
+pub use switch::Switch;
 pub use value::{Denial, NegativeAnswer, RecordSet, Validation, Value};
 pub use verifier::{
     Presented, VerifierError, hash_password, hash_token, token_matches, verifier_is_usable,
