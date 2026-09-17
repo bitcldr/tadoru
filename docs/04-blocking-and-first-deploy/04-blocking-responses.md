@@ -356,8 +356,13 @@ server already promises.
       for TXT only where the report is off. An entry of the operator's own belongs to no list. The
       string names it `blocklist::telemetry::OWN_ENTRIES` in place of one, the same word the
       blocking counter already uses for the same case.
-- [ ] `bypass`, by address and by subnet, and a log row with no block columns for a bypassed
-      client.
+- [x] `bypass`, by address and by subnet, and a log row with no block columns for a bypassed
+      client. `IpNet` lives in `core`, the same reason `Blocked` does. `config` settles one
+      where the file is read, and `pipeline` asks whether a client's address falls inside one,
+      on every query. `05-client-identity.md` already names this shape `IpNet` and needs it
+      canonical. `parse` refuses an address that holds a bit outside its own prefix, rather
+      than rounding it down. `policy` below is what lets the row say `bypassed` rather than
+      empty.
 - [ ] The disable switch: `Switch` in an `ArcSwap`, lazy expiry, `ariadne blocking disable
     [duration]`, `enable` and `status`. A timed disable is bounded to 24 hours and an untimed
       one is not.

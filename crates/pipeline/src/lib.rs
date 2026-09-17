@@ -168,6 +168,8 @@ pub struct Blocking {
     pub ttl: Ttl,
     /// Whether a TXT question about a blocked name answers with the list and the rule.
     pub report: bool,
+    /// A client address or subnet no rule ever blocks.
+    pub bypass: Vec<ariadne_core::IpNet>,
     /// The operator's own block and allow entries, which beat every list.
     pub entries: Arc<blocklist::Rules>,
     /// The sources this revision names, in the order it names them. A key is the id and the
@@ -187,6 +189,7 @@ impl Default for Blocking {
             answer: ariadne_core::Blocked::default(),
             ttl: BLOCKED_TTL,
             report: true,
+            bypass: Vec::new(),
             entries: Arc::default(),
             sources: Vec::new(),
         }
@@ -686,7 +689,7 @@ impl DnsService {
     async fn route<'a>(
         &self,
         request: &Message<'a>,
-        _ctx: &QueryContext,
+        ctx: &QueryContext,
         policy: &Arc<Policy>,
     ) -> Answer<'a> {
         // An EDNS version we do not implement is answered with BADVERS and
@@ -733,7 +736,7 @@ impl DnsService {
         // A dynamic update or a two-question message never reaches here, because the checks
         // above answer those. A blocked answer to one of them is a protocol error dressed as
         // policy.
-        if let Some(blocked) = self.blocked(question, policy) {
+        if let Some(blocked) = self.blocked(question, ctx.client.ip(), policy) {
             return blocked;
         }
 
@@ -788,12 +791,25 @@ impl DnsService {
     /// the moment this function reached it.
     /// What the blocklists say about this question, where they say anything.
     ///
+    /// `None` for a client in `bypass`, answered as though no rule matched, the smallest form
+    /// of the client model `05-client-identity.md` builds (`04-blocking-responses.md`). Checked
+    /// after the file names nothing at all, which is the common case on a fresh install and
+    /// costs this check nothing there, but before either set is read for one that does.
+    ///
     /// One read of the compiled sets and one key, whatever the answer. The key is built once
     /// and passed to every set, so a server with five sources reverses the name once
     /// (`01-blocklist-engine.md`).
-    fn blocked<'a>(&self, question: &Question<'a>, policy: &Arc<Policy>) -> Option<Answer<'a>> {
+    fn blocked<'a>(
+        &self,
+        question: &Question<'a>,
+        client: std::net::IpAddr,
+        policy: &Arc<Policy>,
+    ) -> Option<Answer<'a>> {
         let blocking = &policy.settings.blocking;
         if blocking.entries.is_empty() && blocking.sources.is_empty() {
+            return None;
+        }
+        if blocking.bypass.iter().any(|net| net.contains(client)) {
             return None;
         }
 
@@ -1736,8 +1752,13 @@ mod tests {
     }
 
     /// A service whose blocklists hold these names, as one source and the operator's own
-    /// entries.
-    fn blocking(source: &[&str], own_block: &[&str], own_allow: &[&str]) -> DnsService {
+    /// entries, with these addresses and subnets bypassing every rule.
+    fn blocking(
+        source: &[&str],
+        own_block: &[&str],
+        own_allow: &[&str],
+        bypass: &[&str],
+    ) -> DnsService {
         let compile = |names: &[&str], block: bool| {
             let mut compiler = blocklist::Compiler::new(blocklist::Reading::default());
             for name in names {
@@ -1797,6 +1818,10 @@ mod tests {
                     answer: ariadne_core::Blocked::default(),
                     ttl: BLOCKED_TTL,
                     report: true,
+                    bypass: bypass
+                        .iter()
+                        .map(|text| ariadne_core::IpNet::parse(text).expect("a valid fixture"))
+                        .collect(),
                     entries: Arc::new(entries),
                     sources: vec![blocklist::SourceKey::new(id, inputs)],
                 },
@@ -1818,10 +1843,27 @@ mod tests {
             .into_owned()
     }
 
+    /// The same, from a client at this address rather than the default one.
+    async fn answer_as(service: &DnsService, query: &[u8], client: &str) -> Message<'static> {
+        let mut out = Vec::new();
+        // Built from the parsed address rather than a formatted string, so a v6 address does
+        // not turn into a socket address text cannot tell from a v4 one with extra colons.
+        let ip: std::net::IpAddr = client.parse().expect("a valid address");
+        let ctx = QueryContext {
+            client: SocketAddr::new(ip, 53535),
+            ..context(Transport::Udp)
+        };
+        let outcome = service.handle(query, ctx, &mut out).await;
+        assert_eq!(outcome, Response::Answered, "it answered nothing");
+        Message::parse(&out)
+            .expect("a response this server wrote")
+            .into_owned()
+    }
+
     /// A name a source blocks answers with the null address, and so does a name under it.
     #[tokio::test]
     async fn a_blocked_name_answers_the_null_address() {
-        let service = blocking(&["ads.example.com"], &[], &[]);
+        let service = blocking(&["ads.example.com"], &[], &[], &[]);
 
         let message = answer_from(
             &service,
@@ -1882,7 +1924,7 @@ mod tests {
     /// byte prefix, and only the label boundary keeps it out.
     #[tokio::test]
     async fn a_name_beside_a_blocked_one_is_not_blocked() {
-        let service = blocking(&["ads.example.com"], &[], &[]);
+        let service = blocking(&["ads.example.com"], &[], &[], &[]);
         let message = answer_from(
             &service,
             &query_for(b"\x06adsnot\x07example\x03com\x00", RecordType::A),
@@ -1899,7 +1941,7 @@ mod tests {
     /// Every type a blocked name is asked for, and what each one answers.
     #[tokio::test]
     async fn a_blocked_name_answers_by_type() {
-        let service = blocking(&["ads.example.com"], &[], &[]);
+        let service = blocking(&["ads.example.com"], &[], &[], &[]);
         let name = b"\x03ads\x07example\x03com\x00";
 
         let aaaa = answer_from(&service, &query_for(name, RecordType::AAAA)).await;
@@ -1943,6 +1985,65 @@ mod tests {
             Rcode::REFUSED,
             "the incremental transfer is refused on the same ground as the full one"
         );
+    }
+
+    /// A client in `bypass` is answered as though no rule matched it, by address and by
+    /// subnet, of either family.
+    ///
+    /// The name blocked is the local test zone itself, so a bypassed client's answer is the
+    /// real, positive, authoritative one: a proof a broken bypass that merely fell through to
+    /// some fixed answer of its own could not produce by accident.
+    #[tokio::test]
+    async fn a_bypassed_client_is_never_blocked() {
+        let service = blocking(
+            &[],
+            &["example.test"],
+            &[],
+            &["192.0.2.1", "203.0.113.0/24", "2001:db8:20::1"],
+        );
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+
+        // A client in none of the bypass entries is blocked.
+        let blocked = answer_as(&service, &query, "198.51.100.1").await;
+        assert_eq!(blocked.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            blocked.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED)
+        );
+
+        // By its own bare address, inside a bypassed subnet, and by a v6 address: all three
+        // reach the real zone.
+        for client in ["192.0.2.1", "203.0.113.5", "2001:db8:20::1"] {
+            let reached = answer_as(&service, &query, client).await;
+            assert_eq!(reached.rcode(), Rcode::NOERROR, "{client}");
+            assert_eq!(
+                reached.answers[0].rdata,
+                RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+                "{client}"
+            );
+        }
+    }
+
+    /// A bypassed client's query is still logged, with no block columns: the same row a name
+    /// nobody blocked gets.
+    #[tokio::test]
+    async fn a_bypassed_clients_row_carries_no_block_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = blocking(&[], &["example.test"], &[], &["192.0.2.1"])
+            .with_query_log(telemetry.log.clone());
+
+        answer_as(
+            &service,
+            &query_for(b"\x07example\x04test\x00", RecordType::A),
+            "192.0.2.1",
+        )
+        .await;
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].source, state::telemetry::Source::Local);
+        assert_eq!(rows[0].block_list, None);
+        assert_eq!(rows[0].block_rule, None);
     }
 
     /// A refused transfer is still a blocked query, so its row names the rule.
@@ -2266,6 +2367,7 @@ mod tests {
             &["ads.example.com"],
             &["mine.example.net"],
             &["good.ads.example.com"],
+            &[],
         );
 
         // A name the operator blocked, which no list holds.
@@ -2295,7 +2397,7 @@ mod tests {
     /// request between a revision and the next pass answers by a policy nobody is running.
     #[tokio::test]
     async fn a_set_compiled_under_other_settings_is_not_read() {
-        let service = blocking(&["ads.example.com"], &[], &[]);
+        let service = blocking(&["ads.example.com"], &[], &[], &[]);
         // The same source id, and a fingerprint the revision does not name.
         let id = blocklist::SourceId::new("ours").expect("an id");
         service.reload(
@@ -2305,6 +2407,7 @@ mod tests {
                     answer: ariadne_core::Blocked::default(),
                     ttl: BLOCKED_TTL,
                     report: true,
+                    bypass: Vec::new(),
                     entries: Arc::new(blocklist::Rules::empty()),
                     sources: vec![blocklist::SourceKey::new(
                         id,
@@ -2332,7 +2435,7 @@ mod tests {
     /// policy.
     #[tokio::test]
     async fn a_two_question_message_is_still_a_format_error() {
-        let service = blocking(&["ads.example.com"], &[], &[]);
+        let service = blocking(&["ads.example.com"], &[], &[], &[]);
         let mut query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
         // Say there are two questions, and append the same one again.
         query[4] = 0;
@@ -2354,7 +2457,7 @@ mod tests {
     #[tokio::test]
     async fn a_blocked_name_never_reaches_an_upstream() {
         let (upstream, asked) = counting_upstream([203, 0, 113, 9]).await;
-        let service = blocking(&["ads.example.com"], &[], &[]);
+        let service = blocking(&["ads.example.com"], &[], &[], &[]);
         service.reload(
             1,
             Settings {
@@ -2417,7 +2520,7 @@ mod tests {
     #[tokio::test]
     async fn a_blocked_name_beats_this_server_own_zone() {
         // `example.test` is the name this build answers itself.
-        let service = blocking(&["example.test"], &[], &[]);
+        let service = blocking(&["example.test"], &[], &[], &[]);
         let message = answer_from(
             &service,
             &query_for(b"\x07example\x04test\x00", RecordType::A),
@@ -2443,7 +2546,7 @@ mod tests {
     #[tokio::test]
     async fn a_cached_answer_does_not_beat_a_rule() {
         let (upstream, asked) = counting_upstream([203, 0, 113, 9]).await;
-        let service = blocking(&["ads.example.com"], &[], &[]);
+        let service = blocking(&["ads.example.com"], &[], &[], &[]);
         let lists = service.policy.load().settings.blocking.clone();
 
         // First with nothing blocked, so the real answer lands in the cache.
@@ -2487,7 +2590,7 @@ mod tests {
     #[tokio::test]
     async fn the_cache_does_not_learn_a_block() {
         let upstream = fake_upstream([203, 0, 113, 9]).await;
-        let service = blocking(&["ads.example.com"], &[], &[]);
+        let service = blocking(&["ads.example.com"], &[], &[], &[]);
         service.reload(
             1,
             Settings {
@@ -4290,7 +4393,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
         let service =
-            blocking(&["ads.example.com"], &[], &[]).with_query_log(telemetry.log.clone());
+            blocking(&["ads.example.com"], &[], &[], &[]).with_query_log(telemetry.log.clone());
         let lists = service.policy.load().settings.blocking.clone();
 
         for qtype in [RecordType::A, RecordType::AXFR] {

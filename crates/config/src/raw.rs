@@ -125,6 +125,8 @@ pub struct Blocking {
     /// Whether a TXT question about a blocked name answers with the list and the rule. On by
     /// default.
     pub block_report: Option<bool>,
+    /// A client address or subnet a rule never blocks. Empty by default.
+    pub bypass: Option<Vec<String>>,
     /// The most decoded bytes one source's body may hold. 64 mebibytes by default.
     pub max_source_bytes: Option<u64>,
     /// How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an
@@ -236,6 +238,7 @@ mod tests {
             block_v6: Some(String::from("::")),
             answer_ttl_seconds: Some(2),
             block_report: Some(true),
+            bypass: Some(vec![String::from("192.168.1.10")]),
             max_source_bytes: Some(1),
             max_invalid_percent: Some(1),
             min_rules: Some(1),
