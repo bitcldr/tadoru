@@ -362,10 +362,7 @@ to hold either one for. This server itself caches none of the five. A blocked na
 reaches an upstream resolver. So the first query for it tells nobody outside your network what
 a device in your house asked for.
 
-Two things arrive with the rest of the blocking work:
-
-- Turning blocking off for a while.
-- A different policy per client.
+A different policy per client arrives with the rest of the blocking work.
 
 ## Why a name was blocked
 
@@ -415,6 +412,59 @@ this server hears from. `bypass` holds 64 entries at most.
 
 A bypassed client's query is still logged. Its row carries no list and no rule, the same as a
 name nobody blocked.
+
+## Turning it off for a while
+
+```bash
+# Off for ten minutes, then on again with no further command.
+ariadne blocking disable 10m
+
+# Off until you say otherwise.
+ariadne blocking disable
+
+# On again now.
+ariadne blocking enable
+```
+
+The switch lives in the memory of a running server, not in a file. A restart always starts
+with blocking on, whatever the switch said before the restart. [cli.md](cli.md) has the third
+command, `ariadne blocking status`.
+
+A timed disable is bounded to 24 hours, and a duration past that is refused with the bound in
+the message. An untimed disable has no bound. It is meant for a device you are debugging right
+now, and it is safe because it is loud: `GET /api/health` names it, `ariadne blocking status`
+names it, and the metric below reads 1 while it holds.
+
+Every query that reaches the blocking test while the switch is off is logged the same as one
+nobody blocked. Its `policy` column reads `disabled` rather than `applied`. A device that keeps
+working while you tune the rest is a device whose queries you can still read back.
+
+A query the server refuses before that test keeps `applied`. Three kinds are refused that early:
+a malformed question, an EDNS version this server does not answer, and a class other than `IN`.
+The reason is the protocol rather than a rule, so the switch does not change what they get.
+
+Read and change it over the socket, the same as the routes above:
+
+```bash
+curl -s --unix-socket ./data/run/api.sock http://localhost/api/blocking/state
+
+curl -s -X PUT --unix-socket ./data/run/api.sock \
+  -H 'content-type: application/json' \
+  -d '{"disabled": true, "seconds": 600}' \
+  http://localhost/api/blocking/state
+```
+
+Reading needs any role's credentials, and changing it needs an operator's, the same as a
+blocklist refresh. On the machine itself the server takes the operating system's word for who
+connected, for the account it runs as and for root.
+
+The body takes `disabled` and `seconds` and no other field. A misspelled field is refused with
+its name, because a body read leniently turns a ten-minute disable into one with no end.
+`seconds` outside 1 to 86400 is refused with the bound, and `seconds` together with
+`disabled: false` is refused as well. There is no length to turn blocking on for.
+
+`dns_blocking_disabled` is 1 while the switch is off and 0 while it is on, at the endpoint
+[install.md](install.md) names.
 
 ## Reading what was blocked
 

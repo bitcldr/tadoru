@@ -1203,6 +1203,71 @@ curl -s -X POST --unix-socket $S -H "$A" \
   http://localhost/api/blocking/sources/{id}/refresh
 ```
 
+### GET /api/blocking/state
+
+Whether blocking is on, and until when it is not.
+
+A reader's credentials, the same as the blocklist reads beside it. The switch is not a
+secret: `/api/health` carries it too, and that route is open. What this rule buys is one
+answer to "who reads this API", rather than a route with its own.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`BlockingState`](#schema-blockingstate) as `application/json` | The switch, right now |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/blocking/state
+```
+
+```json
+{
+  "remaining_seconds": 542,
+  "state": "off"
+}
+```
+
+### PUT /api/blocking/state
+
+Turn blocking off for a while, or on again.
+
+Runtime state rather than configuration: it lives in memory, and a restart brings blocking
+back whatever this asked for. What makes an untimed disable safe is that it is loud, and this
+route is one of the four places that say so.
+The audit trail for a disable is the log line with the caller's id and the length asked for.
+The switch is not a revision, so it has no audit row of its own.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| body | `disabled` | boolean | yes | `true` to turn blocking off, `false` to turn it back on. |
+| body | `seconds` | integer | no | How long to stay off, from 1 to 86400 seconds. Absent means until an `enable`. Refused together with `disabled: false`, because there is no length to turn blocking on for. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`BlockingState`](#schema-blockingstate) as `application/json` | The switch, after this request |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | No body, or a body that is not JSON |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller whose role does not include this |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A field missing, a field this body does not take, `seconds` outside 1 to 86400, or `seconds` together with `disabled: false` |
+
+```bash
+curl -s -X PUT --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"disabled":true,"seconds":600}' \
+  http://localhost/api/blocking/state
+```
+
+```json
+{
+  "remaining_seconds": 600,
+  "state": "off"
+}
+```
+
 ## Schemas
 
 <a id="schema-accepting"></a>
@@ -1275,6 +1340,19 @@ a source serving no rules makes this not ok.
 | `serving` | integer | yes | How many of them are serving rules right now. |
 | `sources` | integer | yes | How many sources the running configuration names. |
 
+<a id="schema-blockingstate"></a>
+
+### BlockingState
+
+Whether blocking is on, and until when it is not.
+
+Not tagged with a revision: the switch is runtime state a restart forgets, not a generation, so it has no entity tag to send back in `If-Match`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `remaining_seconds` | integer | no | Seconds left on a timed disable. Absent for `on` and for an untimed one. |
+| `state` | string | yes | `on` or `off`. |
+
 <a id="schema-changeaccount"></a>
 
 ### ChangeAccount
@@ -1331,6 +1409,7 @@ Whether the server is answering, and what it is answering with.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `blocking` | [`BlockingHealth`](#schema-blockinghealth) | no |  |
+| `blocking_disabled` | [`BlockingState`](#schema-blockingstate) | no |  |
 | `last_failure` | [`Failure`](#schema-failure) | no |  |
 | `listen` | array of string | yes | The addresses this node answers DNS on. |
 | `live` | boolean | yes | Always `true` in a response: a server that cannot answer this does not answer at all, which is the only honest liveness check. |
@@ -1580,6 +1659,22 @@ The set of one source that is answering queries.
 | `fetched_at` | integer | no | When the body it was compiled from arrived, in seconds since the epoch. The body's own age. An origin that answers "your copy is current" for a year is checked every hour and its body is a year old, so this and `last_attempt.succeeded_at` are two numbers. Absent where this server cannot say which body is serving, which is a restart after a pass whose write to disk failed. |
 | `rules` | integer | yes | Block rules in it. |
 
+<a id="schema-setblockingstate"></a>
+
+### SetBlockingState
+
+What `PUT /api/blocking/state` asks for.
+
+Unknown fields are refused, which no other body on this API does. The reason is what a
+typo costs here: `{"disabled": true, "seonds": 600}` read leniently leaves `seconds` unset,
+and unset means off until an `enable`. A misspelling that turns a ten-minute disable into an
+unbounded one is worse than a refusal naming the field.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `disabled` | boolean | yes | `true` to turn blocking off, `false` to turn it back on. |
+| `seconds` | integer | no | How long to stay off, from 1 to 86400 seconds. Absent means until an `enable`. Refused together with `disabled: false`, because there is no length to turn blocking on for. |
+
 <a id="schema-setup"></a>
 
 ### Setup
@@ -1623,7 +1718,6 @@ One blocklist source, as an operator reads it.
 Three groups, because the fields answer three different questions and a flat row made them look
 like one. What is serving, what the last pass did, and when the next one is. A row that mixed
 them said "224,572 rules" beside "the publisher declares 480 minutes" for two different bodies.
-Found by review.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
