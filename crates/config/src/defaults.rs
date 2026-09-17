@@ -6,7 +6,7 @@
 //! going anywhere else, and somebody who greps for lines that are not comments
 //! sees exactly what they changed.
 //!
-//! Four conventions, and they are conventions rather than preferences:
+//! Five conventions, and they are conventions rather than preferences:
 //!
 //! - Prose is `#:`, settings are `#`. One character tells them apart, which a
 //!   tool that strips the documentation needs and so does a person.
@@ -15,6 +15,12 @@
 //!   it.
 //! - Sections fold, with `#: Name {{{` and `#: }}}`.
 //! - Every setting states its range and its unit in words.
+//! - A setting with no default of its own, and meaning only paired with
+//!   another, appears in prose instead: a source's `url`, and `block_v4`
+//!   beside `block_v6`. `mode = "address"` set beside them would conflict
+//!   with the shipped `mode = "zero"`, so the prose carries a working
+//!   combination, checked by its own test rather than by the one that
+//!   uncomments every line at once.
 //!
 //! The text here is the source of the documentation, not a serialization of a
 //! struct: a serialized struct loses the comments, and the comments are the
@@ -270,6 +276,35 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 #: Between 1 minute and the hours of refresh_hours.
 
 # min_refresh_minutes = 60
+
+#: }}}
+
+#: What to answer for a blocked name {{{
+
+#: What this server answers when a rule blocks a name.
+#:
+#: zero answers 0.0.0.0 for A and :: for AAAA, and an empty answer for every
+#: other type. It is the default, because it keeps a client talking to this
+#: server rather than looking for another resolver.
+#: nodata answers nothing at all, for every type.
+#: nxdomain says the name does not exist, for every type. It blocks harder
+#: and can break a name nobody blocked, because a resolver can take it to
+#: mean nothing under the name exists either.
+#: address answers block_v4, block_v6, or both, each of which is refused
+#: unless mode is address:
+#:
+#:     mode = "address"
+#:     block_v4 = "0.0.0.0"
+#:     block_v6 = "::"
+
+# mode = "zero"
+
+#: How long a blocked answer lives, in seconds.
+#:
+#: Between 0 and 86400 seconds. Short on purpose: an operator allows a name,
+#: and a client holding a five minute answer keeps failing for five minutes.
+
+# answer_ttl_seconds = 2
 
 #: }}}
 
@@ -548,6 +583,12 @@ mod tests {
             blocklist::gate::Limits::published(),
             "a default written in blocking.toml is not the number the gates use"
         );
+        assert_eq!(
+            written.blocked(),
+            default.blocked(),
+            "a default written in blocking.toml answers a blocked name differently"
+        );
+        assert_eq!(written.answer_ttl(), default.answer_ttl());
         assert!(
             written.sources().is_empty(),
             "the file ships with no source"
@@ -556,6 +597,7 @@ mod tests {
         assert_eq!(
             keys(&text),
             vec![
+                String::from("answer_ttl_seconds"),
                 String::from("max_compiled_bytes"),
                 String::from("max_count_drift_percent"),
                 String::from("max_invalid_percent"),
@@ -563,6 +605,7 @@ mod tests {
                 String::from("min_refresh_minutes"),
                 String::from("min_rules"),
                 String::from("min_share_percent"),
+                String::from("mode"),
                 String::from("refresh_hours"),
             ],
             "blocking.toml names a setting this test does not know about"

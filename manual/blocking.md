@@ -332,6 +332,8 @@ you call `entries`.
 
 ## What a blocked answer is
 
+`mode` in `blocking.toml` picks the shape of it. `zero` is the default:
+
 | Question            | Answer                                     |
 | ------------------- | ------------------------------------------ |
 | A                   | `0.0.0.0`                                  |
@@ -340,15 +342,28 @@ you call `entries`.
 | Anything else       | NOERROR with no records                    |
 | AXFR or IXFR        | REFUSED                                    |
 
-The address records live two seconds, so a resolver between you and this server can hold one
-for that long and no longer. An empty answer and a refusal carry no SOA record, so nothing
-caches those at all, and this server caches none of the five. A blocked name never reaches an
-upstream resolver. So the first query for it tells nobody outside your network what a device
-in your house asked for.
+Three other modes answer differently:
 
-Three things arrive with the rest of the blocking work:
+| `mode`     | A, AAAA, ANY                          | Anything else | AXFR or IXFR |
+| ---------- | -------------------------------------- | -------------- | ------------ |
+| `nodata`   | NOERROR with no records                | NOERROR, no records | REFUSED |
+| `nxdomain` | NXDOMAIN                               | NXDOMAIN        | REFUSED      |
+| `address`  | `block_v4`, `block_v6`, or both        | NOERROR, no records | REFUSED |
 
-- NXDOMAIN, or an address of your own, instead of `0.0.0.0`.
+`zero` is the shape that keeps a device talking to this server. A browser with its own resolver
+reads `nxdomain` as a broken one and looks for another. `nodata` is what a Pi-hole rule asked
+for. `address` sends your own address. Set `block_v4` or `block_v6` on their own to answer only
+that family. The other family gets an empty answer instead of a guess.
+
+The address records live `answer_ttl_seconds`, two seconds by default. A resolver between you
+and this server can hold one for that long, and no longer. An empty answer and a refusal
+carry no SOA record, so this server gives a resolver no lifetime to hold either one for. This
+server itself caches none of the five. A blocked name never reaches an upstream resolver. So
+the first query for it tells nobody outside your network what a device in your house asked
+for.
+
+Two things arrive with the rest of the blocking work:
+
 - Turning blocking off for a while.
 - A different policy per client.
 
