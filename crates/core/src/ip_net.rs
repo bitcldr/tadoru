@@ -1,0 +1,201 @@
+//! An address, or a canonical range of them.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+/// One address, or one canonical range of them.
+///
+/// A bare address is a range of one: `192.168.1.10` reads the same as `192.168.1.10/32`, and
+/// `::1` the same as `::1/128`. The fields are private and `parse` is the only way to make one,
+/// so a value of this type always carries a prefix inside the width of its own family, and an
+/// address with no bit set outside that prefix: `192.168.1.0/24` is a value of this type, and
+/// `192.168.1.42/24` is refused rather than rounded down to it. Two spellings of one range
+/// therefore always compare equal, which `05-client-identity.md` needs to refuse a revision
+/// that names one range twice.
+///
+/// In `core` because both `config`, which checks a written one, and `pipeline`, which asks
+/// whether a client's address falls inside one, need the same shape, and neither may depend on
+/// the other (`04-blocking-and-first-deploy/04-blocking-responses.md`). `05-client-identity.md`
+/// already names this shape `IpNet`, so it carries that name here rather than a second one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpNet {
+    address: IpAddr,
+    prefix: u8,
+}
+
+impl IpNet {
+    /// Read one address, or one address followed by `/` and the bits that decide the range.
+    ///
+    /// The address alone means every bit decides it, which is one address rather than a range.
+    /// Returns `None` for anything else: a prefix past the width of the address it follows, an
+    /// address that holds a bit outside that prefix, or text that is not an address at all.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (address, prefix) = match text.split_once('/') {
+            Some((address, prefix)) => (address, Some(prefix.parse::<u8>().ok()?)),
+            None => (text, None),
+        };
+        let address = address.parse::<IpAddr>().ok()?;
+        let prefix = bits_within(prefix, width_of(address))?;
+        (mask(address, prefix) == address).then_some(Self { address, prefix })
+    }
+
+    /// Whether an address falls inside this range.
+    ///
+    /// An address of the other family never does: a v4 client is never inside a v6 range,
+    /// whatever the numbers say.
+    pub fn contains(&self, address: IpAddr) -> bool {
+        same_family(self.address, address) && mask(address, self.prefix) == self.address
+    }
+}
+
+impl std::fmt::Display for IpNet {
+    /// The address alone where every bit of it decides the range, and `/` with the number
+    /// otherwise, so a host written as a bare address reads back as one.
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.prefix {
+            bits if bits == width_of(self.address) => write!(out, "{}", self.address),
+            bits => write!(out, "{}/{bits}", self.address),
+        }
+    }
+}
+
+/// The width of the family `address` belongs to, in bits.
+fn width_of(address: IpAddr) -> u8 {
+    match address {
+        IpAddr::V4(_) => 32,
+        IpAddr::V6(_) => 128,
+    }
+}
+
+/// Whether two addresses are of the same family.
+fn same_family(a: IpAddr, b: IpAddr) -> bool {
+    matches!(
+        (a, b),
+        (IpAddr::V4(_), IpAddr::V4(_)) | (IpAddr::V6(_), IpAddr::V6(_))
+    )
+}
+
+/// `address` with every bit outside `prefix` cleared.
+fn mask(address: IpAddr, prefix: u8) -> IpAddr {
+    match address {
+        IpAddr::V4(address) => IpAddr::V4(Ipv4Addr::from(u32::from(address) & mask32(prefix))),
+        IpAddr::V6(address) => IpAddr::V6(Ipv6Addr::from(u128::from(address) & mask128(prefix))),
+    }
+}
+
+/// The prefix `text` named, or the width itself where it named none. `None` past the width.
+fn bits_within(prefix: Option<u8>, width: u8) -> Option<u8> {
+    match prefix {
+        None => Some(width),
+        Some(bits) if bits <= width => Some(bits),
+        Some(_) => None,
+    }
+}
+
+/// The top `bits` of a 32 bit address, set. Zero bits is the empty mask, which a shift of 32
+/// cannot express, so it is its own case.
+fn mask32(bits: u8) -> u32 {
+    match bits {
+        0 => 0,
+        bits => u32::MAX << (32 - u32::from(bits)),
+    }
+}
+
+/// The same, for a 128 bit address.
+fn mask128(bits: u8) -> u128 {
+    match bits {
+        0 => 0,
+        bits => u128::MAX << (128 - u32::from(bits)),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_address_is_a_range_of_one() {
+        let net = IpNet::parse("192.168.1.10").expect("an address");
+        assert!(net.contains("192.168.1.10".parse().unwrap()));
+        assert!(!net.contains("192.168.1.11".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_prefix_covers_the_addresses_under_it() {
+        let net = IpNet::parse("192.168.10.0/24").expect("a subnet");
+        assert!(net.contains("192.168.10.1".parse().unwrap()));
+        assert!(net.contains("192.168.10.255".parse().unwrap()));
+        assert!(!net.contains("192.168.11.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_v6_address_and_prefix_are_read_the_same_way() {
+        let net = IpNet::parse("2001:db8:20::/64").expect("a v6 subnet");
+        assert!(net.contains("2001:db8:20::1".parse().unwrap()));
+        assert!(!net.contains("2001:db8:21::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_v4_range_never_contains_a_v6_address() {
+        let net = IpNet::parse("0.0.0.0/0").expect("every v4 address");
+        assert!(!net.contains("::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn zero_bits_is_every_address_of_that_family() {
+        let net = IpNet::parse("0.0.0.0/0").expect("every v4 address");
+        assert!(net.contains("255.255.255.255".parse().unwrap()));
+    }
+
+    /// An address that holds a bit outside its own prefix is refused rather than rounded down
+    /// to the network address it named part of, the same reason an inconsistent setting
+    /// elsewhere in `blocking.toml` is refused rather than guessed at.
+    #[test]
+    fn an_address_with_a_bit_outside_its_prefix_is_refused() {
+        assert!(IpNet::parse("192.168.1.42/24").is_none());
+        assert!(
+            IpNet::parse("192.168.10.0/24").is_some(),
+            "the network address itself"
+        );
+        assert!(IpNet::parse("255.255.255.255/0").is_none());
+        assert!(IpNet::parse("0.0.0.0/0").is_some());
+    }
+
+    /// Two spellings of one range compare equal, because both had to be its canonical address
+    /// to be read at all.
+    #[test]
+    fn two_spellings_of_one_range_are_equal() {
+        assert_eq!(
+            IpNet::parse("192.168.10.0/24"),
+            IpNet::parse("192.168.10.0/24")
+        );
+        assert_ne!(
+            IpNet::parse("192.168.10.0/24"),
+            IpNet::parse("192.168.11.0/24")
+        );
+    }
+
+    #[test]
+    fn what_is_not_an_address_or_a_subnet() {
+        assert!(IpNet::parse("not an address").is_none());
+        assert!(
+            IpNet::parse("192.168.1.10/33").is_none(),
+            "past the v4 width"
+        );
+        assert!(IpNet::parse("::1/129").is_none(), "past the v6 width");
+        assert!(IpNet::parse("192.168.1.10/nope").is_none());
+    }
+
+    #[test]
+    fn display_writes_a_host_bare_and_a_range_with_its_bits() {
+        assert_eq!(
+            IpNet::parse("192.168.1.10").unwrap().to_string(),
+            "192.168.1.10"
+        );
+        assert_eq!(
+            IpNet::parse("192.168.10.0/24").unwrap().to_string(),
+            "192.168.10.0/24"
+        );
+        assert_eq!(IpNet::parse("::1").unwrap().to_string(), "::1");
+    }
+}
