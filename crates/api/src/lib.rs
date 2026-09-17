@@ -75,6 +75,13 @@ pub struct ApiState {
     /// refresh task behind it: the tests here, and any future caller that mounts the router on its
     /// own. The health line then says nothing about blocking rather than saying it is broken.
     pub blocking: Option<Blocking>,
+    /// Whether blocking is on, read and written over `/api/blocking/state`.
+    ///
+    /// Not inside `Blocking` above: that struct is about the refresh task and is absent from a
+    /// build with no task behind it, and the switch exists whether or not anything is keeping a
+    /// list current. `pipeline` holds the other end of the same pointer
+    /// (`04-blocking-responses.md`).
+    pub switch: Arc<arc_swap::ArcSwap<ariadne_core::Switch>>,
 }
 
 /// The two things a report about blocking reads, both without a lock.
@@ -584,6 +591,7 @@ pub(crate) mod testing {
             queries: None,
             query_log: None,
             blocking: None,
+            switch: Arc::new(arc_swap::ArcSwap::from_pointee(ariadne_core::Switch::On)),
         };
         (dir, state, manager, token)
     }
@@ -709,6 +717,7 @@ pub(crate) mod testing {
             query_log: Some(telemetry.log.clone()),
             blocking: None,
             queries: Some(Arc::new(telemetry.store)),
+            switch: Arc::new(arc_swap::ArcSwap::from_pointee(ariadne_core::Switch::On)),
         };
         (dir, state, manager, whole.expose().to_string(), writer)
     }

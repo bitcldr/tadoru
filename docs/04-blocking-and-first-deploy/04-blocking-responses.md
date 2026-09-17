@@ -235,10 +235,15 @@ early, and no timer leaks when they disable twice. The first request past the de
 writes the log line that says blocking is back. `/api/health` computes the same answer for a
 reader who asks first.
 
+The gauge is not written on that read. `report_switch` in the binary samples it every ten
+seconds, beside the cache and blocklist gauges. Review found the reason: a disable on a quiet
+server left the gauge reading 0, because the value changes while no request arrives. That is the
+case the gauge exists for, so the query path is the wrong writer for it.
+
 A timed disable is bounded to 24 hours. An untimed one has no bound and it is deliberate: an
 operator debugging a broken device needs blocking off until they say otherwise, and taking that
 away sends them to a bigger hammer. What makes it safe is that it is loud. `/api/health` says
-it, `ariadne blocking status` says it, `ariadne_blocking_disabled` is 1, and a restart ends it.
+it, `ariadne blocking status` says it, `dns_blocking_disabled` is 1, and a restart ends it.
 The first draft claimed the durable alternative was a configuration setting, which does not
 exist, and review found that too.
 
@@ -283,9 +288,9 @@ pipeline already holds a test that no column carries the name.
 
 ### The metrics
 
-- `ariadne_blocked_total{group,source}` - the counter a person watches, from
+- `dns_blocked_total{group,source}` - the counter a person watches, from
   `02-atomic-list-compilation.md`.
-- `ariadne_blocking_disabled` - 1 while blocking is off, so a dashboard shows it.
+- `dns_blocking_disabled` - 1 while blocking is off, so a dashboard shows it.
 
 ## Design
 
@@ -363,11 +368,18 @@ server already promises.
       canonical. `parse` refuses an address that holds a bit outside its own prefix, rather
       than rounding it down. `policy` below is what lets the row say `bypassed` rather than
       empty.
-- [ ] The disable switch: `Switch` in an `ArcSwap`, lazy expiry, `ariadne blocking disable
+- [x] The disable switch: `Switch` in an `ArcSwap`, lazy expiry, `ariadne blocking disable
     [duration]`, `enable` and `status`. A timed disable is bounded to 24 hours and an untimed
-      one is not.
-- [ ] `/api/blocking/state` for the switch, under the resource phase 03 reserved. The ADR that
-      `02-atomic-list-compilation.md` asks for names this route as well.
+      one is not. `Switch` lives in `core`, the same reason `Blocked` and `IpNet` do. `pipeline`
+      reads it on every query and `api` writes it, and one crate must not depend on the other.
+      The command line has no offline form of any of the three. The switch is memory a running
+      server holds, with no file behind it, so a stopped server has nothing to reach.
+- [x] `/api/blocking/state` for the switch, a `GET` that reads it and a `PUT` that changes it.
+      ADR-032 extends ADR-025 to name this route, the way ADR-031 named the blocklist routes.
+      The peer credential proves an operator here because the uid already holds this power in a
+      wider form. Somebody who edits `blocking.toml` writes a bypass list that covers every
+      address, and that stops every block until another revision. The route grants the bounded
+      form of the same power, in memory and ended by a restart.
 - [x] The query log row: `source`, `block_group` as `default`, `block_list`, `block_rule` as
       this server spells it, and nothing name-bearing where `store_names` is false. The three
       columns are on `/api/queries` as well, and the privacy filter clears `block_rule` beside
@@ -380,9 +392,10 @@ server already promises.
 - [x] A carrier for the decision from the blocking test to the log row in `pipeline`. It is
       `Blocked` on the answer and `Outcome` into the row builder, and it is built only where a
       row will be written.
-- [ ] `ariadne_blocking_disabled`, beside the counter from
-      `02-atomic-list-compilation.md`.
-- [ ] `manual/blocking.md` gains the modes, the lifetime, the TXT report, the bypass list and
+- [x] `dns_blocking_disabled`, a gauge that is 1 while the switch is off and 0 while it is on.
+      It carries the `dns_` prefix that `02-atomic-list-compilation.md` settled on. The
+      `ariadne_` this task first wrote is the older spelling from before that convention.
+- [x] `manual/blocking.md` gains the modes, the lifetime, the TXT report, the bypass list and
       the disable timer. `manual/cli.md` gains the three commands.
 
 ## Testing
@@ -409,8 +422,13 @@ server already promises.
 - **A disable expires on its own.** Disable for one second, assert the name is answered,
   wait, and assert it is blocked again with no further command and with no timer anywhere.
 - **An untimed disable holds until an enable**, and a restart ends it.
-- **A timed disable longer than a day is refused**, with the bound in the message, and an
-  untimed one is not refused.
+- **A timed disable outside 1 to 86400 seconds is refused**, with the bound in the message.
+  Both ends of the range are taken, and an untimed one is not refused.
+- **A body the switch route cannot use is refused.** A misspelled field is named in the
+  refusal, `seconds` with `disabled: false` is refused, and a refusal changes nothing.
+- **The route writes the pointer the pipeline reads.** A read of that pointer after each of
+  the three writes, because a route that answers correctly and stores nothing looks the same
+  from outside.
 - **The switch is read per request.** Disable while a query is in flight and assert no answer
   is half blocked and half not.
 - **The log says why a query was not blocked.** A bypassed client's row reads `bypassed`, a

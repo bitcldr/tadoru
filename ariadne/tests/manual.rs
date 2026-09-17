@@ -112,6 +112,23 @@ fn design_file(word: &str) -> bool {
     numbered && pieces.next().is_some()
 }
 
+/// No page says where a rule came from.
+///
+/// "Found by review" is the design tree's own note about how a decision was reached.
+/// Whoever runs the server needs the rule and the reason for it, and not the history of
+/// the argument. The generated page is what let one through: a doc comment on a type ends
+/// up in `manual/api.md` word for word, so the note travelled with it.
+#[test]
+fn no_page_says_where_a_rule_came_from() {
+    for (name, page) in pages() {
+        assert!(
+            !page.contains("ound by review"),
+            "manual/{name} carries a review note: {}",
+            line_of(&page, "ound by review")
+        );
+    }
+}
+
 /// No page cites a decision.
 ///
 /// An `ADR-000` marker means nothing without the log it is in, and the log is in `docs/`.
