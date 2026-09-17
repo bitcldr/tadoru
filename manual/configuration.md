@@ -139,6 +139,23 @@ blocked answer costs only a few microseconds, because nothing asks an upstream f
 that cannot read the query log still learns why a name failed. Turn it off, and a TXT question
 gets whatever `mode` says for a type it has no answer of its own for.
 
+```toml
+bypass = ["192.168.1.10", "192.168.10.0/24"]
+```
+
+| Key      | Default | Range                                        | What it does                  |
+| -------- | ------- | --------------------------------------------- | ------------------------------ |
+| `bypass` | Empty   | Up to 64 addresses or subnets, either family  | A client no rule ever blocks   |
+
+An address in `bypass` is answered as though no rule matched it. A subnet does the same for
+every address inside it. It is written as the address of the range, then `/` and the bits that
+decide it: `192.168.10.0/24` covers `192.168.10.0` through `192.168.10.255`. The address has to
+be that range's own: `192.168.10.5/24` is refused, and `192.168.10.0/24` is what it means.
+
+It is meant for one machine that has to keep working while you tune the rest. A wide prefix
+bypasses many clients at once. `0.0.0.0/0` bypasses every IPv4 client this server hears from,
+which is rarely what "one machine" means.
+
 Six more settings decide whether a body that arrived is worth serving. A body that fails one is
 not served and the source keeps what it had, so these are what stop a maintenance page or a
 download a proxy cut short from becoming a list that blocks almost nothing.

@@ -53,6 +53,13 @@ pub const MAX_PATH_PARTS: usize = 8;
 /// it, and this is that file (`03-config-store-and-api/02-config-files.md`).
 pub const MAX_ENTRIES: usize = 10_000;
 
+/// How many addresses and subnets `bypass` may hold.
+///
+/// Every query checks the whole list, so it stays small on purpose: `bypass` is the smallest
+/// form of the client model, meant for one machine at a time, and an operator who wants more
+/// than a few wants `06-client-groups.md` instead (`04-blocking-responses.md`).
+pub const MAX_BYPASS: usize = 64;
+
 /// Where a source's body comes from.
 ///
 /// One or the other, never both and never neither. This is where the content comes from,
@@ -207,6 +214,7 @@ pub struct Blocking {
     blocked: ariadne_core::Blocked,
     answer_ttl: u32,
     block_report: bool,
+    bypass: Vec<ariadne_core::IpNet>,
 }
 
 impl Default for Blocking {
@@ -226,6 +234,7 @@ impl Default for Blocking {
             blocked: ariadne_core::Blocked::default(),
             answer_ttl: ANSWER_TTL_SECONDS,
             block_report: true,
+            bypass: Vec::new(),
         }
     }
 }
@@ -355,6 +364,11 @@ impl Blocking {
     /// Whether a TXT question about a blocked name answers with the list and the rule.
     pub fn block_report(&self) -> bool {
         self.block_report
+    }
+
+    /// A client address or subnet no rule blocks.
+    pub fn bypass(&self) -> &[ariadne_core::IpNet] {
+        &self.bypass
     }
 
     /// The numbers this file holds a published source to, before any source names its own.
@@ -529,6 +543,29 @@ impl Blocking {
             ));
         }
         let block_report = raw.block_report.unwrap_or(true);
+        let bypass_text = raw.bypass.unwrap_or_default();
+        if bypass_text.len() > MAX_BYPASS {
+            return Err(ConfigError::invalid(
+                file,
+                "bypass",
+                format!(
+                    "holds {} entries, and this file carries {MAX_BYPASS}",
+                    bypass_text.len()
+                ),
+            ));
+        }
+        let bypass = bypass_text
+            .iter()
+            .map(|text| {
+                ariadne_core::IpNet::parse(text).ok_or_else(|| {
+                    ConfigError::invalid(
+                        file,
+                        "bypass",
+                        format!("{text} is not an address or a subnet"),
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
 
         // The numbers the gates are held to, where this file names any. Each one is checked here so
         // that a revision carrying a number no gate could use is refused rather than serving
@@ -623,6 +660,7 @@ impl Blocking {
             blocked,
             answer_ttl,
             block_report,
+            bypass,
         })
     }
 }
@@ -1219,6 +1257,7 @@ impl From<&Blocking> for raw::Blocking {
             },
             answer_ttl_seconds: Some(checked.answer_ttl),
             block_report: Some(checked.block_report),
+            bypass: Some(checked.bypass.iter().map(ToString::to_string).collect()),
             max_source_bytes: checked.thresholds.bytes,
             max_invalid_percent: checked.thresholds.invalid_percent,
             min_rules: checked.thresholds.rules,
@@ -1498,6 +1537,41 @@ url = "https://lists.example.com/l.txt"
             Some(false),
             "off does not read back as the default"
         );
+    }
+
+    /// `bypass` is empty by default, and it reads an address or a subnet, of either family.
+    #[test]
+    fn bypass_reads_an_address_or_a_subnet() {
+        assert!(checked("").unwrap().bypass().is_empty());
+
+        let file =
+            checked("bypass = [\"192.168.1.10\", \"192.168.10.0/24\", \"2001:db8:20::/64\"]\n")
+                .expect("addresses and subnets");
+        assert_eq!(file.bypass().len(), 3);
+        assert!(file.bypass()[0].contains("192.168.1.10".parse().unwrap()));
+        assert!(!file.bypass()[0].contains("192.168.1.11".parse().unwrap()));
+        assert!(file.bypass()[1].contains("192.168.10.200".parse().unwrap()));
+        assert!(file.bypass()[2].contains("2001:db8:20::1".parse().unwrap()));
+
+        assert_eq!(
+            raw::Blocking::from(&file).bypass,
+            Some(vec![
+                String::from("192.168.1.10"),
+                String::from("192.168.10.0/24"),
+                String::from("2001:db8:20::/64"),
+            ]),
+            "the addresses read back the way they were written"
+        );
+    }
+
+    /// An entry that is not an address or a subnet is refused, and the refusal names it.
+    #[test]
+    fn a_bypass_entry_that_is_not_an_address_is_refused() {
+        let said = checked("bypass = [\"not an address\"]\n")
+            .expect_err("not an address or a subnet")
+            .to_string();
+        assert!(said.contains("bypass"), "{said}");
+        assert!(said.contains("not an address"), "{said}");
     }
 
     /// A file with every field set reads into the value the server runs on.

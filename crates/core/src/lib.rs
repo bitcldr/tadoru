@@ -6,6 +6,7 @@
 pub mod account;
 pub mod blocked;
 pub mod command;
+pub mod ip_net;
 pub mod key;
 pub mod secret;
 pub mod value;
@@ -14,6 +15,7 @@ pub mod verifier;
 pub use account::{Role, check_display, check_name};
 pub use blocked::Blocked;
 pub use command::{ChangeOrigin, CommandId, CommandState};
+pub use ip_net::IpNet;
 pub use key::{CacheKey, Generation};
 pub use secret::Secret;
 pub use value::{Denial, NegativeAnswer, RecordSet, Validation, Value};

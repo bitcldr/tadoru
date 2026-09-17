@@ -747,6 +747,7 @@ fn build_settings(settings: &config::Server, blocking: &config::Blocking) -> pip
             // accepts, so this cannot fail.
             ttl: Ttl::new(blocking.answer_ttl()).expect("blocking.toml bounds this to a day"),
             report: blocking.block_report(),
+            bypass: blocking.bypass().to_vec(),
             entries: std::sync::Arc::new(blocking.entries().clone()),
             sources: blocking
                 .sources()

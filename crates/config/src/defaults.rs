@@ -314,6 +314,16 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 
 #: }}}
 
+#: Clients this server never blocks {{{
+
+#: An address or a subnet that is answered as though no rule matched it. Empty
+#: by default. An address is bare, and a subnet carries its bits after `/`:
+#: `192.168.1.10` or `192.168.10.0/24`, either family.
+
+# bypass = []
+
+#: }}}
+
 #: What a body has to be to be served {{{
 
 #: A body that arrives is tested against six numbers, two of them before it is
@@ -596,6 +606,7 @@ mod tests {
         );
         assert_eq!(written.answer_ttl(), default.answer_ttl());
         assert_eq!(written.block_report(), default.block_report());
+        assert_eq!(written.bypass(), default.bypass());
         assert!(
             written.sources().is_empty(),
             "the file ships with no source"
@@ -606,6 +617,7 @@ mod tests {
             vec![
                 String::from("answer_ttl_seconds"),
                 String::from("block_report"),
+                String::from("bypass"),
                 String::from("max_compiled_bytes"),
                 String::from("max_count_drift_percent"),
                 String::from("max_invalid_percent"),
