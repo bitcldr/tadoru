@@ -948,6 +948,7 @@ curl -s --unix-socket $S -H "$A" \
       "client": "192.0.2.10",
       "elapsed_us": 14213,
       "name": "example.com.",
+      "policy": "applied",
       "qtype": 1,
       "rcode": 0,
       "source": "forwarded"
@@ -1487,6 +1488,7 @@ One row of the query log, as the API answers it.
 | `client` | string | no | Absent for a row written with `store_clients` off. |
 | `elapsed_us` | integer | yes | How long this server took, in microseconds, from arrival to answer. |
 | `name` | string | no | Absent for a row written with `store_names` off. |
+| `policy` | string | yes | Whether the blocking policy ran for this query. `applied` covers a query it ran for, whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy skipped entirely. `disabled` arrives with the switch that turns blocking off for a while, and nothing writes it yet. `block_group`, `block_list` and `block_rule` can be absent under `applied` too, from an operator's own entry or from a privacy setting. |
 | `qtype` | integer | yes | The record type asked for, as its number: 1 is A, 28 is AAAA, 15 is MX. |
 | `rcode` | integer | yes | The response code answered: 0 is NOERROR, 2 is SERVFAIL, 3 is NXDOMAIN. |
 | `source` | string | yes | `cache`, `forwarded`, `local` or `blocked`. |

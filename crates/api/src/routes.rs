@@ -2415,6 +2415,12 @@ pub struct Query {
     pub elapsed_us: u64,
     /// `cache`, `forwarded`, `local` or `blocked`.
     pub source: String,
+    /// Whether the blocking policy ran for this query. `applied` covers a query it ran for,
+    /// whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy
+    /// skipped entirely. `disabled` arrives with the switch that turns blocking off for a
+    /// while, and nothing writes it yet. `block_group`, `block_list` and `block_rule` can be
+    /// absent under `applied` too, from an operator's own entry or from a privacy setting.
+    pub policy: String,
     /// Which upstream answered. Always absent today: the reply does not carry which
     /// address gave it, and reporting that is an open task in the query log's own
     /// design (`11-query-log.md`).
@@ -2464,7 +2470,7 @@ pub const MAX_QUERY_ROWS: usize = 1000;
     tag = "query log",
     params(Range),
     responses(
-        (status = 200, body = Queries, description = "The rows, newest first", example = json!({"rows": [{"at": 1789137428125_i64, "client": "192.0.2.10", "name": "example.com.", "qtype": 1, "rcode": 0, "answers": 2, "elapsed_us": 14213, "source": "forwarded"}], "dropped_in_range": 0})),
+        (status = 200, body = Queries, description = "The rows, newest first", example = json!({"rows": [{"at": 1789137428125_i64, "client": "192.0.2.10", "name": "example.com.", "qtype": 1, "rcode": 0, "answers": 2, "elapsed_us": 14213, "source": "forwarded", "policy": "applied"}], "dropped_in_range": 0})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range or a client this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running"),
@@ -2528,6 +2534,7 @@ async fn queries(
                     answers: row.answers,
                     elapsed_us: row.elapsed_us,
                     source: row.source.label().to_string(),
+                    policy: row.policy.label().to_string(),
                     upstream: row.upstream,
                     block_group: row.block_group,
                     block_list: row.block_list,

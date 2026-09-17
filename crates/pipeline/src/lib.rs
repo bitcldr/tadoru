@@ -560,15 +560,28 @@ impl DnsService {
         // built from two configurations (`07-hot-reload.md`).
         let policy = self.policy.load_full();
 
-        // Policy and routing. Both are stubs in phase 01.
-        let answer = match tokio::time::timeout(
-            policy.settings.deadline,
-            self.route(&request, &ctx, &policy),
-        )
-        .await
-        {
-            Ok(answer) => answer,
-            Err(_) => Answer::code(Rcode::SERVFAIL),
+        // Fixed before `decide` runs, so the in-memory work it does counts against the same
+        // budget a slow resolution would, rather than stretching it. Found by review.
+        let deadline = tokio::time::Instant::now() + policy.settings.deadline;
+
+        // Whether the blocking policy applied to this query, decided before anything is
+        // awaited, so the timeout below can only cancel resolving the answer and never the
+        // decision that was already made. Found by review, which is why `decide` is
+        // synchronous and separate from the timed call.
+        let (answer, applied) = match self.decide(&request, &ctx, &policy) {
+            (Some(answer), applied) => (answer, applied),
+            (None, applied) => {
+                let answer = match tokio::time::timeout_at(
+                    deadline,
+                    self.resolve_or_answer_locally(&request, &policy),
+                )
+                .await
+                {
+                    Ok(answer) => answer,
+                    Err(_) => Answer::code(Rcode::SERVFAIL),
+                };
+                (answer, applied)
+            }
         };
 
         // What the row needs from the answer, taken before the answer's records are
@@ -642,15 +655,20 @@ impl DnsService {
             // original source there said a cache hit produced a SERVFAIL. Found by
             // review.
             let outcome = match replaced {
+                // `source` and `blocked` describe the answer, and the answer was replaced. But
+                // `policy` describes the client, from before there was an answer to replace, so
+                // it survives the swap unlike the other two. Found by review.
                 true => Outcome {
                     source: Source::Local,
                     upstream: None,
                     blocked: None,
+                    policy: applied,
                 },
                 false => Outcome {
                     source,
                     upstream,
                     blocked,
+                    policy: applied,
                 },
             };
             log.record(row_for(
@@ -679,19 +697,24 @@ impl DnsService {
         }
     }
 
-    /// Decide what the answer is.
+    /// Decide what the answer is, without awaiting anything.
+    ///
+    /// Kept synchronous and ahead of `handle`'s timeout on purpose: whether the blocking
+    /// policy applied to this query is decided here, in memory, and a slow resolution
+    /// afterward must never be able to lose that decision to a timeout that cancels the
+    /// future it was carried in. Found by review.
     ///
     /// Phase 01 answers from two compiled-in names so the transports have
     /// something to prove themselves against: `example.test`, which holds one
     /// address, and `big.example.test`, whose answer is too large for a UDP
     /// datagram. Phase 02 puts the cache and the forwarder here; phase 04 puts
     /// the zone lookup here.
-    async fn route<'a>(
+    fn decide<'a>(
         &self,
         request: &Message<'a>,
         ctx: &QueryContext,
         policy: &Arc<Policy>,
-    ) -> Answer<'a> {
+    ) -> (Option<Answer<'a>>, state::telemetry::Policy) {
         // An EDNS version we do not implement is answered with BADVERS and
         // nothing else (RFC 6891 section 6.1.3). The response advertises
         // version 0, which is the only one ever defined. Forwarding such a
@@ -702,16 +725,25 @@ impl DnsService {
             .as_ref()
             .is_some_and(|edns| edns.version > Edns::SUPPORTED_VERSION)
         {
-            return Answer::code(Rcode::BADVERS);
+            return (
+                Some(Answer::code(Rcode::BADVERS)),
+                state::telemetry::Policy::Applied,
+            );
         }
 
         // Exactly one question. Every major server refuses anything else,
         // because the response format cannot express two answers cleanly.
         if request.questions.len() != 1 {
-            return Answer::code(Rcode::FORMERR);
+            return (
+                Some(Answer::code(Rcode::FORMERR)),
+                state::telemetry::Policy::Applied,
+            );
         }
         if request.flags.opcode() != Opcode::QUERY {
-            return Answer::code(Rcode::NOTIMP);
+            return (
+                Some(Answer::code(Rcode::NOTIMP)),
+                state::telemetry::Policy::Applied,
+            );
         }
 
         let question = &request.questions[0];
@@ -723,7 +755,10 @@ impl DnsService {
         tracing::trace!(name = %question.name, qtype = %question.qtype, "routing");
 
         if question.qclass != Class::IN {
-            return Answer::code(Rcode::NOTIMP);
+            return (
+                Some(Answer::code(Rcode::NOTIMP)),
+                state::telemetry::Policy::Applied,
+            );
         }
 
         // The blocking test, after the checks above and before the cache below. Two things
@@ -736,10 +771,21 @@ impl DnsService {
         // A dynamic update or a two-question message never reaches here, because the checks
         // above answer those. A blocked answer to one of them is a protocol error dressed as
         // policy.
-        if let Some(blocked) = self.blocked(question, ctx.client.ip(), policy) {
-            return blocked;
-        }
+        self.blocked(question, ctx.client.ip(), policy)
+    }
 
+    /// Everything the blocking test let through: the local zone this server holds, or the
+    /// cache and forwarder.
+    ///
+    /// The question is `request.questions[0]` rather than a second parameter: the two cannot
+    /// disagree if there is only one of them, and a caller that already checked there is
+    /// exactly one question would otherwise have to pass it again and could pass the wrong one.
+    async fn resolve_or_answer_locally<'a>(
+        &self,
+        request: &Message<'a>,
+        policy: &Arc<Policy>,
+    ) -> Answer<'a> {
+        let question = &request.questions[0];
         let (Some(name), Some(big)) = (test_zone_name(), big_zone_name()) else {
             return Answer::code(Rcode::SERVFAIL);
         };
@@ -784,17 +830,16 @@ impl DnsService {
         }])
     }
 
-    /// Answer from the cache, or ask upstream and remember what comes back.
-    ///
-    /// `now` is when the query arrived, so an answer's remaining time to live
-    /// is measured from the moment the client started waiting rather than from
-    /// the moment this function reached it.
     /// What the blocklists say about this question, where they say anything.
     ///
     /// `None` for a client in `bypass`, answered as though no rule matched, the smallest form
     /// of the client model `05-client-identity.md` builds (`04-blocking-responses.md`). Checked
-    /// after the file names nothing at all, which is the common case on a fresh install and
-    /// costs this check nothing there, but before either set is read for one that does.
+    /// before either set is read, and before the fast path for a file that names neither: a
+    /// bypassed client reads `bypassed` in the query log whether or not anything else is
+    /// configured.
+    ///
+    /// The second value is why `blocked` is empty, when it is, for the query log row: a
+    /// client the policy never ran for, or simply one no rule matched.
     ///
     /// One read of the compiled sets and one key, whatever the answer. The key is built once
     /// and passed to every set, so a server with five sources reverses the name once
@@ -804,18 +849,24 @@ impl DnsService {
         question: &Question<'a>,
         client: std::net::IpAddr,
         policy: &Arc<Policy>,
-    ) -> Option<Answer<'a>> {
+    ) -> (Option<Answer<'a>>, state::telemetry::Policy) {
         let blocking = &policy.settings.blocking;
-        if blocking.entries.is_empty() && blocking.sources.is_empty() {
-            return None;
-        }
+        // Bypass first, whatever else the file names: a client in it reads `bypassed` even
+        // where no source or entry is configured either, and the list stays short enough
+        // (`04-blocking-responses.md`) that scanning it costs nothing worth saving for that
+        // case. Found by review, which is why the order is written down.
         if blocking.bypass.iter().any(|net| net.contains(client)) {
-            return None;
+            return (None, state::telemetry::Policy::Bypassed);
+        }
+        if blocking.entries.is_empty() && blocking.sources.is_empty() {
+            return (None, state::telemetry::Policy::Applied);
         }
 
         // The labels of the name asked for, lower-cased as the key is built. A name this cannot
         // key is a name no rule can be about.
-        let key = blocklist::Key::new(question.name.labels())?;
+        let Some(key) = blocklist::Key::new(question.name.labels()) else {
+            return (None, state::telemetry::Policy::Applied);
+        };
 
         let held = self.sources.load();
         // The sets this revision asked for, in the order it named them, looked up by the key
@@ -852,19 +903,24 @@ impl DnsService {
                         ),
                 )
                 .increment(1);
-                Some(Answer::blocked(
-                    question,
-                    &matched,
-                    record,
-                    name,
-                    blocking.answer,
-                    blocking.ttl,
-                    blocking.report,
-                ))
+                (
+                    Some(Answer::blocked(
+                        question,
+                        &matched,
+                        record,
+                        name,
+                        blocking.answer,
+                        blocking.ttl,
+                        blocking.report,
+                    )),
+                    state::telemetry::Policy::Applied,
+                )
             }
             // Allowed by a rule and unlisted are the same answer here: the query goes on the
             // way it would have without any list.
-            blocklist::Decision::Allowed(_) | blocklist::Decision::Unlisted => None,
+            blocklist::Decision::Allowed(_) | blocklist::Decision::Unlisted => {
+                (None, state::telemetry::Policy::Applied)
+            }
         }
     }
 
@@ -1152,6 +1208,9 @@ struct Outcome {
     upstream: Option<String>,
     /// Which rule blocked it, when one did.
     blocked: Option<Blocked>,
+    /// Why `blocked` is empty, when it is: a name nobody blocked, or a client the policy
+    /// never ran for.
+    policy: state::telemetry::Policy,
 }
 
 /// One answered query, as the log records it.
@@ -1171,6 +1230,7 @@ fn row_for(
         source,
         upstream,
         blocked,
+        policy,
     } = outcome;
     let question = request.questions.first();
     // When the query **arrived**, which is what a range query asks about. The clock
@@ -1188,6 +1248,7 @@ fn row_for(
         answers: u32::try_from(response.answers.len()).unwrap_or(u32::MAX),
         elapsed_us: u64::try_from(waited.as_micros()).unwrap_or(u64::MAX),
         upstream,
+        policy,
         // Which list and which rule, for the operator asking why a name was blocked. The rule
         // is a name, so it follows `store_names`: a server told not to store the name asked
         // for must not store the name that matched it either (`12-privacy-levels.md`).
@@ -1823,7 +1884,13 @@ mod tests {
                         .map(|text| ariadne_core::IpNet::parse(text).expect("a valid fixture"))
                         .collect(),
                     entries: Arc::new(entries),
-                    sources: vec![blocklist::SourceKey::new(id, inputs)],
+                    // Registered only when there are rules to hold: an empty `source` list means
+                    // the fast path with no source and no entry at all, which a test needs
+                    // reachable rather than standing in for a source with nothing compiled.
+                    sources: match source.is_empty() {
+                        true => Vec::new(),
+                        false => vec![blocklist::SourceKey::new(id, inputs)],
+                    },
                 },
                 ..Settings::default()
             },
@@ -2044,6 +2111,120 @@ mod tests {
         assert_eq!(rows[0].source, state::telemetry::Source::Local);
         assert_eq!(rows[0].block_list, None);
         assert_eq!(rows[0].block_rule, None);
+        assert_eq!(rows[0].policy, state::telemetry::Policy::Bypassed);
+    }
+
+    /// A bypassed client reads `bypassed` even where the file names no source and no entry at
+    /// all, which is the fast path the bypass check must not be skipped ahead of. Found by
+    /// review, which caught the two checks in the order that let this happen.
+    #[tokio::test]
+    async fn a_bypassed_clients_row_reads_bypassed_with_nothing_else_configured() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = blocking(&[], &[], &[], &["192.0.2.1"]).with_query_log(telemetry.log.clone());
+
+        answer_from(
+            &service,
+            &query_for(b"\x07example\x03com\x00", RecordType::A),
+        )
+        .await;
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].policy, state::telemetry::Policy::Bypassed);
+    }
+
+    /// The decision that a client is bypassed is made before anything is awaited, so a
+    /// resolution that spends the whole deadline cannot lose it: the row still reads
+    /// `bypassed`, even though the answer itself became SERVFAIL. Found by review.
+    #[tokio::test]
+    async fn a_bypassed_clients_policy_survives_a_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        // A bound socket that never replies, so resolving spends the whole deadline.
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let dead = Upstream::udp([socket.local_addr().unwrap()]);
+        let service = blocking(&[], &[], &[], &["192.0.2.1"])
+            .with_upstreams(vec![dead])
+            .with_deadline(Duration::from_millis(300))
+            .with_query_log(telemetry.log.clone());
+
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+        let mut out = Vec::new();
+        let outcome = service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(outcome, Response::Answered);
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].policy, state::telemetry::Policy::Bypassed);
+    }
+
+    /// `policy` describes the client, not the answer, so it survives a serialization failure
+    /// that replaces the answer with a local SERVFAIL. Found by review.
+    #[tokio::test]
+    async fn a_bypassed_clients_policy_survives_a_serialization_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let upstream = fake_upstream_with_code(Rcode::BADVERS).await;
+        let service = blocking(&[], &[], &[], &["192.0.2.1"])
+            .with_upstreams(vec![upstream])
+            .with_query_log(telemetry.log.clone());
+
+        // No OPT record in the query, so there is none in the response either, which is what
+        // makes the extended code unwritable and forces the replacement.
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+        let mut out = Vec::new();
+        let outcome = service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(outcome, Response::Answered);
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].policy, state::telemetry::Policy::Bypassed);
+    }
+
+    /// A malformed query never reaches the blocking test, and its row still reads `applied`:
+    /// the value says nothing bypassed or disabled it, not that the test specifically ran.
+    #[tokio::test]
+    async fn a_malformed_querys_row_reads_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = blocking(&[], &[], &[], &[]).with_query_log(telemetry.log.clone());
+
+        // Say there are two questions, and append the same one again.
+        let mut query = query_for(b"\x07example\x03com\x00", RecordType::A);
+        query[4] = 0;
+        query[5] = 2;
+        let question = query[12..].to_vec();
+        query.extend_from_slice(&question);
+
+        let message = answer_from(&service, &query).await;
+        assert_eq!(message.rcode(), Rcode::FORMERR);
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].policy, state::telemetry::Policy::Applied);
+    }
+
+    /// A query the policy ran for, and that no rule matched, has empty block columns for the
+    /// same reason a bypassed one does, and `policy` is what tells the two apart.
+    #[tokio::test]
+    async fn an_unblocked_querys_row_reads_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service =
+            blocking(&["ads.example.com"], &[], &[], &[]).with_query_log(telemetry.log.clone());
+
+        answer_from(
+            &service,
+            &query_for(b"\x07example\x04test\x00", RecordType::A),
+        )
+        .await;
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].block_list, None);
+        assert_eq!(rows[0].policy, state::telemetry::Policy::Applied);
     }
 
     /// A refused transfer is still a blocked query, so its row names the rule.
@@ -4408,6 +4589,7 @@ mod tests {
         assert_eq!(rows.len(), 2);
         for row in &rows {
             assert_eq!(row.source, state::telemetry::Source::Blocked);
+            assert_eq!(row.policy, state::telemetry::Policy::Applied);
             assert_eq!(row.block_group.as_deref(), Some("default"));
             assert_eq!(row.block_list.as_deref(), Some("ours"));
             assert_eq!(
