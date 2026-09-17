@@ -206,6 +206,7 @@ pub struct Blocking {
     thresholds: Thresholds,
     blocked: ariadne_core::Blocked,
     answer_ttl: u32,
+    block_report: bool,
 }
 
 impl Default for Blocking {
@@ -224,6 +225,7 @@ impl Default for Blocking {
             thresholds: Thresholds::default(),
             blocked: ariadne_core::Blocked::default(),
             answer_ttl: ANSWER_TTL_SECONDS,
+            block_report: true,
         }
     }
 }
@@ -348,6 +350,11 @@ impl Blocking {
     /// How long a blocked answer lives, in seconds.
     pub fn answer_ttl(&self) -> u32 {
         self.answer_ttl
+    }
+
+    /// Whether a TXT question about a blocked name answers with the list and the rule.
+    pub fn block_report(&self) -> bool {
+        self.block_report
     }
 
     /// The numbers this file holds a published source to, before any source names its own.
@@ -521,6 +528,7 @@ impl Blocking {
                 ),
             ));
         }
+        let block_report = raw.block_report.unwrap_or(true);
 
         // The numbers the gates are held to, where this file names any. Each one is checked here so
         // that a revision carrying a number no gate could use is refused rather than serving
@@ -614,6 +622,7 @@ impl Blocking {
             thresholds,
             blocked,
             answer_ttl,
+            block_report,
         })
     }
 }
@@ -1209,6 +1218,7 @@ impl From<&Blocking> for raw::Blocking {
                 _ => None,
             },
             answer_ttl_seconds: Some(checked.answer_ttl),
+            block_report: Some(checked.block_report),
             max_source_bytes: checked.thresholds.bytes,
             max_invalid_percent: checked.thresholds.invalid_percent,
             min_rules: checked.thresholds.rules,
@@ -1474,6 +1484,20 @@ url = "https://lists.example.com/l.txt"
             .to_string();
         assert!(said.contains("answer_ttl_seconds"), "{said}");
         assert!(said.contains("86401"), "{said}");
+    }
+
+    /// The TXT report is on unless the file turns it off.
+    #[test]
+    fn block_report_is_on_by_default() {
+        assert!(checked("").unwrap().block_report());
+        assert!(checked("block_report = true").unwrap().block_report());
+        let off = checked("block_report = false").unwrap();
+        assert!(!off.block_report());
+        assert_eq!(
+            raw::Blocking::from(&off).block_report,
+            Some(false),
+            "off does not read back as the default"
+        );
     }
 
     /// A file with every field set reads into the value the server runs on.
