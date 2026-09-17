@@ -394,6 +394,28 @@ The report answers ahead of `nxdomain`, so it still explains a name that mode de
 resolver that ignores the missing SOA and caches the earlier A or AAAA answer anyway can still
 hide it behind that wrong cache.
 
+## A client that is never blocked
+
+```toml
+bypass = ["192.168.1.10", "192.168.10.0/24"]
+```
+
+An address or a subnet in `bypass` is answered as though no rule matched it, for every name.
+It is meant for one machine that has to keep working while you tune the rest: a television or
+a game console you cannot afford to break.
+
+A subnet covers every address inside it. `192.168.10.0/24` covers `192.168.10.0` through
+`192.168.10.255`, both ends included. Either family works, so `2001:db8:20::/64` is as good a
+line as the IPv4 one above. The address has to be that range's own: `192.168.10.5/24` is
+refused, because `192.168.10.5` is one address inside `192.168.10.0/24` and not the range
+itself.
+
+A wide prefix bypasses many clients rather than one. `0.0.0.0/0` bypasses every IPv4 client
+this server hears from. `bypass` holds 64 entries at most.
+
+A bypassed client's query is still logged. Its row carries no list and no rule, the same as a
+name nobody blocked.
+
 ## Reading what was blocked
 
 The query log holds a row per query, and a blocked row names the list, the rule and the
