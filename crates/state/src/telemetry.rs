@@ -219,6 +219,42 @@ impl Source {
     }
 }
 
+/// Why `block_group`, `block_list` and `block_rule` are empty, when they are.
+///
+/// A query nobody blocked and a query the policy never ran for both leave those three columns
+/// empty, and this is the column that tells them apart
+/// (`04-blocking-and-first-deploy/04-blocking-responses.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Policy {
+    /// The policy ran. A query it blocked names the list and the rule, and one it did not is
+    /// simply a name no rule matched.
+    #[default]
+    Applied,
+    /// The client is in `bypass`, so the policy never ran for this query.
+    Bypassed,
+    /// The policy was off for every client, from the disable switch phase 04 finishes.
+    Disabled,
+}
+
+impl Policy {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::Bypassed => "bypassed",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "applied" => Some(Self::Applied),
+            "bypassed" => Some(Self::Bypassed),
+            "disabled" => Some(Self::Disabled),
+            _ => None,
+        }
+    }
+}
+
 /// One answered query, as it is recorded.
 ///
 /// Owned, because it outlives the query that made it: the query path hands it to
@@ -243,6 +279,8 @@ pub struct QueryRow {
     pub upstream: Option<String>,
     /// The validation state, from phase 07.
     pub dnssec: Option<String>,
+    /// Why `block_group`, `block_list` and `block_rule` are empty, when they are.
+    pub policy: Policy,
     /// Which client group's policy applied, from phase 04.
     pub block_group: Option<String>,
     pub block_list: Option<String>,
@@ -272,6 +310,7 @@ impl QueryRow {
             source,
             upstream: None,
             dnssec: None,
+            policy: Policy::default(),
             block_group: None,
             block_list: None,
             block_rule: None,
@@ -426,6 +465,16 @@ const MIGRATIONS: &[Migration] = &[
             -- watermark on the time skipped it for ever. Found by review.
             folded_rowid  INTEGER NOT NULL
         ) STRICT;
+    ",
+    },
+    Migration {
+        version: 4,
+        statements: "
+        -- Why `block_list` and `block_rule` are empty, when they are: a query nobody blocked,
+        -- or one the policy never ran for at all. `applied` by default, which is what every
+        -- row before this migration meant without a column to say so
+        -- (`04-blocking-and-first-deploy/04-blocking-responses.md`).
+        ALTER TABLE queries ADD COLUMN policy TEXT NOT NULL DEFAULT 'applied';
     ",
     },
 ];
@@ -931,7 +980,7 @@ impl Reader {
                     .prepare(
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
-                                block_name, chain
+                                block_name, chain, policy
                          FROM queries
                          WHERE client = ?1 AND at >= ?2 AND at <= ?3
                          ORDER BY at DESC, rowid DESC LIMIT ?4",
@@ -955,7 +1004,7 @@ impl Reader {
                     .prepare(
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
-                                block_name, chain
+                                block_name, chain, policy
                          FROM queries
                          WHERE at >= ?1 AND at <= ?2
                          ORDER BY at DESC, rowid DESC LIMIT ?3",
@@ -1326,8 +1375,9 @@ fn write_batch(
         let mut statement = connection.prepare_cached(
             "INSERT INTO queries
                  (at, client, name, qtype, rcode, answers, elapsed_us, source,
-                  upstream, dnssec, block_group, block_list, block_rule, block_name, chain)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                  upstream, dnssec, block_group, block_list, block_rule, block_name, chain,
+                  policy)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         )?;
         for row in rows {
             // The last point before the disk. A query that read the old settings
@@ -1362,6 +1412,7 @@ fn write_batch(
                 row.chain
                     .as_deref()
                     .filter(|_| privacy.allows(Column::Name)),
+                row.policy.label(),
             ])?;
         }
         Ok(())
@@ -1580,6 +1631,14 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
             format!("a source this build does not know: {label}"),
         )));
     };
+    let policy_label: String = row.get(15)?;
+    let Some(policy) = Policy::from_label(&policy_label) else {
+        return Ok(Err(StoreError::unreadable(
+            "queries",
+            at.to_string(),
+            format!("a policy this build does not know: {policy_label}"),
+        )));
+    };
     Ok(Ok(QueryRow {
         at,
         // An address a newer build wrote in a shape this one cannot parse is left
@@ -1594,6 +1653,7 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
         source,
         upstream: row.get(8)?,
         dnssec: row.get(9)?,
+        policy,
         block_group: row.get(10)?,
         block_list: row.get(11)?,
         block_rule: row.get(12)?,
@@ -1670,7 +1730,25 @@ mod tests {
         assert_eq!(answered.rows.len(), 1);
         assert_eq!(answered.rows[0].name.as_deref(), Some("example.com"));
         assert_eq!(answered.rows[0].source, Source::Forwarded);
+        assert_eq!(answered.rows[0].policy, Policy::Applied);
         assert_eq!(answered.dropped_in_range, 0);
+    }
+
+    /// A policy other than the default is written and read back as what it was.
+    #[test]
+    fn a_bypassed_rows_policy_is_written_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+
+        telemetry.log.record(QueryRow {
+            policy: Policy::Bypassed,
+            ..row(1_000, "192.0.2.10", "example.com")
+        });
+        let reader = telemetry.store.reader().unwrap();
+        wait_for_rows(&reader, 1);
+
+        let answered = reader.between(0, 2_000, None, 10).unwrap();
+        assert_eq!(answered.rows[0].policy, Policy::Bypassed);
     }
 
     /// The question this log exists for: everything one client asked between two
@@ -1972,6 +2050,68 @@ mod tests {
             .between(0, 2_000, None, 10)
             .expect_err("the source is unknown");
         assert!(error.to_string().contains("from-the-future"), "{error}");
+    }
+
+    /// The same, for a policy this build does not know.
+    #[test]
+    fn a_policy_this_build_does_not_know_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        {
+            let connection = open(&telemetry.store.path, Durability::Relaxed, MIGRATIONS).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source, policy)
+                     VALUES (1000, 1, 0, 0, 0, 'local', 'from-the-future')",
+                    [],
+                )
+                .unwrap();
+        }
+
+        let reader = telemetry.store.reader().unwrap();
+        let error = reader
+            .between(0, 2_000, None, 10)
+            .expect_err("the policy is unknown");
+        assert!(error.to_string().contains("from-the-future"), "{error}");
+    }
+
+    /// A database from before `policy` existed upgrades cleanly, and the row it already held
+    /// reads back with the column's default rather than a refusal.
+    #[test]
+    fn a_database_from_before_the_policy_column_upgrades() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        {
+            // Migration 4 is the one that adds `policy`, so opening at only the first three
+            // is a database from before it existed.
+            let connection = open(&path, Durability::Relaxed, &MIGRATIONS[..3]).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source)
+                     VALUES (1000, 1, 0, 0, 0, 'forwarded')",
+                    [],
+                )
+                .unwrap();
+        }
+
+        let telemetry = opened(dir.path(), Retention::default());
+        let rows = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .between(0, 2_000, None, 10)
+            .unwrap()
+            .rows;
+        assert_eq!(
+            rows.len(),
+            1,
+            "the row from before the migration went missing"
+        );
+        assert_eq!(
+            rows[0].policy,
+            Policy::Applied,
+            "a row with no way to know otherwise reads the default"
+        );
     }
 
     /// The names follow the rule `pipeline::telemetry` sets, which this crate
