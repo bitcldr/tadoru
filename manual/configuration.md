@@ -101,11 +101,12 @@ their cadence and this machine decides what it can afford.
 
 `refresh_hours` on a source wins over both. That is an operator naming a number for one list.
 
-Four settings decide what a client hears for a blocked name, and for how long:
+Five settings decide what a client hears for a blocked name, and for how long:
 
 ```toml
 mode = "zero"
 answer_ttl_seconds = 2
+block_report = true
 ```
 
 | Key                   | Default   | Range                    | What it does                                             |
@@ -113,7 +114,8 @@ answer_ttl_seconds = 2
 | `mode`                | `"zero"`  | `zero`, `nodata`, `nxdomain`, `address` | What to answer for a name a rule blocks       |
 | `block_v4`            |           | An IPv4 address          | The address to answer for A, where `mode` is `address`    |
 | `block_v6`            |           | An IPv6 address          | The address to answer for AAAA, where `mode` is `address` |
-| `answer_ttl_seconds`  | `2`       | 0 to 86400               | How long a `zero` or `address` answer lives               |
+| `answer_ttl_seconds`  | `2`       | 0 to 86400               | How long an address answer or a TXT report lives           |
+| `block_report`        | `true`    | On or off                | Whether a TXT question about a blocked name explains it   |
 
 `zero` answers `0.0.0.0` for A and `::` for AAAA, and an empty answer for anything else. It is
 the default because it keeps a client talking to this server. A browser with its own resolver
@@ -132,6 +134,10 @@ that lies.
 minute answer keeps failing for five minutes. At two seconds it works before they finish reading
 the page. The cost is one query per client every two seconds for a name that stays blocked. A
 blocked answer costs only a few microseconds, because nothing asks an upstream for it.
+
+`block_report` answers a TXT question about a blocked name with the list and the rule. A device
+that cannot read the query log still learns why a name failed. Turn it off, and a TXT question
+gets whatever `mode` says for a type it has no answer of its own for.
 
 Six more settings decide whether a body that arrived is worth serving. A body that fails one is
 not served and the source keeps what it had, so these are what stop a maintenance page or a
@@ -237,8 +243,9 @@ exceptions = "global"
 | `max_compiled_bytes` |      | 1024 to 268435456       | The most bytes this one list's compiled set may take |
 | `max_count_drift_percent` | | 0 to 100                | How far below its own declared count this one list may read |
 
-An id names two things: the files this server writes the compiled list to, and the column a
-blocked query's row carries. So two sources cannot share one.
+An id names three things: the files this server writes the compiled list to, and the column a
+blocked query's row carries. It also names the list an operator hears back over a TXT
+question. So two sources cannot share one.
 
 A `url` is `https` only. A list over plain HTTP is a list anybody on the path can edit, and
 what they edit is which names this server refuses to answer. A `path` is relative to the

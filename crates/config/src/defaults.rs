@@ -306,6 +306,12 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 
 # answer_ttl_seconds = 2
 
+#: Whether a TXT question about a blocked name answers with the list and the
+#: rule that blocked it. On by default. A client that cannot read the query
+#: log still learns why a name failed.
+
+# block_report = true
+
 #: }}}
 
 #: What a body has to be to be served {{{
@@ -589,6 +595,7 @@ mod tests {
             "a default written in blocking.toml answers a blocked name differently"
         );
         assert_eq!(written.answer_ttl(), default.answer_ttl());
+        assert_eq!(written.block_report(), default.block_report());
         assert!(
             written.sources().is_empty(),
             "the file ships with no source"
@@ -598,6 +605,7 @@ mod tests {
             keys(&text),
             vec![
                 String::from("answer_ttl_seconds"),
+                String::from("block_report"),
                 String::from("max_compiled_bytes"),
                 String::from("max_count_drift_percent"),
                 String::from("max_invalid_percent"),

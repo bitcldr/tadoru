@@ -355,17 +355,44 @@ reads `nxdomain` as a broken one and looks for another. `nodata` is what a block
 for. `address` sends your own address. Set `block_v4` or `block_v6` on their own to answer only
 that family. The other family gets an empty answer instead of a guess.
 
-The address records live `answer_ttl_seconds`, two seconds by default. A resolver between you
-and this server can hold one for that long, and no longer. An empty answer and a refusal
-carry no SOA record, so this server gives a resolver no lifetime to hold either one for. This
-server itself caches none of the five. A blocked name never reaches an upstream resolver. So
-the first query for it tells nobody outside your network what a device in your house asked
-for.
+The address records live `answer_ttl_seconds`, two seconds by default, and so does the TXT
+report below. A resolver between you and this server can hold one for that long, and no longer.
+An empty answer and a refusal carry no SOA record, so this server gives a resolver no lifetime
+to hold either one for. This server itself caches none of the five. A blocked name never
+reaches an upstream resolver. So the first query for it tells nobody outside your network what
+a device in your house asked for.
 
 Two things arrive with the rest of the blocking work:
 
 - Turning blocking off for a while.
 - A different policy per client.
+
+## Why a name was blocked
+
+A TXT question about a blocked name answers the list and the rule. It is the fastest way to ask
+why from a device that cannot read the query log:
+
+```bash
+dig @127.0.0.1 -p 5300 ads.example.com TXT +short
+```
+
+```
+"blocked by ariadne: list hagezi-pro, rule *.ads.example.com"
+```
+
+`block_report` turns this off. A TXT question then gets whatever `mode` says for a type it has
+no answer of its own for. That is an empty answer under `zero`, `nodata` and `address`, and
+NXDOMAIN under `nxdomain`.
+
+The string names the list and the rule, and nothing else. Whoever asks gets this answer, so it
+never names a group or a client. An entry of your own names `(entries)` in place of a list,
+because that rule belongs to no list. A rule too long for one 255 octet string is cut, and the
+string ends `...`. The list is the id you gave the source. A source you named after a person
+or a room says that back to whoever asks it.
+
+The report answers ahead of `nxdomain`, so it still explains a name that mode denies. A
+resolver that ignores the missing SOA and caches the earlier A or AAAA answer anyway can still
+hide it behind that wrong cache.
 
 ## Reading what was blocked
 
