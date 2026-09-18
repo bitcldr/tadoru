@@ -195,6 +195,37 @@ pub struct Source {
     pub max_count_drift_percent: Option<u32>,
 }
 
+/// `clients.toml`: who is asking, by name.
+///
+/// Entries only. Each `[[client]]` is a name and the selectors that pick it out, and the file
+/// carries no settings of its own.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Clients {
+    /// The clients this server knows about. 256 at most.
+    #[serde(rename = "client", skip_serializing_if = "Option::is_none")]
+    pub client: Option<Vec<Client>>,
+}
+
+/// One `[[client]]`: a name, and the selectors that pick it out.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Client {
+    /// What to call this client. Lower case letters, digits and hyphens, 40 bytes at most,
+    /// and unique in the file. It names the client in a query log row, so it is checked like
+    /// a name. `default` is refused: that is the name every query matching no selector has.
+    pub name: Option<String>,
+    /// Source addresses that are this client, of either family. A subnet goes in `subnets`,
+    /// and a link-local IPv6 address is refused.
+    pub addresses: Option<Vec<String>>,
+    /// Prefixes whose addresses are this client, such as `192.168.20.0/24`. A bare address is
+    /// a range of one. `/0` is refused, because that is what the `default` client means.
+    pub subnets: Option<Vec<String>>,
+    /// Listening addresses of this server. A query sent to one of them is this client, which
+    /// is how an operator names a link rather than a machine.
+    pub arrived_on: Option<Vec<String>>,
+}
+
 /// One `[[block]]` or `[[allow]]`: a name an operator decided about.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -296,6 +327,43 @@ mod tests {
         out
     }
 
+    /// Every key `clients.toml` can carry.
+    ///
+    /// Entries only, so its keys are `client` and the four fields of one client. One example
+    /// with every field set is what enumerates them, the same as `blocking_keys`.
+    ///
+    /// `name` is a key here and a key of a `blocking.toml` entry, so it counts twice and the
+    /// manual needs a row in each table. A client name and a blocked name are two different
+    /// things, and one row cannot say both.
+    fn clients_keys() -> Vec<String> {
+        let example = Clients {
+            client: Some(vec![Client {
+                name: Some(String::from("name")),
+                addresses: Some(vec![String::from("192.168.1.42")]),
+                subnets: Some(vec![String::from("192.168.20.0/24")]),
+                arrived_on: Some(vec![String::from("10.0.5.53")]),
+            }]),
+        };
+        let value = serde_json::to_value(&example).unwrap();
+        let mut out = Vec::new();
+        let object = value.as_object().expect("a file is an object");
+        for (table, entries) in object {
+            out.push(table.clone());
+            let Some(entries) = entries.as_array() else {
+                continue;
+            };
+            for entry in entries {
+                let Some(fields) = entry.as_object() else {
+                    continue;
+                };
+                for field in fields.keys() {
+                    out.push(field.clone());
+                }
+            }
+        }
+        out
+    }
+
     /// Every setting with the default the server uses, written the way TOML writes it.
     ///
     /// From the checked default rather than from the raw one, because the raw type's
@@ -371,6 +439,7 @@ mod tests {
             .into_iter()
             .chain(settings(&Server::default()))
             .chain(blocking_keys())
+            .chain(clients_keys())
         {
             *wanted.entry(setting).or_default() += 1;
         }
@@ -418,6 +487,7 @@ mod tests {
             .into_iter()
             .chain(settings(&Server::default()))
             .chain(blocking_keys())
+            .chain(clients_keys())
             .collect();
         for line in text.lines().filter(|line| line.starts_with("| `")) {
             let setting = line

@@ -319,6 +319,76 @@ backup, and it counts against the 4 mebibytes one configuration file holds. A li
 else publishes belongs at a `url`, and a `path` is for the handful of names you keep
 yourself.
 
+## `clients.toml`: who is asking
+
+This file gives a name to a client. One query is one client. A query that matches nothing is
+the client `default`, which every server has and no entry declares. Nothing reads the names
+yet, so a name changes no answer and no query log column so far. Write the file now, and the
+server holds you to it, which is what a later release needs.
+
+```toml
+[[client]]
+name = "kids-tablet"
+addresses = ["192.168.1.42"]
+
+[[client]]
+name = "guest-network"
+subnets = ["192.168.20.0/24", "2001:db8:20::/64"]
+
+[[client]]
+name = "iot"
+arrived_on = ["10.0.5.53"]
+```
+
+| Key          | Default | Range                    | What it does                                          |
+| ------------ | ------- | ------------------------ | ----------------------------------------------------- |
+| `client`     |         | Up to 256 entries        | One `[[client]]` per client you name                  |
+| `name`       |         | Lower case, digits, `-`  | What to call it, 40 bytes at most                     |
+| `addresses`  |         | Addresses, either family | Clients at these addresses                            |
+| `subnets`    |         | Subnets, either family   | Clients inside these ranges                           |
+| `arrived_on` |         | Addresses of this server | Clients that asked one of these listen addresses      |
+
+The file is optional. A server without it names no client, and every query is `default`.
+
+One client carries entries of all three kinds, and 64 selectors in total. A selector is one
+address, one subnet, or one `arrived_on` address.
+
+Three kinds, and a fixed order. The order the file writes them in changes nothing:
+
+1. An `addresses` entry that is the address that asked.
+2. The narrowest `subnets` entry that holds it. `192.168.20.32/27` wins over
+   `192.168.20.0/24`.
+3. An `arrived_on` entry that is the address of this server the query arrived on.
+4. Otherwise the client `default`.
+
+`arrived_on` names a client by the door it came through rather than by where it came from.
+Give the guest network its own listen address, put that address in `arrived_on`, and a query
+through it is that client whatever address asked. It is the third rank, so an `addresses` or
+`subnets` entry that covers the asking address still wins.
+
+A file this server cannot use is refused, and the last good configuration keeps serving.
+Two clients cannot name one selector. That covers one address, one subnet, one `arrived_on`
+address, and one address written once bare and once as a whole subnet. Each refusal names
+both clients. These are refused too:
+
+- One name twice, and a client called `default`.
+- A client with no selector at all.
+- A name that is not lower case letters, digits and hyphens.
+- A subnet under `addresses` or under `arrived_on`.
+- A `/0` subnet, and a link-local IPv6 address anywhere.
+- A subnet that holds the whole of `fe80::/10`, such as `fe00::/8`.
+- A count past one of the limits above.
+
+[troubleshooting.md](troubleshooting.md) has what to do about a refusal.
+
+A `/0` subnet is refused because `default` already means every query. It also hides every
+`arrived_on` entry, because a subnet is read first.
+
+A link-local IPv6 address, such as `fe80::1`, names a different machine on every link, so no
+rule is about one. A wider subnet that holds the whole range is the same mistake spelled
+differently. An IPv4 link-local address, such as `169.254.1.5`, names one machine the way any
+other IPv4 address does, so this server takes it.
+
 ## Changing a file by hand
 
 Edit it, save it, and the watcher notices. A file that validates becomes the next
