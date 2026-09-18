@@ -1677,7 +1677,10 @@ mod tests {
     fn named(name: &str, address: &str) -> ariadne_core::Clients {
         let mut clients = ariadne_core::Clients::default();
         let id = clients
-            .add(ClientName::new(name).expect("a name this test wrote"))
+            .add(
+                ClientName::new(name).expect("a name this test wrote"),
+                ariadne_core::GroupId::DEFAULT,
+            )
             .expect("an empty table takes a name");
         clients
             .claim_address(address.parse().expect("valid address"), id)

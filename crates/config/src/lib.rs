@@ -248,7 +248,7 @@ pub struct Config {
     pub node: Node,
     pub server: Server,
     pub blocking: Blocking,
-    pub clients: Clients,
+    pub clients: clients::Checked,
 }
 
 /// What `prepare` did.

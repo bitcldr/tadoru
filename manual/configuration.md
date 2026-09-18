@@ -347,6 +347,7 @@ arrived_on = ["10.0.5.53"]
 | `addresses`  |         | Addresses, either family | Clients at these addresses                            |
 | `subnets`    |         | Subnets, either family   | Clients inside these ranges                           |
 | `arrived_on` |         | Addresses of this server | Clients that asked one of these listen addresses      |
+| `group`      |         | A group this file writes | Which group this client is in                         |
 
 The file is optional. A server without it names no client, and every query is `default`.
 
@@ -378,6 +379,71 @@ both clients. These are refused too:
 - A `/0` subnet, and a link-local IPv6 address anywhere.
 - A subnet that holds the whole of `fe80::/10`, such as `fe00::/8`.
 - A count past one of the limits above.
+
+### Groups
+
+A group is a blocking policy that a set of clients share. Every client is in one group. A
+client with no `group` key is in the group `default`, which every server has.
+
+This build checks a group and applies nothing. The keys below say what each one is for. This
+build reads them and refuses a file that gets one wrong, and it changes no reply. What a group
+blocks reaches the answers in a later release.
+
+```toml
+[[group]]
+name = "kids"
+sources = "all"
+block = ["games.example.net"]
+mode = "nxdomain"
+
+[[client]]
+name = "kids-tablet"
+addresses = ["192.168.1.42"]
+group = "kids"
+```
+
+| Key         | Default  | Range                                   | What it does                                    |
+| ----------- | -------- | --------------------------------------- | ----------------------------------------------- |
+| `group`     |          | Up to 64, counting `default`            | One `[[group]]` per policy you write            |
+| `name`      |          | Lower case, digits, `-`                 | What to call it, 40 bytes at most               |
+| `sources`   |          | `"all"`, or up to 64 source ids         | Which lists this group uses. Required           |
+| `blocking`  | `true`   | `true` or `false`                       | Whether this group is tested at all             |
+| `block`     |          | Up to 1000 names                        | Names this group blocks, and the names under them |
+| `allow`     |          | Up to 1000 names                        | Names this group allows, and the names under them |
+| `mode`      |          | `zero`, `nodata`, `nxdomain`, `address` | What to answer this group for a blocked name    |
+| `block_v4`  |          | An IPv4 address                         | The address to answer for A, where `mode` is `address` |
+| `block_v6`  |          | An IPv6 address                         | The address to answer for AAAA, where `mode` is `address` |
+
+`sources = "all"` means every source that is enabled, including one you add tomorrow. A list
+names the ids you want and nothing else. The key has no default, because "every list" and "no
+list" are too far apart to guess between.
+
+A group states its whole blocked answer, or none of it. A group with none of `mode`, `block_v4`
+and `block_v6` takes the answer `blocking.toml` gives. A group that writes any of the three
+states all of what it wants: `mode = "address"` with only `block_v4` answers nothing for AAAA,
+the same as `blocking.toml` with only that key. There is no key by key default, so `block_v4`
+without `mode = "address"` is refused rather than half read.
+
+`blocking = false` tests nothing at all for that group, its own `block` names included. The
+lists you wrote stay in the file, so turning the group back on needs one line changed.
+
+`default` is a group you can write. A `[[group]]` named `default` changes the policy every
+client without a `group` key already runs on, and it does not add a second group. That is how
+you put the whole house on one list without naming a group on every client.
+
+These are refused as well:
+
+- A `[[group]]` with no `sources` key.
+- A `sources` word that is not `"all"`.
+- One group name twice, `default` included.
+- One source id twice inside one group.
+- A `group` key on a client that no `[[group]]` in this file declares.
+- `block_v4` or `block_v6` in a group with no `mode = "address"`.
+- More than 64 groups, counting `default`, or more than 64 sources in one group.
+
+A source id this file names and `blocking.toml` does not declare is accepted, and the group
+gets nothing from it. Nothing compares the two files yet. Read the ids back out of
+`blocking.toml` before you write them here.
 
 [troubleshooting.md](troubleshooting.md) has what to do about a refusal.
 

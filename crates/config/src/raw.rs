@@ -196,16 +196,22 @@ pub struct Source {
     pub max_count_drift_percent: Option<u32>,
 }
 
-/// `clients.toml`: who is asking, by name.
+/// `clients.toml`: who is asking, by name, and the policy each one is under.
 ///
-/// Entries only. Each `[[client]]` is a name and the selectors that pick it out, and the file
-/// carries no settings of its own.
+/// Entries only. Each `[[client]]` is a name and the selectors that pick it out, each
+/// `[[group]]` is a policy a client joins, and the file carries no settings of its own.
+///
+/// Both in one file because a group is what a client is for
+/// (`04-blocking-and-first-deploy/06-client-groups.md`).
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Clients {
     /// The clients this server knows about. 256 at most.
     #[serde(rename = "client", skip_serializing_if = "Option::is_none")]
     pub client: Option<Vec<Client>>,
+    /// The groups a client joins. 64 at most.
+    #[serde(rename = "group", skip_serializing_if = "Option::is_none")]
+    pub group: Option<Vec<Group>>,
 }
 
 /// One `[[client]]`: a name, and the selectors that pick it out.
@@ -225,6 +231,55 @@ pub struct Client {
     /// Listening addresses of this server. A query sent to one of them is this client, which
     /// is how an operator names a link rather than a machine.
     pub arrived_on: Option<Vec<String>>,
+    /// The `[[group]]` this client is in, by name. A client with no group is in `default`, and
+    /// a name no `[[group]]` in this file declares is refused.
+    pub group: Option<String>,
+}
+
+/// One `[[group]]`: a blocking policy with a name, that a client joins.
+///
+/// A group says which sources apply to its clients, which names it allows or blocks above
+/// the entries in `blocking.toml`, and what a blocked answer looks like for it.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    /// What to call this group. The alphabet and the length of a client name. `default` is
+    /// allowed here and means the group every client with no `group` key is in.
+    pub name: Option<String>,
+    /// Which sources of `blocking.toml` apply: the word `all`, or a list of their ids. It is
+    /// required, because an absent key that meant `all` and an empty list that meant none
+    /// were two lines differing by two characters.
+    pub sources: Option<SourceChoice>,
+    /// Whether anything is tested for this group at all. `true` by default, and `false` is
+    /// how an operator says "no blocking for these machines".
+    pub blocking: Option<bool>,
+    /// Names allowed for this group alone, above the `[[allow]]` entries of `blocking.toml`.
+    /// A name covers the names under it. No note here, unlike a baseline entry.
+    pub allow: Option<Vec<String>>,
+    /// Names blocked for this group alone, above the `[[block]]` entries of `blocking.toml`.
+    pub block: Option<Vec<String>>,
+    /// What a blocked answer is for this group: `zero`, `nodata`, `nxdomain` or `address`.
+    /// The `mode` of `blocking.toml` where this group names none.
+    pub mode: Option<String>,
+    /// The IPv4 address to answer with, where this group's mode is `address`.
+    pub block_v4: Option<String>,
+    /// The IPv6 address to answer with, where this group's mode is `address`.
+    pub block_v6: Option<String>,
+}
+
+/// `sources = "all"`, or `sources = ["one", "two"]`.
+///
+/// Two shapes for one key, because "every enabled source, including one added tomorrow" is a
+/// thing a file says rather than a thing a missing key implies. Untagged, so TOML reads the
+/// word and the list without a wrapper an operator would have to write.
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(untagged)]
+pub enum SourceChoice {
+    /// The word `all`. Any other word is refused while the file is checked, so the message
+    /// names the group rather than coming out of the parser.
+    Word(String),
+    /// The ids this group uses, in the order they are tried.
+    Ids(Vec<String>),
 }
 
 /// One `[[block]]` or `[[allow]]`: a name an operator decided about.
@@ -343,6 +398,17 @@ mod tests {
                 addresses: Some(vec![String::from("192.168.1.42")]),
                 subnets: Some(vec![String::from("192.168.20.0/24")]),
                 arrived_on: Some(vec![String::from("10.0.5.53")]),
+                group: Some(String::from("kids")),
+            }]),
+            group: Some(vec![Group {
+                name: Some(String::from("kids")),
+                sources: Some(SourceChoice::Word(String::from("all"))),
+                blocking: Some(true),
+                allow: Some(vec![String::from("allowed.example")]),
+                block: Some(vec![String::from("blocked.example")]),
+                mode: Some(String::from("nxdomain")),
+                block_v4: Some(String::from("192.0.2.1")),
+                block_v6: Some(String::from("2001:db8::1")),
             }]),
         };
         let value = serde_json::to_value(&example).unwrap();
@@ -386,6 +452,7 @@ mod tests {
             }
         }
         out.extend(blocking_defaults());
+        out.extend(clients_defaults());
         out
     }
 
@@ -414,6 +481,29 @@ mod tests {
                     .to_string(),
             ),
         ]
+    }
+
+    /// The one default a `[[group]]` has, read out of a group that leaves it out.
+    ///
+    /// `clients.toml` has no top-level settings either, so the loop above finds this one
+    /// nowhere. `blocking` is the only key of the file with a default the server invents. The
+    /// rest are empty until somebody writes them, or they hand the answer to `blocking.toml`.
+    /// A manual that said `false` here is a group an operator trusts to block and that blocks
+    /// nothing. Found by review.
+    fn clients_defaults() -> Vec<(String, String)> {
+        let text = "[[group]]\nname = \"kids\"\nsources = \"all\"\n";
+        let raw: Clients = toml::from_str(text).expect("valid TOML");
+        let checked = crate::clients::validate(raw, std::path::Path::new("clients.toml"))
+            .expect("a group with a name and its sources");
+        let group = checked
+            .groups()
+            .iter()
+            .find(|group| group.name.as_str() == "kids")
+            .expect("the group this text declares");
+        vec![(
+            String::from("blocking"),
+            toml::Value::try_from(group.blocking).unwrap().to_string(),
+        )]
     }
 
     /// The manual names every setting, and names nothing that is not one.

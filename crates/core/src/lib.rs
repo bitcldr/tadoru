@@ -18,7 +18,9 @@ pub mod verifier;
 
 pub use account::{Role, check_display, check_name};
 pub use blocked::Blocked;
-pub use client::{ClientId, ClientName, Clients, NotAdded, WrittenTwice};
+pub use client::{
+    ClientId, ClientName, Clients, GroupId, GroupName, NameProblem, NotAdded, WrittenTwice,
+};
 pub use command::{ChangeOrigin, CommandId, CommandState};
 pub use identity::{Delegated, Derived, Identity, Observed};
 pub use ip_net::IpNet;
