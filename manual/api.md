@@ -1561,14 +1561,14 @@ One row of the query log, as the API answers it.
 | --- | --- | --- | --- |
 | `answers` | integer | yes | How many records the answer carried. |
 | `at` | integer | yes | When the query arrived, in milliseconds since the Unix epoch. |
-| `block_group` | string | no | Which group's policy applied to a blocked query. `default` until there is more than one group. |
+| `block_group` | string | no | Which group's policy applied to a blocked query, and `default` where no group claims the client. Absent where the operator asked not to store which machine asked, because a group of one machine is that machine's name. |
 | `block_list` | string | no | The source that holds the rule that blocked it. Absent for an operator's own entry, because that rule belongs to no list. |
 | `block_rule` | string | no | The rule as this server compiled it, which is `name` or `*.name`. A rule is a name, so it is absent for a row written with `store_names` off. |
 | `client` | string | no | Absent for a row written with `store_clients` off. |
 | `client_name` | string | no | What `clients.toml` calls the client that asked, or `default` when it names none. Absent for a row written with `store_clients` off, and for a row an older build wrote. |
 | `elapsed_us` | integer | yes | How long this server took, in microseconds, from arrival to answer. |
 | `name` | string | no | Absent for a row written with `store_names` off. |
-| `policy` | string | yes | Whether the blocking policy ran for this query. `applied` covers a query it ran for, whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy skipped entirely. `disabled` arrives with the switch that turns blocking off for a while, and nothing writes it yet. `block_group`, `block_list` and `block_rule` can be absent under `applied` too, from an operator's own entry or from a privacy setting. |
+| `policy` | string | yes | Whether the blocking policy ran for this query. `applied` covers a query it ran for, whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy skipped entirely. `disabled` is the switch that turns blocking off for a while. `group-off` is a group that tests nothing. `block_group`, `block_list` and `block_rule` can be absent under `applied` too, from an operator's own entry or from a privacy setting. |
 | `qtype` | integer | yes | The record type asked for, as its number: 1 is A, 28 is AAAA, 15 is MX. |
 | `rcode` | integer | yes | The response code answered: 0 is NOERROR, 2 is SERVFAIL, 3 is NXDOMAIN. |
 | `source` | string | yes | `cache`, `forwarded`, `local` or `blocked`. |

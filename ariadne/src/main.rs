@@ -789,6 +789,64 @@ fn build_forwarding(settings: &config::Server) -> Forwarding {
     }
 }
 
+/// What each group blocks, from the two files of one generation.
+///
+/// The keys are built here because this is the one place that reads both files:
+/// `clients.toml` names source ids, and `blocking.toml` defines each source with the
+/// settings that fingerprint its key
+/// (`04-blocking-and-first-deploy/06-client-groups.md`). `sources = "all"` becomes every
+/// source of this revision, which is a resolved list rather than a promise: a source added
+/// tomorrow is another revision, and another call to this.
+///
+/// A group naming a source `blocking.toml` does not define is a refused revision, so the
+/// missing case here cannot reach a running server
+/// (`04-blocking-and-first-deploy/06-client-groups.md`).
+fn build_groups(
+    blocking: &config::Blocking,
+    clients: &config::clients::Checked,
+) -> pipeline::Groups {
+    let keys: Vec<(&blocklist::SourceId, blocklist::SourceKey)> = blocking
+        .sources()
+        .iter()
+        .map(|source| {
+            (
+                source.id(),
+                blocklist::SourceKey::new(source.id().clone(), source.inputs()),
+            )
+        })
+        .collect();
+
+    let built = |group: &config::clients::GroupConfig| pipeline::Group {
+        name: group.name.clone(),
+        sources: match &group.sources {
+            config::clients::Selection::AllEnabled => {
+                keys.iter().map(|(_, key)| key.clone()).collect()
+            }
+            config::clients::Selection::Only(named) => named
+                .iter()
+                .filter_map(|id| {
+                    keys.iter()
+                        .find(|(held, _)| *held == id)
+                        .map(|(_, key)| key.clone())
+                })
+                .collect(),
+        },
+        blocking: group.blocking,
+        entries: std::sync::Arc::clone(&group.entries),
+        // The group's own answer where it wrote one, and the `blocking.toml` answer where it
+        // did not. `config` checks one file at a time, so this is the first reader that can
+        // resolve it.
+        blocked: group.blocked.unwrap_or_else(|| blocking.blocked()),
+    };
+
+    let mut groups = clients.groups().iter().map(built);
+    // The default group is the first one, in every revision. A `Checked` with no group at all
+    // is not one this build can make, and taking the default from `Groups` rather than
+    // inventing one keeps that true if it ever becomes possible.
+    let default = groups.next().unwrap_or_default();
+    pipeline::Groups::new(default, groups.collect())
+}
+
 /// What the pipeline runs, from what a generation says.
 fn build_settings(
     settings: &config::Server,
@@ -801,19 +859,16 @@ fn build_settings(
         // request never reads a set built for settings nobody is running
         // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
         blocking: pipeline::Blocking {
-            answer: blocking.blocked(),
             // `blocking.toml` bounds `answer_ttl_seconds` to a day, which is inside what `Ttl::new`
             // accepts, so this cannot fail.
             ttl: Ttl::new(blocking.answer_ttl()).expect("blocking.toml bounds this to a day"),
             report: blocking.block_report(),
             bypass: blocking.bypass().to_vec(),
             entries: std::sync::Arc::new(blocking.entries().clone()),
-            sources: blocking
-                .sources()
-                .iter()
-                .map(|source| blocklist::SourceKey::new(source.id().clone(), source.inputs()))
-                .collect(),
         },
+        // What each group blocks, with the source ids it named turned into keys
+        // (`04-blocking-and-first-deploy/06-client-groups.md`).
+        groups: std::sync::Arc::new(build_groups(blocking, clients)),
         // Who each query is, from `clients.toml` as this generation checked it. Copied into
         // an `Arc` here, once per revision, the same way the operator's own blocking entries
         // are above. A query then reads the table and copies nothing
@@ -1311,6 +1366,80 @@ mod tests {
             return &rest[..end];
         }
         ""
+    }
+
+    /// The bridge from two files to what a request reads: each group gets the keys of the
+    /// sources it named, in that order, and the answer it did not write.
+    ///
+    /// `config` checks one file at a time, so this function is the only place where a group
+    /// of `clients.toml` meets the sources of `blocking.toml`
+    /// (`docs/04-blocking-and-first-deploy/06-client-groups.md`). Found by review: nothing
+    /// tested it, and a group resolving to the wrong list blocks the wrong machines.
+    #[test]
+    fn each_group_gets_the_keys_of_the_sources_it_named() {
+        let blocking = {
+            let raw: config::raw::Blocking = toml::from_str(
+                "mode = \"nxdomain\"\n\
+                 [[source]]\nid = \"ads\"\nurl = \"https://example.test/ads.txt\"\n\
+                 [[source]]\nid = \"malware\"\nurl = \"https://example.test/bad.txt\"\n",
+            )
+            .unwrap();
+            config::Blocking::validate(raw, std::path::Path::new("blocking.toml")).unwrap()
+        };
+        let clients = {
+            let raw: config::raw::Clients = toml::from_str(
+                "[[group]]\nname = \"default\"\nsources = \"all\"\n\
+                 [[group]]\nname = \"kids\"\nsources = [\"malware\", \"ads\"]\n\
+                 mode = \"zero\"\nblock = [\"games.example\"]\n\
+                 [[group]]\nname = \"guest\"\nsources = []\nblocking = false\n",
+            )
+            .unwrap();
+            config::clients::validate(raw, std::path::Path::new("clients.toml")).unwrap()
+        };
+
+        let groups = build_groups(&blocking, &clients);
+        assert_eq!(groups.len(), 3, "one group of the file went missing");
+
+        let ids = |group: &pipeline::Group| -> Vec<String> {
+            group
+                .sources
+                .iter()
+                .map(|key| key.id.as_str().to_owned())
+                .collect()
+        };
+
+        // `all` is every source of the revision, in the order `blocking.toml` named them.
+        let default = groups.at(ariadne_core::GroupId::DEFAULT);
+        assert_eq!(default.name.as_str(), "default");
+        assert_eq!(ids(default), ["ads", "malware"]);
+        assert!(default.blocking);
+        // The group wrote no mode, so the answer is the one `blocking.toml` gives.
+        assert_eq!(default.blocked, blocking.blocked());
+
+        // A named list resolves in the group's own order, and the group's mode wins.
+        let kids = groups.at(ariadne_core::GroupId::at(1).unwrap());
+        assert_eq!(kids.name.as_str(), "kids");
+        assert_eq!(ids(kids), ["malware", "ads"]);
+        assert_ne!(
+            kids.blocked,
+            blocking.blocked(),
+            "the group's mode was lost"
+        );
+
+        // An empty list is no source at all, and the switch travels.
+        let guest = groups.at(ariadne_core::GroupId::at(2).unwrap());
+        assert_eq!(guest.name.as_str(), "guest");
+        assert!(ids(guest).is_empty());
+        assert!(!guest.blocking);
+
+        // Every key carries the fingerprint of the settings its source was named under, so
+        // two groups naming one list ask for the same compiled set.
+        let named = blocking
+            .sources()
+            .iter()
+            .find(|source| source.id().as_str() == "malware")
+            .expect("the source is in the file");
+        assert_eq!(kids.sources[0].inputs, named.inputs());
     }
 
     /// A generation asking for the API on a network address is refused by the

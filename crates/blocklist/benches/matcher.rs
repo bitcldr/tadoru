@@ -286,7 +286,11 @@ fn decide(criterion: &mut Criterion) {
         bencher.iter(|| {
             let key = &keys[index % keys.len()];
             index = index.wrapping_add(1);
-            black_box(blocklist::decide(&manual, sources.iter(), black_box(key)))
+            black_box(blocklist::decide(
+                &[&manual],
+                sources.iter(),
+                black_box(key),
+            ))
         });
     });
 }

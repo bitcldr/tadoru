@@ -31,7 +31,7 @@ No RFC. This is a policy decision, and the rules make it enforceable.
 | Setting          | Default | What it stores                                 |
 | ---------------- | ------- | ---------------------------------------------- |
 | `store_names`    | on      | The name the query asked for                   |
-| `store_clients`  | on      | Who asked: the address, and the client's name   |
+| `store_clients`  | on      | Who asked: the address, the client's name, its group |
 | `retention_days` | 30      | How long any of it is kept (`11-query-log.md`) |
 
 Both default to on, because a home server that cannot answer "why is this site
@@ -75,11 +75,23 @@ The alternative, dropping the row, would make the log useless for the health
 questions as well as the privacy ones.
 
 One switch covers every column that holds the same fact. `store_clients` off leaves out the
-address and the name in `client_name`, because a row saying `kids-tablet` still says which
-machine asked (`04-blocking-and-first-deploy/05-client-identity.md`). `store_names` off leaves
+address, the name in `client_name` and the group in `block_group`. A row saying `kids-tablet`
+still says which machine asked, and a group of one machine is that name again
+(`04-blocking-and-first-deploy/05-client-identity.md`,
+`04-blocking-and-first-deploy/06-client-groups.md`). `store_names` off leaves
 out the question's name, the rule that matched, the name that matched and the alias chain, for
 the same reason. So `state::telemetry::Column` has two variants and not one per column, and the
 count of what is still stored asks about every column the redaction clears.
+
+### The switches reach the metric label too
+
+`dns_blocked_total` counts blocked answers by group, and with `store_clients` off that label
+reads `(hidden)` rather than the group's name. A counter per group is behavior per machine
+where a group holds one machine, which is the reason the log column follows the same switch.
+The label stays in place rather than going, because a series that loses a label is a graph
+that breaks. Series labelled with a real group before the change keep their samples, the same
+as the rows already written. Found by review, which read the counter as a way around the
+switch.
 
 ### Changing the setting does not change the past
 

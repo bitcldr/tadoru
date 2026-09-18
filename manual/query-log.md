@@ -25,16 +25,16 @@ a name, and the order they are read in.
 
 A blocked row carries three more things: the list that holds the rule, the rule as this server
 compiled it, and the group whose policy applied. The list is empty for one of your own entries
-in `blocking.toml`, because that rule is yours rather than a list's. The group is `default`
-until there is more than one. With `store_names` off, the rule is left out as well as the name:
+in `blocking.toml`, because that rule is yours rather than a list's. The group is the one the
+client is in, and `default` where no group claims it. With `store_names` off, the rule is left out as well as the name:
 a rule is a name, and a server told not to store one must not store the other.
 
 Every row also carries `policy`, which says whether the blocking test ran at all. `applied` is
 a query it ran for, whether or not a rule matched it, and it also covers a malformed query the
 test never reached. `bypassed` is a client in `bypass`, which the test skipped entirely.
-`disabled` arrives with the switch that turns blocking off for a while, and nothing writes it
-yet. The three columns above can be empty under `applied` too, so `policy` names only one
-reason among them.
+`disabled` is the switch that turns blocking off for a while. `group-off` is a group with
+`blocking = false`, which tests nothing for the machines in it. The three columns above can be
+empty under `applied` too, so `policy` names only one reason among them.
 
 A row written before this column existed reads `applied`, because nothing recorded what a
 build that old did not know to ask.
@@ -79,9 +79,9 @@ through a backup, not through a stolen disk, and not through a route somebody ad
 years.
 
 Each of the two covers every column that holds the same fact. `store_clients` off leaves out
-the address and the client name together, because a row that says `kids-tablet` still says
-which machine asked. `store_names` off leaves out the name asked for and the rule that
-matched it.
+the address, the client name and the group together. A row that says `kids-tablet` still says
+which machine asked, and a group of one machine says it again. `store_names` off leaves out
+the name asked for and the rule that matched it.
 
 Turning a setting off does not erase the rows already there. The answer to that change says
 how many rows still carry the value. Saying nothing leaves you believing the rows are
