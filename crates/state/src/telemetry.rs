@@ -289,6 +289,44 @@ impl Policy {
     }
 }
 
+/// Which kind of rule blocked the query.
+///
+/// It is the `block_origin` column, beside `block_list`
+/// (`04-blocking-and-first-deploy/06-client-groups.md`). A source id alone cannot say it: a
+/// source called `baseline` collides with the word below, and `block_list` already means "which
+/// list matched", so a group name in it makes one column mean two things.
+///
+/// It is empty for a query nobody blocked. `Policy` says why a blocked row is absent, the same
+/// as for `block_list` and `block_rule`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// A blocklist source. `block_list` carries its id.
+    Source,
+    /// A top-level entry of `blocking.toml`, which every group that tests anything reads.
+    Baseline,
+    /// An entry of the client's own group in `clients.toml`.
+    Group,
+}
+
+impl Origin {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Baseline => "baseline",
+            Self::Group => "group",
+        }
+    }
+
+    fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "source" => Some(Self::Source),
+            "baseline" => Some(Self::Baseline),
+            "group" => Some(Self::Group),
+            _ => None,
+        }
+    }
+}
+
 /// One answered query, as it is recorded.
 ///
 /// Owned, because it outlives the query that made it: the query path hands it to
@@ -322,6 +360,11 @@ pub struct QueryRow {
     pub policy: Policy,
     /// Which client group's policy applied, from phase 04.
     pub block_group: Option<String>,
+    /// Which kind of rule blocked it, beside the list that holds the rule.
+    ///
+    /// It names a kind of rule rather than a machine or a name, so neither privacy switch
+    /// covers it (`03-config-store-and-api/12-privacy-levels.md`).
+    pub block_origin: Option<Origin>,
     pub block_list: Option<String>,
     pub block_rule: Option<String>,
     /// The name that matched, when it is not the one asked for. A blocked answer
@@ -352,6 +395,7 @@ impl QueryRow {
             dnssec: None,
             policy: Policy::default(),
             block_group: None,
+            block_origin: None,
             block_list: None,
             block_rule: None,
             block_name: None,
@@ -528,6 +572,20 @@ const MIGRATIONS: &[Migration] = &[
         -- Nullable, because `store_clients = false` leaves out who asked, and because every
         -- row written before this migration has no name to give.
         ALTER TABLE queries ADD COLUMN client_name TEXT;
+    ",
+    },
+    Migration {
+        version: 6,
+        statements: "
+        -- Which kind of rule blocked it, beside the list that holds the rule
+        -- (`04-blocking-and-first-deploy/06-client-groups.md`). A source id alone cannot say
+        -- it, because a source called `baseline` collides with the word for an operator's own
+        -- entry.
+        --
+        -- Nullable and with no default, unlike `policy`. A query nobody blocked has no origin,
+        -- and a row written before this migration has none either. `applied` was the truth
+        -- about every older row, and no word is the truth here.
+        ALTER TABLE queries ADD COLUMN block_origin TEXT;
     ",
     },
 ];
@@ -1044,7 +1102,7 @@ impl Reader {
                     .prepare(
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
-                                block_name, chain, policy, client_name
+                                block_name, chain, policy, client_name, block_origin
                          FROM queries
                          WHERE client = ?1 AND at >= ?2 AND at <= ?3
                          ORDER BY at DESC, rowid DESC LIMIT ?4",
@@ -1068,7 +1126,7 @@ impl Reader {
                     .prepare(
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
-                                block_name, chain, policy, client_name
+                                block_name, chain, policy, client_name, block_origin
                          FROM queries
                          WHERE at >= ?1 AND at <= ?2
                          ORDER BY at DESC, rowid DESC LIMIT ?3",
@@ -1452,9 +1510,9 @@ fn write_batch(
             "INSERT INTO queries
                  (at, client, name, qtype, rcode, answers, elapsed_us, source,
                   upstream, dnssec, block_group, block_list, block_rule, block_name, chain,
-                  policy, client_name)
+                  policy, client_name, block_origin)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17)",
+                     ?17, ?18)",
         )?;
         for row in rows {
             // One read for the whole row rather than one per column. A switch covers
@@ -1499,6 +1557,11 @@ fn write_batch(
                 // `Column::Client` rather than `Column::Name`
                 // (`04-blocking-and-first-deploy/05-client-identity.md`).
                 row.client_name.as_deref().filter(|_| clients),
+                // Under neither switch. It names a kind of rule, and neither the machine that
+                // asked nor the name it asked for. With `store_names` off, `block_rule` is
+                // empty and this still says what matched
+                // (`03-config-store-and-api/12-privacy-levels.md`).
+                row.block_origin.map(Origin::label),
             ])?;
         }
         Ok(())
@@ -1725,6 +1788,23 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
             format!("a policy this build does not know: {policy_label}"),
         )));
     };
+    // Absent is a state here, unlike `policy`: a query nobody blocked has no origin. A word
+    // this build does not know is refused the same way a policy is, because a row that drops it
+    // says an unblocked query where a newer build wrote a kind of rule.
+    let origin_label: Option<String> = row.get(17)?;
+    let block_origin = match origin_label {
+        Some(label) => match Origin::from_label(&label) {
+            Some(origin) => Some(origin),
+            None => {
+                return Ok(Err(StoreError::unreadable(
+                    "queries",
+                    at.to_string(),
+                    format!("a block origin this build does not know: {label}"),
+                )));
+            }
+        },
+        None => None,
+    };
     Ok(Ok(QueryRow {
         at,
         // An address a newer build wrote in a shape this one cannot parse is left
@@ -1742,6 +1822,7 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
         dnssec: row.get(9)?,
         policy,
         block_group: row.get(10)?,
+        block_origin,
         block_list: row.get(11)?,
         block_rule: row.get(12)?,
         block_name: row.get(13)?,
@@ -2284,6 +2365,118 @@ mod tests {
         );
         assert_eq!(rows[0].client_name, None);
         assert!(rows[0].client.is_some(), "the address it did hold is there");
+    }
+
+    /// The same, for the column that names the kind of rule.
+    ///
+    /// Absent rather than a word, and with no default, unlike `policy`. `applied` was the truth
+    /// about every older row, and no build wrote a kind of rule before this column existed.
+    #[test]
+    fn a_database_from_before_the_block_origin_column_upgrades() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        {
+            // Migration 6 is the one that adds `block_origin`, so opening at only the first five
+            // is a database from before it existed.
+            let connection = open(&path, Durability::Relaxed, &MIGRATIONS[..5]).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO queries
+                         (at, qtype, rcode, answers, elapsed_us, source, block_list, block_rule)
+                     VALUES (1000, 1, 0, 0, 0, 'blocked', 'ours', '*.ads.example.com')",
+                    [],
+                )
+                .unwrap();
+        }
+
+        let telemetry = opened(dir.path(), Retention::default());
+        let rows = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .between(0, 2_000, None, 10)
+            .unwrap()
+            .rows;
+        assert_eq!(
+            rows.len(),
+            1,
+            "the row from before the migration went missing"
+        );
+        assert_eq!(rows[0].block_origin, None);
+        assert_eq!(
+            rows[0].block_list.as_deref(),
+            Some("ours"),
+            "the list it did hold is there"
+        );
+    }
+
+    /// Every `Origin` value reads back as itself, and a word this build does not know is
+    /// refused rather than read as an unblocked query.
+    #[test]
+    fn a_block_origin_reads_back_as_itself() {
+        // The words themselves, and not only the round trip. Two labels swapped in both
+        // directions still round trip, and an operator reads this column as text.
+        assert_eq!(Origin::Source.label(), "source");
+        assert_eq!(Origin::Baseline.label(), "baseline");
+        assert_eq!(Origin::Group.label(), "group");
+        for origin in [Origin::Source, Origin::Baseline, Origin::Group] {
+            assert_eq!(Origin::from_label(origin.label()), Some(origin));
+        }
+        assert_eq!(Origin::from_label("regex"), None, "a later feature's word");
+        assert_eq!(Origin::from_label(""), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        telemetry.log.record(QueryRow {
+            block_origin: Some(Origin::Group),
+            block_rule: Some(String::from("*.ads.example.com")),
+            client_name: Some(String::from("kids-tablet")),
+            ..row(1_000, "192.0.2.10", "ads.example.com")
+        });
+        let reader = telemetry.store.reader().unwrap();
+        wait_for_rows(&reader, 1);
+        let rows = reader.between(0, 2_000, None, 10).unwrap().rows;
+        assert_eq!(rows[0].block_origin, Some(Origin::Group));
+        assert_eq!(rows[0].client_name.as_deref(), Some("kids-tablet"));
+
+        // A client filter is a second SELECT with its own column list, so it is read as well.
+        // Two text columns at the end of that list, each holding a different word, is what a
+        // swapped index shows up in. Found by review.
+        let filtered = reader
+            .between(0, 2_000, Some("192.0.2.10".parse().unwrap()), 10)
+            .unwrap()
+            .rows;
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].block_origin, Some(Origin::Group));
+        assert_eq!(filtered[0].client_name.as_deref(), Some("kids-tablet"));
+        assert_eq!(filtered[0].block_rule.as_deref(), Some("*.ads.example.com"));
+    }
+
+    /// A word a newer build wrote is refused rather than read as a query nobody blocked.
+    ///
+    /// The same rule `policy` follows. A row that drops the word says an unblocked query, which
+    /// is a statement of somebody else's choosing.
+    #[test]
+    fn a_block_origin_this_build_does_not_know_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        {
+            let connection = open(&telemetry.store.path, Durability::Relaxed, MIGRATIONS).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO queries
+                         (at, qtype, rcode, answers, elapsed_us, source, block_origin)
+                     VALUES (1000, 1, 0, 0, 0, 'blocked', 'from-the-future')",
+                    [],
+                )
+                .unwrap();
+        }
+
+        let reader = telemetry.store.reader().unwrap();
+        let error = reader
+            .between(0, 2_000, None, 10)
+            .expect_err("the origin is unknown");
+        assert!(error.to_string().contains("from-the-future"), "{error}");
     }
 
     /// The names follow the rule `pipeline::telemetry` sets, which this crate

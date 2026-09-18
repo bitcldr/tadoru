@@ -384,6 +384,34 @@ order written twice.
 A group's own entries are compiled while the generation is checked, the same as the baseline ones
 (`01-blocklist-engine.md`). They are small: an operator writes tens of names, not millions.
 
+### The origin is a property of the lookup
+
+Each tier carries its own origin into `decide`, and a hit comes back stamped with it. A `Rules`
+is four sets of names with no identity, and one type holds a source's rules, the baseline
+entries and one group's entries. So the sets cannot say which of the three they are, and
+whoever puts a set in a tier says it.
+
+The caller states the order as well as the word. `pipeline` puts the group's entries first, so a
+name in both tiers reports `group`. A test blocks one name in both and reads the row back.
+Without it, a swapped pair of tiers writes the wrong word and nothing else notices. Found by
+review.
+
+Three shapes were rejected. A tier index handed back to the caller writes the order twice, once
+in `decide` and once in whoever reads the number. A second result type beside `Matched`
+duplicates the source id. A fourth variant meaning "nobody said" is a value that must never
+reach a row, so that type allows what the column forbids.
+
+`blocklist::Origin` borrows the `SourceId` of the source that answered, which is why it lives in
+`blocklist` rather than in `core`. `state::telemetry::Origin` is the owned word the column
+stores, because `state` cannot name a `blocklist` type
+(`00-project/01-architecture.md`). `pipeline` maps one to the other in `origin_of`, and it is
+the one crate that sees both. `blocklist::Origin::list` answers the source id for the one
+variant that has one, which is what `block_list` and the metric label read.
+
+`block_origin` follows neither privacy switch. It names a kind of rule rather than a machine or
+a name, so `store_clients` and `store_names` leave it alone. With `store_names` off,
+`block_rule` is empty and the column still says what matched.
+
 `Settings` keeps the client table and the group list as two fields, and review asked for one
 type that carries the link between them. Not taken. `config::clients::Checked` is that type,
 and it is what the binary reads. The only caller that can put the two out of step is a test
@@ -443,9 +471,12 @@ carried the name the operator asked not to store.
       are read and checked as one answer, and a group with none of them carries `None` for the
       global one. `Group` in `pipeline` carries the answer resolved rather than the `Option`,
       because the binary is where one file can read the other's default.
-- [ ] `block_origin` beside `block_list`, both in this phase's migration. `block_group` is
+- [x] `block_origin` beside `block_list`, both in this phase's migration. `block_group` is
       done: a blocked row names the group whose policy applied, and `default` where no
-      `[[group]]` claimed the client.
+      `[[group]]` claimed the client. The column is migration 6, nullable, and `regex` joins
+      the three words with `07-regex-rules.md`. This line was wrong about `block_list`. Phase 03
+      built that column into the query log's first schema, so migration 6 adds `block_origin`
+      alone.
 - [x] `store_clients = false` clears `block_group` and every group-owned column, and
       `store_names = false` clears `block_rule`. Four places, because the switch changes under
       a query in flight: the request path, the writer, the count of what is still stored, and
@@ -483,6 +514,8 @@ carried the name the operator asked not to store.
 - **The log names the origin and the list.** A source reports `source` with its id, a baseline
   entry reports `baseline` with no id, a group entry reports `group`, and a pattern reports
   `regex`.
+- **A name in two tiers reports the first one.** Block the same name in the group's entries and
+  in the baseline, and the row reads `group`.
 - **Two groups share one compiled set.** Two `SourceKey` values for one source resolve to one
   entry in the content map, which is a pointer comparison in the test.
 - **One cached answer serves both groups.** Ask as the trusted client, then as a kids client for

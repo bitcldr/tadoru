@@ -2627,8 +2627,9 @@ pub struct Query {
     /// whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy
     /// skipped entirely. `disabled` is the switch that turns blocking off for a while.
     /// `group-off` is a group that tests nothing. `block_group`, `block_list` and `block_rule`
-    /// can be absent under `applied` too, from an operator's own entry or from a privacy
-    /// setting.
+    /// can be absent under `applied` too, from a query no rule matched, from an operator's own
+    /// entry, or from a privacy setting. `block_origin` is absent only for a query no rule
+    /// matched, and for a row a build before this column wrote.
     pub policy: String,
     /// Which upstream answered. Always absent today: the reply does not carry which
     /// address gave it, and reporting that is an open task in the query log's own
@@ -2640,6 +2641,13 @@ pub struct Query {
     /// group of one machine is that machine's name (`06-client-groups.md`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_group: Option<String>,
+    /// Which kind of rule blocked it: `source` for a list, `baseline` for a top-level entry of
+    /// `blocking.toml`, `group` for an entry of the client's own group. Absent for a query
+    /// nothing blocked, and for a row a build before this column wrote. Neither privacy setting
+    /// clears it: it names a kind of rule rather than a machine or a name. A source id can be
+    /// any name, so the word is its own column rather than a value in `block_list`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_origin: Option<String>,
     /// The source that holds the rule that blocked it. Absent for an operator's own entry,
     /// because that rule belongs to no list.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2748,6 +2756,7 @@ async fn queries(
                     policy: row.policy.label().to_string(),
                     upstream: row.upstream,
                     block_group: row.block_group,
+                    block_origin: row.block_origin.map(|origin| origin.label().to_string()),
                     block_list: row.block_list,
                     block_rule: row.block_rule,
                 })
@@ -6941,6 +6950,14 @@ mod tests {
         assert_eq!(rows[0]["source"], "forwarded");
         assert_eq!(answered["dropped_in_range"], 0);
 
+        // The blocking columns of the blocked row, which the older of the two is. The origin
+        // is the word the column holds rather than the number the enum is, and a row nothing
+        // blocked leaves it out rather than carrying a word.
+        assert_eq!(rows[1]["source"], "blocked");
+        assert_eq!(rows[1]["block_origin"], "group");
+        assert_eq!(rows[1]["block_group"], "kids");
+        assert!(rows[0]["block_origin"].is_null(), "{body}");
+
         // A range that holds one of them.
         let (_, body) = call(&router, get("/api/queries?from=1500&to=2500")).await;
         let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -7180,7 +7197,8 @@ mod tests {
         let hours = hours.as_array().expect("hours");
         assert_eq!(hours.len(), 1, "{body}");
         assert_eq!(hours[0]["queries"], 2);
-        assert_eq!(hours[0]["blocked"], 0);
+        // One of the two fixture rows is a blocked one, so the bucket counts it.
+        assert_eq!(hours[0]["blocked"], 1);
 
         let (status, body) = call(&router, get("/api/stats/top?kind=domains")).await;
         assert_eq!(status, StatusCode::OK, "{body}");

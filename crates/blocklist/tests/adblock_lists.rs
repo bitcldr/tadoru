@@ -20,7 +20,7 @@
 
 use std::path::PathBuf;
 
-use blocklist::{Compiler, Counts, Decision, Key, Line, Name, Reading, Rules, read_line};
+use blocklist::{Compiler, Counts, Decision, Key, Line, Name, Origin, Reading, Rules, read_line};
 
 /// The three files, by the name each publisher gives its own.
 const FIXTURES: [&str; 3] = ["oisd-abp.txt", "hagezi-abp.txt", "adguard-dns.txt"];
@@ -71,7 +71,10 @@ fn the_two_dns_lists_read_whole() {
             .expect("a block rule");
         let under = Name::new(format!("under.{first}").as_bytes()).expect("a name under it");
         assert!(
-            matches!(compiled.decide(&Key::from(&under)), Decision::Blocked(_)),
+            matches!(
+                compiled.decide(Origin::Baseline, &Key::from(&under)),
+                Decision::Blocked(_)
+            ),
             "{name}: a name under a rule is blocked"
         );
     }
@@ -137,7 +140,10 @@ fn an_exception_in_the_filter_cancels_that_filters_block() {
     // A name the filter allows: `@@||ad.10010.com^`, and the block on `10010.com` it comes with.
     let allowed = Key::from(&Name::new(b"ad.10010.com").expect("a name"));
     assert!(
-        matches!(rules.decide(&allowed), Decision::Allowed(_)),
+        matches!(
+            rules.decide(Origin::Baseline, &allowed),
+            Decision::Allowed(_)
+        ),
         "the exception its publisher wrote"
     );
 }

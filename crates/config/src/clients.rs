@@ -1437,11 +1437,13 @@ addresses = ["192.168.1.10"]
         assert_eq!(kids.blocked, Some(Blocked::NxDomain));
         // Subtree, the same as a baseline entry.
         assert!(matches!(
-            kids.entries.decide(&key("play.games.example.net")),
+            kids.entries
+                .decide(blocklist::Origin::Group, &key("play.games.example.net")),
             blocklist::Decision::Blocked(_)
         ));
         assert!(matches!(
-            kids.entries.decide(&key("mail.school.example.org")),
+            kids.entries
+                .decide(blocklist::Origin::Group, &key("mail.school.example.org")),
             blocklist::Decision::Allowed(_)
         ));
 
@@ -1716,11 +1718,11 @@ allow = ["school.example.net"]
         );
         let entries = &file.groups()[1].entries;
         assert!(matches!(
-            entries.decide(&key("ads.example.net")),
+            entries.decide(blocklist::Origin::Group, &key("ads.example.net")),
             blocklist::Decision::Blocked(_)
         ));
         assert!(matches!(
-            entries.decide(&key("mail.school.example.net")),
+            entries.decide(blocklist::Origin::Group, &key("mail.school.example.net")),
             blocklist::Decision::Allowed(_)
         ));
     }
@@ -1756,7 +1758,7 @@ allow = ["school.example.net"]
         assert!(matches!(
             checked(&long).groups()[1]
                 .entries
-                .decide(&key("n7.example.net")),
+                .decide(blocklist::Origin::Group, &key("n7.example.net")),
             blocklist::Decision::Blocked(_)
         ));
     }
