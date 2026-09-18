@@ -11,6 +11,7 @@ pub mod blocking;
 pub mod check;
 pub mod clients;
 pub mod command;
+pub mod cross_file;
 pub mod defaults;
 pub mod error;
 pub mod generation;
@@ -115,13 +116,23 @@ pub fn write_missing_defaults(roots: &Roots) -> Result<Prepared, ConfigError> {
 /// Call it after [`prepare`], which is what makes the files exist. The first
 /// failure stops the read: a server that starts on half a configuration is
 /// worse than one that does not start, because the half it took is invisible.
+///
+/// The files are checked against each other after each one is read on its own
+/// (`cross_file`). A group naming a source that is not there is a mistake no
+/// single file can see, and the write path refuses it for the same reason.
+///
+/// This reads the config root. A start reads the generation instead, through
+/// `Manager::snapshot_of`, because the generation is the truth and the root is a copy
+/// of it (`03-generations.md`).
 pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
-    Ok(Config {
+    let config = Config {
         node: Node::read(&roots.config.path.join(node::FILE))?,
         server: Server::read(&roots.config.path.join(server::FILE))?,
         blocking: Blocking::read(&roots.config.path.join(blocking::FILE))?,
         clients: clients::read(&roots.config.path.join(clients::FILE))?,
-    })
+    };
+    cross_file::check(&roots.config.path, &config.blocking, &config.clients)?;
+    Ok(config)
 }
 
 /// Whether this build checks a file of that name.
@@ -154,6 +165,10 @@ pub fn checked_files() -> [&'static str; 4] {
 /// The same rule the write path applies (`04-command-write-path.md`), called by
 /// the command line so a mistake is found before a revision number is spent on
 /// it (`06-config-cli.md`).
+///
+/// One file is all it sees, so the `cross_file` checks are not in it. A group naming a
+/// source that `blocking.toml` does not define passes here and is refused by the write
+/// path, which has both files.
 pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
     let name = path
         .file_name()
@@ -182,6 +197,29 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
         _ => {}
     }
     Ok(())
+}
+
+/// Check a set of config files against each other, from their names and their text.
+///
+/// [`check_file`] has one file, so it cannot see a group naming a source that is not
+/// there. A caller holding a whole set and no directory to read needs the other half, and
+/// a restore is that caller: it checks the staged copy before it replaces anything
+/// (`03-config-store-and-api/14-backup-restore.md`).
+///
+/// A name this build does not know is skipped, the same as in [`check_file`]. A name the
+/// set does not carry stands in as the default, the same as an absent file in [`load`].
+/// `root` is only what a refusal names.
+pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError> {
+    let mut blocking = Blocking::default();
+    let mut clients = clients::Checked::default();
+    for (name, text) in files {
+        match *name {
+            blocking::FILE => blocking = Blocking::from_text(text, &root.join(name))?,
+            clients::FILE => clients = clients::from_text(text, &root.join(name))?,
+            _ => {}
+        }
+    }
+    cross_file::check(root, &blocking, &clients)
 }
 
 /// One setting's value, as the text a person or a script reads.
@@ -550,6 +588,97 @@ mod tests {
         let text = error.to_string();
         assert!(text.contains(server::FILE), "{text}");
         assert!(text.contains("failure_ttl"), "{text}");
+    }
+
+    /// The read checks the files against each other, not only one at a time.
+    ///
+    /// Both files here are valid on their own. What is wrong is the pair: the group names a
+    /// source that `blocking.toml` does not define. A start that took this configuration
+    /// would test that group against one list fewer than somebody wrote down
+    /// (`04-blocking-and-first-deploy/06-client-groups.md`).
+    #[test]
+    fn a_group_naming_a_source_that_is_not_defined_stops_the_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        prepare(&roots).unwrap();
+        std::fs::write(
+            roots.config.path.join(blocking::FILE),
+            "[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            roots.config.path.join(clients::FILE),
+            "[[group]]\nname = \"kids\"\nsources = [\"add\"]\n",
+        )
+        .unwrap();
+
+        let error = load(&roots).expect_err("no source is called `add`");
+        let text = error.to_string();
+        assert!(text.contains(clients::FILE), "{text}");
+        assert!(text.contains(blocking::FILE), "{text}");
+        assert!(text.contains("group.kids.sources"), "{text}");
+
+        // The same two files, agreeing, load.
+        std::fs::write(
+            roots.config.path.join(clients::FILE),
+            "[[group]]\nname = \"kids\"\nsources = [\"ads\"]\n",
+        )
+        .unwrap();
+        let config = load(&roots).expect("the group names the source that is there");
+        assert_eq!(config.clients.groups().len(), 2, "default and kids");
+    }
+
+    /// The same answer from names and text, with no directory to read.
+    ///
+    /// A restore holds a staged copy rather than a config root, and it has to refuse an
+    /// archive before it replaces anything. Review found that this half was missing.
+    #[test]
+    fn a_set_of_texts_is_checked_against_itself() {
+        let root = Path::new("generations").join("4");
+        let sources = "[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n";
+
+        let error = check_set(
+            &root,
+            &[
+                (blocking::FILE, sources),
+                (
+                    clients::FILE,
+                    "[[group]]\nname = \"kids\"\nsources = [\"add\"]\n",
+                ),
+            ],
+        )
+        .expect_err("no source is called `add`");
+        let text = error.to_string();
+        assert!(text.contains("generations/4"), "{text}");
+        assert!(text.contains("group.kids.sources"), "{text}");
+
+        check_set(
+            &root,
+            &[
+                (blocking::FILE, sources),
+                (
+                    clients::FILE,
+                    "[[group]]\nname = \"kids\"\nsources = [\"ads\"]\n",
+                ),
+            ],
+        )
+        .expect("the group names the source that is there");
+    }
+
+    /// A name the set does not carry is the default for that file, the same as an absent
+    /// file. So a set holding only `clients.toml` is a set with no sources at all.
+    #[test]
+    fn a_set_missing_one_file_reads_it_as_the_default() {
+        let root = Path::new("generations").join("4");
+        let naming = "[[group]]\nname = \"kids\"\nsources = [\"ads\"]\n";
+
+        let error = check_set(&root, &[(clients::FILE, naming)])
+            .expect_err("no blocking.toml means no sources");
+        assert!(error.to_string().contains("no sources at all"), "{error}");
+
+        // And a set with neither file passes, because the default group names no id.
+        check_set(&root, &[("zone.toml", "this is not read here")])
+            .expect("no group and no source cannot disagree");
     }
 
     #[test]
