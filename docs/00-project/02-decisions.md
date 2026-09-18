@@ -980,3 +980,44 @@ Decided 2026-09-17, with the route that reads and writes whether blocking is on.
     ADR-025 wrote down, and the same answer: nothing ships such an arrangement.
   - When a TCP listener arrives with TLS (ADR-018), this does not travel with it, for ADR-025's
     reason. The kernel has nothing to say about a caller on a network address.
+
+## ADR-033: A client is selected by the address a query arrived on, and evidence has three kinds (supersedes part of ADR-015)
+
+Decided 2026-09-17, with the identity types in `core`.
+
+- **Context:** ADR-015 names three selectors, and the third one is an interface. It also says
+  that observed identity and asserted identity are separate fields, which reads as two kinds of
+  evidence. Writing the types proved both parts wrong. This server never
+  learns the interface a packet came in on. A datagram socket reports the address it is bound
+  to, and an accepted connection reports its own local address. Neither one is an interface
+  name. To learn the interface, a socket has to ask the kernel for packet information on every
+  datagram, which nothing in this phase reads. The second part fails for a different reason: a
+  MAC address out of the DHCP lease table is not asserted and it is not observed. Nobody claimed
+  it in the request, and this server looked it up in another store of its own.
+- **Decision:**
+  1. The third selector is `arrived_on`, the local address a query was sent to. It names the
+     listener that received the query. An operator who means "the guest link" writes the guest
+     address, because `node.toml` names each listening address one at a time.
+  2. Evidence has three kinds rather than two. `observed` is what the socket and the packet
+     say. `delegated` is what a trusted sender claimed inside the request. `derived` is what
+     another store of this server says about the observed address. The three are three fields
+     of `Identity` in `core`, and a later phase fills one rather than replacing the constructor.
+  3. Everything else in ADR-015 holds: per-client policy is core rather than a plugin, a claim
+     is usable only where the sender is trusted, and evaluation runs per request against the
+     policy-neutral shared cache.
+- **Why three fields rather than two:** the three have different failure modes, and a reader of
+  a policy has to know which one an address came from. An observed address is a fact. A claimed
+  address is only as good as the trust in the sender, which RFC 7871 section 11 says. A derived
+  address goes stale, and a lease that ended an hour ago says nothing about the machine at that
+  address now. One field named "asserted" holds the last two together. It hides the difference
+  between "somebody said so" and "our own record said so an hour ago".
+- **Consequences:**
+  - A wildcard listener has no honest `arrived_on` for a datagram. `udp::bind` refuses one.
+    `bind_all` binds every worker socket of one listener to one address. So a worker never
+    reports an address `Bound::address()` did not name.
+  - A TCP connection reads its own local address rather than the listener's, so the value stays
+    honest even where a wildcard listener exists.
+  - An interface selector stays possible later. It needs packet information from the kernel, and
+    the phase that wants it can add a fourth selector without moving this one.
+  - `Delegated` and `Derived` are closed to a literal from outside `core`, so the phase that
+    fills one adds a constructor beside it and says where the contents came from.
