@@ -275,7 +275,7 @@ both read back as `*.ads.example.com`. Review found the first draft promising th
 own spelling, which nothing on disk can give.
 
 `block_origin` is a typed column rather than a word inside `block_list`. A source called
-`manual` collides with a word, and `block_list` was built to mean "which list matched"
+`baseline` collides with a word, and `block_list` was built to mean "which list matched"
 (`06-client-groups.md`). Review found both, and two columns are the answer.
 
 `block_name` stays empty in this feature. It is for `08-cname-cloaking.md`, where the name that
@@ -283,7 +283,9 @@ matched is further along an alias chain.
 
 Privacy comes first where the two meet. `store_names = false` means no row carries a name
 (`03-config-store-and-api/12-privacy-levels.md`), and a rule is a name. So with that setting
-the row carries `policy`, `block_group` and `block_list`, and nothing else about the block.
+the row carries `policy`, `block_group`, `block_origin` and `block_list`, and nothing else about
+the block. `block_origin` names a kind of rule rather than a name. Neither switch clears
+it, so the row still says what matched where the rule itself is gone.
 Review found that a blocked row otherwise puts back exactly what that setting removes. The
 pipeline already holds a test that no column carries the name.
 

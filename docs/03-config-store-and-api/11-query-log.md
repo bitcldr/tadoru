@@ -43,6 +43,7 @@ No RFC. What is recorded is chosen so a question has one answer.
 | `upstream`    | Which upstream answered, when one did                 |
 | `dnssec`      | The validation state, from phase 07                   |
 | `block_group` | Which client group's policy applied                   |
+| `block_origin`| Which kind of rule matched                            |
 | `block_list`  | Which list matched                                    |
 | `block_rule`  | Which rule in it                                      |
 | `block_name`  | The name that matched, when it is not the one asked   |
@@ -57,7 +58,14 @@ claim the whole of what the client waited.
 The last five are empty until phase 04 and the columns exist now. Adding a
 column later is a migration; having the shape right from the start is free.
 
-Phase 04 adds one more, `policy`, holding `applied`, `bypassed`, `disabled` or
+Phase 04 adds two more, `policy` and `block_origin`, one migration each.
+`block_origin` says which kind of rule blocked the query
+(`04-blocking-and-first-deploy/06-client-groups.md`). It holds `source`, `baseline`, `group`, or
+a word a later feature adds. `block_list` alone cannot say it. A source id is any name an
+operator picks, so a source called `baseline` collides with the word for an operator's own entry.
+The column is empty for a query nothing blocked, and empty in every row an older build wrote.
+
+`policy` holds `applied`, `bypassed`, `disabled` or
 `group-off`.
 This file did not foresee that one. It says why a query was **not** blocked, and
 empty block columns cannot tell a bypassed client from a query no rule matched
