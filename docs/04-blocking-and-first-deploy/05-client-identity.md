@@ -116,10 +116,16 @@ ADR-015 also left out.
 
 Three consequences, each stated rather than discovered:
 
-- A wildcard listener has no such address to report. A query to a socket bound to every address
-  needs packet information from the kernel to say which address it arrived on, which this phase
-  does not read. So `arrived_on` selects only against the addresses `node.toml` names one at a
-  time.
+- A wildcard listener cannot report such an address on UDP, and `node.toml` refuses one anyway.
+  `check::not_a_wildcard` refuses `0.0.0.0` and `::` under `listen`, for a reason older than
+  this selector: a reply from an address the query did not arrive on gets discarded. So every
+  configured listener has one address, and `arrived_on` has something to compare. The UDP path
+  reads it from the socket and the TCP path from the accepted connection, and the two agree while
+  that refusal holds. Nothing compares an `arrived_on` value against `listen`. The two live in
+  different files and `clients::validate` reads one of them, so an address this node never listens
+  on is accepted and matches nothing. This bullet said the selector works only against named
+  addresses, which is true and gave the reason as a limit of this phase. Found while writing
+  `manual/clients.md`, by giving a running server a wildcard listener and reading the refusal.
 - A link-local IPv6 address is refused in every selector, not only in `arrived_on`. It is
   ambiguous without a zone, and a policy about an ambiguous address is a policy nobody can read.
   The design first refused it only under `arrived_on`. Implementation showed the argument covers
@@ -350,8 +356,11 @@ content is keyed by the source and its settings rather than by a revision number
       covers both, and a test holds it to that. The group name and the group-owned provenance
       columns arrive with the groups themselves (`06-client-groups.md`), which is where the rest
       of this task goes.
-- [ ] `manual/clients.md`: the selectors, the precedence, the refusals, and why an IPv6 device
-      needs a stable address. A new page goes in both README tables.
+- [x] `manual/clients.md`: the selectors, the precedence, the refusals, and why an IPv6 device
+      needs a stable address. A new page goes in both README tables. It says the three things the
+      key table cannot. How the name is read back out of the query log. That an `arrived_on` value
+      nothing listens on is accepted and matches nothing. That a listening address belongs to one
+      node of a cluster, while the file is the same on all of them.
 
 ## Testing
 

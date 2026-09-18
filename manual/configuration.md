@@ -324,7 +324,7 @@ yourself.
 This file gives a name to a client. One query is one client. A query that matches nothing is
 the client `default`, which every server has and no entry declares. The name goes in the query
 log, so a row says `kids-tablet` beside the address. A name changes no answer yet, which is
-what a later release adds.
+what a later release adds. [clients.md](clients.md) is the page about naming one.
 
 ```toml
 [[client]]
