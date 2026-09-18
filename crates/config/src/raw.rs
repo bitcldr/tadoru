@@ -90,7 +90,8 @@ pub struct Server {
     /// Whether the query log stores the name that was asked for. On by default, and
     /// turning it off stops new rows carrying it.
     pub store_names: Option<bool>,
-    /// Whether the query log stores the address that asked. On by default.
+    /// Whether the query log stores who asked: the address, and the client that
+    /// `clients.toml` names for it. On by default.
     pub store_clients: Option<bool>,
     /// How long a query log row is kept, in days. 1 to 3650, and 30 by default.
     pub retention_days: Option<u32>,
