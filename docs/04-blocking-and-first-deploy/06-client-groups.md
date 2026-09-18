@@ -304,8 +304,10 @@ pub struct Checked {
 
 // In `pipeline`, as a request reads it.
 pub struct Groups {
-    groups: Vec<Group>,
-    default: GroupId,
+    default: Group,
+    /// Every group past the default one, in the order the ids number them.
+    /// Index zero here is group id one.
+    rest: Vec<Group>,
 }
 
 pub struct Group {
@@ -318,7 +320,8 @@ pub struct Group {
 }
 ```
 
-Four things here changed while the configuration half was written.
+Four things here changed while the configuration half was written, and three more while the
+request half was.
 
 `GroupConfig` carries one `entries` rather than an `allow` and a `block`. `Rules` is already
 four sets, two of them allow sets, so two `Rules` values per group is one set of four unused.
@@ -361,8 +364,43 @@ The group of a client is an array read rather than a map lookup, because
 `05-client-identity.md` hands out indexes into one table. So the lookups a request needs are one
 address lookup and two array reads.
 
+`Groups` carries the default group in its own field rather than as the first element of a
+vector beside a `default: GroupId`. That id is always zero, so it says nothing a constant does
+not, and a `Groups` with an empty vector makes the id name nothing. The field carries the
+invariant instead of a comment that asks a builder to keep it.
+
+Which sources a query tests moved out of `Blocking` and into `Group`. The first version held
+one source list beside the baseline entries, which was the source list of the one group there
+was. Two groups naming two lists cannot share one field, and the entries stay where they are,
+because they are the baseline for every group.
+
+`blocklist::decide` takes an ordered slice of entry tiers rather than one `Rules`. Narrowest
+first, so the group's own entries come before the baseline ones, and every allow in every tier
+is read before any block. That is what makes a group allow beat a baseline block, in the one
+place that already knows the order. The alternative was a group tier composed outside
+`decide`, out of the matcher primitives. That leaves `decide` with no production caller and the
+order written twice.
+
 A group's own entries are compiled while the generation is checked, the same as the baseline ones
 (`01-blocklist-engine.md`). They are small: an operator writes tens of names, not millions.
+
+`Settings` keeps the client table and the group list as two fields, and review asked for one
+type that carries the link between them. Not taken. `config::clients::Checked` is that type,
+and it is what the binary reads. The only caller that can put the two out of step is a test
+that builds `Settings` by hand. The cost of the pairing is every such test rewritten, and the
+answer to a mismatch is already the default group rather than a panic.
+
+The group of a blocked answer is who asked, so `store_clients` governs it in four places:
+
+- the row the request path makes,
+- the row the writer stores, for a query that was already in flight,
+- the count of what is still stored,
+- the redaction that clears a column.
+
+The metric label follows as well, and reads
+`(hidden)` with the switch off (`03-config-store-and-api/12-privacy-levels.md`). Review found
+the first version holding the request path alone. A row already queued and the counter both
+carried the name the operator asked not to store.
 
 ## Tasks
 
@@ -372,11 +410,10 @@ A group's own entries are compiled while the generation is checked, the same as 
       manual rows are a second table. Six of the keys are spelled the same as a
       `blocking.toml` setting, and the test refuses one key twice in one table.
 - [x] `Selection` with `all` and a list, and the refusal for a group with no `sources` key.
-- [ ] `blocking = false`, which tests nothing at all for that group. The file half is done: the
-      key is read, the group keeps the lists it is not using, and a test holds that. Nothing
-      tests anything for any group yet, so the behavior arrives with the request order below.
-      Ticked once and unticked by review, because the task names a behavior and the code has
-      the key.
+- [x] `blocking = false`, which tests nothing at all for that group. The group keeps the lists
+      it is not using, and a request tests none of them: not the group's own entries, not the
+      baseline entries, and not the sources. The row reads `group-off` rather than `applied`,
+      so a query log does not read like a name nobody listed.
 - [x] `group` on a client, and the implicit `default` group behaving as `sources = "all"`.
       A `[[group]]` named `default` replaces that group rather than adding a second one.
 - [x] The cross-file check: a group naming a source `blocking.toml` does not define, and the
@@ -389,23 +426,32 @@ A group's own entries are compiled while the generation is checked, the same as 
 - [ ] A group naming a disabled source is not refused, and the group's record says the source is
       off (needs the disable switch from `02-atomic-list-compilation.md`). This build has no way
       to disable one source, so there is nothing yet for a group to name.
-- [ ] `GroupConfig` and `Selection` in `config`, `Group` and `Groups` in `pipeline`, `Rules` in
+- [x] `GroupConfig` and `Selection` in `config`, `Group` and `Groups` in `pipeline`, `Rules` in
       `blocklist` and `Blocked` in `core`. Nothing in `config` names a type inside `pipeline`.
-      The `config` half is done. `Checked` holds the clients and the groups of one file, and a
-      `Snapshot` carries it whole. `GroupName` and `GroupId` are in `core` beside the client
-      table.
+      `Checked` holds the clients and the groups of one file, and a `Snapshot` carries it whole.
+      `GroupName` and `GroupId` are in `core` beside the client table. The binary resolves each
+      group's `Selection` into `SourceKey` values where it builds the running settings, which is
+      the one place that reads both files.
 - [x] `Rules` split out of `Compiled`, so a group's own entries are not a source. Feature 01
       built it: `Compiled` holds a `Rules` beside its identity, and a group holds a `Rules`
       alone.
-- [ ] The five-step order, including the disable switch, the bypass list, `blocking = false`, and
-      the source exceptions marked global.
-- [ ] Per-group `mode`, `block_v4` and `block_v6` answered for a blocked name. The three keys
+- [x] The five-step order, including the disable switch, the bypass list, `blocking = false`, and
+      the source exceptions marked global. The regex steps of 4 and 5 arrive with
+      `07-regex-rules.md`, which is the next feature: every other step of the order is in
+      `pipeline` and tested.
+- [x] Per-group `mode`, `block_v4` and `block_v6` answered for a blocked name. The three keys
       are read and checked as one answer, and a group with none of them carries `None` for the
-      global one. Nothing answers a group yet.
-- [ ] `block_origin` beside `block_list`, both in this phase's migration, and `block_group`
-      filled with the group's name.
-- [ ] `store_clients = false` clears `block_group` and every group-owned column, and
-      `store_names = false` clears `block_rule`.
+      global one. `Group` in `pipeline` carries the answer resolved rather than the `Option`,
+      because the binary is where one file can read the other's default.
+- [ ] `block_origin` beside `block_list`, both in this phase's migration. `block_group` is
+      done: a blocked row names the group whose policy applied, and `default` where no
+      `[[group]]` claimed the client.
+- [x] `store_clients = false` clears `block_group` and every group-owned column, and
+      `store_names = false` clears `block_rule`. Four places, because the switch changes under
+      a query in flight: the request path, the writer, the count of what is still stored, and
+      the redaction. `state::telemetry::Column::Client` covers the group as well as the address
+      and the client name. The metric label reads `(hidden)` with the switch off. Review found
+      the first version holding the request path alone.
 - [ ] `GET /api/clients` answering clients and groups, with each group's resolved source list and
       its `Selection` as written.
 - [ ] `manual/clients.md` explains groups, the order, `blocking = false`, the rename sequence,

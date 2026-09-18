@@ -2625,17 +2625,19 @@ pub struct Query {
     pub source: String,
     /// Whether the blocking policy ran for this query. `applied` covers a query it ran for,
     /// whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy
-    /// skipped entirely. `disabled` arrives with the switch that turns blocking off for a
-    /// while, and nothing writes it yet. `block_group`, `block_list` and `block_rule` can be
-    /// absent under `applied` too, from an operator's own entry or from a privacy setting.
+    /// skipped entirely. `disabled` is the switch that turns blocking off for a while.
+    /// `group-off` is a group that tests nothing. `block_group`, `block_list` and `block_rule`
+    /// can be absent under `applied` too, from an operator's own entry or from a privacy
+    /// setting.
     pub policy: String,
     /// Which upstream answered. Always absent today: the reply does not carry which
     /// address gave it, and reporting that is an open task in the query log's own
     /// design (`11-query-log.md`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
-    /// Which group's policy applied to a blocked query. `default` until there is more than one
-    /// group (`06-client-groups.md`).
+    /// Which group's policy applied to a blocked query, and `default` where no group claims
+    /// the client. Absent where the operator asked not to store which machine asked, because a
+    /// group of one machine is that machine's name (`06-client-groups.md`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_group: Option<String>,
     /// The source that holds the rule that blocked it. Absent for an operator's own entry,

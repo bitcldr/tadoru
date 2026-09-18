@@ -131,6 +131,9 @@ becomes visible. `format = "auto"` is the default and reads all of the above.
 
 Put it in the same file. Your own entries beat every list, in both directions.
 
+A group can allow a name you block here. Every allow name is read before every block name, so
+an allow wins wherever you write it. [configuration.md](configuration.md) has the group keys.
+
 ```toml
 [[allow]]
 name = "clicks.example.com"
@@ -325,8 +328,9 @@ endpoint until the server restarts. So the health line above, not a dashboard, i
 sources this server has.
 
 `dns_blocked_total` carries `source="(entries)"` for one of your own rules, since those belong to no
-list, and `group="default"` until a policy per client arrives. The brackets keep it apart from a list
-you call `entries`.
+list, and `group` is the group whose policy blocked the answer. With `store_clients` off the group
+label reads `(hidden)`, because a group of one machine is that machine. The brackets keep both apart
+from a list you call `entries` and a group you call `hidden`.
 
 `dns_blocklist_` is the four numbers per source, and `dns_blocked_total` is the one about answers.
 
