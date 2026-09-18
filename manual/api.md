@@ -435,7 +435,7 @@ Role: `operator` or `admin`.
 | body | `minimum_ttl` | integer | no | The shortest time to live an answer is stored with, in seconds. 0 to 86400, and 0 by default. It must not exceed `maximum_ttl`. |
 | body | `resolution_deadline_ms` | integer | no | How long one resolution takes at most, across every attempt, in milliseconds. 100 to 10000, and 3000 by default. |
 | body | `retention_days` | integer | no | How long a query log row is kept, in days. 1 to 3650, and 30 by default. |
-| body | `store_clients` | boolean | no | Whether the query log stores the address that asked. On by default. |
+| body | `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
 | body | `store_names` | boolean | no | Whether the query log stores the name that was asked for. On by default, and turning it off stops new rows carrying it. |
 | body | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
 
@@ -1565,6 +1565,7 @@ One row of the query log, as the API answers it.
 | `block_list` | string | no | The source that holds the rule that blocked it. Absent for an operator's own entry, because that rule belongs to no list. |
 | `block_rule` | string | no | The rule as this server compiled it, which is `name` or `*.name`. A rule is a name, so it is absent for a row written with `store_names` off. |
 | `client` | string | no | Absent for a row written with `store_clients` off. |
+| `client_name` | string | no | What `clients.toml` calls the client that asked, or `default` when it names none. Absent for a row written with `store_clients` off, and for a row an older build wrote. |
 | `elapsed_us` | integer | yes | How long this server took, in microseconds, from arrival to answer. |
 | `name` | string | no | Absent for a row written with `store_names` off. |
 | `policy` | string | yes | Whether the blocking policy ran for this query. `applied` covers a query it ran for, whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy skipped entirely. `disabled` arrives with the switch that turns blocking off for a while, and nothing writes it yet. `block_group`, `block_list` and `block_rule` can be absent under `applied` too, from an operator's own entry or from a privacy setting. |
@@ -1642,7 +1643,7 @@ One revision, as the history shows it.
 | `minimum_ttl` | integer | no | The shortest time to live an answer is stored with, in seconds. 0 to 86400, and 0 by default. It must not exceed `maximum_ttl`. |
 | `resolution_deadline_ms` | integer | no | How long one resolution takes at most, across every attempt, in milliseconds. 100 to 10000, and 3000 by default. |
 | `retention_days` | integer | no | How long a query log row is kept, in days. 1 to 3650, and 30 by default. |
-| `store_clients` | boolean | no | Whether the query log stores the address that asked. On by default. |
+| `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
 | `store_names` | boolean | no | Whether the query log stores the name that was asked for. On by default, and turning it off stops new rows carrying it. |
 | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
 

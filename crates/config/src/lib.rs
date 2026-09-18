@@ -30,9 +30,9 @@ pub use command::{
 };
 // Re-exported so a caller that builds a command does not need `ariadne-core`
 // for one enum. There stays one definition of it.
+pub use ariadne_core::Clients;
 pub use ariadne_core::{ChangeOrigin, CommandId};
 pub use blocking::Blocking;
-pub use clients::Clients;
 pub use defaults::ConfigFile;
 pub use error::ConfigError;
 pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope, Staged};
@@ -120,7 +120,7 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
         node: Node::read(&roots.config.path.join(node::FILE))?,
         server: Server::read(&roots.config.path.join(server::FILE))?,
         blocking: Blocking::read(&roots.config.path.join(blocking::FILE))?,
-        clients: Clients::read(&roots.config.path.join(clients::FILE))?,
+        clients: clients::read(&roots.config.path.join(clients::FILE))?,
     })
 }
 
@@ -177,7 +177,7 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
         clients::FILE => {
             let raw: raw::Clients = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
-            Clients::validate(raw, path)?;
+            clients::validate(raw, path)?;
         }
         _ => {}
     }

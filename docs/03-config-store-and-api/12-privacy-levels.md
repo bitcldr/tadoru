@@ -31,7 +31,7 @@ No RFC. This is a policy decision, and the rules make it enforceable.
 | Setting          | Default | What it stores                                 |
 | ---------------- | ------- | ---------------------------------------------- |
 | `store_names`    | on      | The name the query asked for                   |
-| `store_clients`  | on      | The address that asked                         |
+| `store_clients`  | on      | Who asked: the address, and the client's name   |
 | `retention_days` | 30      | How long any of it is kept (`11-query-log.md`) |
 
 Both default to on, because a home server that cannot answer "why is this site
@@ -46,6 +46,12 @@ out again before the row reaches the disk. The second one is not belt and braces
 query already in flight read the old settings and finishes after the change. Without
 the second check, a row written a moment after `store_names` went off still carries a
 name, and a redaction that ran in between has been undone. Found by review.
+
+The writer reads the switches once for a whole row, not once per column. One switch covers
+several columns, and two reads of it can differ. So a change landing between them wrote a row
+that held the address and dropped the client name of one client. One row now answers from one
+reading, and the next row sees the change. Found by review, twice: the first fix still read
+once per switch.
 
 ### Redaction is not a shorter string
 
@@ -67,6 +73,13 @@ right and lets "how many queries an hour" work, while removing which machine.
 
 The alternative, dropping the row, would make the log useless for the health
 questions as well as the privacy ones.
+
+One switch covers every column that holds the same fact. `store_clients` off leaves out the
+address and the name in `client_name`, because a row saying `kids-tablet` still says which
+machine asked (`04-blocking-and-first-deploy/05-client-identity.md`). `store_names` off leaves
+out the question's name, the rule that matched, the name that matched and the alias chain, for
+the same reason. So `state::telemetry::Column` has two variants and not one per column, and the
+count of what is still stored asks about every column the redaction clears.
 
 ### Changing the setting does not change the past
 
@@ -163,6 +176,9 @@ applied to the configuration and not to the log.
   tested on its own as well, because they are separate decisions.
 - **With names off, the counts still work.** Volume by hour is unchanged.
 - **With clients off, the row still exists** and the total is right.
+- **A row holds every column of a fact, or none of them.** With clients off, the
+  address and the client name are both absent. The redaction and the count cover both
+  as well.
 - **`keep` does not erase the past.** Write rows, turn it off, and assert the
   old rows still have their values.
 - **`redact` clears the column** in old rows and leaves the rows.

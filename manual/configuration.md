@@ -53,7 +53,7 @@ it is about one machine.
 | `maximum_ttl`            | `86400`    | 60 to 604800 s      | The longest, so a week-long answer cannot pin a name that changed   |
 | `failure_ttl`            | `60`       | 1 to 300 s          | How long a resolution failure is remembered (RFC 9520)              |
 | `store_names`            | `true`     | On or off           | Whether the query log stores the name that was asked for            |
-| `store_clients`          | `true`     | On or off           | Whether it stores the address that asked                            |
+| `store_clients`          | `true`     | On or off           | Whether it stores who asked: the address, and the client name        |
 | `retention_days`         | `30`       | 1 to 3650 days      | How long a query log row is kept                                    |
 
 To forward, name some upstreams:
@@ -322,9 +322,9 @@ yourself.
 ## `clients.toml`: who is asking
 
 This file gives a name to a client. One query is one client. A query that matches nothing is
-the client `default`, which every server has and no entry declares. Nothing reads the names
-yet, so a name changes no answer and no query log column so far. Write the file now, and the
-server holds you to it, which is what a later release needs.
+the client `default`, which every server has and no entry declares. The name goes in the query
+log, so a row says `kids-tablet` beside the address. A name changes no answer yet, which is
+what a later release adds.
 
 ```toml
 [[client]]

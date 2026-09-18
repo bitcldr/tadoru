@@ -1,14 +1,26 @@
-//! What a client is called, and the number the query path carries instead.
+//! What a client is called, the number the query path carries instead, and the table
+//! that turns one into the other.
 //!
-//! Two types, and the split is what each one is for. A [`ClientName`] is what an
+//! Three types, and the split is what each one is for. A [`ClientName`] is what an
 //! operator wrote and what a log row shows. A [`ClientId`] is where that name sits
 //! in one revision's table, so a request carries a number and the writer turns it
-//! back into a name.
+//! back into a name. A [`Clients`] is that table.
 //!
 //! In `core` because `config` builds the table and `pipeline` reads it, and neither
-//! crate can name a type inside the other (`00-project/01-architecture.md`).
+//! crate can name a type inside the other (`00-project/01-architecture.md`). The
+//! table is here and the file is in `config`, which is the same split `blocking.toml`
+//! already has with `blocklist`: the reader must not need to know the shape of a TOML
+//! file.
+//!
+//! What this file holds is the lookup and its invariants. What `config` holds is the
+//! refusals, because a message names the file, the setting and the clients.
 //!
 //! See `docs/04-blocking-and-first-deploy/05-client-identity.md`.
+
+use std::collections::HashMap;
+use std::net::IpAddr;
+
+use crate::{IpNet, Observed};
 
 /// Why some text is not a client name.
 ///
@@ -131,7 +143,12 @@ impl ClientId {
     ///
     /// The bound is the width of the number rather than a policy. `clients.toml`
     /// carries its own, much smaller, limit on how many clients a file names.
-    pub fn at(index: usize) -> Option<Self> {
+    ///
+    /// Inside this crate only, so the ids another crate holds are [`Self::FALLBACK`]
+    /// and what [`Clients::add`] gave it. That is what makes a claimed selector belong
+    /// to a client the table names, without a third arm on every `claim` method for a
+    /// number no caller can build. Found by review.
+    pub(crate) fn at(index: usize) -> Option<Self> {
         u16::try_from(index).ok().map(Self)
     }
 
@@ -149,10 +166,258 @@ impl Default for ClientId {
     }
 }
 
+/// Why a name did not join a table.
+///
+/// Two reasons rather than one, because the caller writes a different refusal for
+/// each: one names the client that already has the name, and the other names the
+/// count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotAdded {
+    /// The table already names that client, and this is the id it has.
+    Already(ClientId),
+    /// The table holds as many clients as an id can count.
+    Full,
+}
+
+/// One address that two selectors name, at two ranks.
+///
+/// A `/32` or a `/128` subnet is one address, and an `addresses` entry for that same
+/// address is the same rule at a different rank. Which rank wins is then an accident
+/// of which key the operator wrote, so [`Clients::written_twice`] reports it and the
+/// caller refuses it.
+///
+/// The two ids are equal where one client wrote both, which is one block to fix
+/// rather than two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WrittenTwice {
+    /// The subnet, which holds the one address.
+    pub net: IpNet,
+    /// The client that named it under `addresses`.
+    pub by_address: ClientId,
+    /// The client that named it under `subnets`.
+    pub by_subnet: ClientId,
+}
+
+/// The clients of one revision, ready to answer "who is this".
+///
+/// The fields are private, and the three `claim` methods refuse a key that is taken.
+/// So a value of this type holds one client per key in each table and a name for
+/// every id, however it was built (`06-rust-style.md`).
+///
+/// A name for every id holds because [`ClientId::at`] is private to this crate. The
+/// ids another crate has are [`ClientId::FALLBACK`], which [`Default`] names, and what
+/// [`add`](Self::add) gave it. A `claim` method therefore takes an id this table
+/// already names, and needs no arm for one it does not. Found by review.
+///
+/// One case is left: an id from one table, claimed in a second table that is shorter. The
+/// type does not stop it, and a builder that tied each id to its own table would fight the
+/// borrow checker, because a refusal reads the table's names while the borrow is alive. So
+/// one revision builds one table, in one function, which `config` does. Review asked, and
+/// this is the honest answer rather than a check that cannot be written.
+///
+/// One rule this type cannot hold on its own is [`written_twice`](Self::written_twice),
+/// because either selector can arrive first. The caller asks after it has added
+/// everything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Clients {
+    /// Exact addresses, which is the common case on a home network.
+    exact: HashMap<IpAddr, ClientId>,
+    /// Prefixes, longest first, so the first match is the most specific.
+    subnets: Vec<(IpNet, ClientId)>,
+    /// The listening addresses a client claims.
+    arrived_on: HashMap<IpAddr, ClientId>,
+    /// What each id means. `names[0]` is `default`, which is why an unmatched query
+    /// has an answer.
+    names: Vec<ClientName>,
+}
+
+impl Default for Clients {
+    /// The `default` client alone.
+    ///
+    /// Not derived: a derived default has an empty `names`, and then the id every
+    /// unmatched query gets means nothing.
+    fn default() -> Self {
+        Self {
+            exact: HashMap::new(),
+            subnets: Vec::new(),
+            arrived_on: HashMap::new(),
+            names: vec![ClientName::fallback()],
+        }
+    }
+}
+
+impl Clients {
+    /// Who asked, or the `default` client.
+    ///
+    /// The order is fixed rather than by the order of the file: an exact address, the
+    /// longest matching subnet, an `arrived_on` address, then `default`. Most
+    /// specific first, and a file where moving two blocks changes the policy is a
+    /// file nobody can review.
+    ///
+    /// The scan over subnets is a scan because they are sorted longest prefix first,
+    /// so the first one that contains the address is the most specific one that
+    /// does. A home network names tens of prefixes, which is a handful of
+    /// comparisons and needs no tree.
+    pub fn of(&self, observed: &Observed) -> ClientId {
+        let client = observed.client.ip();
+        if let Some(id) = self.exact.get(&client) {
+            return *id;
+        }
+        if let Some((_, id)) = self.subnets.iter().find(|(net, _)| net.contains(client)) {
+            return *id;
+        }
+        if let Some(id) = self.arrived_on.get(&observed.arrived_on.ip()) {
+            return *id;
+        }
+        ClientId::FALLBACK
+    }
+
+    /// What one id means, or `None` for an id past the end of this table.
+    ///
+    /// `Option` rather than the `default` client, because an id this table cannot
+    /// name is a caller holding a number from somewhere else. Answering `default`
+    /// writes a log row naming a client nobody asked about.
+    ///
+    /// An id from another revision is caught only where it is past the end. In range
+    /// it names whatever client sits at that position here, which is why an id never
+    /// reaches the disk and never leaves the revision that made it. Found by review.
+    pub fn name(&self, id: ClientId) -> Option<&ClientName> {
+        self.names.get(id.index())
+    }
+
+    /// Every client, `default` first, in the order the ids number them.
+    pub fn names(&self) -> &[ClientName] {
+        &self.names
+    }
+
+    /// How many clients were added, which is every name but `default`.
+    pub fn declared(&self) -> usize {
+        self.names.len().saturating_sub(1)
+    }
+
+    /// Add a client, and get the id that answers for it.
+    ///
+    /// The name is added before its selectors are claimed, so a refusal about one of
+    /// them can say which client it is about. A version of this added the name after
+    /// the selectors, and then a client that named one address twice was refused with
+    /// `default` as the other client. Found by review.
+    pub fn add(&mut self, name: ClientName) -> Result<ClientId, NotAdded> {
+        if let Some(at) = self.names.iter().position(|held| *held == name) {
+            // Every position in `names` came from `at`, so this cannot be `None`.
+            return Err(match ClientId::at(at) {
+                Some(id) => NotAdded::Already(id),
+                None => NotAdded::Full,
+            });
+        }
+        let id = ClientId::at(self.names.len()).ok_or(NotAdded::Full)?;
+        self.names.push(name);
+        Ok(id)
+    }
+
+    /// Give one exact address to a client, or name the client that has it.
+    pub fn claim_address(&mut self, address: IpAddr, id: ClientId) -> Result<(), ClientId> {
+        match self.exact.get(&address) {
+            Some(held) => Err(*held),
+            None => {
+                self.exact.insert(address, id);
+                Ok(())
+            }
+        }
+    }
+
+    /// Give one subnet to a client, or name the client that has it.
+    ///
+    /// Canonically equal rather than equal as text, because [`IpNet`] refuses an
+    /// address with a bit outside its prefix. So two readable spellings of one range
+    /// are already one value.
+    ///
+    /// Inserted in place rather than sorted afterward, so the table answers correctly
+    /// at every moment and there is no step a caller can forget. The position is
+    /// after every prefix at least as long, which keeps two ranges of one width in
+    /// the order they were added.
+    pub fn claim_subnet(&mut self, net: IpNet, id: ClientId) -> Result<(), ClientId> {
+        if let Some((_, held)) = self.subnets.iter().find(|(seen, _)| *seen == net) {
+            return Err(*held);
+        }
+        let at = self
+            .subnets
+            .partition_point(|(seen, _)| seen.prefix() >= net.prefix());
+        self.subnets.insert(at, (net, id));
+        Ok(())
+    }
+
+    /// Give one listening address to a client, or name the client that has it.
+    pub fn claim_arrived_on(&mut self, address: IpAddr, id: ClientId) -> Result<(), ClientId> {
+        match self.arrived_on.get(&address) {
+            Some(held) => Err(*held),
+            None => {
+                self.arrived_on.insert(address, id);
+                Ok(())
+            }
+        }
+    }
+
+    /// The first address this table holds under two selectors, if there is one.
+    ///
+    /// Asked after everything is added, because either selector can be written first
+    /// and a check while the table is being filled catches one order and not the
+    /// other.
+    pub fn written_twice(&self) -> Option<WrittenTwice> {
+        self.subnets
+            .iter()
+            .filter(|(net, _)| net.is_one_address())
+            .find_map(|(net, by_subnet)| {
+                self.exact
+                    .get(&net.address())
+                    .map(|by_address| WrittenTwice {
+                        net: *net,
+                        by_address: *by_address,
+                        by_subnet: *by_subnet,
+                    })
+            })
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::Transport;
+
+    /// A query from one address, sent to one of this server's own addresses.
+    fn asked(client: &str, arrived_on: &str) -> Observed {
+        let address =
+            |text: &str, port| std::net::SocketAddr::new(text.parse().expect("an address"), port);
+        Observed {
+            client: address(client, 53535),
+            arrived_on: address(arrived_on, 53),
+            transport: Transport::Udp,
+        }
+    }
+
+    /// One client, with a name that is not `default`.
+    fn add(table: &mut Clients, name: &str) -> ClientId {
+        table
+            .add(ClientName::new(name).expect("a name"))
+            .expect("a client this table can hold")
+    }
+
+    fn address(text: &str) -> IpAddr {
+        text.parse().expect("an address")
+    }
+
+    fn net(text: &str) -> IpNet {
+        IpNet::parse(text).unwrap_or_else(|| panic!("{text} is a range"))
+    }
+
+    /// What the table answers, as the name rather than the number, because the
+    /// number is a place in a table a reader of this test does not hold.
+    fn who(table: &Clients, observed: &Observed) -> String {
+        table
+            .name(table.of(observed))
+            .expect("an id from this table has a name")
+            .to_string()
+    }
 
     #[test]
     fn a_name_is_lower_case_letters_digits_and_hyphens() {
@@ -194,5 +459,191 @@ mod tests {
         assert_eq!(ClientId::default(), ClientId::FALLBACK);
         assert_eq!(ClientId::at(7).expect("in range").index(), 7);
         assert_eq!(ClientId::at(ClientId::MAX + 1), None);
+    }
+
+    /// An empty table is the `default` client, and every query is it.
+    #[test]
+    fn a_table_with_no_client_answers_default() {
+        let table = Clients::default();
+        assert_eq!(table.declared(), 0);
+        assert_eq!(table.names(), [ClientName::fallback()]);
+        assert_eq!(
+            table.of(&asked("192.168.1.42", "10.0.5.53")),
+            ClientId::FALLBACK
+        );
+        assert_eq!(who(&table, &asked("192.168.1.42", "10.0.5.53")), "default");
+    }
+
+    /// An exact address wins over a subnet that holds it, and a subnet wins over the
+    /// listening address. This is the property the fixed order is for.
+    #[test]
+    fn the_order_is_exact_then_subnet_then_arrived_on() {
+        let mut table = Clients::default();
+        let machine = add(&mut table, "the-machine");
+        table
+            .claim_address(address("192.168.1.42"), machine)
+            .expect("free");
+        let link = add(&mut table, "the-link");
+        table
+            .claim_subnet(net("192.168.1.0/24"), link)
+            .expect("free");
+        let listener = add(&mut table, "the-listener");
+        table
+            .claim_arrived_on(address("10.0.5.53"), listener)
+            .expect("free");
+
+        assert_eq!(
+            who(&table, &asked("192.168.1.42", "10.0.5.53")),
+            "the-machine"
+        );
+        assert_eq!(who(&table, &asked("192.168.1.43", "10.0.5.53")), "the-link");
+        assert_eq!(who(&table, &asked("10.1.1.1", "10.0.5.53")), "the-listener");
+        assert_eq!(who(&table, &asked("10.1.1.1", "10.0.0.53")), "default");
+        assert_eq!(table.declared(), 3);
+    }
+
+    /// The longest prefix wins, whichever order the subnets were added in. The table
+    /// sorts as it inserts, so there is no step between the last claim and the first
+    /// lookup.
+    #[test]
+    fn the_longest_prefix_wins_whichever_order_it_arrived_in() {
+        let mut wide_first = Clients::default();
+        let wide = add(&mut wide_first, "wide");
+        wide_first
+            .claim_subnet(net("10.0.0.0/24"), wide)
+            .expect("free");
+        let narrow = add(&mut wide_first, "narrow");
+        wide_first
+            .claim_subnet(net("10.0.0.16/28"), narrow)
+            .expect("free");
+
+        let mut narrow_first = Clients::default();
+        let narrow = add(&mut narrow_first, "narrow");
+        narrow_first
+            .claim_subnet(net("10.0.0.16/28"), narrow)
+            .expect("free");
+        let wide = add(&mut narrow_first, "wide");
+        narrow_first
+            .claim_subnet(net("10.0.0.0/24"), wide)
+            .expect("free");
+
+        for table in [&wide_first, &narrow_first] {
+            assert_eq!(who(table, &asked("10.0.0.17", "10.0.5.53")), "narrow");
+            assert_eq!(who(table, &asked("10.0.0.99", "10.0.5.53")), "wide");
+        }
+    }
+
+    /// A claimed key names the client that holds it, so the caller can write a refusal
+    /// with both clients in it. One client claiming its own key twice gets its own id
+    /// back, which is one block to fix rather than two.
+    #[test]
+    fn a_claimed_key_names_the_client_that_holds_it() {
+        let mut table = Clients::default();
+        let first = add(&mut table, "kids-tablet");
+        let second = add(&mut table, "the-television");
+        table
+            .claim_address(address("192.168.1.42"), first)
+            .expect("free");
+        table
+            .claim_subnet(net("192.168.20.0/24"), first)
+            .expect("free");
+        table
+            .claim_arrived_on(address("10.0.5.53"), first)
+            .expect("free");
+
+        assert_eq!(
+            table.claim_address(address("192.168.1.42"), second),
+            Err(first)
+        );
+        // The same range spelled two ways is one value, so this collides as well.
+        assert_eq!(
+            table.claim_subnet(net("192.168.20.0/24"), second),
+            Err(first)
+        );
+        assert_eq!(
+            table.claim_arrived_on(address("10.0.5.53"), second),
+            Err(first)
+        );
+        assert_eq!(
+            table.claim_address(address("192.168.1.42"), first),
+            Err(first),
+            "one client naming one address twice is refused with itself"
+        );
+    }
+
+    /// A name points at one client, and `default` is a name the table already holds.
+    #[test]
+    fn one_name_is_one_client() {
+        let mut table = Clients::default();
+        let first = add(&mut table, "kids-tablet");
+        assert_eq!(
+            table.add(ClientName::new("kids-tablet").expect("a name")),
+            Err(NotAdded::Already(first))
+        );
+        assert_eq!(
+            table.add(ClientName::fallback()),
+            Err(NotAdded::Already(ClientId::FALLBACK)),
+            "the fallback is in every table, so its name is taken"
+        );
+        assert_eq!(table.declared(), 1);
+    }
+
+    /// `10.0.0.1` under `addresses` and `10.0.0.1/32` under `subnets` are one address
+    /// at two ranks. Both orders, because a check while the table fills catches one
+    /// order and not the other.
+    #[test]
+    fn one_address_written_twice_is_reported_after_everything_is_added() {
+        for subnet_first in [true, false] {
+            let mut table = Clients::default();
+            let range = add(&mut table, "the-range");
+            let machine = add(&mut table, "the-machine");
+            let claim_subnet = |table: &mut Clients| {
+                table.claim_subnet(net("10.0.0.1/32"), range).expect("free");
+            };
+            let claim_address = |table: &mut Clients| {
+                table
+                    .claim_address(address("10.0.0.1"), machine)
+                    .expect("free");
+            };
+            match subnet_first {
+                true => {
+                    claim_subnet(&mut table);
+                    claim_address(&mut table);
+                }
+                false => {
+                    claim_address(&mut table);
+                    claim_subnet(&mut table);
+                }
+            }
+            assert_eq!(
+                table.written_twice(),
+                Some(WrittenTwice {
+                    net: net("10.0.0.1/32"),
+                    by_address: machine,
+                    by_subnet: range,
+                }),
+                "subnet first: {subnet_first}"
+            );
+        }
+
+        // A subnet that is a range, and an address inside it, are two ranks on purpose.
+        // That is the ordinary case and not a collision.
+        let mut fine = Clients::default();
+        let link = add(&mut fine, "the-link");
+        fine.claim_subnet(net("10.0.0.0/24"), link).expect("free");
+        let machine = add(&mut fine, "the-machine");
+        fine.claim_address(address("10.0.0.1"), machine)
+            .expect("free");
+        assert_eq!(fine.written_twice(), None);
+    }
+
+    /// An id from another revision's table names nothing, rather than reading as the
+    /// `default` client.
+    #[test]
+    fn an_id_this_table_cannot_name_is_none() {
+        let mut table = Clients::default();
+        let only = add(&mut table, "iot");
+        assert_eq!(table.name(only).map(ClientName::as_str), Some("iot"));
+        assert_eq!(table.name(ClientId::at(2).expect("in range")), None);
     }
 }

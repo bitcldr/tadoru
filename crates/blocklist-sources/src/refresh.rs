@@ -2565,6 +2565,7 @@ mod tests {
             config::Node::default(),
             config::Server::default(),
             blocking,
+            config::Clients::default(),
         )));
         let held = Arc::new(ArcSwap::from_pointee(Sources::empty()));
         let reported = Arc::new(ArcSwap::from_pointee(record::Records::new()));

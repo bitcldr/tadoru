@@ -15,16 +15,17 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use tokio::sync::watch;
 
+use ariadne_core::Clients;
+
 use crate::blocking::Blocking;
 use crate::node::Node;
 use crate::server::Server;
 
 /// Everything the running server reads, from one generation.
 ///
-/// `clients` and `blocking` join it in phase 04, which is where those files
-/// arrive. `node` is here beside `server` because the listener reconciler reads
-/// it, and a reconciler that read the file instead could act on a generation
-/// that is not the one being published.
+/// `node` is here beside `server` because the listener reconciler reads it, and a
+/// reconciler that read the file instead could act on a generation that is not the
+/// one being published.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     /// The generation this was built from.
@@ -36,17 +37,29 @@ pub struct Snapshot {
     /// here rather than by a path of their own, so a request reads entries and settings from
     /// one revision.
     pub blocking: Blocking,
+    /// Who each query is, by the address it came from and the address it arrived on
+    /// (`04-blocking-and-first-deploy/05-client-identity.md`). Here rather than read
+    /// per query, because a name and the id that stands for it are one revision's
+    /// answer and the query log writes both.
+    pub clients: Clients,
 }
 
 impl Snapshot {
-    /// Four arguments rather than three and a setter, so a caller cannot publish a
-    /// revision whose blocking is silently the default.
-    pub fn new(revision: u64, node: Node, server: Server, blocking: Blocking) -> Self {
+    /// Five arguments rather than three and two setters, so a caller cannot publish a
+    /// revision whose blocking or clients are silently the default.
+    pub fn new(
+        revision: u64,
+        node: Node,
+        server: Server,
+        blocking: Blocking,
+        clients: Clients,
+    ) -> Self {
         Self {
             revision,
             node,
             server,
             blocking,
+            clients,
         }
     }
 }
@@ -94,6 +107,7 @@ impl Live {
             Node::default(),
             Server::default(),
             Blocking::default(),
+            Clients::default(),
         ))
     }
 
@@ -222,6 +236,7 @@ mod tests {
             Node::default(),
             Server::default(),
             Blocking::default(),
+            Clients::default(),
         )
     }
 
