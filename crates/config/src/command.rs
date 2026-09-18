@@ -1295,7 +1295,7 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     // The same for `clients.toml`, and also for a generation that never had one: naming no
     // client means every query is the default client
     // (`04-blocking-and-first-deploy/05-client-identity.md`).
-    let mut clients = crate::Clients::default();
+    let mut clients = crate::clients::Checked::default();
 
     for (path, (contents, _)) in files {
         let Some(name) = path.to_str() else { continue };
@@ -4601,9 +4601,9 @@ mod tests {
         let who = |revision: u64| {
             let files = manager.files_of(revision).expect("that revision is there");
             let config = validate(&files, &manager.roots).expect("that revision builds");
-            config
-                .clients
-                .name(config.clients.of(&asked))
+            let table = config.clients.clients();
+            table
+                .name(table.of(&asked))
                 .expect("an id from this table has a name")
                 .to_string()
         };

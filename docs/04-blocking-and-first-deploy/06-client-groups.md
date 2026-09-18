@@ -50,6 +50,7 @@ mode = "nxdomain"
 # Nothing is tested for this group at all.
 [[group]]
 name = "trusted"
+sources = "all"
 blocking = false
 
 # Every source that is enabled, whichever ones those are tomorrow.
@@ -87,6 +88,11 @@ group's own and the baseline ones. A group with an empty list therefore still bl
 an operator typed. Nothing is tested at all for a group with `blocking = false`. Review
 found the first draft claiming an empty list turned blocking off, which it does not.
 
+`sources` is required even where `blocking = false`, and the `trusted` example above shows it.
+An operator turns that switch back on. A group refused then, for a key nobody wrote, is a
+refusal at the worst moment. One rule for every group is also one sentence to read. The first
+draft of the example left the key out, and the implementation refused it.
+
 ### A group naming a source that does not exist is refused
 
 `blocking.toml` defines the sources and `clients.toml` names them. A name in one that the other
@@ -113,15 +119,32 @@ looser check.
 
 ### What a group carries
 
-| Key        | Holds                                                           |
-| ---------- | --------------------------------------------------------------- |
-| `name`     | The name a log row and an API answer use                        |
-| `sources`  | `all`, or a list of source ids from `blocking.toml`. Required   |
-| `blocking` | `false` turns every test off for this group. Defaults to `true` |
-| `allow`    | Names allowed for this group, above the baseline entries        |
-| `block`    | Names blocked for this group, above the baseline entries        |
-| `mode`     | `zero`, `nxdomain` or `address`, defaulting to the global mode  |
-| `address`  | The address for `address` mode, defaulting to the global one    |
+| Key        | Holds                                                                    |
+| ---------- | ------------------------------------------------------------------------ |
+| `name`     | The name a log row and an API answer use                                 |
+| `sources`  | `all`, or a list of source ids from `blocking.toml`. Required            |
+| `blocking` | `false` turns every test off for this group. Defaults to `true`          |
+| `allow`    | Names allowed for this group, above the baseline entries                 |
+| `block`    | Names blocked for this group, above the baseline entries                 |
+| `mode`     | `zero`, `nodata`, `nxdomain` or `address`. Absent, with both addresses absent, takes the global answer |
+| `block_v4` | The A address, where `mode` is `address`                                  |
+| `block_v6` | The AAAA address, where `mode` is `address`                               |
+
+A group states its whole blocked answer or none of it. A group that writes any of the three
+keys writes all of what it wants. A group that writes none takes the `blocking.toml` answer
+whole. `blocking.toml` carries the same three keys as one answer.
+
+An earlier version of this table gave each key its own global default. That cannot be checked
+in `clients.toml`. `block_v4` alone waits for the other file to say whether the mode it inherits
+is `address`. A mode nobody can see then decides whether that address is a value or a refusal.
+Found by review, which read this table against the prose further down and found them different.
+
+Two address keys rather than one `address`. `Blocked` needs a value per family and
+`blocking.toml` already spells that as `block_v4` and `block_v6`
+(`04-blocking-responses.md`). The same two names here make the group keys read like the
+global ones. The implementation calls one checking function for both files, rather than a
+copy of it. The first draft of this table wrote one `address` key, and it left `nodata` out
+of the mode list.
 
 `answer_ttl_seconds` stays global. A lifetime per group is a knob with no question behind it, and
 every setting in a file is something somebody has to read.
@@ -243,9 +266,11 @@ pub struct GroupConfig {
     pub name: GroupName,
     pub sources: Selection,
     pub blocking: bool,
-    pub allow: Arc<Rules>,
-    pub block: Arc<Rules>,
-    pub blocked: Blocked,
+    /// One value, because `Rules` is already the four sets: block and allow,
+    /// each exact and subtree.
+    pub entries: Arc<Rules>,
+    /// `None` means the `blocking.toml` answer whole, which is another file's setting.
+    pub blocked: Option<Blocked>,
 }
 
 /// Which sources a group uses. A value rather than an absent key.
@@ -254,11 +279,16 @@ pub enum Selection {
     Only(Vec<SourceId>),
 }
 
+/// What `clients.toml` was checked as. One value, because it is one file and the
+/// link between the two halves is checked here.
+pub struct Checked {
+    clients: Clients,
+    groups: Vec<GroupConfig>,
+}
+
 // In `pipeline`, as a request reads it.
 pub struct Groups {
     groups: Vec<Group>,
-    /// Which group each client belongs to, by the client table's index.
-    of_client: Vec<GroupId>,
     default: GroupId,
 }
 
@@ -267,11 +297,43 @@ pub struct Group {
     /// The keys that look content up in the refresh task's map.
     pub sources: Vec<SourceKey>,
     pub blocking: bool,
-    pub allow: Arc<Rules>,
-    pub block: Arc<Rules>,
+    pub entries: Arc<Rules>,
     pub blocked: Blocked,
 }
 ```
+
+Four things here changed while the configuration half was written.
+
+`GroupConfig` carries one `entries` rather than an `allow` and a `block`. `Rules` is already
+four sets, two of them allow sets, so two `Rules` values per group is one set of four unused.
+The baseline entries of `blocking.toml` are one `Rules` for the same reason.
+
+`blocked` is an `Option`, and it is the whole answer. The default is a setting of
+`blocking.toml`, and `config` checks one file at a time, so `clients.toml` cannot read it. A
+group with none of the three keys therefore says "the other file answers" rather than repeating
+a value it cannot see. The key table above says why the default is not per key.
+
+`Groups` has no `of_client` vector. Which group a client is in lives in
+`ariadne_core::Clients`, beside the names, at the same index. `Clients::add` takes the group, so
+one call puts a client in the table and in a group and the two vectors cannot differ in length.
+A second vector somewhere else can have the wrong length, and nothing says so until a request
+reads past its end. `core` is also where it has to be, because `pipeline` reads the client table
+and cannot name a `config` type (`00-project/01-architecture.md`).
+
+The first version of that had a `Clients::join(id, group)` beside `add`, and it ignored an id
+past the end of the table. A caller with the wrong id got a client in the default group and no
+error. Found by review.
+
+`Snapshot` carries the whole `Checked`, not the client table alone. A `ClientId` resolves to a
+`GroupId`, so a snapshot with the clients and no groups holds a number that names nothing. The
+first version published the table alone, on the argument that `pipeline` cannot depend on
+`config`. `Snapshot` is a `config` type and already carries `Blocking`, so that argument was
+about the wrong crate. Found by review. What `pipeline` gets is still the table alone, built in
+the binary, until the code that acts on a group is written.
+
+`GroupName` and `GroupId` are in `core` for that reason as well. `GroupName` is not a
+`ClientName`, because `default` is a group a file can declare and a client name this build
+refuses.
 
 `Rules` lives in `blocklist`, not `core`. It is four `Names` sets, and `Names` is a `blocklist`
 type. `config` names it while it checks, and `pipeline` names it while it answers. Both depend on
@@ -279,31 +341,48 @@ type. `config` names it while it checks, and `pipeline` names it while it answer
 `Selection` is a value with two variants, so "every enabled source" is a thing a file says rather
 than a thing a missing key implies.
 
-`of_client` is a `Vec` indexed by `ClientId` rather than a map, because `05-client-identity.md`
-hands out indexes into one table. So the lookups a request needs are one address lookup and two
-array reads.
+The group of a client is an array read rather than a map lookup, because
+`05-client-identity.md` hands out indexes into one table. So the lookups a request needs are one
+address lookup and two array reads.
 
 A group's own entries are compiled while the generation is checked, the same as the baseline ones
 (`01-blocklist-engine.md`). They are small: an operator writes tens of names, not millions.
 
 ## Tasks
 
-- [ ] `[[group]]` in `clients.toml`: `name`, `sources`, `blocking`, `allow`, `block`, `mode` and
-      `address`, with rows in `manual/configuration.md`.
-- [ ] `Selection` with `all` and a list, and the refusal for a group with no `sources` key.
-- [ ] `blocking = false`, which tests nothing at all for that group.
-- [ ] `group` on a client, and the implicit `default` group behaving as `sources = "all"`.
-- [ ] The cross-file check: a group naming a source `blocking.toml` does not define, a client
-      naming a group that does not exist, and a group named twice. Each is a refused revision
-      naming both sides. This closes the task phase 03 left in `03-generations.md`.
+- [x] `[[group]]` in `clients.toml`: `name`, `sources`, `blocking`, `allow`, `block`, `mode` and
+      the two addresses, with rows in `manual/configuration.md`. The address key is `block_v4`
+      and `block_v6` rather than one `address`, for the reason the key table now gives. The
+      manual rows are a second table. Six of the keys are spelled the same as a
+      `blocking.toml` setting, and the test refuses one key twice in one table.
+- [x] `Selection` with `all` and a list, and the refusal for a group with no `sources` key.
+- [ ] `blocking = false`, which tests nothing at all for that group. The file half is done: the
+      key is read, the group keeps the lists it is not using, and a test holds that. Nothing
+      tests anything for any group yet, so the behavior arrives with the request order below.
+      Ticked once and unticked by review, because the task names a behavior and the code has
+      the key.
+- [x] `group` on a client, and the implicit `default` group behaving as `sources = "all"`.
+      A `[[group]]` named `default` replaces that group rather than adding a second one.
+- [ ] The cross-file check: a group naming a source `blocking.toml` does not define, and the
+      refusals that need both files in front of them. Each is a refused revision naming both
+      sides. This closes the task phase 03 left in `03-generations.md`. The two refusals inside
+      one file are done: a group named twice, and a client naming a group this file does not
+      declare.
 - [ ] A group naming a disabled source is not refused, and the group's record says the source is
       off.
-- [ ] `GroupConfig` and `Selection` in `config`, `Group` and `Groups` in `pipeline`, and `Rules`
-      and `Blocked` in `core`. Nothing in `config` names a type inside `pipeline`.
-- [ ] `Rules` split out of `Compiled`, so a group's own entries are not a source.
+- [ ] `GroupConfig` and `Selection` in `config`, `Group` and `Groups` in `pipeline`, `Rules` in
+      `blocklist` and `Blocked` in `core`. Nothing in `config` names a type inside `pipeline`.
+      The `config` half is done. `Checked` holds the clients and the groups of one file, and a
+      `Snapshot` carries it whole. `GroupName` and `GroupId` are in `core` beside the client
+      table.
+- [x] `Rules` split out of `Compiled`, so a group's own entries are not a source. Feature 01
+      built it: `Compiled` holds a `Rules` beside its identity, and a group holds a `Rules`
+      alone.
 - [ ] The five-step order, including the disable switch, the bypass list, `blocking = false`, and
       the source exceptions marked global.
-- [ ] Per-group `mode` and `address`, defaulting to the global ones.
+- [ ] Per-group `mode`, `block_v4` and `block_v6` answered for a blocked name. The three keys
+      are read and checked as one answer, and a group with none of them carries `None` for the
+      global one. Nothing answers a group yet.
 - [ ] `block_origin` beside `block_list`, both in this phase's migration, and `block_group`
       filled with the group's name.
 - [ ] `store_clients = false` clears `block_group` and every group-owned column, and

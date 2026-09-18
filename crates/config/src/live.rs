@@ -15,9 +15,8 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use tokio::sync::watch;
 
-use ariadne_core::Clients;
-
 use crate::blocking::Blocking;
+use crate::clients::Checked;
 use crate::node::Node;
 use crate::server::Server;
 
@@ -37,11 +36,16 @@ pub struct Snapshot {
     /// here rather than by a path of their own, so a request reads entries and settings from
     /// one revision.
     pub blocking: Blocking,
-    /// Who each query is, by the address it came from and the address it arrived on
-    /// (`04-blocking-and-first-deploy/05-client-identity.md`). Here rather than read
-    /// per query, because a name and the id that stands for it are one revision's
-    /// answer and the query log writes both.
-    pub clients: Clients,
+    /// Who each query is, and which group that client is in
+    /// (`04-blocking-and-first-deploy/05-client-identity.md`,
+    /// `04-blocking-and-first-deploy/06-client-groups.md`). Here rather than read per
+    /// query, because a name and the id that stands for it are one revision's answer and
+    /// the query log writes both.
+    ///
+    /// The whole checked value rather than the client table alone. A `ClientId` carries a
+    /// `GroupId`, and a snapshot without the group list holds a number that resolves to
+    /// nothing. Found by review.
+    pub clients: Checked,
 }
 
 impl Snapshot {
@@ -52,7 +56,7 @@ impl Snapshot {
         node: Node,
         server: Server,
         blocking: Blocking,
-        clients: Clients,
+        clients: Checked,
     ) -> Self {
         Self {
             revision,
@@ -107,7 +111,7 @@ impl Live {
             Node::default(),
             Server::default(),
             Blocking::default(),
-            Clients::default(),
+            Checked::default(),
         ))
     }
 
@@ -236,7 +240,7 @@ mod tests {
             Node::default(),
             Server::default(),
             Blocking::default(),
-            Clients::default(),
+            Checked::default(),
         )
     }
 
