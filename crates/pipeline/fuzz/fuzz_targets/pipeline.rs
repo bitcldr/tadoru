@@ -56,6 +56,7 @@ fuzz_target!(|data: &[u8]| {
 
     let ctx = QueryContext {
         client: SocketAddr::from(([192, 0, 2, 1], 53535)),
+        arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
         transport,
         max_udp_payload: server_limit,
         received_at: Instant::now(),

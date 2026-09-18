@@ -5,14 +5,16 @@
 Who asked. This feature turns what a transport knows about a query into a named client. So
 a policy can be about a machine rather than about the whole network.
 
-An identity has two halves that never mix. The observed half is what this server saw: the
-source address of the packet, and the listener it arrived on. The asserted half is what
-somebody claims: an EDNS Client Subnet option, a PROXY protocol header, or a MAC address
-from a DHCP lease. Only the observed half exists in this phase. The asserted half has a
-place in the model and no contents yet, which is the point of designing it now.
+An identity has three parts that never mix, because they are three kinds of evidence. The
+observed part is what this server saw: the source address of the packet, and the listener it
+arrived on. The delegated part is what a trusted sender claimed inside the request, such as an
+EDNS Client Subnet option or a PROXY protocol header. The derived part is what another store of
+this server says about the observed address. A MAC address out of the DHCP lease table is one.
+Only the observed part exists in this phase. The other two have a place in the model and no
+contents yet, which is the point of designing them now. ADR-033 says why three rather than two.
 
-Selectors today are an address, a subnet, and an interface. `06-client-groups.md` maps the
-named client to a group, and the group carries the policy.
+Selectors today are an address, a subnet, and the address a query arrived on.
+`06-client-groups.md` maps the named client to a group, and the group carries the policy.
 
 ## Why
 
@@ -21,7 +23,7 @@ core rather than in the plugin system. A house wants the children's tablet on a 
 list, the television blocked hard, and the work laptop left alone. All three ask from one
 network.
 
-The two halves matter more than the selectors. An address in a packet is a fact this
+The three parts matter more than the selectors. An address in a packet is a fact this
 server observed. An address in an EDNS option is a claim by whoever sent the packet. A
 claim is usable only where the sender is trusted to make it. Conflating the two is how a
 policy becomes a thing any client can choose for itself: a laptop that asserts the
@@ -29,13 +31,13 @@ television's subnet gets the television's rules, or worse, asserts the work lapt
 gets none.
 
 Phase 05 brings trusted inbound EDNS Client Subnet, phase 08 brings the PROXY protocol,
-and phase 13 brings MAC addresses from the lease table. Each one adds a field to a model
-that already separates observed from asserted, rather than a rewrite of a model that does
-not.
+and phase 13 brings MAC addresses from the lease table. Each one fills a part of a model
+that already keeps the three apart, rather than a rewrite of a model that does not. Phase 05
+and phase 08 fill the delegated part, and phase 13 fills the derived one.
 
 ## Spec
 
-The relevant document for the asserted half is [RFC
+The relevant document for the delegated part is [RFC
 7871](https://datatracker.ietf.org/doc/html/rfc7871), EDNS Client Subnet. Nothing here
 implements it, and its section 11 is the reason this model separates a claim from an
 observation.
@@ -109,7 +111,8 @@ The third selector names an address this server listens on rather than an interf
 says "interface", and review was right that this server cannot honestly say which interface a
 packet came in on. What it knows is the address the packet was sent to, which is the listener
 that received it. A machine on the guest link asks the guest address, so the selector says what
-the operator means.
+the operator means. ADR-033 records the reversal, together with the third kind of evidence that
+ADR-015 also left out.
 
 Three consequences, each stated rather than discovered:
 
@@ -173,7 +176,7 @@ first draft calling it a client identity, which it is not. Per-device policy ove
 needs a stable address, from a DHCPv6 reservation or a static one. Phase 13 is where the
 lease table makes a device identity out of what the network already knows.
 
-### The two empty halves, and the shape of the door
+### The two empty parts, and the shape of the door
 
 A delegated identity needs three things: the claim, the claimant, and a rule that says the
 claimant is trusted for that claim. The model carries the first two, and phase 04 has no source
@@ -211,7 +214,22 @@ So the rule is one sentence: with `store_clients = false`, no column names a cli
 Three crates, and the split is the dependency rule.
 
 `core` holds `Identity`, `Observed`, `Delegated`, `Derived` and `Transport`. Every crate above
-speaks them, and `Transport` moves here from `pipeline` for that reason.
+speaks them, and `Transport` moves here from `pipeline` for that reason. `pipeline` re-exports
+it. A transport that builds a `QueryContext` has to name the type, and the fuzz crate depends on
+`pipeline` alone.
+
+`QueryContext` carries `arrived_on` beside `client` and `transport`. `QueryContext::observed`
+builds the observed part from those three fields. The context holds two more, the UDP payload
+limit and the arrival moment. Both are about answering the query rather than about who asked. So
+the part is three fields rather than the whole context.
+
+Each transport reads `arrived_on` from what it already has. A UDP worker asks its own socket
+once, before the read loop. So a configured port of zero reports the port the operating system
+chose. `bind_all` binds the sibling workers to that same address rather than to port zero again.
+A TCP connection asks the accepted connection rather than the listener, which stays honest
+even where a listener holds a wildcard address. `serve_stream` takes the address as an argument,
+because a stream with no socket under it cannot report one. That is the case in the tests, and
+for the TLS streams of phase 08.
 
 `config` holds the checked configuration: the selectors as they were written, and the table
 built while a generation is checked. Nothing in `config` names a type inside `pipeline`.
@@ -253,10 +271,10 @@ content is keyed by the source and its settings rather than by a revision number
 
 ## Tasks
 
-- [ ] `Identity`, `Observed`, `Delegated` and `Derived` in `core`, with the last two empty and
+- [x] `Identity`, `Observed`, `Delegated` and `Derived` in `core`, with the last two empty and
       documented as the doors phases 05, 08 and 13 come through.
-- [ ] `Transport` moved from `pipeline` to `core`, and every user updated.
-- [ ] `arrived_on` in `QueryContext`, and every transport filling it.
+- [x] `Transport` moved from `pipeline` to `core`, and every user updated.
+- [x] `arrived_on` in `QueryContext`, and every transport filling it.
 - [ ] `clients.toml` in `config`: `[[client]]` with `name`, `addresses`, `subnets` and
       `arrived_on`, each with its row in `manual/configuration.md`.
 - [ ] `Clients` and `Clients::of`, with the fixed precedence and the default client.

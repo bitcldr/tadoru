@@ -39,10 +39,11 @@ benchmark baseline.
 4. `04-blocking-responses.md` - response modes: `0.0.0.0` (default), NXDOMAIN, custom
    address; blocking answer TTL; TXT blocking report; bypass list by client address;
    temporary disable with an auto re-enable timer.
-5. `05-client-identity.md` - the logical client identity model (ADR-015): selectors by
-   IP address, subnet, and interface now; observed identity and asserted identity kept
-   as separate fields so MAC addresses (phase 13), trusted EDNS Client Subnet
-   (phase 05), and PROXY protocol identity (phase 08) can extend it without a rewrite.
+5. `05-client-identity.md` - the logical client identity model (ADR-015, ADR-033):
+   selectors by IP address, subnet, and the address a query arrived on now; observed,
+   delegated and derived evidence kept as separate fields so MAC addresses (phase 13),
+   trusted EDNS Client Subnet (phase 05), and PROXY protocol identity (phase 08) can
+   extend it without a rewrite.
 6. `06-client-groups.md` - clients map to groups; lists, rules, and blocking settings
    attach to groups. Evaluation happens per request against the shared,
    policy-neutral cache, so ADR-004 holds.
