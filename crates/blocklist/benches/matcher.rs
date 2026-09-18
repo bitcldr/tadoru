@@ -32,7 +32,7 @@ use std::collections::HashSet;
 use std::hint::black_box;
 
 use blocklist::{
-    Checksum, Compiled, Compiler, Exceptions, Key, Line, Name, Names, Reading, SourceId,
+    Checksum, Compiled, Compiler, Exceptions, Key, Line, Name, Names, Origin, Reading, SourceId,
 };
 use criterion::{Criterion, criterion_group, criterion_main};
 
@@ -287,7 +287,7 @@ fn decide(criterion: &mut Criterion) {
             let key = &keys[index % keys.len()];
             index = index.wrapping_add(1);
             black_box(blocklist::decide(
-                &[&manual],
+                &[(Origin::Baseline, &manual)],
                 sources.iter(),
                 black_box(key),
             ))

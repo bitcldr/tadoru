@@ -24,7 +24,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use blocklist::{Compiler, Counts, Decision, Key, Reading, Rules};
+use blocklist::{Compiler, Counts, Decision, Key, Origin, Reading, Rules};
 
 /// The four files, by the name each publisher gives its own.
 const FIXTURES: [&str; 4] = [
@@ -166,7 +166,10 @@ fn every_line_of_a_published_body_is_a_rule() {
         // And every one of those names is blocked, which is what the counts do not say.
         for held in &want.unique {
             assert!(
-                matches!(rules.decide(&key(held)), Decision::Blocked(_)),
+                matches!(
+                    rules.decide(Origin::Baseline, &key(held)),
+                    Decision::Blocked(_)
+                ),
                 "{name} holds {held} and does not block it"
             );
         }
@@ -229,15 +232,21 @@ fn the_publishers_own_promise_holds() {
     let (rules, _) = compiler.finish();
 
     assert!(
-        matches!(rules.decide(&key(itself)), Decision::Blocked(_)),
+        matches!(
+            rules.decide(Origin::Baseline, &key(itself)),
+            Decision::Blocked(_)
+        ),
         "{itself} is the entry itself"
     );
     assert!(
-        matches!(rules.decide(&key(under)), Decision::Blocked(_)),
+        matches!(
+            rules.decide(Origin::Baseline, &key(under)),
+            Decision::Blocked(_)
+        ),
         "{under} is under the entry"
     );
     assert_eq!(
-        rules.decide(&key(beside)),
+        rules.decide(Origin::Baseline, &key(beside)),
         Decision::Unlisted,
         "{beside} ends the same way and is a different name"
     );
@@ -296,7 +305,10 @@ fn the_hardest_names_in_a_real_list_are_rules() {
 
         for held in punycode.into_iter().chain([longest, deepest]) {
             assert!(
-                matches!(rules.decide(&key(held)), Decision::Blocked(_)),
+                matches!(
+                    rules.decide(Origin::Baseline, &key(held)),
+                    Decision::Blocked(_)
+                ),
                 "{name} holds {held} and does not block it"
             );
 
@@ -305,14 +317,17 @@ fn the_hardest_names_in_a_real_list_are_rules() {
             let under = format!("under.{held}");
             if under.len() <= MAX_TEXT {
                 assert!(
-                    matches!(rules.decide(&key(&under)), Decision::Blocked(_)),
+                    matches!(
+                        rules.decide(Origin::Baseline, &key(&under)),
+                        Decision::Blocked(_)
+                    ),
                     "{name}: {under} is under a rule"
                 );
             }
             let beside = format!("x{held}");
             if beside.len() <= MAX_TEXT && !want.unique.contains(&beside) {
                 assert_eq!(
-                    rules.decide(&key(&beside)),
+                    rules.decide(Origin::Baseline, &key(&beside)),
                     Decision::Unlisted,
                     "{name}: {beside} is not under {held}"
                 );

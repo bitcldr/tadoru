@@ -1624,14 +1624,17 @@ name = "clicks.example.com"
         // The entries are compiled, and they cover the names under them.
         let entries = blocking.entries();
         assert!(matches!(
-            entries.decide(&key("img.ads.example.net")),
+            entries.decide(blocklist::Origin::Baseline, &key("img.ads.example.net")),
             Decision::Blocked(_)
         ));
         assert!(matches!(
-            entries.decide(&key("clicks.example.com")),
+            entries.decide(blocklist::Origin::Baseline, &key("clicks.example.com")),
             Decision::Allowed(_)
         ));
-        assert_eq!(entries.decide(&key("example.org")), Decision::Unlisted);
+        assert_eq!(
+            entries.decide(blocklist::Origin::Baseline, &key("example.org")),
+            Decision::Unlisted
+        );
     }
 
     /// An empty file, and a file that is not there, are the same thing: nothing blocked.

@@ -23,11 +23,13 @@ reads the same after you rewrite the file. A row written before this column exis
 name at all, because nothing recorded one. [clients.md](clients.md) has the entries that give
 a name, and the order they are read in.
 
-A blocked row carries three more things: the list that holds the rule, the rule as this server
-compiled it, and the group whose policy applied. The list is empty for one of your own entries
-in `blocking.toml`, because that rule is yours rather than a list's. The group is the one the
-client is in, and `default` where no group claims it. With `store_names` off, the rule is left out as well as the name:
-a rule is a name, and a server told not to store one must not store the other.
+A blocked row carries four more things. The kind of rule that matched, the list that holds it, the
+rule as this server compiled it, and the group whose policy applied. The kind is
+`source` for a list, `baseline` for an entry at the top of `blocking.toml`, and `group` for an
+entry of the client's own group. The list is empty for one of your own entries, because that
+rule is yours rather than a list's. The group is the one the client is in, and `default` where no
+group claims it. With `store_names` off, the rule is left out as well as the name: a rule is a
+name, and a server told not to store one must not store the other.
 
 Every row also carries `policy`, which says whether the blocking test ran at all. `applied` is
 a query it ran for, whether or not a rule matched it, and it also covers a malformed query the
