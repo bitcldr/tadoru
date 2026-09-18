@@ -82,6 +82,39 @@ its last pass and the numbers it was refused with. The same record is in
 where this server read the whole body, and a read that stopped at the size limit has none.
 [blocking.md](blocking.md) says which setting changes each of these numbers.
 
+## A client this server cannot name
+
+`clients.toml` holds entries rather than settings, so most refusals name the client. A file
+that is not TOML at all still names a line, and a file past the count names the count. One
+query matches an address, a subnet and an `arrived_on` address at once, and the fixed order
+settles that. The refusal an operator meets most is one selector given to two clients:
+
+```
+ariadne: ./data/config/clients.toml, setting addresses: gives the address 192.168.1.42 to the client kids-tablet and to the client office, and one query is one client
+```
+
+The whole list:
+
+| The file says                                  | Why it is refused                                          |
+| ---------------------------------------------- | ---------------------------------------------------------- |
+| One address in two clients                      | One query is one client, and the message names both        |
+| One subnet in two clients                       | The same, at the subnet rank                               |
+| One `arrived_on` address in two clients         | The same, at the `arrived_on` rank                         |
+| `10.0.0.1` here and `10.0.0.1/32` there         | One address written twice, so both entries match at once   |
+| One name on two clients                         | A name has to point at one client                          |
+| `name = "default"`                              | That is the client of every query nothing else matches     |
+| A client with no `addresses`, `subnets` or `arrived_on` | Nothing can ever be that client                    |
+| A name with a dot, a space or a capital         | A name is lower case letters, digits and hyphens           |
+| `addresses = ["10.0.0.0/8"]`                    | A subnet goes in `subnets`                                 |
+| `subnets = ["0.0.0.0/0"]`                       | `default` already means every query, and this hides every `arrived_on` entry |
+| A link-local IPv6 address, such as `fe80::1`    | It names a different machine on every link                 |
+| A subnet holding all of `fe80::/10`, `fe00::/8` | The same, spelled as a range rather than as one address    |
+| One client naming one selector twice            | One entry is enough, and the message names that client once |
+| More than 256 clients, or 64 selectors on one   | The counts are bounded, and the message names both numbers |
+
+A refused hand edit leaves the last good configuration serving, the same as every other file.
+`ariadne config validate clients.toml` gives the same answer before the server sees it.
+
 ## Two rules that cannot both hold
 
 `upstream_timeout_ms` must not outlive `resolution_deadline_ms`, and `minimum_ttl` must not

@@ -45,15 +45,43 @@ impl IpNet {
     pub fn contains(&self, address: IpAddr) -> bool {
         same_family(self.address, address) && mask(address, self.prefix) == self.address
     }
+
+    /// The address this range starts at, which is the address itself for a range of
+    /// one.
+    ///
+    /// `05-client-identity.md` needs it to refuse a client that names an address
+    /// another client names as a whole subnet, so `10.0.0.1` and `10.0.0.1/32` are
+    /// one rule written twice rather than two rules at two ranks.
+    pub fn address(&self) -> IpAddr {
+        self.address
+    }
+
+    /// How many bits decide the range.
+    ///
+    /// The client table sorts by this, longest first, so the first range that
+    /// contains an address is the most specific one that does
+    /// (`05-client-identity.md`).
+    pub fn prefix(&self) -> u8 {
+        self.prefix
+    }
+
+    /// Whether every bit of the address decides the range, which makes it one
+    /// address.
+    ///
+    /// The width depends on the family, so a caller asking "is this a whole subnet"
+    /// asks here rather than comparing against 32 or 128 itself.
+    pub fn is_one_address(&self) -> bool {
+        self.prefix == width_of(self.address)
+    }
 }
 
 impl std::fmt::Display for IpNet {
     /// The address alone where every bit of it decides the range, and `/` with the number
     /// otherwise, so a host written as a bare address reads back as one.
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.prefix {
-            bits if bits == width_of(self.address) => write!(out, "{}", self.address),
-            bits => write!(out, "{}/{bits}", self.address),
+        match self.is_one_address() {
+            true => write!(out, "{}", self.address),
+            false => write!(out, "{}/{}", self.address, self.prefix),
         }
     }
 }
@@ -162,17 +190,24 @@ mod tests {
     }
 
     /// Two spellings of one range compare equal, because both had to be its canonical address
-    /// to be read at all.
+    /// to be read at all. A version of this compared one spelling with itself, which held
+    /// nothing to the rule, so each pair here is written two ways. Each side is parsed with
+    /// `expect` rather than compared as an `Option`, because two `None` values are equal and
+    /// a pair that stopped parsing would pass. Both found by review.
     #[test]
     fn two_spellings_of_one_range_are_equal() {
-        assert_eq!(
-            IpNet::parse("192.168.10.0/24"),
-            IpNet::parse("192.168.10.0/24")
-        );
-        assert_ne!(
-            IpNet::parse("192.168.10.0/24"),
-            IpNet::parse("192.168.11.0/24")
-        );
+        let read = |text: &str| IpNet::parse(text).unwrap_or_else(|| panic!("{text} is a range"));
+
+        // A bare address against the width of its family spelled out.
+        assert_eq!(read("10.0.0.1"), read("10.0.0.1/32"));
+        assert_eq!(read("::1"), read("0:0:0:0:0:0:0:1/128"));
+        // Zeros expanded, and upper case hexadecimal.
+        assert_eq!(read("2001:db8:20::/64"), read("2001:0db8:0020:0000::/64"));
+        assert_eq!(read("2001:DB8:20::/64"), read("2001:db8:20::/64"));
+
+        // Two ranges, so a different address or a different width is a different value.
+        assert_ne!(read("192.168.10.0/24"), read("192.168.11.0/24"));
+        assert_ne!(read("10.0.0.0/24"), read("10.0.0.0/25"));
     }
 
     #[test]
@@ -184,6 +219,33 @@ mod tests {
         );
         assert!(IpNet::parse("::1/129").is_none(), "past the v6 width");
         assert!(IpNet::parse("192.168.1.10/nope").is_none());
+    }
+
+    /// What the client table sorts and compares on: the start of the range, the
+    /// bits, and whether the two make it one address.
+    #[test]
+    fn a_range_says_where_it_starts_and_how_wide_it_is() {
+        let net = IpNet::parse("192.168.10.0/24").expect("a subnet");
+        assert_eq!(net.address(), "192.168.10.0".parse::<IpAddr>().unwrap());
+        assert_eq!(net.prefix(), 24);
+        assert!(!net.is_one_address());
+
+        let host = IpNet::parse("10.0.0.1").expect("an address");
+        assert_eq!(host.prefix(), 32, "a bare v4 address is every bit of it");
+        assert!(host.is_one_address());
+        assert_eq!(
+            host,
+            IpNet::parse("10.0.0.1/32").expect("the same range, spelled out")
+        );
+
+        let six = IpNet::parse("2001:db8::1").expect("a v6 address");
+        assert_eq!(six.prefix(), 128, "and a bare v6 address is 128 of them");
+        assert!(six.is_one_address());
+        assert!(
+            !IpNet::parse("2001:db8::/64")
+                .expect("a v6 subnet")
+                .is_one_address()
+        );
     }
 
     #[test]

@@ -34,11 +34,12 @@ pub enum ConfigFile {
     Node,
     Server,
     Blocking,
+    Clients,
 }
 
 impl ConfigFile {
     /// Every file a first boot writes, in the order they are written.
-    pub const ALL: &'static [Self] = &[Self::Node, Self::Server, Self::Blocking];
+    pub const ALL: &'static [Self] = &[Self::Node, Self::Server, Self::Blocking, Self::Clients];
 
     /// The name inside the config root.
     pub fn name(self) -> &'static str {
@@ -46,6 +47,7 @@ impl ConfigFile {
             Self::Node => "node.toml",
             Self::Server => "server.toml",
             Self::Blocking => "blocking.toml",
+            Self::Clients => "clients.toml",
         }
     }
 
@@ -54,12 +56,14 @@ impl ConfigFile {
     /// All three are, though `blocking.toml` holds mostly entries an operator names. It gained
     /// two settings with the expiry rule (`refresh_hours` and `min_refresh_minutes`), so a
     /// version of this that answered `false` for it left both undocumented in the shipped file.
-    /// Found by review. `clients.toml` and the zone files will hold entries only, and their
-    /// prose documents the shape of one instead. The tests below need to know which kind a file
-    /// is, or they demand a documented default for a setting that does not exist.
+    /// Found by review. `clients.toml` holds entries only, and the zone files will as well:
+    /// there is no setting to comment out, so the prose documents the shape of one entry
+    /// instead. The tests below need to know which kind a file is, or they demand a documented
+    /// default for a setting that does not exist.
     pub const fn names_its_settings(self) -> bool {
         match self {
             Self::Node | Self::Server | Self::Blocking => true,
+            Self::Clients => false,
         }
     }
 
@@ -69,6 +73,7 @@ impl ConfigFile {
             Self::Node => NODE,
             Self::Server => SERVER,
             Self::Blocking => BLOCKING,
+            Self::Clients => CLIENTS,
         }
     }
 }
@@ -473,6 +478,109 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 #: }}}
 "#;
 
+const CLIENTS: &str = r#"#: clients.toml - who is asking, by name.
+#:
+#: Shared. In a cluster every node runs the same copy of this file, because a
+#: client is policy rather than a fact about one machine.
+#:
+#: This file holds entries and no settings, so it ships empty: every query is the
+#: client called default until you name a client here. Every entry below is an
+#: example inside this prose.
+#:
+#: What a name is for: you read it instead of an address. Nothing reads these
+#: names yet, so a name changes no answer and no log row so far. This build
+#: reads the file and holds you to it, which is what a later release needs.
+
+#: One client {{{
+
+#: A client is a name and the ways to recognize it. Each one is a table with a
+#: name and at least one selector:
+#:
+#:     [[client]]
+#:     name = "kids-tablet"
+#:     addresses = ["192.168.1.42"]
+#:
+#:     [[client]]
+#:     name = "guest-network"
+#:     subnets = ["192.168.20.0/24", "2001:db8:20::/64"]
+#:
+#:     [[client]]
+#:     name = "iot"
+#:     arrived_on = ["10.0.5.53"]
+#:
+#: The name is yours to choose. Lower case letters, digits and hyphens, 40 bytes
+#: at most, and no two clients share one. The name default is taken: it is what
+#: every query that matches no selector is called.
+#:
+#: addresses are source addresses, of either family, one machine each.
+#:
+#: subnets are prefixes, written with the bits after `/`. A bare address is a
+#: range of one. A prefix is the link rather than the device, so every machine on
+#: it is the same client. It is also what catches an IPv6 phone tomorrow: a phone
+#: with privacy addresses changes its address every day and keeps its /64.
+#:
+#: arrived_on names addresses this server listens on. A query sent to one of them
+#: is this client, whatever address it came from, unless an addresses or subnets
+#: entry claims the asking address: those two ranks are read first. This is how
+#: you say "the guest link" on a machine with an address per link. It works only
+#: against the addresses node.toml names one at a time, because a wildcard listener
+#: cannot say which of its addresses a packet arrived on.
+#:
+#: One client can name all three, and a client with none of them is refused: no
+#: query can ever be it.
+#:
+#: This server carries 256 clients, and one client carries 64 selectors.
+
+#: }}}
+
+#: Which selector wins {{{
+
+#: A query can match more than one client. The order is fixed, and it is not the
+#: order of this file:
+#:
+#:   1. An exact address.
+#:   2. The longest matching subnet, by the number of bits.
+#:   3. An arrived_on address.
+#:   4. default, which every unmatched query gets.
+#:
+#: Most specific first. Moving two blocks in this file changes nothing, which is
+#: what makes the file reviewable.
+
+#: }}}
+
+#: What this file refuses {{{
+
+#: The order above works only where the lookup holds one client per key. So a file
+#: is refused, with both clients named, when it holds any of these:
+#:
+#:   Two clients naming one address.
+#:   Two clients naming one subnet, however each is spelled.
+#:   Two clients naming one arrived_on address.
+#:   One client naming an address that another names as a whole subnet, such as
+#:   10.0.0.1 and 10.0.0.1/32, which is one address written two ways.
+#:
+#: Two more are about the name rather than about a selector, so no rank comes into
+#: them: two clients with one name, and a client called default.
+#:
+#: One client that names one selector twice is refused as well. That message names
+#: the one client and says one entry is enough, because one block is all you edit.
+#:
+#: Two selectors are refused for a different reason. A /0 subnet matches every
+#: address of its family, which is what default already means. It also hides every
+#: arrived_on selector, because a subnet is read first. A link-local IPv6 address,
+#: such as fe80::1, names a different machine on every link, so a rule about it is
+#: a rule nobody can read. It is refused in all three lists, and so is a subnet
+#: that holds the whole of fe80::/10, such as fe00::/8. An IPv4 link-local
+#: address, such as 169.254.1.5, names one machine the way any other IPv4 address
+#: does, so this server takes it.
+#:
+#: An address with a bit set outside its own prefix is refused as well.
+#: 192.168.1.42/24 is rounded down to 192.168.1.0/24 by nothing here: write the
+#: one you mean.
+
+#: }}}
+"#;
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -789,6 +897,54 @@ mod tests {
         let checked = crate::Blocking::validate(raw, Path::new("blocking.toml"))
             .unwrap_or_else(|error| panic!("{error}\n{text}"));
         assert!(!checked.sources().is_empty(), "the examples name no source");
+    }
+
+    /// `clients.toml`'s prose states the two counts the code enforces.
+    ///
+    /// The same reason as `blocking.toml`: this file has no settings, so the range test above
+    /// finds nothing, and both numbers are still numbers somebody plans against. The sentence
+    /// is matched rather than the bare number, so a file that swapped the two limits fails.
+    #[test]
+    fn the_clients_prose_states_its_limits() {
+        let text = ConfigFile::Clients.default_text();
+        let clients = format!("carries {} clients", crate::clients::MAX_CLIENTS);
+        let selectors = format!("carries {} selectors", crate::clients::MAX_SELECTORS);
+        for said in [&clients, &selectors] {
+            assert!(
+                text.contains(said.as_str()),
+                "clients.toml never says \"{said}\""
+            );
+        }
+    }
+
+    /// The examples in `clients.toml` are examples this build accepts.
+    ///
+    /// Together, rather than one at a time, because the file refuses two clients that collide
+    /// and the prose shows three clients side by side. A set of examples that would be refused
+    /// as one file teaches somebody to write a revision the server will not take.
+    ///
+    /// The gathered lines are the ones indented five spaces inside the prose. The numbered list
+    /// of the precedence and the list of refusals are indented three, so they stay out of this.
+    #[test]
+    fn every_example_in_clients_is_one_this_build_accepts() {
+        let mut text = String::new();
+        for line in ConfigFile::Clients.default_text().lines() {
+            if let Some(rest) = line.strip_prefix("#:     ") {
+                text.push_str(rest);
+                text.push('\n');
+            }
+        }
+        assert!(text.contains("[[client]]"), "no example was gathered");
+
+        let raw: crate::raw::Clients =
+            toml::from_str(&text).unwrap_or_else(|error| panic!("{error}\n{text}"));
+        let checked = crate::Clients::validate(raw, Path::new("clients.toml"))
+            .unwrap_or_else(|error| panic!("{error}\n{text}"));
+        assert_eq!(
+            checked.declared(),
+            3,
+            "the prose shows three clients, and one selector each kind"
+        );
     }
 
     /// Two files cannot share a name, or the second would overwrite the first.
