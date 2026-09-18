@@ -103,15 +103,31 @@ That check is the cross-file validation phase 03 deferred to this phase
 becomes current, so a typo in a source name never reaches the query path. Both files are in one
 generation, so the check has both in front of it.
 
-The same check refuses a client naming a group that does not exist, and a group named twice.
+The implementation is `crates/config/src/cross_file.rs`, and three places call it.
+`command::validate` is the write path, and every command, every adoption and every start go
+through it. It runs the check last, because each file has to be a file before it can disagree
+with another. `load` in the same crate reads a configuration root as one set. `check_set` takes
+names and text with no directory to read, which is what a restore has: it checks the staged
+copy, so an archive this build cannot run on replaces nothing.
+
+`ariadne config validate` reads one file, so it cannot see this refusal. The manual says so on
+the page that lists it.
+
+The message names the group, the id, and the ids `blocking.toml` defines. It cuts that list at
+eight and counts the rest, because sixty-four ids of forty characters is over two kilobytes in
+one log line.
+
+A client naming a group that does not exist, and a group named twice, are both refused in
+`clients.toml` alone. Neither needs a second file, so neither is here.
 
 A source that exists and is **disabled** is not an error. A group keeps naming it, the group's
 record says the source is off, and nothing is tested against it. Disabling a list for an
 afternoon is a normal thing to do, and it must not need an edit in a second file.
 
 Renaming a source needs both files to change together, and the way to do that is worth writing
-down. Through the API it is one `Batch` payload, which is one revision
-(`03-config-store-and-api/04-command-write-path.md`). By hand it is three steps: add the new id
+down. A `Batch` payload is one revision over two files
+(`03-config-store-and-api/04-command-write-path.md`). No route builds one yet, and that is an
+open task in `09-http-api.md`. By hand it is three steps: add the new id
 in `blocking.toml`, switch the groups in `clients.toml`, then delete the old id. The watcher
 makes one revision per file it sees change, so a rename done as two edits has an intermediate
 revision that fails this check. Review found that, and the answer is the sequence rather than a
@@ -363,13 +379,16 @@ A group's own entries are compiled while the generation is checked, the same as 
       the key.
 - [x] `group` on a client, and the implicit `default` group behaving as `sources = "all"`.
       A `[[group]]` named `default` replaces that group rather than adding a second one.
-- [ ] The cross-file check: a group naming a source `blocking.toml` does not define, and the
+- [x] The cross-file check: a group naming a source `blocking.toml` does not define, and the
       refusals that need both files in front of them. Each is a refused revision naming both
       sides. This closes the task phase 03 left in `03-generations.md`. The two refusals inside
       one file are done: a group named twice, and a client naming a group this file does not
-      declare.
+      declare. The check is `cross_file.rs`. `command::validate` calls it before the flip and
+      on every start. `load` calls it on a configuration root, and a restore calls
+      `check_set` on the staged copy.
 - [ ] A group naming a disabled source is not refused, and the group's record says the source is
-      off.
+      off (needs the disable switch from `02-atomic-list-compilation.md`). This build has no way
+      to disable one source, so there is nothing yet for a group to name.
 - [ ] `GroupConfig` and `Selection` in `config`, `Group` and `Groups` in `pipeline`, `Rules` in
       `blocklist` and `Blocked` in `core`. Nothing in `config` names a type inside `pipeline`.
       The `config` half is done. `Checked` holds the clients and the groups of one file, and a

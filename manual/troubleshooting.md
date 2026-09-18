@@ -115,6 +115,42 @@ The whole list:
 A refused hand edit leaves the last good configuration serving, the same as every other file.
 `ariadne config validate clients.toml` gives the same answer before the server sees it.
 
+## A group naming a source that is not there
+
+One refusal reads two files. A `[[group]]` in `clients.toml` names source ids, and
+`blocking.toml` defines them. Neither file alone can see a typo in the other. The message names
+the group, the id you wrote and the ids that file defines:
+
+```
+ariadne: ./data/config/clients.toml, setting group.kids.sources: names the source add, and no [[source]] in blocking.toml defines it. The sources it defines are ads
+```
+
+A file with many sources gets a short list and a count, so one refusal is not a page of ids.
+`sources = "all"` names no id and is never refused this way.
+
+To rename a source, take these three steps in this order:
+
+1. Add the new id in `blocking.toml`.
+2. Switch the groups in `clients.toml` to the new id.
+3. Delete the old id from `blocking.toml`.
+
+Delete the old id first and you get a revision where a group names an id that is gone. That
+revision is refused. `ariadne config validate` reads one file, so it cannot see this refusal.
+The server and the API see it, and the last good configuration keeps serving. A restore sees it
+in the archive it staged, and it replaces nothing.
+
+The rest of the group refusals read `clients.toml` alone:
+
+| The file says                                  | Why it is refused                                          |
+| ---------------------------------------------- | ---------------------------------------------------------- |
+| A `[[group]]` with no `sources` key             | A group says which lists it tests against                  |
+| A `sources` word that is not `"all"`            | One word is allowed, and a list of ids is the other form   |
+| One group name twice, `default` included        | A name has to point at one group                           |
+| One source id twice inside one group            | One entry is enough                                        |
+| A `group` key naming no `[[group]]` in the file | A client runs the policy of a group that exists            |
+| `block_v4` or `block_v6` with no `mode = "address"` | Those addresses only mean something in that mode       |
+| More than 64 groups, or more than 64 sources in one group | The counts are bounded, and the message names both numbers |
+
 ## Two rules that cannot both hold
 
 `upstream_timeout_ms` must not outlive `resolution_deadline_ms`, and `minimum_ttl` must not
