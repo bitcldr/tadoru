@@ -190,7 +190,8 @@ stays because it is one line in a file and it does not need a group.
 A bypassed client's query is logged like any other, and the row says why it was not blocked.
 Empty block columns cannot say that, because a query nobody blocked has empty block columns
 too. So the query log gains one column in this feature, `policy`, holding `applied`,
-`bypassed` or `disabled`. It is an append-only migration on `telemetry.sqlite`, which is what
+`bypassed` or `disabled`. `06-client-groups.md` adds a fourth value, `group-off`, for a group
+that tests nothing. It is an append-only migration on `telemetry.sqlite`, which is what
 `03-config-store-and-api/08-state-stores.md` already does for a schema change. Review found that the first
 draft claimed an answer the row cannot give.
 
@@ -261,8 +262,8 @@ The columns exist and are empty until this phase
 | Column         | Holds                                                               |
 | -------------- | ------------------------------------------------------------------- |
 | `source`       | `blocked`                                                           |
-| `policy`       | `applied`, `bypassed` or `disabled`, the column this feature adds   |
-| `block_group`  | `default` until `06-client-groups.md` builds groups                 |
+| `policy`       | `applied`, `bypassed` or `disabled`, and `group-off` from a group   |
+| `block_group`  | The group whose policy applied, `default` where none claimed it      |
 | `block_origin` | `source`, `baseline`, `group`, `regex`, `canary` or `private-relay` |
 | `block_list`   | The source id, where the origin is a source. Empty otherwise        |
 | `block_rule`   | The rule this server compiled, as `name` or `*.name`                |
@@ -385,7 +386,8 @@ server already promises.
       columns are on `/api/queries` as well, and the privacy filter clears `block_rule` beside
       the name rather than clearing the list and the group, which carry no name.
 - [x] The `policy` column on `telemetry.sqlite`, as an append-only migration, holding
-      `applied`, `bypassed` or `disabled`. `applied` is a query the test ran for, whichever way
+      `applied`, `bypassed` or `disabled`. `06-client-groups.md` added `group-off` to it, for a
+      group with `blocking = false`. `applied` is a query the test ran for, whichever way
       it answered. The other two say why it did not run at all. The column arrives with a
       default, because this is the first one added to a table the first migration already
       shipped.

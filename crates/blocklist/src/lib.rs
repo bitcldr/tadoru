@@ -92,38 +92,42 @@ impl BlocklistError {
     }
 }
 
-/// What one rule set and its sources say about one name.
+/// What some tiers of entries and their sources say about one name.
 ///
-/// The order is the one `01-blocklist-engine.md` sets, over one tier of entries and its
-/// sources:
+/// The order is the one `01-blocklist-engine.md` sets and `06-client-groups.md` extends:
 ///
-/// 1. Every allow rule that is not scoped to one source: the tier's own, and any source
-///    whose exceptions are global. A hit here ends the test.
-/// 2. The tier's own block rules, and then each source in the order the configuration names
-///    them. A source answers for itself, so its own allow rules cancel its own block rules
-///    and nothing else.
+/// 1. Every allow rule that is not scoped to one source: each tier's own, narrowest tier
+///    first, and any source whose exceptions are global. A hit here ends the test.
+/// 2. The block rules of each tier, narrowest first, and then each source in the order the
+///    configuration names them. A source answers for itself, so its own allow rules cancel
+///    its own block rules and nothing else.
 ///
-/// So a name blocked by a malware list and allowed by an advertising list is still blocked,
-/// and a name allowed by the tier is answered whatever any list says.
+/// So a name blocked by a malware list and allowed by a tier is still answered, and a name
+/// blocked by a malware list and allowed by an advertising list is still blocked.
 ///
-/// This is one tier. `06-client-groups.md` runs a group tier and a baseline tier, and puts
-/// the disable switch, the bypass list and the patterns of `07-regex-rules.md` around them.
-/// A group allow beats a baseline block, which this cannot express with one `manual` set, so
-/// that composition calls the primitives (`Rules::allows`, `Rules::blocks`, `Compiled`)
-/// rather than this function. This is here for a single tier: the pipeline blocking test and
-/// the benchmark.
+/// `entries` is narrowest first, which is what makes a group allow beat a baseline block:
+/// every allow is read before any block. The first version took one `Rules`, and the group
+/// tier of `06-client-groups.md` is the second one. The switch and the bypass list stay
+/// outside, around the call.
+///
+/// The patterns of `07-regex-rules.md` cannot stay outside. An allow pattern has to be read
+/// before every block, so that feature adds a pattern tier to this function rather than
+/// reading this answer again afterwards. Found by review, which called the static order a
+/// thing to say out loud before the next feature meets it.
 pub fn decide<'a>(
-    manual: &'a Rules,
+    entries: &[&'a Rules],
     sources: impl IntoIterator<Item = &'a Compiled>,
     key: &Key,
 ) -> Decision<'a> {
-    if let Some(hit) = manual.allows(key) {
-        return Decision::Allowed(hit);
+    for tier in entries {
+        if let Some(hit) = tier.allows(key) {
+            return Decision::Allowed(hit);
+        }
     }
 
     // The first block found, kept while the walk goes on. A global allow in a later source
     // cancels it, so this cannot answer until every source has been asked.
-    let mut blocked = manual.blocks(key);
+    let mut blocked = entries.iter().find_map(|tier| tier.blocks(key));
     for source in sources {
         if source.scope == Exceptions::Global
             && let Some(hit) = source.allows(key)
@@ -192,11 +196,38 @@ mod tests {
         let malware = source("malware", "clicks.example.com\n", Exceptions::Source);
         let rules = manual(&[], &["clicks.example.com"]);
 
-        let answer = decide(&rules, [&malware], &key("clicks.example.com"));
+        let answer = decide(&[&rules], [&malware], &key("clicks.example.com"));
         let Decision::Allowed(hit) = answer else {
             panic!("{answer:?}");
         };
         assert_eq!(hit.id, None, "the operator's own entry names no source");
+    }
+
+    /// The narrowest tier's allow rule beats a wider tier's block rule.
+    ///
+    /// The group tier of `06-client-groups.md` against the baseline tier of `blocking.toml`.
+    /// Every allow is read before any block, so the order of the two tiers cannot make a
+    /// block win.
+    #[test]
+    fn a_narrow_allow_entry_beats_a_wide_block_entry() {
+        let group = manual(&[], &["clicks.example.com"]);
+        let baseline = manual(&["clicks.example.com"], &[]);
+
+        let answer = decide(&[&group, &baseline], [], &key("clicks.example.com"));
+        assert!(matches!(answer, Decision::Allowed(_)), "{answer:?}");
+    }
+
+    /// A wider tier still blocks a name the narrower one says nothing about.
+    #[test]
+    fn a_wide_block_entry_holds_where_the_narrow_tier_is_silent() {
+        let group = manual(&[], &["ads.example.net"]);
+        let baseline = manual(&["clicks.example.com"], &[]);
+
+        let answer = decide(&[&group, &baseline], [], &key("clicks.example.com"));
+        let Decision::Blocked(hit) = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(hit.rule(), "*.clicks.example.com");
     }
 
     /// A source's own exception stays in that source unless the configuration makes it
@@ -219,7 +250,7 @@ mod tests {
         let malware = source("malware", "clicks.example.com\n", Exceptions::Source);
 
         let none = Rules::empty();
-        let answer = decide(&none, [&ads, &malware], &key("clicks.example.com"));
+        let answer = decide(&[&none], [&ads, &malware], &key("clicks.example.com"));
         let Decision::Blocked(hit) = answer else {
             panic!("{answer:?}");
         };
@@ -246,7 +277,7 @@ mod tests {
         trusted.counts = counts;
 
         let none = Rules::empty();
-        let answer = decide(&none, [&malware, &trusted], &key("clicks.example.com"));
+        let answer = decide(&[&none], [&malware, &trusted], &key("clicks.example.com"));
         let Decision::Allowed(hit) = answer else {
             panic!("{answer:?}");
         };
@@ -261,7 +292,7 @@ mod tests {
         let second = source("second", "ads.example.com\n", Exceptions::Source);
 
         let none = Rules::empty();
-        let answer = decide(&none, [&first, &second], &key("img.ads.example.com"));
+        let answer = decide(&[&none], [&first, &second], &key("img.ads.example.com"));
         let Decision::Blocked(hit) = answer else {
             panic!("{answer:?}");
         };
@@ -275,7 +306,7 @@ mod tests {
         let ads = source("ads", "ads.example.com\n", Exceptions::Source);
         let malware = source("malware", "bad.example.net\n", Exceptions::Source);
         assert_eq!(
-            decide(&Rules::empty(), [&ads, &malware], &key("example.org")),
+            decide(&[&Rules::empty()], [&ads, &malware], &key("example.org")),
             Decision::Unlisted
         );
     }

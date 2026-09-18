@@ -57,7 +57,8 @@ claim the whole of what the client waited.
 The last five are empty until phase 04 and the columns exist now. Adding a
 column later is a migration; having the shape right from the start is free.
 
-Phase 04 adds one more, `policy`, holding `applied`, `bypassed` or `disabled`.
+Phase 04 adds one more, `policy`, holding `applied`, `bypassed`, `disabled` or
+`group-off`.
 This file did not foresee that one. It says why a query was **not** blocked, and
 empty block columns cannot tell a bypassed client from a query no rule matched
 (`04-blocking-and-first-deploy/04-blocking-responses.md`). It arrives as an
