@@ -156,21 +156,140 @@ pub struct Settings {
     /// Behind an `Arc` so a query reads the table and never copies it. The copy happens
     /// once, where the binary builds these settings for a revision.
     pub clients: Arc<ariadne_core::Clients>,
+    /// What each group blocks, numbered the way the client table's group ids count
+    /// (`06-client-groups.md`).
+    ///
+    /// Behind an `Arc` for the reason the table is: a query reads it and copies nothing.
+    pub groups: Arc<Groups>,
 }
 
-/// What a revision says about blocking.
+impl Settings {
+    /// The policy this query runs under.
+    ///
+    /// Two array reads after the address lookup: the client's group, and the group itself
+    /// (`06-client-groups.md`).
+    ///
+    /// The `default` group where the table and the group list disagree about how many
+    /// groups there are. Both come from one file, checked together, so a snapshot cannot
+    /// disagree with itself. A caller that builds `Settings` by hand can, and the group
+    /// every unnamed client is in is the answer that surprises an operator least.
+    pub fn group_of(&self, client: ariadne_core::ClientId) -> &Group {
+        let id = self.clients.group_of(client).unwrap_or_default();
+        self.groups.at(id)
+    }
+}
+
+/// Every group of one revision, as a request reads them.
+///
+/// The default group is its own field rather than the first element of the vector. Every
+/// revision has that group, and a `Groups` with an empty vector would make
+/// [`GroupId::DEFAULT`](ariadne_core::GroupId::DEFAULT) name nothing. So the type carries
+/// the invariant instead of a comment asking a builder to keep it.
+///
+/// `06-client-groups.md` sketched one vector and a `default: GroupId` beside it. That field
+/// is always zero, so it says nothing the constant does not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Groups {
+    default: Group,
+    /// Every group the file declares past the default one, in the order the ids number
+    /// them. Index zero here is group id one.
+    rest: Vec<Group>,
+}
+
+impl Groups {
+    /// The groups of one revision, the default one first.
+    #[must_use]
+    pub fn new(default: Group, rest: Vec<Group>) -> Self {
+        Self { default, rest }
+    }
+
+    /// One group, or the default group for an id past the end of this list.
+    ///
+    /// No `Option`, because a query has to be answered. The id comes from the client table
+    /// of the same revision, so the fallback is unreachable inside a published snapshot.
+    #[must_use]
+    pub fn at(&self, id: ariadne_core::GroupId) -> &Group {
+        match id.index().checked_sub(1) {
+            None => &self.default,
+            Some(index) => self.rest.get(index).unwrap_or(&self.default),
+        }
+    }
+
+    /// How many groups there are, the default one included.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.rest.len() + 1
+    }
+
+    /// Never true. It is here because a type with a `len` and no `is_empty` is a lint.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+}
+
+impl Default for Groups {
+    /// The default group alone, blocking every baseline entry and no list.
+    fn default() -> Self {
+        Self::new(Group::default(), Vec::new())
+    }
+}
+
+/// What one group blocks, as a request reads it.
+///
+/// The `config` half of this is `config::clients::GroupConfig`, which holds the sources as
+/// the file named them. Here they are keys into the refresh task's map, resolved where the
+/// snapshot becomes settings: `sources = "all"` is every source of the revision, and a
+/// source added tomorrow is a new revision that builds this again
+/// (`06-client-groups.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// What the group is called, which is what a log row carries.
+    pub name: ariadne_core::GroupName,
+    /// The keys that find this group's compiled content, in the order the group named the
+    /// sources. Two groups naming one list hold two keys that resolve to one set.
+    pub sources: Vec<blocklist::SourceKey>,
+    /// Whether anything is tested for this group at all.
+    pub blocking: bool,
+    /// The names this group blocks and allows of its own, above the baseline entries.
+    pub entries: Arc<blocklist::Rules>,
+    /// What a blocked answer is for this group.
+    ///
+    /// Resolved, unlike the `Option` in `config`: the group's own three keys where it wrote
+    /// them, and the `blocking.toml` answer where it did not. One file cannot read the
+    /// other, and the binary reads both.
+    pub blocked: ariadne_core::Blocked,
+}
+
+impl Default for Group {
+    /// The `default` group as a file that declares nothing gives it.
+    ///
+    /// No sources, so a caller that builds `Settings` by hand blocks the entries it wrote
+    /// and no list. The binary fills the real key list in from the revision.
+    fn default() -> Self {
+        Self {
+            name: ariadne_core::GroupName::default_group(),
+            sources: Vec::new(),
+            blocking: true,
+            entries: Arc::default(),
+            blocked: ariadne_core::Blocked::default(),
+        }
+    }
+}
+
+/// What a revision says about blocking, for every group.
 ///
 /// The operator's own entries travel here, compiled, because they are configuration
-/// (`01-blocklist-engine.md`). The sources are named rather than carried: the sets themselves
-/// are in the refresh task's map, and this says which of them this revision asked for and what
-/// settings it asked for them under.
+/// (`01-blocklist-engine.md`). Which sources a query tests is not here: a group names those,
+/// and [`Group`] carries the keys (`06-client-groups.md`). The first version held one source
+/// list beside the entries, which was the list of the one group there was.
+///
+/// What a blocked answer is is not here either, for the same reason. It was, and then a
+/// group could write its own, so [`Group::blocked`] holds the resolved value and nothing
+/// read the copy here. Found by review: one fact in two fields is one fact that can
+/// disagree with itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocking {
-    /// What to answer for a name a rule blocks.
-    ///
-    /// One value rather than a mode beside optional addresses, checked where the file is read
-    /// (`ariadne_core::Blocked`).
-    pub answer: ariadne_core::Blocked,
     /// How long a blocked answer lives.
     pub ttl: Ttl,
     /// Whether a TXT question about a blocked name answers with the list and the rule.
@@ -178,27 +297,24 @@ pub struct Blocking {
     /// A client address or subnet no rule ever blocks.
     pub bypass: Vec<ariadne_core::IpNet>,
     /// The operator's own block and allow entries, which beat every list.
+    ///
+    /// The baseline tier: it applies to every group that tests anything, and a group's own
+    /// entries are read before it (`06-client-groups.md`). The word baseline rather than
+    /// global, because a group allow entry cancels one of these.
     pub entries: Arc<blocklist::Rules>,
-    /// The sources this revision names, in the order it names them. A key is the id and the
-    /// fingerprint of the settings the source was named under, so a set compiled under other
-    /// settings is a set this revision cannot find
-    /// (`02-atomic-list-compilation.md`).
-    pub sources: Vec<blocklist::SourceKey>,
 }
 
 impl Default for Blocking {
-    /// Nothing blocked, answered the way a file that names nothing asks for.
+    /// No entries and nobody bypassed, which is what a file that names nothing gives.
     ///
     /// Hand-written because a `Ttl` has no default: zero seconds is a lifetime somebody means, and
     /// deriving it would have made "nothing said" and "cache this for no time" the same value.
     fn default() -> Self {
         Self {
-            answer: ariadne_core::Blocked::default(),
             ttl: BLOCKED_TTL,
             report: true,
             bypass: Vec::new(),
             entries: Arc::default(),
-            sources: Vec::new(),
         }
     }
 }
@@ -213,6 +329,7 @@ impl Default for Settings {
             store_clients: true,
             blocking: Blocking::default(),
             clients: Arc::default(),
+            groups: Arc::default(),
         }
     }
 }
@@ -585,11 +702,23 @@ impl DnsService {
         // `decide` itself, which awaits nothing and answers from memory. Found by review.
         let deadline = tokio::time::Instant::now() + policy.settings.deadline;
 
+        // Who asked, once for the whole query. Both the policy below and the row further down
+        // need it, and it used to be resolved inside the row: a group decides what a query is
+        // answered, so the lookup belongs ahead of the decision rather than inside the log
+        // (`06-client-groups.md`). The id never leaves this query, because a later revision
+        // numbers the table again.
+        let client = policy.settings.clients.of(&ctx.observed());
+        // And the policy that client runs under, read from the same snapshot.
+        let asker = Asker {
+            client,
+            group: policy.settings.group_of(client),
+        };
+
         // Whether the blocking policy applied to this query, decided before anything is
         // awaited, so the timeout below can only cancel resolving the answer and never the
         // decision that was already made. Found by review, which is why `decide` is
         // synchronous and separate from the timed call.
-        let (answer, applied) = match self.decide(&request, &ctx, &policy) {
+        let (answer, applied) = match self.decide(&request, &ctx, &policy, asker) {
             (Some(answer), applied) => (answer, applied),
             (None, applied) => {
                 let answer = match tokio::time::timeout_at(
@@ -697,6 +826,7 @@ impl DnsService {
                 &response,
                 &ctx,
                 &policy.settings,
+                asker,
                 outcome,
                 waited,
             ));
@@ -735,6 +865,7 @@ impl DnsService {
         request: &Message<'a>,
         ctx: &QueryContext,
         policy: &Arc<Policy>,
+        asker: Asker<'_>,
     ) -> (Option<Answer<'a>>, state::telemetry::Policy) {
         // An EDNS version we do not implement is answered with BADVERS and
         // nothing else (RFC 6891 section 6.1.3). The response advertises
@@ -798,7 +929,7 @@ impl DnsService {
         // A dynamic update or a two-question message never reaches here, because the checks
         // above answer those. A blocked answer to one of them is a protocol error dressed as
         // policy.
-        self.blocked(question, ctx.client.ip(), policy)
+        self.blocked(question, ctx.client.ip(), asker.group, policy)
     }
 
     /// Everything the blocking test let through: the local zone this server holds, or the
@@ -896,10 +1027,15 @@ impl DnsService {
     /// One read of the compiled sets and one key, whatever the answer. The key is built once
     /// and passed to every set, so a server with five sources reverses the name once
     /// (`01-blocklist-engine.md`).
+    ///
+    /// Steps 2 to 5 of the order `06-client-groups.md` sets. Step 1 is the switch, which
+    /// `decide` reads before this: an operator who turned blocking off means off for
+    /// everybody, group by group included.
     fn blocked<'a>(
         &self,
         question: &Question<'a>,
         client: std::net::IpAddr,
+        group: &Group,
         policy: &Arc<Policy>,
     ) -> (Option<Answer<'a>>, state::telemetry::Policy) {
         let blocking = &policy.settings.blocking;
@@ -910,7 +1046,13 @@ impl DnsService {
         if blocking.bypass.iter().any(|net| net.contains(client)) {
             return (None, state::telemetry::Policy::Bypassed);
         }
-        if blocking.entries.is_empty() && blocking.sources.is_empty() {
+        // Then the group, which is the third way to answer without testing anything. Its own
+        // value in the log rather than `bypassed`: an operator who turned this group off
+        // edits `clients.toml`, and one who wrote the bypass list edits `blocking.toml`.
+        if !group.blocking {
+            return (None, state::telemetry::Policy::GroupOff);
+        }
+        if group.entries.is_empty() && blocking.entries.is_empty() && group.sources.is_empty() {
             return (None, state::telemetry::Policy::Applied);
         }
 
@@ -921,14 +1063,14 @@ impl DnsService {
         };
 
         let held = self.sources.load();
-        // The sets this revision asked for, in the order it named them, looked up by the key
+        // The sets this group asked for, in the order it named them, looked up by the key
         // that carries the fingerprint. A set compiled under other settings answers to another
         // key, so this finds nothing rather than the wrong thing
         // (`02-atomic-list-compilation.md`).
         //
         // An iterator rather than a collected `Vec`: this runs on every query, and the
         // allocation bought nothing. Found by review.
-        let named = blocking
+        let named = group
             .sources
             .iter()
             .filter_map(|key| held.get(key))
@@ -939,14 +1081,24 @@ impl DnsService {
         let record = self.queries.is_some();
         // And whether the rule in particular is, which is a name.
         let name = policy.settings.store_names;
-        match blocklist::decide(&blocking.entries, named, &key) {
+        // The group's own entries, then the baseline entries, then the group's sources. The
+        // narrow tier first is what lets a group allow a name the baseline blocks
+        // (`06-client-groups.md`).
+        match blocklist::decide(&[&group.entries, &blocking.entries], named, &key) {
             blocklist::Decision::Blocked(matched) => {
                 // The counter a person watches, labelled by whose rule it was. A rule of the
                 // operator's own belongs to no list, so it counts under its own label rather than an
                 // empty one (`blocklist::telemetry`).
+                //
+                // The group label follows `store_clients`, the same as the log column: a counter
+                // per group is behavior per machine where a group holds one machine
+                // (`12-privacy-levels.md`). Found by review.
                 counter!(
                     blocklist::telemetry::BLOCKED,
-                    "group" => blocklist::telemetry::DEFAULT_GROUP,
+                    "group" => match policy.settings.store_clients {
+                        true => group.name.as_str().to_owned(),
+                        false => String::from(blocklist::telemetry::HIDDEN_GROUP),
+                    },
                     "source" => matched
                         .id
                         .map_or_else(
@@ -961,7 +1113,11 @@ impl DnsService {
                         &matched,
                         record,
                         name,
-                        blocking.answer,
+                        // The group's answer. `ttl` and `report` stay global on purpose: a
+                        // lifetime per group is a setting with no question behind it, and the
+                        // report is about what this server tells a device
+                        // (`06-client-groups.md`).
+                        group.blocked,
                         blocking.ttl,
                         blocking.report,
                     )),
@@ -1265,6 +1421,20 @@ struct Outcome {
     policy: state::telemetry::Policy,
 }
 
+/// Who asked, and the policy that client runs under.
+///
+/// One value rather than two arguments, because they are resolved together and read together:
+/// the group comes from the client (`06-client-groups.md`). `Copy`, because it is an index and
+/// a borrow.
+#[derive(Debug, Clone, Copy)]
+struct Asker<'a> {
+    /// Which row of the client table the address resolved to. It never leaves the request,
+    /// because a later revision numbers the table again.
+    client: ariadne_core::ClientId,
+    /// The group that row names.
+    group: &'a Group,
+}
+
 /// One answered query, as the log records it.
 ///
 /// The redaction happens here, where the row is made, and not on the way out:
@@ -1275,6 +1445,7 @@ fn row_for(
     response: &Message<'_>,
     ctx: &QueryContext,
     settings: &Settings,
+    asker: Asker<'_>,
     outcome: Outcome,
     waited: Duration,
 ) -> state::QueryRow {
@@ -1293,24 +1464,18 @@ fn row_for(
         // A row without the address is still a row, so the totals stay right and
         // only the machine is removed.
         client: settings.store_clients.then(|| ctx.client.ip()),
-        // Who asked, by the name the operator wrote (`05-client-identity.md`). Resolved
-        // here rather than earlier, because this is the one place the answer is used and
-        // this runs once per row. A later revision of the table gives a different answer,
-        // which is why the row keeps the name and never the id.
-        //
-        // `decide` runs before this, so a rule that turns on who asked moves the lookup
-        // up to just after the policy loads and hands the id to both. That is what
-        // `06-client-groups.md` needs, and it needs the id rather than the name. Found by
-        // review, which read "one lookup per query" and asked which query.
+        // Who asked, by the name the operator wrote (`05-client-identity.md`). The id was
+        // resolved in `handle`, before the decision, because the group it names decides
+        // what the query is answered (`06-client-groups.md`). The row keeps the name and
+        // never the id, because a later revision numbers the table again.
         //
         // The name and not `Option`: the table answers for every query, and a query
         // nothing matches is the `default` client. So a row with the address stored and
         // no name means an older build wrote it.
         client_name: settings.store_clients.then(|| {
-            let id = settings.clients.of(&ctx.observed());
             settings
                 .clients
-                .name(id)
+                .name(asker.client)
                 .map_or_else(|| String::from(ClientName::FALLBACK), ToString::to_string)
         }),
         name: settings
@@ -1326,9 +1491,13 @@ fn row_for(
         // for must not store the name that matched it either (`12-privacy-levels.md`).
         block_list: blocked.as_ref().and_then(|blocked| blocked.list.clone()),
         block_rule: blocked.as_ref().and_then(|blocked| blocked.rule.clone()),
-        // One group today, and it is the one every client is in
-        // (`04-blocking-responses.md`).
-        block_group: blocked.as_ref().map(|_| String::from("default")),
+        // Whose policy blocked it (`06-client-groups.md`). It follows `store_clients` rather
+        // than `store_names`: a group of one machine is that machine's name, which is the
+        // reason `05-client-identity.md` gives for the address and the client name.
+        block_group: blocked
+            .as_ref()
+            .filter(|_| settings.store_clients)
+            .map(|_| asker.group.name.as_str().to_owned()),
         ..state::QueryRow::new(
             arrived,
             question.map_or(0, |question| question.qtype.value()),
@@ -1903,6 +2072,32 @@ mod tests {
         assert_eq!(message.questions, Message::parse(&query).unwrap().questions);
     }
 
+    /// One set of rules, from the names it blocks and the names it allows.
+    ///
+    /// Every rule is a subtree rule, which is what a line of a published list compiles to.
+    /// One function for a source, for the baseline entries and for a group's own, because all
+    /// three are a `Rules` (`06-client-groups.md`).
+    fn rules_of(block: &[&str], allow: &[&str]) -> (blocklist::Rules, blocklist::Counts) {
+        let mut compiler = blocklist::Compiler::new(blocklist::Reading::default());
+        for name in block {
+            compiler
+                .add(blocklist::Line::Block {
+                    name: blocklist::Name::new(name.as_bytes()).expect("a name"),
+                    subtree: true,
+                })
+                .expect("room for it");
+        }
+        for name in allow {
+            compiler
+                .add(blocklist::Line::Allow {
+                    name: blocklist::Name::new(name.as_bytes()).expect("a name"),
+                    subtree: true,
+                })
+                .expect("room for it");
+        }
+        compiler.finish()
+    }
+
     /// A service whose blocklists hold these names, as one source and the operator's own
     /// entries, with these addresses and subnets bypassing every rule.
     fn blocking(
@@ -1911,46 +2106,12 @@ mod tests {
         own_allow: &[&str],
         bypass: &[&str],
     ) -> DnsService {
-        let compile = |names: &[&str], block: bool| {
-            let mut compiler = blocklist::Compiler::new(blocklist::Reading::default());
-            for name in names {
-                let name = blocklist::Name::new(name.as_bytes()).expect("a name");
-                let line = match block {
-                    true => blocklist::Line::Block {
-                        name,
-                        subtree: true,
-                    },
-                    false => blocklist::Line::Allow {
-                        name,
-                        subtree: true,
-                    },
-                };
-                compiler.add(line).expect("room for it");
-            }
-            compiler.finish()
-        };
-
         // The operator's own entries, block and allow together in one set.
-        let mut own = blocklist::Compiler::new(blocklist::Reading::default());
-        for name in own_block {
-            own.add(blocklist::Line::Block {
-                name: blocklist::Name::new(name.as_bytes()).expect("a name"),
-                subtree: true,
-            })
-            .expect("room for it");
-        }
-        for name in own_allow {
-            own.add(blocklist::Line::Allow {
-                name: blocklist::Name::new(name.as_bytes()).expect("a name"),
-                subtree: true,
-            })
-            .expect("room for it");
-        }
-        let (entries, _) = own.finish();
+        let (entries, _) = rules_of(own_block, own_allow);
 
         let id = blocklist::SourceId::new("ours").expect("an id");
         let inputs = blocklist::Checksum::new([7u8; 32]);
-        let (rules, counts) = compile(source, true);
+        let (rules, counts) = rules_of(source, &[]);
         let compiled = blocklist::Compiled {
             id: id.clone(),
             rules,
@@ -1967,7 +2128,6 @@ mod tests {
             1,
             Settings {
                 blocking: Blocking {
-                    answer: ariadne_core::Blocked::default(),
                     ttl: BLOCKED_TTL,
                     report: true,
                     bypass: bypass
@@ -1975,14 +2135,91 @@ mod tests {
                         .map(|text| ariadne_core::IpNet::parse(text).expect("a valid fixture"))
                         .collect(),
                     entries: Arc::new(entries),
-                    // Registered only when there are rules to hold: an empty `source` list means
-                    // the fast path with no source and no entry at all, which a test needs
-                    // reachable rather than standing in for a source with nothing compiled.
-                    sources: match source.is_empty() {
-                        true => Vec::new(),
-                        false => vec![blocklist::SourceKey::new(id, inputs)],
-                    },
                 },
+                // The default group, holding the one source. Named only when there are rules
+                // to hold: an empty `source` list means the fast path with no source and no
+                // entry at all, which a test needs reachable rather than standing in for a
+                // source with nothing compiled.
+                groups: Arc::new(Groups::new(
+                    Group {
+                        sources: match source.is_empty() {
+                            true => Vec::new(),
+                            false => vec![blocklist::SourceKey::new(id, inputs)],
+                        },
+                        ..Group::default()
+                    },
+                    Vec::new(),
+                )),
+                ..Settings::default()
+            },
+        );
+        service
+    }
+
+    /// One group name, for a test that writes several of them.
+    fn group(name: &str) -> ariadne_core::GroupName {
+        ariadne_core::GroupName::new(name).expect("a name this test wrote")
+    }
+
+    /// A service whose groups this test writes, over one source called `strict`.
+    ///
+    /// The clients are `192.0.2.10` upwards, one per group in the order `groups` returns them:
+    /// `192.0.2.10` is in the first group of the list, which is group id one. Every other
+    /// address is in the `default` group, which names no source here. Each client is named
+    /// after its group, so a row says which group answered twice over.
+    ///
+    /// The closure takes the source key, because a group names its sources by key and only the
+    /// caller knows which group wants that source (`06-client-groups.md`).
+    fn grouped(
+        source: &[&str],
+        baseline_block: &[&str],
+        groups: impl FnOnce(blocklist::SourceKey) -> Vec<Group>,
+    ) -> DnsService {
+        let id = blocklist::SourceId::new("strict").expect("an id");
+        let inputs = blocklist::Checksum::new([11u8; 32]);
+        let (rules, counts) = rules_of(source, &[]);
+        let held = Arc::new(ArcSwap::from_pointee(blocklist::Sources::empty().with(
+            Arc::new(blocklist::Compiled {
+                id: id.clone(),
+                rules,
+                scope: blocklist::Exceptions::Source,
+                counts,
+                inputs,
+            }),
+        )));
+        let written = groups(blocklist::SourceKey::new(id, inputs));
+
+        let mut clients = ariadne_core::Clients::default();
+        for (index, group) in written.iter().enumerate() {
+            let at = ariadne_core::GroupId::at(index + 1).expect("a small group list");
+            let client = clients
+                .add(
+                    ClientName::new(group.name.as_str()).expect("a group name is a client name"),
+                    at,
+                )
+                .expect("a small table");
+            let address = std::net::IpAddr::from([
+                192,
+                0,
+                2,
+                10 + u8::try_from(index).expect("a small group list"),
+            ]);
+            clients
+                .claim_address(address, client)
+                .expect("one address once");
+        }
+
+        let (entries, _) = rules_of(baseline_block, &[]);
+        let service = DnsService::new().with_sources(held);
+        service.reload(
+            1,
+            Settings {
+                blocking: Blocking {
+                    entries: Arc::new(entries),
+                    ..Blocking::default()
+                },
+                clients: Arc::new(clients),
+                groups: Arc::new(Groups::new(Group::default(), written)),
                 ..Settings::default()
             },
         );
@@ -2016,6 +2253,16 @@ mod tests {
         Message::parse(&out)
             .expect("a response this server wrote")
             .into_owned()
+    }
+
+    /// What a service is running, for a test that reloads with one field changed.
+    ///
+    /// The whole value rather than the blocking half of it. Which names are tested lives in
+    /// two fields now, the baseline entries and the group's own
+    /// (`06-client-groups.md`), and a test that carried one of them across a reload lost the
+    /// other one quietly.
+    fn settings_of(service: &DnsService) -> Settings {
+        service.policy.load().settings.clone()
     }
 
     /// A name a source blocks answers with the null address, and so does a name under it.
@@ -2800,16 +3047,21 @@ mod tests {
             2,
             Settings {
                 blocking: Blocking {
-                    answer: ariadne_core::Blocked::default(),
                     ttl: BLOCKED_TTL,
                     report: true,
                     bypass: Vec::new(),
                     entries: Arc::new(blocklist::Rules::empty()),
-                    sources: vec![blocklist::SourceKey::new(
-                        id,
-                        blocklist::Checksum::new([9u8; 32]),
-                    )],
                 },
+                groups: Arc::new(Groups::new(
+                    Group {
+                        sources: vec![blocklist::SourceKey::new(
+                            id,
+                            blocklist::Checksum::new([9u8; 32]),
+                        )],
+                        ..Group::default()
+                    },
+                    Vec::new(),
+                )),
                 ..Settings::default()
             },
         );
@@ -2823,6 +3075,198 @@ mod tests {
             message.rcode(),
             Rcode::NXDOMAIN,
             "a set built for other settings answered a request"
+        );
+    }
+
+    /// Two groups answer one name in two ways, in the same second, out of one revision.
+    ///
+    /// This is the exit criterion of phase 04 (`06-client-groups.md`): the group of the client
+    /// that asked decides, and nothing else changed between the two queries.
+    #[tokio::test]
+    async fn two_groups_answer_one_name_differently() {
+        let service = grouped(&["example.test"], &[], |key| {
+            vec![
+                Group {
+                    name: group("kids"),
+                    sources: vec![key],
+                    ..Group::default()
+                },
+                // The same revision, and this group names no list.
+                Group {
+                    name: group("trusted"),
+                    ..Group::default()
+                },
+            ]
+        });
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+
+        let kids = answer_as(&service, &query, "192.0.2.10").await;
+        assert_eq!(
+            kids.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "the group that names the source was not blocked"
+        );
+
+        let trusted = answer_as(&service, &query, "192.0.2.11").await;
+        assert_eq!(
+            trusted.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            "a group that names no source was blocked by another group's source"
+        );
+    }
+
+    /// A group with `blocking = false` tests nothing: not its own entries, not the baseline
+    /// entries, and not the source it names. The row reads `group-off` rather than `applied`,
+    /// so a query log cannot look like a name nobody listed.
+    #[tokio::test]
+    async fn a_group_with_blocking_off_tests_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = grouped(&["example.test"], &["example.test"], |key| {
+            vec![Group {
+                name: group("off"),
+                sources: vec![key],
+                blocking: false,
+                entries: Arc::new(rules_of(&["example.test"], &[]).0),
+                ..Group::default()
+            }]
+        })
+        .with_query_log(telemetry.log.clone());
+
+        let message = answer_as(
+            &service,
+            &query_for(b"\x07example\x04test\x00", RecordType::A),
+            "192.0.2.10",
+        )
+        .await;
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            "three rules blocked a name for a group that tests nothing"
+        );
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].policy, state::telemetry::Policy::GroupOff);
+        assert_eq!(
+            rows[0].block_group, None,
+            "nothing blocked the name, so no group owns the answer"
+        );
+    }
+
+    /// A group's own allow entry cancels a baseline block entry, and the baseline still blocks
+    /// a name the group says nothing about. The whole path, rather than `blocklist::decide`
+    /// alone: the two tiers have to arrive in the right order.
+    #[tokio::test]
+    async fn a_groups_allow_entry_beats_a_baseline_block() {
+        let service = grouped(&[], &["example.test", "ads.example.com"], |_| {
+            vec![Group {
+                name: group("trusted"),
+                entries: Arc::new(rules_of(&[], &["example.test"]).0),
+                ..Group::default()
+            }]
+        });
+
+        let allowed = answer_as(
+            &service,
+            &query_for(b"\x07example\x04test\x00", RecordType::A),
+            "192.0.2.10",
+        )
+        .await;
+        assert_eq!(
+            allowed.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            "a baseline block beat the group's allow entry"
+        );
+
+        let blocked = answer_as(
+            &service,
+            &query_for(b"\x03ads\x07example\x03com\x00", RecordType::A),
+            "192.0.2.10",
+        )
+        .await;
+        assert_eq!(
+            blocked.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "one allow entry turned the whole baseline tier off"
+        );
+    }
+
+    /// Each group answers a blocked name with what that group asked for, rather than with the
+    /// `blocking.toml` answer.
+    #[tokio::test]
+    async fn each_group_answers_a_block_its_own_way() {
+        let service = grouped(&["example.test"], &[], |key| {
+            vec![
+                Group {
+                    name: group("kids"),
+                    sources: vec![key.clone()],
+                    blocked: ariadne_core::Blocked::V4(std::net::Ipv4Addr::new(10, 0, 0, 1)),
+                    ..Group::default()
+                },
+                Group {
+                    name: group("guests"),
+                    sources: vec![key],
+                    blocked: ariadne_core::Blocked::NxDomain,
+                    ..Group::default()
+                },
+            ]
+        });
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+
+        let kids = answer_as(&service, &query, "192.0.2.10").await;
+        assert_eq!(
+            kids.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(10, 0, 0, 1))
+        );
+
+        let guests = answer_as(&service, &query, "192.0.2.11").await;
+        assert_eq!(guests.rcode(), Rcode::NXDOMAIN);
+        assert!(guests.answers.is_empty());
+    }
+
+    /// A blocked row names the group that blocked, and names nothing once the operator turns
+    /// client storage off. A group of one machine is that machine's name
+    /// (`12-privacy-levels.md`).
+    #[tokio::test]
+    async fn a_blocked_row_names_the_group_until_clients_go_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = grouped(&["example.test"], &[], |key| {
+            vec![Group {
+                name: group("kids"),
+                sources: vec![key],
+                ..Group::default()
+            }]
+        })
+        .with_query_log(telemetry.log.clone());
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+
+        answer_as(&service, &query, "192.0.2.10").await;
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].block_group.as_deref(), Some("kids"));
+
+        // One field changed, so the group list and the client table are the ones that answered
+        // the first query.
+        service.reload(
+            2,
+            Settings {
+                store_clients: false,
+                ..settings_of(&service)
+            },
+        );
+        answer_as(&service, &query, "192.0.2.10").await;
+
+        // Counted rather than indexed, because the reader returns the newest row first.
+        let rows = wait_for_rows(&telemetry.store, 2);
+        assert!(
+            rows.iter()
+                .all(|row| row.source == state::telemetry::Source::Blocked),
+            "the second query was not blocked"
+        );
+        assert_eq!(
+            rows.iter().filter(|row| row.block_group.is_some()).count(),
+            1,
+            "the group names the machine the operator asked not to store"
         );
     }
 
@@ -2858,8 +3302,7 @@ mod tests {
             1,
             Settings {
                 forwarding: Forwarding::to(vec![upstream]),
-                blocking: service.policy.load().settings.blocking.clone(),
-                ..Settings::default()
+                ..settings_of(&service)
             },
         );
 
@@ -2943,7 +3386,7 @@ mod tests {
     async fn a_cached_answer_does_not_beat_a_rule() {
         let (upstream, asked) = counting_upstream([203, 0, 113, 9]).await;
         let service = blocking(&["ads.example.com"], &[], &[], &[]);
-        let lists = service.policy.load().settings.blocking.clone();
+        let running = settings_of(&service);
 
         // First with nothing blocked, so the real answer lands in the cache.
         service.reload(
@@ -2963,8 +3406,7 @@ mod tests {
             2,
             Settings {
                 forwarding: Forwarding::to(vec![upstream]),
-                blocking: lists,
-                ..Settings::default()
+                ..running
             },
         );
         let after = answer_from(&service, &query).await;
@@ -2991,8 +3433,7 @@ mod tests {
             1,
             Settings {
                 forwarding: Forwarding::to(vec![upstream.clone()]),
-                blocking: service.policy.load().settings.blocking.clone(),
-                ..Settings::default()
+                ..settings_of(&service)
             },
         );
 
@@ -4862,7 +5303,7 @@ mod tests {
         let telemetry = query_log(dir.path());
         let service =
             blocking(&["ads.example.com"], &[], &[], &[]).with_query_log(telemetry.log.clone());
-        let lists = service.policy.load().settings.blocking.clone();
+        let running = settings_of(&service);
 
         for qtype in [RecordType::A, RecordType::AXFR] {
             answer_from(
@@ -4899,8 +5340,7 @@ mod tests {
             2,
             Settings {
                 store_names: false,
-                blocking: lists,
-                ..Settings::default()
+                ..running
             },
         );
         answer_from(

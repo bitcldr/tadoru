@@ -42,8 +42,8 @@ pub const PASSES: &str = "dns_blocklist_passes_total";
 /// Answers blocked, a counter. Labelled by the client group and by the source that held the rule.
 ///
 /// The counter a person actually watches. `source` is `(entries)` for one of the operator's own
-/// rules, because those belong to no list, and `group` is `default` until `06-client-groups.md`
-/// builds the groups: a label added later would break every graph drawn before it.
+/// rules, because those belong to no list. `group` is the group whose policy blocked the answer,
+/// and `(hidden)` where the operator turned `store_clients` off.
 pub const BLOCKED: &str = "dns_blocked_total";
 
 /// The label for a rule that came from the operator's own entries rather than a list.
@@ -53,8 +53,14 @@ pub const BLOCKED: &str = "dns_blocked_total";
 /// does not silently share a line with their own rules. Found by review.
 pub const OWN_ENTRIES: &str = "(entries)";
 
-/// The group label until client groups exist.
-pub const DEFAULT_GROUP: &str = "default";
+/// The group label where the operator asked not to store which machine asked.
+///
+/// A group of one machine is that machine's name, so the label follows `store_clients` the
+/// way the query log column does (`04-blocking-and-first-deploy/06-client-groups.md`). The
+/// label stays rather than going, because a series that loses a label is a graph that breaks.
+/// Brackets, for the reason [`OWN_ENTRIES`] gives: no group can be called this. Found by
+/// review, which read the counter as a way around the switch.
+pub const HIDDEN_GROUP: &str = "(hidden)";
 
 /// Every name, for the tests below.
 #[cfg(test)]

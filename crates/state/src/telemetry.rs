@@ -259,6 +259,13 @@ pub enum Policy {
     Bypassed,
     /// The policy was off for every client, from the disable switch phase 04 finishes.
     Disabled,
+    /// The client's group carries `blocking = false`, so nothing was tested for it
+    /// (`04-blocking-and-first-deploy/06-client-groups.md`).
+    ///
+    /// Its own value rather than `Bypassed`. Three settings turn the test off and an operator
+    /// fixes each one in a different place, so a row that named only two of them sent somebody
+    /// to read the wrong file.
+    GroupOff,
 }
 
 impl Policy {
@@ -267,6 +274,7 @@ impl Policy {
             Self::Applied => "applied",
             Self::Bypassed => "bypassed",
             Self::Disabled => "disabled",
+            Self::GroupOff => "group-off",
         }
     }
 
@@ -275,6 +283,7 @@ impl Policy {
             "applied" => Some(Self::Applied),
             "bypassed" => Some(Self::Bypassed),
             "disabled" => Some(Self::Disabled),
+            "group-off" => Some(Self::GroupOff),
             _ => None,
         }
     }
@@ -590,13 +599,14 @@ pub struct QueryLog {
 /// statement of their own choosing.
 ///
 /// One variant covers every database column that holds the same fact. `Client` is who
-/// asked, which is the address and the name `clients.toml` gives it. An operator who
-/// turns off one of them and keeps the other keeps the answer to "which machine".
+/// asked, which is the address, the name `clients.toml` gives it and the group that name
+/// is in. An operator who turns off one of them and keeps the other keeps the answer to
+/// "which machine".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Column {
     /// The name that was asked for.
     Name,
-    /// Who asked: the address, and the client the operator named.
+    /// Who asked: the address, the client the operator named, and that client's group.
     Client,
 }
 
@@ -937,7 +947,8 @@ impl TelemetryStore {
             Column::Client => {
                 "SELECT COUNT(*) FROM queries
                   WHERE client IS NOT NULL
-                     OR client_name IS NOT NULL"
+                     OR client_name IS NOT NULL
+                     OR block_group IS NOT NULL"
             }
         };
         let reader = self.reader()?;
@@ -1305,7 +1316,10 @@ fn redact_column(
     // an operator asked to be gone readable in another column. Found by review.
     //
     // Clearing the client clears the name of the client for the same reason. An address gone
-    // and `kids-tablet` left behind still says which machine asked.
+    // and `kids-tablet` left behind still says which machine asked. The group goes with them,
+    // because a group of one machine is that machine's name
+    // (`04-blocking-and-first-deploy/06-client-groups.md`). Found by review: the write path
+    // held the group to `store_clients` and these two did not.
     let statement = match column {
         Column::Name => {
             "UPDATE queries
@@ -1317,9 +1331,10 @@ fn redact_column(
         }
         Column::Client => {
             "UPDATE queries
-                SET client = NULL, client_name = NULL
+                SET client = NULL, client_name = NULL, block_group = NULL
               WHERE client IS NOT NULL
-                 OR client_name IS NOT NULL"
+                 OR client_name IS NOT NULL
+                 OR block_group IS NOT NULL"
         }
     };
     connection
@@ -1465,7 +1480,12 @@ fn write_batch(
                 row.source.label(),
                 row.upstream,
                 row.dnssec,
-                row.block_group,
+                // The group follows the same switch as the address, because a group of one
+                // machine is that machine's name
+                // (`04-blocking-and-first-deploy/06-client-groups.md`). The request path
+                // leaves it out already, and this is the row that was in the queue when the
+                // operator turned the setting off. Found by review.
+                row.block_group.as_deref().filter(|_| clients),
                 row.block_list,
                 // A rule is a name and so is the name a chain matched, so both follow the same
                 // switch as `name`. Filtering `name` alone let a blocked query that started
@@ -2510,6 +2530,29 @@ mod tests {
         assert_eq!(Column::from_label(""), None);
     }
 
+    /// Every `Policy` value reads back as itself.
+    ///
+    /// A value added without its label writes a row this build cannot read afterwards, and the
+    /// row becomes `unreadable` rather than a policy nobody recognizes. Listed by hand, because
+    /// the point is to fail when somebody adds a variant and forgets one of the two matches.
+    #[test]
+    fn every_policy_survives_its_label() {
+        for policy in [
+            Policy::Applied,
+            Policy::Bypassed,
+            Policy::Disabled,
+            Policy::GroupOff,
+        ] {
+            assert_eq!(
+                Policy::from_label(policy.label()),
+                Some(policy),
+                "{} did not read back",
+                policy.label()
+            );
+        }
+        assert_eq!(Policy::from_label("group off"), None);
+    }
+
     /// A row written after a setting is turned off carries nothing, even when the
     /// row itself was made with the value. That is the query in flight when the
     /// change applied.
@@ -2541,6 +2584,67 @@ mod tests {
         );
         // The client is a separate switch, and it was left on.
         assert!(rows[0].client.is_some());
+    }
+
+    /// The group that blocked a query is who asked, so `store_clients` governs it in every
+    /// place the address is governed: the writer, the count and the redaction.
+    ///
+    /// Found by review. The request path left the group out of a new row, and these three
+    /// paths stored it, counted nothing and cleared nothing
+    /// (`04-blocking-and-first-deploy/06-client-groups.md`).
+    #[test]
+    fn the_group_follows_the_switch_that_the_client_follows() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Clients off, then a row made before the change, carrying the group.
+        let early = opened(dir.path(), Retention::default());
+        early.store.reload(Retention::default(), true, false);
+        early.log.record(QueryRow {
+            block_group: Some(String::from("kids")),
+            ..QueryRow::new(1000, 1, 0, Source::Blocked)
+        });
+        drop(early.writer);
+        let rows = early
+            .store
+            .reader()
+            .unwrap()
+            .between(0, i64::MAX, None, 10)
+            .unwrap()
+            .rows;
+        assert_eq!(rows.len(), 1, "the row went as well as the group");
+        assert_eq!(
+            rows[0].block_group, None,
+            "a group was written after clients went off"
+        );
+
+        // With the switch on, the group is stored, counted and then cleared.
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        telemetry.log.record(QueryRow {
+            block_group: Some(String::from("kids")),
+            ..QueryRow::new(1000, 1, 0, Source::Blocked)
+        });
+        wait_for_rows(&telemetry.store.reader().unwrap(), 1);
+        assert_eq!(
+            telemetry.store.carrying(Column::Client).unwrap(),
+            1,
+            "a group is who asked, with no address in the row"
+        );
+
+        telemetry
+            .log
+            .redact(Column::Client, false, "alice", 3000)
+            .unwrap();
+        assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
+        let rows = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .between(0, i64::MAX, None, 10)
+            .unwrap()
+            .rows;
+        assert_eq!(rows.len(), 1, "the row stays, and only the group goes");
+        assert_eq!(rows[0].block_group, None);
     }
 
     /// The redaction is written down: when, which column, how many rows, and who

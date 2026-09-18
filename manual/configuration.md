@@ -385,9 +385,17 @@ both clients. These are refused too:
 A group is a blocking policy that a set of clients share. Every client is in one group. A
 client with no `group` key is in the group `default`, which every server has.
 
-This build checks a group and applies nothing. The keys below say what each one is for. This
-build reads them and refuses a file that gets one wrong, and it changes no reply. What a group
-blocks reaches the answers in a later release.
+A group decides what a query is tested against. The order is the disable switch first, then
+the `bypass` list of `blocking.toml`, then the group. After that come the allow names, the
+group's own before the ones in `blocking.toml`. A source set to `exceptions = "global"` has
+its own allow lines read here as well, before any block. Then come the block names, the
+group's own before the ones in `blocking.toml`. The group's sources come last, in the order
+the group names them.
+
+So a group `allow` name beats a `block` name in `blocking.toml`. Every allow name is read
+before every block name, so this holds the other way as well: an `allow` name in
+`blocking.toml` beats a group's `block` name. A blocked query's log row names the group that
+blocked it.
 
 ```toml
 [[group]]
