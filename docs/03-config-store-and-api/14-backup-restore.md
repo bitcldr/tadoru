@@ -115,7 +115,10 @@ which is stated plainly rather than discovered at restore time.
 
 Unpack into a staging directory under the state root. Check every checksum. Then check that the staged files are ones this
 server can **run** on. The configuration files in the generations it carries go through
-the same reader the write path uses. Each database is opened, which runs its migrations and refuses a schema
+the same reader the write path uses, one file at a time. The files of one generation then go through the
+checks that need two files (`config::check_set`). A group naming a source no `blocking.toml`
+defines is refused here, rather than after the state root is already replaced. Found by review.
+Each database is opened, which runs its migrations and refuses a schema
 from a newer build. Intact is not the same as usable: an archive that passes its
 checksums and holds a configuration this build cannot read replaces a working
 installation with one that will not start. Found by review.
@@ -424,6 +427,11 @@ Review was right that the layout and the first version of this file disagreed.
 - **An archive with no configuration in it is refused before anything is replaced.**
   There would be nothing to adopt afterwards, and the mark would stay: a state root
   nothing can start.
+- **An archive whose generation files disagree with each other is refused too.** A group
+  in `clients.toml` that names a source `blocking.toml` does not define passes every
+  per-file check. The first version of the preflight ran only those. Such an archive
+  replaced the state root and then failed at the adoption. The mark stayed behind.
+  Found by review.
 - **A backup is refused while the running generation does not match its record**, and
   the message names the rollback that puts it right.
 - **A prerelease suffix is not a version.** `0.2.0-alpha` and `0.2.0` are the same

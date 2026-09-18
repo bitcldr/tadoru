@@ -90,6 +90,10 @@ the archive's generations with the server's own reader, and it opens the control
 the credentials database. So a configuration or a schema this build cannot read is refused
 before anything is replaced.
 
+It also compares the files of one generation against each other. A group that names a source
+`blocking.toml` does not define is refused here too, and nothing in your state root is
+touched. [troubleshooting.md](troubleshooting.md) has that refusal and the way out.
+
 Then it says what it will replace and what it will delete, and replaces nothing. `--yes`
 is what makes it write. Read the deletion list: a file in your state root that the archive
 does not have is a file the restore removes.

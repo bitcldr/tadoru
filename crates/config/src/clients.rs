@@ -481,9 +481,9 @@ pub fn validate(raw: raw::Clients, file: &Path) -> Result<Checked, ConfigError> 
 /// source id one group names twice, which is one entry more than the group needs. More
 /// groups than [`MAX_GROUPS`].
 ///
-/// A source id this file names and `blocking.toml` does not is accepted. This function has
-/// one file, and nothing compares the two yet: the cross-file check is a task of its own in
-/// `06-client-groups.md`, and it is the one `03-generations.md` left open.
+/// A source id this file names and `blocking.toml` does not is accepted here. This function
+/// has one file in front of it, and the comparison needs both, so it lives in `cross_file`
+/// and the write path runs it over the whole set.
 fn groups_of(raw: Vec<raw::Group>, file: &Path) -> Result<Vec<GroupConfig>, ConfigError> {
     let mut groups = vec![default_group()];
     // Whether the file declared `default` itself. Index zero holds that group before the
@@ -553,6 +553,10 @@ fn groups_of(raw: Vec<raw::Group>, file: &Path) -> Result<Vec<GroupConfig>, Conf
 ///
 /// The key is required. An absent key is a group whose author did not say, and the two
 /// answers a server can guess are "everything" and "nothing".
+///
+/// Every refusal names the setting `group.<name>.sources`, the same as the blocked answer
+/// keys beside it. One group's `sources` is a different setting from another's, and the
+/// cross-file check names it the same way (`cross_file`).
 fn selection_of(
     raw: Option<raw::SourceChoice>,
     group: &GroupName,
@@ -561,7 +565,7 @@ fn selection_of(
     let Some(choice) = raw else {
         return Err(ConfigError::invalid(
             file,
-            "sources",
+            &format!("group.{group}.sources"),
             format!(
                 "is missing from the group {group}. Write `sources = \"all\"` for every enabled \
                  source, or name the ids this group uses"
@@ -572,7 +576,7 @@ fn selection_of(
         raw::SourceChoice::Word(word) if word == "all" => Ok(Selection::AllEnabled),
         raw::SourceChoice::Word(word) => Err(ConfigError::invalid(
             file,
-            "sources",
+            &format!("group.{group}.sources"),
             format!(
                 "gives the group {group} the word {word}, and the only word here is `all`. A list \
                  of source ids is the other form"
@@ -582,7 +586,7 @@ fn selection_of(
             if written.len() > crate::blocking::MAX_SOURCES {
                 return Err(ConfigError::invalid(
                     file,
-                    "sources",
+                    &format!("group.{group}.sources"),
                     format!(
                         "gives the group {group} {} sources, and this server carries {}",
                         written.len(),
@@ -595,7 +599,7 @@ fn selection_of(
                 let id = SourceId::new(text).map_err(|problem| {
                     ConfigError::invalid(
                         file,
-                        "sources",
+                        &format!("group.{group}.sources"),
                         format!(
                             "gives the group {group} the source {text}, which is not a source \
                              id: {problem}"
@@ -605,7 +609,7 @@ fn selection_of(
                 if ids.contains(&id) {
                     return Err(ConfigError::invalid(
                         file,
-                        "sources",
+                        &format!("group.{group}.sources"),
                         format!(
                             "gives the group {group} the source {id} twice, and one entry is \
                              enough"

@@ -523,11 +523,12 @@ about the manifest changed.
       It reads every file back against the manifest before returning, because a
       full disk truncates without saying so and a generation first checked at
       startup is one found broken at the worst moment.
-- [ ] Validate the whole set, including agreement between files, before the
+- [x] Validate the whole set, including agreement between files, before the
       flip. The per-file validation is `02-config-files.md`. **Phase 04** is where two
       files first refer to each other: a client group in `clients.toml` names a blocklist
       in `blocking.toml`. Two files that cannot disagree need no check between
-      them.
+      them. Phase 04 built it in `crates/config/src/cross_file.rs`, and the write
+      path calls it last, after every file is a file on its own.
 - [x] `activate`: write the pointer atomically and `fsync` the directory. It
       takes a `Staged` bound to the store that made it, so a generation cannot
       be staged under one store and activated under another.
