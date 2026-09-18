@@ -20,7 +20,8 @@ columns can tell you different things. A query no entry names reads `client_name
 `default`, which
 is the client every other query falls back to. The name and not a number, so a row still
 reads the same after you rewrite the file. A row written before this column existed has no
-name at all, because nothing recorded one.
+name at all, because nothing recorded one. [clients.md](clients.md) has the entries that give
+a name, and the order they are read in.
 
 A blocked row carries three more things: the list that holds the rule, the rule as this server
 compiled it, and the group whose policy applied. The list is empty for one of your own entries
