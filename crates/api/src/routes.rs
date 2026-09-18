@@ -4452,7 +4452,7 @@ mod tests {
             config::Node::default(),
             config::Server::default(),
             blocking_file,
-            config::Clients::default(),
+            config::clients::Checked::default(),
         ));
 
         // One of them serving a set of one rule.
@@ -4577,7 +4577,7 @@ mod tests {
             config::Node::default(),
             config::Server::default(),
             blocking_file,
-            config::Clients::default(),
+            config::clients::Checked::default(),
         ));
 
         let mut records = Records::new();

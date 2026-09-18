@@ -793,7 +793,7 @@ fn build_forwarding(settings: &config::Server) -> Forwarding {
 fn build_settings(
     settings: &config::Server,
     blocking: &config::Blocking,
-    clients: &config::Clients,
+    clients: &config::clients::Checked,
 ) -> pipeline::Settings {
     pipeline::Settings {
         // What this revision blocks. The operator's own entries travel here compiled, and the
@@ -818,7 +818,11 @@ fn build_settings(
         // an `Arc` here, once per revision, the same way the operator's own blocking entries
         // are above. A query then reads the table and copies nothing
         // (`04-blocking-and-first-deploy/05-client-identity.md`).
-        clients: std::sync::Arc::new(clients.clone()),
+        //
+        // The table alone. The group each client is in travels inside it, and what a group
+        // blocks stays in the snapshot until the code that acts on a group reads it
+        // (`04-blocking-and-first-deploy/06-client-groups.md`).
+        clients: std::sync::Arc::new(clients.clients().clone()),
         // Applied where the row is made, so what is not written cannot leak
         // (`12-privacy-levels.md`).
         store_names: settings.store_names(),
@@ -1350,7 +1354,7 @@ mod tests {
             )),
             config::Server::default(),
             config::Blocking::default(),
-            config::Clients::default(),
+            config::clients::Checked::default(),
         );
         let refusal = reload
             .bind_for(&asked)
@@ -1366,7 +1370,7 @@ mod tests {
             node(&format!("listen = [\"{}\"]\napi_listen = \"\"\n", free())),
             config::Server::default(),
             config::Blocking::default(),
-            config::Clients::default(),
+            config::clients::Checked::default(),
         );
         reload
             .bind_for(&allowed)

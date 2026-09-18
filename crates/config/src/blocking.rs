@@ -670,7 +670,11 @@ impl Blocking {
 /// The mode and the two addresses are three keys and one answer. An address written where the mode is
 /// not `address` is a refusal rather than a value nothing reads: an operator who wrote it meant it,
 /// and a setting the server ignores is a setting that lies (`04-blocking-responses.md`).
-fn blocked_of(
+///
+/// `pub(crate)` because a `[[group]]` in `clients.toml` carries the same three keys and has to
+/// answer the same way. That caller names the group by rewriting the setting path of the error,
+/// so these messages serve both files (`06-client-groups.md`).
+pub(crate) fn blocked_of(
     mode: Option<&str>,
     v4: Option<&str>,
     v6: Option<&str>,
