@@ -329,6 +329,7 @@ impl ConfigManager {
             checked.node,
             checked.server,
             checked.blocking,
+            checked.clients,
         ))
     }
 
@@ -888,7 +889,13 @@ impl ConfigManager {
         // generation current with the previous snapshot serving, so the running
         // revision and the reported one disagreed (`07-hot-reload.md`).
         let checked = validate(&files, &self.roots)?;
-        let snapshot = Snapshot::new(revision, checked.node, checked.server, checked.blocking);
+        let snapshot = Snapshot::new(
+            revision,
+            checked.node,
+            checked.server,
+            checked.blocking,
+            checked.clients,
+        );
 
         // What cannot be published, checked before anything moves. A listener
         // that cannot bind is a fact about the machine, and it fails here rather
@@ -1327,7 +1334,7 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
         } else if name == crate::clients::FILE {
             let raw: crate::raw::Clients = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            clients = crate::Clients::validate(raw, &full)?;
+            clients = crate::clients::validate(raw, &full)?;
         }
     }
 
@@ -2253,6 +2260,7 @@ impl ConfigManager {
                 checked.node,
                 checked.server,
                 checked.blocking,
+                checked.clients,
             );
             if let Err(problem) = preflight(&snapshot) {
                 return Ok(Finished::Unservable(problem));

@@ -258,6 +258,29 @@ built while a generation is checked. Nothing in `config` names a type inside `pi
 `03-config-store-and-api/07-hot-reload.md` already works. The binary is where a checked
 configuration becomes a running policy.
 
+The table itself is in `core`, decided during implementation. `pipeline` reads it on the query
+path and cannot depend on `config`, so neither crate can own a type the other names. `core`
+holds the lookup and its invariants. `add` gives a name an id, and three `claim` methods refuse
+a key that is taken. `written_twice` reports the one rule a table cannot hold while it is being
+filled, because either selector can arrive first. `config` holds the keys, the bounds and the
+nine refusals, because a refusal names a file and two clients
+(`00-project/01-architecture.md`).
+
+`claim_subnet` inserts in sorted position rather than sorting at the end. So the table answers
+correctly at every moment, and there is no step a caller can forget.
+
+`ClientId::at` is private to `core`, which is what makes a claimed selector belong to a client
+the table names. The ids another crate holds are the fallback and what `add` gave it. So a
+`claim` method needs no third answer for a number no caller can build. Review asked what stops
+one, and the first version had no answer.
+
+The lookup sits where the log row is made, not in `handle`. That is one lookup per row rather
+than one per query, because a query the log does not take asks nobody who it was. The plan said
+`handle`, before this file had a second reader of the id. `06-client-groups.md` is that reader,
+and it needs the id inside `decide`. When that file lands, the lookup moves up to just after the
+policy loads. The id then goes to `decide` and to the row as an argument, rather than through
+`Outcome`.
+
 ```rust
 /// The clients of one revision, ready to answer "who is this".
 pub struct Clients {
@@ -313,10 +336,20 @@ content is keyed by the source and its settings rather than by a revision number
       mistake rather than a policy. Added during implementation.
 - [x] One client that names one selector twice is refused, and the message names that client
       once. Added during implementation, after review read `default` in that message.
-- [ ] The `client_name` column on `telemetry.sqlite`, as an append-only migration.
-- [ ] `store_clients = false` clears the address, the client name, the group name and every
-      group-owned provenance column. The writer's redaction covers each new column, and a test
-      holds it to that.
+- [x] `Clients` moved from `config` to `core`, and `config` builds it through `add` and the three
+      `claim` methods. Added during implementation: `pipeline` reads the table and cannot name a
+      type inside `config`, which the task list did not say who owns
+      (`00-project/01-architecture.md`).
+- [x] `Clients` in `Snapshot`, carried into `pipeline::Settings` by the binary, and read where
+      the log row is made. That is one lookup per row rather than one per query, and none with
+      `store_clients` off. Added during implementation, because the column below has nothing to
+      write until the pipeline knows who asked.
+- [x] The `client_name` column on `telemetry.sqlite`, as an append-only migration. The name and
+      not the id: an id means nothing after the file changes, and a row outlives its revision.
+- [x] `store_clients = false` clears the address and the client name. The writer's redaction
+      covers both, and a test holds it to that. The group name and the group-owned provenance
+      columns arrive with the groups themselves (`06-client-groups.md`), which is where the rest
+      of this task goes.
 - [ ] `manual/clients.md`: the selectors, the precedence, the refusals, and why an IPv6 device
       needs a stable address. A new page goes in both README tables.
 
@@ -355,6 +388,13 @@ content is keyed by the source and its settings rather than by a revision number
 - **With `store_clients = false` no column names a client or a group.** The address, the client
   name, `block_group` and every group-owned column are empty, and the test reads the row rather
   than the code.
+- **A row carries the name of the client that asked.** A query from an address one client names
+  writes that name, and a query nothing names writes `default`.
+- **A redaction of the client column takes the name with the address.** A row holding a name and
+  no address still counts as carrying a client, so the count an operator reads is not zero while
+  `kids-tablet` is still on the disk.
+- **A database from before the migration opens.** The row it already held reads back with no
+  client name rather than with `default`, because nothing recorded one.
 
 ## References
 

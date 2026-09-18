@@ -21,7 +21,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use std::time::{Duration, Instant};
 
-use ariadne_core::{Generation, NegativeAnswer, Observed, RecordSet};
+use ariadne_core::{ClientName, Generation, NegativeAnswer, Observed, RecordSet};
 use cache::{Cache, TtlLimits};
 use metrics::{counter, histogram};
 use resolver::{InFlight, Joined, Request, Resolution, UpstreamHealth, assemble, cacheable};
@@ -143,10 +143,19 @@ pub struct Settings {
     /// Applied here, where the row is made, because what is not written cannot
     /// leak (`12-privacy-levels.md`).
     pub store_names: bool,
-    /// Whether a row may carry the address that asked.
+    /// Whether a row may carry who asked: the address, and the client name with it.
     pub store_clients: bool,
     /// What this revision blocks.
     pub blocking: Blocking,
+    /// Who each query is, by the address it came from and the address it arrived on.
+    ///
+    /// One lookup per row the query log takes, and the name that comes back is what
+    /// the row holds (`05-client-identity.md`). Not one per query: a query nothing logs
+    /// asks nobody who it was.
+    ///
+    /// Behind an `Arc` so a query reads the table and never copies it. The copy happens
+    /// once, where the binary builds these settings for a revision.
+    pub clients: Arc<ariadne_core::Clients>,
 }
 
 /// What a revision says about blocking.
@@ -203,6 +212,7 @@ impl Default for Settings {
             store_names: true,
             store_clients: true,
             blocking: Blocking::default(),
+            clients: Arc::default(),
         }
     }
 }
@@ -1283,6 +1293,26 @@ fn row_for(
         // A row without the address is still a row, so the totals stay right and
         // only the machine is removed.
         client: settings.store_clients.then(|| ctx.client.ip()),
+        // Who asked, by the name the operator wrote (`05-client-identity.md`). Resolved
+        // here rather than earlier, because this is the one place the answer is used and
+        // this runs once per row. A later revision of the table gives a different answer,
+        // which is why the row keeps the name and never the id.
+        //
+        // `decide` runs before this, so a rule that turns on who asked moves the lookup
+        // up to just after the policy loads and hands the id to both. That is what
+        // `06-client-groups.md` needs, and it needs the id rather than the name. Found by
+        // review, which read "one lookup per query" and asked which query.
+        //
+        // The name and not `Option`: the table answers for every query, and a query
+        // nothing matches is the `default` client. So a row with the address stored and
+        // no name means an older build wrote it.
+        client_name: settings.store_clients.then(|| {
+            let id = settings.clients.of(&ctx.observed());
+            settings
+                .clients
+                .name(id)
+                .map_or_else(|| String::from(ClientName::FALLBACK), ToString::to_string)
+        }),
         name: settings
             .store_names
             .then(|| question.map(|question| question.name.to_string()))
@@ -1638,6 +1668,21 @@ mod tests {
             max_udp_payload: Edns::DEFAULT_PAYLOAD_SIZE,
             received_at: Instant::now(),
         }
+    }
+
+    /// A table of one client, holding one exact address.
+    ///
+    /// Built here rather than read from a file, because `pipeline` cannot name `config`
+    /// and the table is what this crate reads (`05-client-identity.md`).
+    fn named(name: &str, address: &str) -> ariadne_core::Clients {
+        let mut clients = ariadne_core::Clients::default();
+        let id = clients
+            .add(ClientName::new(name).expect("a name this test wrote"))
+            .expect("an empty table takes a name");
+        clients
+            .claim_address(address.parse().expect("valid address"), id)
+            .expect("an empty table takes an address");
+        clients
     }
 
     fn query_for(name: &[u8], qtype: RecordType) -> Vec<u8> {
@@ -4617,6 +4662,78 @@ mod tests {
         assert_eq!(rows[0].client, None);
         assert_eq!(rows[0].name.as_deref(), Some("example.test."));
         assert_eq!(rows[0].answers, 1);
+    }
+
+    /// The one thing this switch must not leave behind.
+    ///
+    /// An address gone and `kids-tablet` still in the row says which machine asked, which
+    /// is the fact the operator turned off (`12-privacy-levels.md`).
+    #[tokio::test]
+    async fn with_clients_off_the_client_name_goes_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = DnsService::new()
+            .with_query_log(telemetry.log.clone())
+            .built_with(Settings {
+                store_clients: false,
+                clients: Arc::new(named("kids-tablet", "192.0.2.1")),
+                ..Settings::default()
+            });
+
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].client, None);
+        assert_eq!(rows[0].client_name, None);
+    }
+
+    /// A row carries the name the operator wrote, which is the point of the file.
+    #[tokio::test]
+    async fn a_row_carries_the_name_of_the_client_that_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = DnsService::new()
+            .with_query_log(telemetry.log.clone())
+            .built_with(Settings {
+                clients: Arc::new(named("kids-tablet", "192.0.2.1")),
+                ..Settings::default()
+            });
+
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].client_name.as_deref(), Some("kids-tablet"));
+    }
+
+    /// A query no selector names is the default client, and the row says so rather than
+    /// leaving the column empty. Empty is what an older build wrote.
+    #[tokio::test]
+    async fn a_client_nothing_names_is_the_default_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = DnsService::new()
+            .with_query_log(telemetry.log.clone())
+            .built_with(Settings {
+                clients: Arc::new(named("office", "198.51.100.7")),
+                ..Settings::default()
+            });
+
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].client_name.as_deref(), Some("default"));
     }
 
     /// A change to the switches applies to the next query, with no restart. That is

@@ -68,6 +68,10 @@ Dependency rules that prevent cycles (from external review):
 - `config` depends on `state`, and `state` never on `config`. The command applier needs
   the control database; the database must not need to know the shape of a TOML file.
   What they share, `CommandId`, `ChangeOrigin` and `CommandState`, lives in `core`.
+- The client table is in `core`, and `clients.toml` is in `config`. `pipeline` reads the table
+  once per query and cannot depend on `config`. So `ariadne_core::Clients` holds the lookup and
+  its invariants. `config` holds the keys, the bounds and the refusals, because a refusal names
+  a file and two clients (`04-blocking-and-first-deploy/05-client-identity.md`).
 
 ## Request flow
 

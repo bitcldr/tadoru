@@ -14,6 +14,14 @@ When the query arrived, which client asked, what was asked for, what was answere
 long this server took, and where the answer came from. The source is `cache`, `forwarded`,
 `local` or `blocked`.
 
+Which client asked is two columns: the address, and the name `clients.toml` gives the client.
+An entry matches by address, by subnet, or by the address the query arrived on. So the two
+columns can tell you different things. A query no entry names reads `client_name` as
+`default`, which
+is the client every other query falls back to. The name and not a number, so a row still
+reads the same after you rewrite the file. A row written before this column existed has no
+name at all, because nothing recorded one.
+
 A blocked row carries three more things: the list that holds the rule, the rule as this server
 compiled it, and the group whose policy applied. The list is empty for one of your own entries
 in `blocking.toml`, because that rule is yours rather than a list's. The group is `default`
@@ -68,6 +76,11 @@ folded from. A question about last month has an answer after those rows are gone
 Turning one off stops new rows carrying that value. What is not written cannot leak: not
 through a backup, not through a stolen disk, and not through a route somebody adds in two
 years.
+
+Each of the two covers every column that holds the same fact. `store_clients` off leaves out
+the address and the client name together, because a row that says `kids-tablet` still says
+which machine asked. `store_names` off leaves out the name asked for and the rule that
+matched it.
 
 Turning a setting off does not erase the rows already there. The answer to that change says
 how many rows still carry the value. Saying nothing leaves you believing the rows are
