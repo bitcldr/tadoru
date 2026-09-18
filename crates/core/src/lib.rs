@@ -5,6 +5,7 @@
 //! reverse). See docs/00-project/01-architecture.md.
 pub mod account;
 pub mod blocked;
+pub mod client;
 pub mod command;
 pub mod identity;
 pub mod ip_net;
@@ -17,6 +18,7 @@ pub mod verifier;
 
 pub use account::{Role, check_display, check_name};
 pub use blocked::Blocked;
+pub use client::{ClientId, ClientName};
 pub use command::{ChangeOrigin, CommandId, CommandState};
 pub use identity::{Delegated, Derived, Identity, Observed};
 pub use ip_net::IpNet;

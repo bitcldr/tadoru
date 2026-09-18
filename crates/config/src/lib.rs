@@ -9,6 +9,7 @@
 pub mod atomic;
 pub mod blocking;
 pub mod check;
+pub mod clients;
 pub mod command;
 pub mod defaults;
 pub mod error;
@@ -31,6 +32,7 @@ pub use command::{
 // for one enum. There stays one definition of it.
 pub use ariadne_core::{ChangeOrigin, CommandId};
 pub use blocking::Blocking;
+pub use clients::Clients;
 pub use defaults::ConfigFile;
 pub use error::ConfigError;
 pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope, Staged};
@@ -118,6 +120,7 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
         node: Node::read(&roots.config.path.join(node::FILE))?,
         server: Server::read(&roots.config.path.join(server::FILE))?,
         blocking: Blocking::read(&roots.config.path.join(blocking::FILE))?,
+        clients: Clients::read(&roots.config.path.join(clients::FILE))?,
     })
 }
 
@@ -131,12 +134,15 @@ pub fn checks_file(path: &Path) -> bool {
     let name = path
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    matches!(name.as_str(), node::FILE | server::FILE | blocking::FILE)
+    matches!(
+        name.as_str(),
+        node::FILE | server::FILE | blocking::FILE | clients::FILE
+    )
 }
 
 /// The files this build checks, for a message that names them.
-pub fn checked_files() -> [&'static str; 3] {
-    [node::FILE, server::FILE, blocking::FILE]
+pub fn checked_files() -> [&'static str; 4] {
+    [node::FILE, server::FILE, blocking::FILE, clients::FILE]
 }
 
 /// Check one config file's text, the way the write path checks it.
@@ -167,6 +173,11 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
             let raw: raw::Blocking = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
             Blocking::validate(raw, path)?;
+        }
+        clients::FILE => {
+            let raw: raw::Clients = toml::from_str(text)
+                .map_err(|error| ConfigError::unparsable(path, &error, text))?;
+            Clients::validate(raw, path)?;
         }
         _ => {}
     }
@@ -237,6 +248,7 @@ pub struct Config {
     pub node: Node,
     pub server: Server,
     pub blocking: Blocking,
+    pub clients: Clients,
 }
 
 /// What `prepare` did.

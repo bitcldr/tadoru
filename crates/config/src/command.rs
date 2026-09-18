@@ -1285,6 +1285,10 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     // Absent is not an error. A generation written before this build has no `blocking.toml`,
     // and it has to start: no sources and no entries block nothing.
     let mut blocking = crate::Blocking::default();
+    // The same for `clients.toml`, and also for a generation that never had one: naming no
+    // client means every query is the default client
+    // (`04-blocking-and-first-deploy/05-client-identity.md`).
+    let mut clients = crate::Clients::default();
 
     for (path, (contents, _)) in files {
         let Some(name) = path.to_str() else { continue };
@@ -1295,7 +1299,8 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
             Err(_)
                 if name == crate::node::FILE
                     || name == crate::server::FILE
-                    || name == crate::blocking::FILE =>
+                    || name == crate::blocking::FILE
+                    || name == crate::clients::FILE =>
             {
                 return Err(CommandError::Invalid(ConfigError::invalid(
                     &roots.config.path.join(path),
@@ -1319,6 +1324,10 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
             let raw: crate::raw::Blocking = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
             blocking = crate::Blocking::validate(raw, &full)?;
+        } else if name == crate::clients::FILE {
+            let raw: crate::raw::Clients = toml::from_str(text)
+                .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
+            clients = crate::Clients::validate(raw, &full)?;
         }
     }
 
@@ -1337,6 +1346,7 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
         node: node.ok_or_else(|| missing_file(crate::node::FILE))?,
         server: server.ok_or_else(|| missing_file(crate::server::FILE))?,
         blocking,
+        clients,
     })
 }
 
@@ -4552,6 +4562,93 @@ mod tests {
             .expect_err("that generation holds more than it was recorded as holding");
         assert!(error.to_string().contains("blocking.toml"), "{error}");
         assert_eq!(running(&manager, "server.toml"), "# the second\n");
+    }
+
+    /// `clients.toml` comes and goes across revisions, and every one of them builds.
+    ///
+    /// The file is optional, so three shapes have to work: a generation without it, the
+    /// generation that adds it, and the generation that takes it away again. A generation
+    /// written before this build has no `clients.toml`, and it has to start with every query
+    /// as the default client (`04-blocking-and-first-deploy/05-client-identity.md`). Review
+    /// asked for this case, because the unit tests read one file and never a revision.
+    ///
+    /// What it reads is each revision's own directory, through `files_of`, and not the set
+    /// the command was built from. What it does not reach is publication: `Snapshot` carries
+    /// no client table in this slice, because nothing on the query path asks for one yet.
+    /// Review said so, and the wiring is the task after this one.
+    #[test]
+    fn clients_toml_can_be_absent_then_added_then_deleted() {
+        let (_dir, manager) = manager();
+        let file = PathBuf::from(crate::clients::FILE);
+
+        // One query from the tablet's address, to one of this server's own addresses.
+        let port =
+            |text: &str, port| std::net::SocketAddr::new(text.parse().expect("an address"), port);
+        let asked = ariadne_core::Observed {
+            client: port("192.168.1.42", 53535),
+            arrived_on: port("10.0.5.53", 53),
+            transport: ariadne_core::Transport::Udp,
+        };
+        // What one revision's own files answer for that query.
+        let who = |revision: u64| {
+            let files = manager.files_of(revision).expect("that revision is there");
+            let config = validate(&files, &manager.roots).expect("that revision builds");
+            config
+                .clients
+                .name(config.clients.of(&asked))
+                .expect("an id from this table has a name")
+                .to_string()
+        };
+
+        // Revision 1 takes it away. `prepare` writes the shipped file, so this is the shape
+        // of a config root that never had one.
+        manager
+            .submit(
+                command("c1", Payload::DeleteFile { path: file.clone() }),
+                100,
+            )
+            .unwrap();
+        assert!(
+            !manager.generations.directory(1).join(&file).exists(),
+            "the deleted file is still in the generation directory"
+        );
+        assert!(
+            !manager.files_of(1).unwrap().contains_key(&file),
+            "the deleted file is still in the generation"
+        );
+        assert_eq!(who(1), "default", "no file, so every query is the fallback");
+
+        // Revision 2 adds it back with one client in it.
+        manager
+            .submit(
+                command(
+                    "c2",
+                    Payload::CreateFile {
+                        path: file.clone(),
+                        content:
+                            "[[client]]\nname = \"kids-tablet\"\naddresses = [\"192.168.1.42\"]\n"
+                                .to_string(),
+                    },
+                ),
+                200,
+            )
+            .unwrap();
+        assert_eq!(
+            who(2),
+            "kids-tablet",
+            "the added file did not reach the reader"
+        );
+
+        // And revision 3 takes it away again, which is back to the fallback rather than to
+        // the client revision 2 named.
+        manager
+            .submit(
+                command("c3", Payload::DeleteFile { path: file.clone() }),
+                300,
+            )
+            .unwrap();
+        assert_eq!(who(3), "default", "the client outlived its own file");
+        assert_eq!(who(2), "kids-tablet", "revision 2 changed underneath");
     }
 
     /// A file written with CRLF stays that way, and a file with no last newline

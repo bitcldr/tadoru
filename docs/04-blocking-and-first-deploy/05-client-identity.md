@@ -120,8 +120,16 @@ Three consequences, each stated rather than discovered:
   needs packet information from the kernel to say which address it arrived on, which this phase
   does not read. So `arrived_on` selects only against the addresses `node.toml` names one at a
   time.
-- A link-local IPv6 address is refused as a selector. It is ambiguous without a zone, and a
-  policy about an ambiguous address is a policy nobody can read.
+- A link-local IPv6 address is refused in every selector, not only in `arrived_on`. It is
+  ambiguous without a zone, and a policy about an ambiguous address is a policy nobody can read.
+  The design first refused it only under `arrived_on`. Implementation showed the argument covers
+  `addresses` and `subnets` the same way, because `fe80::1` names a different machine on every
+  link whichever list it sits in. A subnet is refused where it holds the whole of `fe80::/10`,
+  and not only where its own network address is link-local. `fe00::/8` holds every link-local
+  address, so the first version of the check let the same ambiguity through the wider prefix.
+  Review found that. An IPv4 link-local address is a different case and is accepted:
+  `169.254.1.5` carries no zone anywhere, so it names one machine the way any other IPv4
+  address does.
 - `clients.toml` is a shared file and a listening address belongs to one machine
   (`00-project/05-storage-layout.md`). In a cluster, a rule about `10.0.5.53` applies on
   whichever node holds that address. That is what an operator means on one machine. Phase 12 is
@@ -146,8 +154,9 @@ A `/0` subnet is refused. It matches every address, so it defeats every `arrived
 in the order above, and "every client" is what the `default` client already means. Review found
 that hole, and refusing the prefix closes it where somebody writes it.
 
-The order is only total where no two clients can match one query at the same rank. That takes
-six refusals, and a revision that breaks any of them is refused with both clients named:
+The order is only total where each lookup holds one client per key. That takes six refusals,
+and a revision that breaks any of them is refused with both clients named. The first four are
+about a selector, and the last two are about the name, so no rank comes into those:
 
 - Two clients naming one address.
 - Two clients naming subnets that are canonically equal, so `192.168.1.0/24` twice, however
@@ -160,6 +169,17 @@ six refusals, and a revision that breaks any of them is refused with both client
 
 Review found five of those missing. It was right that the lookup tables below work only
 because they hold one client per key.
+
+Implementation added a seventh, which is about one client rather than a pair. A client that
+names no selector at all is refused. No query can ever be it, so the entry is a typing mistake
+and the file says nothing about it. The refusal names the three lists one of which the client
+needs.
+
+One client that names one selector twice hits the same collision, and its message reads
+differently. It says that client once and says one entry is enough, because one block is all
+an operator edits. That message needed the name of the client being read to be in the table
+before its selectors are read. The first version pushed the name afterwards, so the other
+client in the message came out as `default`. Review found that.
 
 ### What a stable identity is, and what is not
 
@@ -262,7 +282,12 @@ of entries, so the scan over prefixes is a handful of comparisons and needs no t
 revision sorts that `Vec` by prefix length as it is built, which is where the cost belongs.
 
 `ClientId` is an index into `names` rather than a name, so the query path carries a number and
-the log carries what the number means.
+the log carries what the number means. Slot zero is `default`, so the fallback needs no special
+case in the lookup and no entry in the file. A table of no clients is that one name alone.
+
+The counts are bounded, the same as every other list a file holds: 256 clients, and 64 selectors
+on one client. A file past either limit is refused with the limit in the message. The prose of
+the shipped `clients.toml` states both numbers, and a test holds it to them.
 
 `Clients` is part of the published configuration snapshot. A request also loads the compiled
 source content, which the refresh task owns (`02-atomic-list-compilation.md`), so a request
@@ -275,13 +300,19 @@ content is keyed by the source and its settings rather than by a revision number
       documented as the doors phases 05, 08 and 13 come through.
 - [x] `Transport` moved from `pipeline` to `core`, and every user updated.
 - [x] `arrived_on` in `QueryContext`, and every transport filling it.
-- [ ] `clients.toml` in `config`: `[[client]]` with `name`, `addresses`, `subnets` and
+- [x] `clients.toml` in `config`: `[[client]]` with `name`, `addresses`, `subnets` and
       `arrived_on`, each with its row in `manual/configuration.md`.
-- [ ] `Clients` and `Clients::of`, with the fixed precedence and the default client.
-- [ ] The six refusals that make the order total, each naming both clients: one address twice,
+- [x] `Clients` and `Clients::of`, with the fixed precedence and the default client.
+- [x] The six refusals that make the order total, each naming both clients: one address twice,
       two canonically equal subnets, one `arrived_on` address twice, an address that is also a
       whole subnet, one client name twice, and a client called `default`.
-- [ ] A `/0` subnet selector is refused, and a link-local `arrived_on` address is refused.
+- [x] A `/0` subnet selector is refused, and a link-local IPv6 address is refused in every
+      selector. A subnet that holds the whole of `fe80::/10` counts as one. Widened during
+      implementation, after review found `fe00::/8` accepted.
+- [x] A client that names no selector is refused. Nothing can ever be it, so the entry is a
+      mistake rather than a policy. Added during implementation.
+- [x] One client that names one selector twice is refused, and the message names that client
+      once. Added during implementation, after review read `default` in that message.
 - [ ] The `client_name` column on `telemetry.sqlite`, as an append-only migration.
 - [ ] `store_clients = false` clears the address, the client name, the group name and every
       group-owned provenance column. The writer's redaction covers each new column, and a test
@@ -300,7 +331,19 @@ content is keyed by the source and its settings rather than by a revision number
 - **Order in the file changes nothing.** Two revisions with the blocks swapped answer the same
   client for the same query.
 - **Each of the six refusals refuses**, and each message names both clients.
-- **A `/0` subnet is refused**, and so is a link-local `arrived_on` address.
+- **A `/0` subnet is refused**, and so is a link-local address under any of the three selectors.
+  An IPv4 address in `169.254.0.0/16` is accepted, because it is not ambiguous.
+- **A subnet that holds all of `fe80::/10` is refused.** `fe00::/8`, `fe00::/7` and `fc00::/6`
+  each hold the range without starting inside it, and `fd00::/8` holds none of it and stays a
+  subnet an operator can name.
+- **A client with no selector is refused**, and the message says no query can ever be it.
+- **One client that names one selector twice is refused once**, for each of the three lists. The
+  message names that client and never names `default`.
+- **A revision with no `clients.toml` names every query `default`.** Adding the file is the next
+  generation, and deleting it goes back to the default client.
+- **A subnet under `addresses` is refused**, and the message names the list it belongs in.
+- **A key this build does not know is refused** rather than ignored.
+- **The counts are bounded**, and each refusal states the limit it passed.
 - **An unmatched query is the default client**, including one from a family the file never
   mentions.
 - **An IPv6 privacy address matches its `/64`.** Two addresses from one prefix land on one
