@@ -1218,8 +1218,9 @@ struct Flipped {
 ///
 /// Only the files this crate knows how to read. A zone file is the zone
 /// engine's to validate, and a file no version knows about is somebody's note.
-/// What this catches is the one that stops the server: a `node.toml` or a
-/// `server.toml` that does not parse or holds a value out of range.
+/// What this catches is the mistake that stops the server: a `node.toml` or a
+/// `server.toml` that does not parse or holds a value out of range, a required
+/// file somebody deleted, and a disagreement between two files (`cross_file`).
 ///
 /// It returns the checked values rather than `()`, which is what makes "a
 /// generation that validated can be published" true by construction rather than
@@ -1349,12 +1350,20 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
             "was in the file set and did not reach the reader",
         ))
     };
-    Ok(crate::Config {
+    let config = crate::Config {
         node: node.ok_or_else(|| missing_file(crate::node::FILE))?,
         server: server.ok_or_else(|| missing_file(crate::server::FILE))?,
         blocking,
         clients,
-    })
+    };
+
+    // The files against each other, last, because each one has to be a file before it can
+    // disagree with another. This is the check phase 03 left for the phase where two files
+    // first refer to each other (`03-config-store-and-api/03-generations.md`). It runs on the
+    // set this command would produce, so a group naming a source that a second edit deleted
+    // is refused before the flip rather than found at the next start.
+    crate::cross_file::check(&roots.config.path, &config.blocking, &config.clients)?;
+    Ok(config)
 }
 
 /// Change a file set the way a payload says.
@@ -2252,9 +2261,15 @@ impl ConfigManager {
         // pointer to a revision the next start refuses to run, and an operator was
         // then left editing files to get back to a server that starts. Found by
         // review.
+        //
+        // The files are validated whether or not there is a preflight, because a build
+        // before this one staged generations under rules this one adds. The cross-file
+        // check is such a rule: a generation staged then can name a source nothing
+        // defines, and activating it moves the pointer to a revision the next start
+        // refuses. Found by review.
+        let files = self.generations.files(generation.revision)?;
+        let checked = validate(&files, &self.roots)?;
         if let Some(preflight) = &self.preflight {
-            let files = self.generations.files(generation.revision)?;
-            let checked = validate(&files, &self.roots)?;
             let snapshot = Snapshot::new(
                 generation.revision,
                 checked.node,
@@ -4581,9 +4596,8 @@ mod tests {
     /// asked for this case, because the unit tests read one file and never a revision.
     ///
     /// What it reads is each revision's own directory, through `files_of`, and not the set
-    /// the command was built from. What it does not reach is publication: `Snapshot` carries
-    /// no client table in this slice, because nothing on the query path asks for one yet.
-    /// Review said so, and the wiring is the task after this one.
+    /// the command was built from. What it does not reach is publication. A `Snapshot` carries
+    /// the whole checked value, and this test is about what a revision's own files say.
     #[test]
     fn clients_toml_can_be_absent_then_added_then_deleted() {
         let (_dir, manager) = manager();
@@ -4657,6 +4671,183 @@ mod tests {
             .unwrap();
         assert_eq!(who(3), "default", "the client outlived its own file");
         assert_eq!(who(2), "kids-tablet", "revision 2 changed underneath");
+    }
+
+    /// A group naming a source `blocking.toml` does not define is refused before the flip.
+    ///
+    /// This is the cross-file check, and the write path is where it earns its place: the
+    /// revision never becomes current, so the typo never reaches the query path
+    /// (`04-blocking-and-first-deploy/06-client-groups.md`).
+    #[test]
+    fn a_group_naming_a_source_that_is_not_defined_is_refused() {
+        let (_dir, manager) = manager();
+        manager
+            .submit(
+                command(
+                    "c1",
+                    replace(
+                        crate::blocking::FILE,
+                        "[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n",
+                    ),
+                ),
+                100,
+            )
+            .expect("one source is a valid file");
+
+        let refused = manager
+            .submit(
+                command(
+                    "c2",
+                    replace(
+                        crate::clients::FILE,
+                        "[[group]]\nname = \"kids\"\nsources = [\"add\"]\n",
+                    ),
+                ),
+                200,
+            )
+            .expect_err("no source is called `add`");
+
+        let said = refused.to_string();
+        assert!(said.contains("group.kids.sources"), "{said}");
+        assert!(said.contains("add"), "{said}");
+        assert!(said.contains(crate::blocking::FILE), "{said}");
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(1),
+            "the refused revision became current anyway"
+        );
+    }
+
+    /// Renaming a source is one revision, and one revision passes the check.
+    ///
+    /// The two edits cross each other: after this command no group names the old id and no
+    /// source carries it. Done as two commands, the one in the middle is a revision that
+    /// fails the check, which is why the manual gives the order to do it by hand
+    /// (`06-client-groups.md`).
+    #[test]
+    fn renaming_a_source_in_one_batch_is_accepted() {
+        let (_dir, manager) = manager();
+        manager
+            .submit(
+                command(
+                    "c1",
+                    Payload::Batch(vec![
+                        replace(
+                            crate::blocking::FILE,
+                            "[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n",
+                        ),
+                        replace(
+                            crate::clients::FILE,
+                            "[[group]]\nname = \"kids\"\nsources = [\"ads\"]\n",
+                        ),
+                    ]),
+                ),
+                100,
+            )
+            .expect("both files agree");
+
+        let renamed = manager.submit(
+            command(
+                "c2",
+                Payload::Batch(vec![
+                    replace(
+                        crate::blocking::FILE,
+                        "[[source]]\nid = \"adverts\"\nurl = \"https://example.com/l\"\n",
+                    ),
+                    replace(
+                        crate::clients::FILE,
+                        "[[group]]\nname = \"kids\"\nsources = [\"adverts\"]\n",
+                    ),
+                ]),
+            ),
+            200,
+        );
+        assert!(
+            renamed.is_ok(),
+            "one revision renamed a source: {renamed:?}"
+        );
+
+        // Half of it alone is the refusal. This is the intermediate revision an operator
+        // makes by saving one file at a time.
+        let half = manager
+            .submit(
+                command(
+                    "c3",
+                    replace(
+                        crate::blocking::FILE,
+                        "[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n",
+                    ),
+                ),
+                300,
+            )
+            .expect_err("the group still names `adverts`");
+        assert!(half.to_string().contains("adverts"), "{half}");
+    }
+
+    /// Deleting `blocking.toml` takes every source away, so a group naming one is refused.
+    ///
+    /// The check runs on the set the command would produce, and an absent file stands in as
+    /// the default the same way the reader does. Deleting both files together is accepted,
+    /// because the `default` group names no id. Review asked for both halves.
+    #[test]
+    fn deleting_blocking_toml_under_a_group_that_names_a_source_is_refused() {
+        let (_dir, manager) = manager();
+        manager
+            .submit(
+                command(
+                    "c1",
+                    Payload::Batch(vec![
+                        replace(
+                            crate::blocking::FILE,
+                            "[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n",
+                        ),
+                        replace(
+                            crate::clients::FILE,
+                            "[[group]]\nname = \"kids\"\nsources = [\"ads\"]\n",
+                        ),
+                    ]),
+                ),
+                100,
+            )
+            .expect("both files agree");
+
+        let gone = manager
+            .submit(
+                command(
+                    "c2",
+                    Payload::DeleteFile {
+                        path: PathBuf::from(crate::blocking::FILE),
+                    },
+                ),
+                200,
+            )
+            .expect_err("the group names a source nothing defines any more");
+        let said = gone.to_string();
+        assert!(said.contains("group.kids.sources"), "{said}");
+        assert!(said.contains("no sources at all"), "{said}");
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(1),
+            "the refused revision became current anyway"
+        );
+
+        // Both files at once is a configuration with no group and no source.
+        manager
+            .submit(
+                command(
+                    "c3",
+                    Payload::Batch(vec![
+                        Payload::DeleteFile {
+                            path: PathBuf::from(crate::blocking::FILE),
+                        },
+                        Payload::DeleteFile {
+                            path: PathBuf::from(crate::clients::FILE),
+                        },
+                    ]),
+                ),
+                300,
+            )
+            .expect("nothing left to disagree");
     }
 
     /// A file written with CRLF stays that way, and a file with no last newline

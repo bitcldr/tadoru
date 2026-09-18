@@ -622,6 +622,14 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
     // generation file is never sealed: only the secret directories are encrypted, so a
     // sealed one means a crafted or damaged archive, and reading its ciphertext here
     // fails to parse, which is the refusal we want.
+    //
+    // Then each generation as a whole set. A file that reads on its own can still name
+    // something another file in the same generation does not define, and the write path
+    // refuses that. Meeting it after the restore replaced the state root leaves the mark
+    // behind and an archive whose revision cannot be recorded, which is what this
+    // function exists to prevent. Found by review.
+    let mut sets: std::collections::BTreeMap<PathBuf, Vec<(String, String)>> =
+        std::collections::BTreeMap::new();
     for entry in &staged.manifest.entries {
         let Some(name) = entry.path.file_name() else {
             continue;
@@ -635,6 +643,23 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("{}: {error}", entry.path.display()))?;
         config::check_file(Path::new(name), &text).map_err(|error| {
+            format!(
+                "this archive holds a configuration this server cannot use, so nothing \
+                 was replaced: {error}"
+            )
+        })?;
+        if let Some(directory) = entry.path.parent() {
+            sets.entry(directory.to_path_buf())
+                .or_default()
+                .push((name.to_string_lossy().into_owned(), text));
+        }
+    }
+    for (directory, files) in &sets {
+        let pairs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.as_str()))
+            .collect();
+        config::check_set(directory, &pairs).map_err(|error| {
             format!(
                 "this archive holds a configuration this server cannot use, so nothing \
                  was replaced: {error}"
@@ -3193,6 +3218,49 @@ mod tests {
         let refused = usable(&staged).expect_err("that archive cannot be served");
         assert!(refused.contains("revision 7"), "{refused}");
         assert!(refused.contains("Nothing was written"), "{refused}");
+    }
+
+    /// An archive whose generation holds two files that disagree is refused here.
+    ///
+    /// Every file in it reads on its own, so the per-file check passes. The group names a
+    /// source `blocking.toml` does not define, which the write path refuses. Without this
+    /// check the restore replaces the whole state root and then cannot record its own
+    /// revision, which leaves the unfinished mark behind. Found by review.
+    #[test]
+    fn an_archive_whose_generation_files_disagree_is_refused() {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        let what = state::backup::What {
+            carry: state::backup::Carry::Everything,
+            state_root: roots.state.path.clone(),
+            telemetry: false,
+            passphrase: None,
+            revision: 1,
+            version: String::from("0.1.0"),
+        };
+        state::backup::write(&what, &archive).unwrap();
+
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        let generation = staged
+            .directory
+            .path()
+            .join("state")
+            .join("generations")
+            .join("1");
+        std::fs::write(
+            generation.join(config::blocking::FILE),
+            "[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            generation.join(config::clients::FILE),
+            "[[group]]\nname = \"kids\"\nsources = [\"add\"]\n",
+        )
+        .unwrap();
+
+        let refused = usable(&staged).expect_err("that archive cannot be served");
+        assert!(refused.contains("group.kids.sources"), "{refused}");
+        assert!(refused.contains("nothing was replaced"), "{refused}");
     }
 
     /// A script that stands in for `$EDITOR`, writing `text` into whatever file

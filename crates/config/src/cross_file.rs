@@ -1,0 +1,216 @@
+//! The checks that need two files in front of them.
+//!
+//! One file at a time cannot catch everything. `blocking.toml` defines the sources and
+//! `clients.toml` names them, so a group naming a source that does not exist is a mistake
+//! neither file can see alone. Phase 03 left this for the phase where two files first
+//! refer to each other (`03-config-store-and-api/03-generations.md`).
+//!
+//! It runs where a whole revision is checked. That is `command::validate`, which the write
+//! path, every start and a restore all go through, and `load` in this crate, which reads a
+//! config root as one set. Both have every file in front of them, so neither has to guess.
+//! A restore also checks the staged copy before it replaces anything (`check_set`).
+//!
+//! A check here is only for a pair of files that can disagree. Two files that cannot are
+//! checked one at a time, in their own modules, and stay there.
+//!
+//! See `docs/04-blocking-and-first-deploy/06-client-groups.md`.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use blocklist::SourceId;
+
+use crate::blocking::Blocking;
+use crate::clients::{Checked, Selection};
+use crate::error::ConfigError;
+
+/// How many source ids a refusal names before it counts the rest.
+///
+/// Eight, which is enough to see the id you meant to type. A file with sixty-four sources
+/// would otherwise put over two kilobytes of ids in one log line, because an id holds up to
+/// forty characters. The operator reads the first few of them anyway.
+const IDS_IN_A_MESSAGE: usize = 8;
+
+/// Check the files of one revision against each other.
+///
+/// The config root is the argument rather than one file, because a refusal names the file
+/// the mistake is in and that is not always the same file.
+///
+/// One check today: every source a group names is a source `blocking.toml` defines. A group
+/// with `sources = "all"` names none, so it can never be wrong, which is the point of that
+/// word (`06-client-groups.md`).
+pub fn check(root: &Path, blocking: &Blocking, clients: &Checked) -> Result<(), ConfigError> {
+    every_source_a_group_names_exists(root, blocking, clients)
+}
+
+/// A group naming a source `blocking.toml` does not define is a refused revision.
+///
+/// The message names the group, the id and the ids there are. A typo in a source name would
+/// otherwise reach the query path, where the group silently tests against one list fewer
+/// than the operator wrote down.
+///
+/// A disabled source is a different thing and is not refused. This build has no switch for
+/// disabling one, so there is nothing to allow for yet
+/// (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
+fn every_source_a_group_names_exists(
+    root: &Path,
+    blocking: &Blocking,
+    clients: &Checked,
+) -> Result<(), ConfigError> {
+    // The set once, rather than a walk of the source list per id. Sixty-four groups naming
+    // sixty-four sources is four thousand lookups, and every revision runs this.
+    let defined: BTreeSet<&SourceId> = blocking.sources().iter().map(|held| held.id()).collect();
+    for group in clients.groups() {
+        let Selection::Only(ids) = &group.sources else {
+            continue;
+        };
+        for id in ids {
+            if defined.contains(id) {
+                continue;
+            }
+            return Err(ConfigError::invalid(
+                &root.join(crate::clients::FILE),
+                &format!("group.{}.sources", group.name),
+                format!(
+                    "names the source {id}, and no [[source]] in {} defines it. {}",
+                    crate::blocking::FILE,
+                    ids_there_are(&defined)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The ids a message offers instead of the one it refused.
+fn ids_there_are(defined: &BTreeSet<&SourceId>) -> String {
+    if defined.is_empty() {
+        return String::from("That file defines no sources at all");
+    }
+    let named: Vec<String> = defined
+        .iter()
+        .take(IDS_IN_A_MESSAGE)
+        .map(ToString::to_string)
+        .collect();
+    let rest = defined.len().saturating_sub(named.len());
+    if rest == 0 {
+        return format!("The sources it defines are {}", named.join(", "));
+    }
+    format!("It defines {}, and {rest} more", named.join(", "))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn root() -> &'static Path {
+        Path::new("/etc/ariadne")
+    }
+
+    fn blocking(text: &str) -> Blocking {
+        Blocking::from_text(text, Path::new(crate::blocking::FILE)).expect("valid blocking.toml")
+    }
+
+    fn clients(text: &str) -> Checked {
+        crate::clients::from_text(text, Path::new(crate::clients::FILE))
+            .expect("valid clients.toml")
+    }
+
+    /// One source, so a group has something real to name.
+    fn one_source() -> Blocking {
+        blocking("[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n")
+    }
+
+    #[test]
+    fn a_group_naming_a_source_that_exists_is_accepted() {
+        let clients = clients("[[group]]\nname = \"kids\"\nsources = [\"ads\"]\n");
+        assert!(check(root(), &one_source(), &clients).is_ok());
+    }
+
+    /// The refusal an operator reads after a typo. It names the group, the id they wrote and
+    /// the id they meant, because a message that says only "unknown source" sends somebody
+    /// to another file to find out what the choices were.
+    #[test]
+    fn a_group_naming_a_source_that_does_not_exist_is_refused() {
+        let clients = clients("[[group]]\nname = \"kids\"\nsources = [\"add\"]\n");
+        let error = check(root(), &one_source(), &clients).expect_err("no source is called `add`");
+        // The field rather than the rendered line, so moving the setting into the problem
+        // text cannot keep this test green. Found by review.
+        assert_eq!(error.setting.as_deref(), Some("group.kids.sources"));
+        assert_eq!(error.file, root().join(crate::clients::FILE));
+        let said = error.to_string();
+        assert!(said.contains("add"), "{said}");
+        assert!(said.contains(crate::blocking::FILE), "{said}");
+        assert!(said.contains("ads"), "{said}");
+        assert!(said.contains(crate::clients::FILE), "{said}");
+    }
+
+    /// `sources = "all"` names no id, so it cannot name a wrong one. A group written that way
+    /// is why adding a source needs no edit in the other file.
+    #[test]
+    fn a_group_taking_every_source_is_never_refused() {
+        let clients = clients("[[group]]\nname = \"kids\"\nsources = \"all\"\n");
+        assert!(check(root(), &blocking(""), &clients).is_ok());
+        assert!(check(root(), &one_source(), &clients).is_ok());
+    }
+
+    /// A group with an empty list uses no source list, which is not the same as naming one
+    /// that is missing.
+    #[test]
+    fn a_group_with_no_sources_is_accepted() {
+        let clients = clients("[[group]]\nname = \"kids\"\nsources = []\n");
+        assert!(check(root(), &blocking(""), &clients).is_ok());
+    }
+
+    /// The `default` group of a file that declares nothing takes every source, so a revision
+    /// with no `clients.toml` passes whatever `blocking.toml` says.
+    #[test]
+    fn a_revision_that_names_no_client_is_accepted() {
+        assert!(check(root(), &one_source(), &Checked::default()).is_ok());
+        assert!(check(root(), &blocking(""), &Checked::default()).is_ok());
+    }
+
+    /// The first wrong id stops the check, and the message is about that group. A second
+    /// group's mistake is the next message, after this one is fixed.
+    ///
+    /// Two wrong ids, in two groups, or the test cannot tell the first from the last.
+    /// Review asked for that.
+    #[test]
+    fn the_refusal_names_the_group_the_mistake_is_in() {
+        let clients = clients(
+            "[[group]]\nname = \"guests\"\nsources = [\"ads\", \"malware\"]\n\
+             [[group]]\nname = \"kids\"\nsources = [\"tracking\"]\n",
+        );
+        let error = check(root(), &one_source(), &clients).expect_err("no source is `malware`");
+        assert_eq!(error.setting.as_deref(), Some("group.guests.sources"));
+        let said = error.to_string();
+        assert!(said.contains("malware"), "{said}");
+        assert!(!said.contains("tracking"), "{said}");
+    }
+
+    /// A file that defines no source says so, rather than offering an empty list of choices.
+    #[test]
+    fn a_refusal_against_a_file_with_no_sources_says_that() {
+        let clients = clients("[[group]]\nname = \"kids\"\nsources = [\"ads\"]\n");
+        let error = check(root(), &blocking(""), &clients).expect_err("there are no sources");
+        let said = error.to_string();
+        assert!(said.contains("no sources at all"), "{said}");
+    }
+
+    /// A long list is cut, so one refusal cannot be a kilobyte of ids.
+    #[test]
+    fn a_message_names_a_few_ids_and_counts_the_rest() {
+        let mut text = String::new();
+        for at in 0..12 {
+            text.push_str(&format!(
+                "[[source]]\nid = \"list{at}\"\nurl = \"https://example.com/{at}\"\n"
+            ));
+        }
+        let clients = clients("[[group]]\nname = \"kids\"\nsources = [\"nope\"]\n");
+        let error = check(root(), &blocking(&text), &clients).expect_err("no source is `nope`");
+        let said = error.to_string();
+        assert!(said.contains("and 4 more"), "{said}");
+        assert!(!said.contains("list9"), "{said}");
+    }
+}

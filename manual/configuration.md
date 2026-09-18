@@ -440,10 +440,21 @@ These are refused as well:
 - A `group` key on a client that no `[[group]]` in this file declares.
 - `block_v4` or `block_v6` in a group with no `mode = "address"`.
 - More than 64 groups, counting `default`, or more than 64 sources in one group.
+- A source id in `sources` that `blocking.toml` does not define.
 
-A source id this file names and `blocking.toml` does not declare is accepted, and the group
-gets nothing from it. Nothing compares the two files yet. Read the ids back out of
-`blocking.toml` before you write them here.
+The last one is the only refusal that reads both files. The message names the group, the id you
+wrote and the ids that file defines. `sources = "all"` names no id. When you add a source, a
+group written that way needs no edit here.
+
+To rename a source, take these three steps in this order. Each step is a revision that stands
+on its own, so nothing is refused along the way:
+
+1. Add the new id in `blocking.toml`.
+2. Switch the groups in `clients.toml` to the new id.
+3. Delete the old id from `blocking.toml`.
+
+Delete the old id first and you get a revision where a group names an id that is gone. That
+revision is refused, and the last good configuration keeps serving.
 
 [troubleshooting.md](troubleshooting.md) has what to do about a refusal.
 
