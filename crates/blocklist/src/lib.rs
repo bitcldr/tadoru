@@ -10,18 +10,19 @@
 //! source is a megabyte of text from a host somebody else runs.
 //!
 //! ```
-//! use blocklist::{Compiler, Decision, Key, Name, Reading};
+//! use blocklist::{Compiler, Decision, Key, Name, Origin, Reading};
 //!
 //! let mut compiler = Compiler::new(Reading::default());
 //! compiler.read_body(b"# a list\n0.0.0.0 ads.example.com\n").unwrap();
 //! let (rules, counts) = compiler.finish();
 //!
 //! assert_eq!(counts.rules, 1);
+//! // The origin is what a hit says it came from, and these are one file's own entries.
 //! let key = Key::new([b"img".as_slice(), b"ads", b"example", b"com"]).unwrap();
-//! assert!(matches!(rules.decide(&key), Decision::Blocked(_)));
+//! assert!(matches!(rules.decide(Origin::Baseline, &key), Decision::Blocked(_)));
 //!
 //! let elsewhere = Key::from(&Name::new(b"adsnot.example.com").unwrap());
-//! assert_eq!(rules.decide(&elsewhere), Decision::Unlisted);
+//! assert_eq!(rules.decide(Origin::Baseline, &elsewhere), Decision::Unlisted);
 //! ```
 //!
 //! See `docs/04-blocking-and-first-deploy/01-blocklist-engine.md`.
@@ -37,8 +38,8 @@ mod set;
 pub mod telemetry;
 
 pub use compile::{
-    Checksum, Compiled, Compiler, Counts, Decision, Exceptions, IdProblem, Matched, READER_VERSION,
-    Rules, SourceId, SourceKey, Sources,
+    Checksum, Compiled, Compiler, Counts, Decision, Exceptions, IdProblem, Matched, Origin,
+    READER_VERSION, Rules, SourceId, SourceKey, Sources,
 };
 pub use line::{Format, Invalid, Line, MAX_LINE, Reading, read_each, read_line};
 pub use name::{Key, Labels, Name, NameProblem, labels, text_of};
@@ -110,24 +111,31 @@ impl BlocklistError {
 /// tier of `06-client-groups.md` is the second one. The switch and the bypass list stay
 /// outside, around the call.
 ///
+/// Each tier carries its own `Origin`, because a hit has to say which tier answered and the
+/// four sets of a `Rules` cannot. That is the `block_origin` column of the log row
+/// (`06-client-groups.md`), and it is why the caller states the origin rather than this
+/// function counting positions.
+///
 /// The patterns of `07-regex-rules.md` cannot stay outside. An allow pattern has to be read
 /// before every block, so that feature adds a pattern tier to this function rather than
 /// reading this answer again afterwards. Found by review, which called the static order a
 /// thing to say out loud before the next feature meets it.
 pub fn decide<'a>(
-    entries: &[&'a Rules],
+    entries: &[(Origin<'a>, &'a Rules)],
     sources: impl IntoIterator<Item = &'a Compiled>,
     key: &Key,
 ) -> Decision<'a> {
-    for tier in entries {
-        if let Some(hit) = tier.allows(key) {
+    for (origin, tier) in entries {
+        if let Some(hit) = tier.allows(*origin, key) {
             return Decision::Allowed(hit);
         }
     }
 
     // The first block found, kept while the walk goes on. A global allow in a later source
     // cancels it, so this cannot answer until every source has been asked.
-    let mut blocked = entries.iter().find_map(|tier| tier.blocks(key));
+    let mut blocked = entries
+        .iter()
+        .find_map(|(origin, tier)| tier.blocks(*origin, key));
     for source in sources {
         if source.scope == Exceptions::Global
             && let Some(hit) = source.allows(key)
@@ -196,11 +204,16 @@ mod tests {
         let malware = source("malware", "clicks.example.com\n", Exceptions::Source);
         let rules = manual(&[], &["clicks.example.com"]);
 
-        let answer = decide(&[&rules], [&malware], &key("clicks.example.com"));
+        let answer = decide(
+            &[(Origin::Baseline, &rules)],
+            [&malware],
+            &key("clicks.example.com"),
+        );
         let Decision::Allowed(hit) = answer else {
             panic!("{answer:?}");
         };
-        assert_eq!(hit.id, None, "the operator's own entry names no source");
+        assert_eq!(hit.origin, Origin::Baseline);
+        assert_eq!(hit.origin.list(), None, "the baseline names no source");
     }
 
     /// The narrowest tier's allow rule beats a wider tier's block rule.
@@ -213,7 +226,11 @@ mod tests {
         let group = manual(&[], &["clicks.example.com"]);
         let baseline = manual(&["clicks.example.com"], &[]);
 
-        let answer = decide(&[&group, &baseline], [], &key("clicks.example.com"));
+        let answer = decide(
+            &[(Origin::Group, &group), (Origin::Baseline, &baseline)],
+            [],
+            &key("clicks.example.com"),
+        );
         assert!(matches!(answer, Decision::Allowed(_)), "{answer:?}");
     }
 
@@ -223,7 +240,11 @@ mod tests {
         let group = manual(&[], &["ads.example.net"]);
         let baseline = manual(&["clicks.example.com"], &[]);
 
-        let answer = decide(&[&group, &baseline], [], &key("clicks.example.com"));
+        let answer = decide(
+            &[(Origin::Group, &group), (Origin::Baseline, &baseline)],
+            [],
+            &key("clicks.example.com"),
+        );
         let Decision::Blocked(hit) = answer else {
             panic!("{answer:?}");
         };
@@ -250,11 +271,15 @@ mod tests {
         let malware = source("malware", "clicks.example.com\n", Exceptions::Source);
 
         let none = Rules::empty();
-        let answer = decide(&[&none], [&ads, &malware], &key("clicks.example.com"));
+        let answer = decide(
+            &[(Origin::Baseline, &none)],
+            [&ads, &malware],
+            &key("clicks.example.com"),
+        );
         let Decision::Blocked(hit) = answer else {
             panic!("{answer:?}");
         };
-        assert_eq!(hit.id.map(SourceId::as_str), Some("malware"));
+        assert_eq!(hit.origin.list().map(SourceId::as_str), Some("malware"));
     }
 
     /// A source whose exceptions are global cancels a block in another source, even one
@@ -277,11 +302,15 @@ mod tests {
         trusted.counts = counts;
 
         let none = Rules::empty();
-        let answer = decide(&[&none], [&malware, &trusted], &key("clicks.example.com"));
+        let answer = decide(
+            &[(Origin::Baseline, &none)],
+            [&malware, &trusted],
+            &key("clicks.example.com"),
+        );
         let Decision::Allowed(hit) = answer else {
             panic!("{answer:?}");
         };
-        assert_eq!(hit.id.map(SourceId::as_str), Some("trusted"));
+        assert_eq!(hit.origin.list().map(SourceId::as_str), Some("trusted"));
     }
 
     /// The first source that names the rule is the one reported, because that is the order
@@ -292,11 +321,15 @@ mod tests {
         let second = source("second", "ads.example.com\n", Exceptions::Source);
 
         let none = Rules::empty();
-        let answer = decide(&[&none], [&first, &second], &key("img.ads.example.com"));
+        let answer = decide(
+            &[(Origin::Baseline, &none)],
+            [&first, &second],
+            &key("img.ads.example.com"),
+        );
         let Decision::Blocked(hit) = answer else {
             panic!("{answer:?}");
         };
-        assert_eq!(hit.id.map(SourceId::as_str), Some("first"));
+        assert_eq!(hit.origin.list().map(SourceId::as_str), Some("first"));
         assert_eq!(hit.rule(), "*.ads.example.com");
     }
 
@@ -306,7 +339,11 @@ mod tests {
         let ads = source("ads", "ads.example.com\n", Exceptions::Source);
         let malware = source("malware", "bad.example.net\n", Exceptions::Source);
         assert_eq!(
-            decide(&[&Rules::empty()], [&ads, &malware], &key("example.org")),
+            decide(
+                &[(Origin::Baseline, &Rules::empty())],
+                [&ads, &malware],
+                &key("example.org")
+            ),
             Decision::Unlisted
         );
     }

@@ -83,6 +83,13 @@ out the question's name, the rule that matched, the name that matched and the al
 the same reason. So `state::telemetry::Column` has two variants and not one per column, and the
 count of what is still stored asks about every column the redaction clears.
 
+`block_origin` is the column neither switch covers
+(`04-blocking-and-first-deploy/06-client-groups.md`). It holds `source`, `baseline` or `group`,
+which name a kind of rule rather than a machine or a name. A blocked row with `store_names` off
+carries no rule and still says what kind of rule matched. That is the same reason `block_list`
+stays: the id of a published list is a fact about the list, and the fact that a query was
+blocked is already in the row.
+
 ### The switches reach the metric label too
 
 `dns_blocked_total` counts blocked answers by group, and with `store_clients` off that label
@@ -191,6 +198,8 @@ applied to the configuration and not to the log.
 - **A row holds every column of a fact, or none of them.** With clients off, the
   address and the client name are both absent. The redaction and the count cover both
   as well.
+- **A column under neither switch survives both.** With names off and clients off, a blocked
+  row still carries `policy`, `block_origin` and `block_list`.
 - **`keep` does not erase the past.** Write rows, turn it off, and assert the
   old rows still have their values.
 - **`redact` clears the column** in old rows and leaves the rows.

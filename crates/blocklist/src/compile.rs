@@ -171,12 +171,51 @@ pub struct Counts {
     pub cancels_unmatched: u32,
 }
 
+/// Where the rule that answered came from.
+///
+/// It is the `block_origin` column of a blocked query's log row
+/// (`04-blocking-and-first-deploy/06-client-groups.md`). A typed value rather than a source id
+/// and a word in one field: a source called `baseline` collides with a word, and two sets of an
+/// operator's own entries are the same type in two places. The sets cannot say which of the two
+/// they are, so whoever puts a set in a tier says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin<'a> {
+    /// A blocklist source, by the id `blocking.toml` gave it.
+    Source(&'a SourceId),
+    /// A top-level entry of `blocking.toml`, which every group that tests anything reads.
+    Baseline,
+    /// An entry of the client's own group in `clients.toml`.
+    Group,
+}
+
+impl<'a> Origin<'a> {
+    /// The word the log row carries.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Source(_) => "source",
+            Self::Baseline => "baseline",
+            Self::Group => "group",
+        }
+    }
+
+    /// The source id, for the origin that has one.
+    ///
+    /// It is the `block_list` column and the `source` label of the blocked counter. An
+    /// operator's own entry belongs to no list, so it answers `None` here and the caller says
+    /// what it writes in place of a name.
+    pub const fn list(self) -> Option<&'a SourceId> {
+        match self {
+            Self::Source(id) => Some(id),
+            Self::Baseline | Self::Group => None,
+        }
+    }
+}
+
 /// Which rule answered, and where it came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Matched<'a> {
-    /// The source holding the rule, or `None` for a set that is not a source, such as an
-    /// operator's own entries.
-    pub id: Option<&'a SourceId>,
+    /// The source, the baseline entries or the group's entries.
+    pub origin: Origin<'a>,
     /// The rule as this server holds it, encoded.
     pub name: &'a [u8],
     /// Whether the rule covers the names under it.
@@ -339,24 +378,28 @@ impl Rules {
     }
 
     /// What these rules say, with the allow rules cancelling the block rules.
-    pub fn decide(&self, key: &Key) -> Decision<'_> {
-        if let Some(hit) = self.allows(key) {
+    ///
+    /// The caller says what a hit here is called, because these four sets do not know. The same
+    /// type holds a source's rules, the baseline entries and one group's entries, and the log
+    /// row has to tell the three apart (`04-blocking-and-first-deploy/06-client-groups.md`).
+    pub fn decide<'a>(&'a self, origin: Origin<'a>, key: &Key) -> Decision<'a> {
+        if let Some(hit) = self.allows(origin, key) {
             return Decision::Allowed(hit);
         }
-        match self.blocks(key) {
+        match self.blocks(origin, key) {
             Some(hit) => Decision::Blocked(hit),
             None => Decision::Unlisted,
         }
     }
 
     /// The allow rule that answers for this name, if one does.
-    pub fn allows(&self, key: &Key) -> Option<Matched<'_>> {
-        found(&self.allow_exact, &self.allow_subtree, key)
+    pub fn allows<'a>(&'a self, origin: Origin<'a>, key: &Key) -> Option<Matched<'a>> {
+        found(origin, &self.allow_exact, &self.allow_subtree, key)
     }
 
     /// The block rule that answers for this name, if one does.
-    pub fn blocks(&self, key: &Key) -> Option<Matched<'_>> {
-        found(&self.block_exact, &self.block_subtree, key)
+    pub fn blocks<'a>(&'a self, origin: Origin<'a>, key: &Key) -> Option<Matched<'a>> {
+        found(origin, &self.block_exact, &self.block_subtree, key)
     }
 }
 
@@ -366,10 +409,15 @@ impl Rules {
 /// per ancestor, from the whole name down to the first label, so the most specific rule is
 /// the one reported. One search cannot answer the subtree question: a name sorts between
 /// two entries that are not its ancestors.
-fn found<'a>(exact: &'a Names, subtree: &'a Names, key: &Key) -> Option<Matched<'a>> {
+fn found<'a>(
+    origin: Origin<'a>,
+    exact: &'a Names,
+    subtree: &'a Names,
+    key: &Key,
+) -> Option<Matched<'a>> {
     if let Some(at) = exact.find(key.encoded()) {
         return Some(Matched {
-            id: None,
+            origin,
             // The bytes of the rule are the bytes of the name it matched.
             name: exact.get(at)?,
             subtree: false,
@@ -378,7 +426,7 @@ fn found<'a>(exact: &'a Names, subtree: &'a Names, key: &Key) -> Option<Matched<
     for ancestor in key.ancestors() {
         if let Some(at) = subtree.find(ancestor) {
             return Some(Matched {
-                id: None,
+                origin,
                 name: subtree.get(at)?,
                 subtree: true,
             });
@@ -500,24 +548,12 @@ impl Compiled {
     /// says. The scope decides whether they cancel another source's blocks, which is the
     /// group evaluation in `crate::decide`.
     pub fn decide(&self, key: &Key) -> Decision<'_> {
-        match self.rules.decide(key) {
-            Decision::Allowed(hit) => Decision::Allowed(self.stamp(hit)),
-            Decision::Blocked(hit) => Decision::Blocked(self.stamp(hit)),
-            Decision::Unlisted => Decision::Unlisted,
-        }
+        self.rules.decide(Origin::Source(&self.id), key)
     }
 
     /// The allow rule that answers for this name, if one does.
     pub fn allows(&self, key: &Key) -> Option<Matched<'_>> {
-        self.rules.allows(key).map(|hit| self.stamp(hit))
-    }
-
-    /// The same rule, with this source's name on it.
-    fn stamp<'a>(&'a self, hit: Matched<'a>) -> Matched<'a> {
-        Matched {
-            id: Some(&self.id),
-            ..hit
-        }
+        self.rules.allows(Origin::Source(&self.id), key)
     }
 }
 
@@ -844,7 +880,10 @@ mod tests {
     }
 
     fn blocked(rules: &Rules, text: &str) -> bool {
-        matches!(rules.decide(&key(text)), Decision::Blocked(_))
+        matches!(
+            rules.decide(Origin::Baseline, &key(text)),
+            Decision::Blocked(_)
+        )
     }
 
     #[test]
@@ -949,16 +988,16 @@ mod tests {
             "a cancellation for a rule this source never held"
         );
         assert!(matches!(
-            rules.decide(&key("one.example.com")),
+            rules.decide(Origin::Baseline, &key("one.example.com")),
             Decision::Blocked(_)
         ));
         assert!(matches!(
-            rules.decide(&key("two.example.com")),
+            rules.decide(Origin::Baseline, &key("two.example.com")),
             Decision::Unlisted
         ));
         // And the cancellation is not a rule of its own: nothing under it is blocked either.
         assert!(matches!(
-            rules.decide(&key("under.two.example.com")),
+            rules.decide(Origin::Baseline, &key("under.two.example.com")),
             Decision::Unlisted
         ));
     }
@@ -977,7 +1016,7 @@ mod tests {
         assert_eq!(counts.cancelled, 1, "and one rule left the set");
         assert_eq!(counts.cancels_unmatched, 0);
         assert!(matches!(
-            rules.decide(&key("two.example.com")),
+            rules.decide(Origin::Baseline, &key("two.example.com")),
             Decision::Unlisted
         ));
     }
@@ -1064,11 +1103,11 @@ not a rule at all
 
         assert_eq!(counts.rules, 2);
         assert!(matches!(
-            rules.decide(&key("good.ads.example.com")),
+            rules.decide(Origin::Baseline, &key("good.ads.example.com")),
             Decision::Allowed(_)
         ));
         assert!(matches!(
-            rules.decide(&key("bad.ads.example.com")),
+            rules.decide(Origin::Baseline, &key("bad.ads.example.com")),
             Decision::Blocked(_)
         ));
     }
@@ -1078,7 +1117,10 @@ not a rule at all
     #[test]
     fn a_name_nobody_listed_is_unlisted() {
         let (rules, _) = compiled("ads.example.com\n", Reading::default());
-        assert_eq!(rules.decide(&key("example.org")), Decision::Unlisted);
+        assert_eq!(
+            rules.decide(Origin::Baseline, &key("example.org")),
+            Decision::Unlisted
+        );
     }
 
     /// The matched rule reads back as the operator wrote it, which is the log column.
@@ -1091,11 +1133,16 @@ not a rule at all
                 ..Reading::default()
             },
         );
-        let Decision::Blocked(hit) = rules.decide(&key("img.ads.example.com")) else {
+        let Decision::Blocked(hit) = rules.decide(Origin::Baseline, &key("img.ads.example.com"))
+        else {
             panic!("not blocked");
         };
         assert_eq!(hit.rule(), "*.ads.example.com");
-        assert_eq!(hit.id, None, "a set with no source has no id");
+        assert_eq!(
+            hit.origin,
+            Origin::Baseline,
+            "a set with no source is not one"
+        );
     }
 
     /// A compiled source puts its own name on the answer, for the log row.
@@ -1112,7 +1159,7 @@ not a rule at all
         let Decision::Blocked(hit) = source.decide(&key("ads.example.com")) else {
             panic!("not blocked");
         };
-        assert_eq!(hit.id.map(SourceId::as_str), Some("hagezi-pro"));
+        assert_eq!(hit.origin.list().map(SourceId::as_str), Some("hagezi-pro"));
     }
 
     /// An exact rule and a subtree rule for one name are two rules in two sets, and the
@@ -1136,7 +1183,7 @@ not a rule at all
         assert_eq!(counts.rules, 2, "two sets hold one name each");
         assert_eq!(counts.duplicates, 0);
 
-        let Decision::Blocked(hit) = rules.decide(&key("ads.example.com")) else {
+        let Decision::Blocked(hit) = rules.decide(Origin::Baseline, &key("ads.example.com")) else {
             panic!("not blocked");
         };
         assert!(!hit.subtree, "the exact set answers for the name itself");

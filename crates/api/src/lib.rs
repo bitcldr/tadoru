@@ -697,7 +697,14 @@ pub(crate) mod testing {
         telemetry
             .store
             .reload(state::telemetry::Retention::default(), true, true);
-        for (at, name) in [(1_000, "one.example."), (2_000, "two.example.")] {
+        // The older row is a blocked one, so the answer's blocking columns have a value to
+        // carry. A row with every blocking column empty passes a test that drops one of them.
+        // Found by review.
+        for (at, name, source) in [
+            (1_000, "one.example.", state::telemetry::Source::Blocked),
+            (2_000, "two.example.", state::telemetry::Source::Forwarded),
+        ] {
+            let blocked = source == state::telemetry::Source::Blocked;
             telemetry.log.record(state::QueryRow {
                 client: Some(std::net::IpAddr::from([192, 0, 2, 7])),
                 // The name of that client as well as its address, so a test about the
@@ -706,7 +713,10 @@ pub(crate) mod testing {
                 client_name: Some(String::from("kids-tablet")),
                 name: Some(name.to_string()),
                 answers: 1,
-                ..state::QueryRow::new(at, 1, 0, state::telemetry::Source::Forwarded)
+                block_origin: blocked.then_some(state::telemetry::Origin::Group),
+                block_group: blocked.then(|| String::from("kids")),
+                block_rule: blocked.then(|| String::from("*.one.example")),
+                ..state::QueryRow::new(at, 1, 0, source)
             });
         }
         let writer = telemetry.writer;

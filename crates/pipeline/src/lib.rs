@@ -1084,7 +1084,17 @@ impl DnsService {
         // The group's own entries, then the baseline entries, then the group's sources. The
         // narrow tier first is what lets a group allow a name the baseline blocks
         // (`06-client-groups.md`).
-        match blocklist::decide(&[&group.entries, &blocking.entries], named, &key) {
+        //
+        // Each tier says what a hit from it is called, because a `Rules` is four sets with no
+        // name of its own. That word is the `block_origin` column (`06-client-groups.md`).
+        match blocklist::decide(
+            &[
+                (blocklist::Origin::Group, &group.entries),
+                (blocklist::Origin::Baseline, &blocking.entries),
+            ],
+            named,
+            &key,
+        ) {
             blocklist::Decision::Blocked(matched) => {
                 // The counter a person watches, labelled by whose rule it was. A rule of the
                 // operator's own belongs to no list, so it counts under its own label rather than an
@@ -1100,7 +1110,8 @@ impl DnsService {
                         false => String::from(blocklist::telemetry::HIDDEN_GROUP),
                     },
                     "source" => matched
-                        .id
+                        .origin
+                        .list()
                         .map_or_else(
                             || String::from(blocklist::telemetry::OWN_ENTRIES),
                             |id| String::from(id.as_str()),
@@ -1489,6 +1500,11 @@ fn row_for(
         // Which list and which rule, for the operator asking why a name was blocked. The rule
         // is a name, so it follows `store_names`: a server told not to store the name asked
         // for must not store the name that matched it either (`12-privacy-levels.md`).
+        // Which kind of rule it was, beside the list. Under neither switch: it names a kind of
+        // rule, and neither the machine that asked nor the name it asked for. With
+        // `store_names` off, `block_rule` is empty and this still says what matched
+        // (`12-privacy-levels.md`).
+        block_origin: blocked.as_ref().map(|blocked| blocked.origin),
         block_list: blocked.as_ref().and_then(|blocked| blocked.list.clone()),
         block_rule: blocked.as_ref().and_then(|blocked| blocked.rule.clone()),
         // Whose policy blocked it (`06-client-groups.md`). It follows `store_clients` rather
@@ -1556,11 +1572,15 @@ struct Answer<'a> {
 
 /// What a blocked answer tells the query log.
 ///
-/// The list and the rule, and nothing about the group. Whoever asks gets the answer, so a group
-/// name in it tells a device in the house which policy the house put it under
+/// The kind of rule, the list and the rule, and nothing about the group. Whoever asks gets the
+/// answer, so a group name in it tells a device in the house which policy the house put it under
 /// (`04-blocking-responses.md`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Blocked {
+    /// Which kind of rule matched, which is the `block_origin` column
+    /// (`06-client-groups.md`). Not an `Option` here: every rule that answers came from
+    /// somewhere, and the column is empty only for a query nothing blocked.
+    origin: state::telemetry::Origin,
     /// The source that holds the rule, or `None` for the operator's own entry.
     list: Option<String>,
     /// The rule as this server compiled it, which is `name` or `*.name`. `None` where names are
@@ -1584,6 +1604,20 @@ fn blocked_record<'a>(question: &Question<'a>, rdata: RData<'a>, ttl: Ttl) -> Re
     }
 }
 
+/// The log row's word for the tier that answered.
+///
+/// Two enums for one idea, because the crates cannot share one. `blocklist` borrows a
+/// `SourceId` in its variant and depends on nothing, and `state` holds what the column stores
+/// and cannot name a `blocklist` type (`00-project/01-architecture.md`). So the translation
+/// lives here, where both are in view.
+const fn origin_of(origin: blocklist::Origin<'_>) -> state::telemetry::Origin {
+    match origin {
+        blocklist::Origin::Source(_) => state::telemetry::Origin::Source,
+        blocklist::Origin::Baseline => state::telemetry::Origin::Baseline,
+        blocklist::Origin::Group => state::telemetry::Origin::Group,
+    }
+}
+
 /// The string a TXT question about a blocked name answers with.
 ///
 /// One RFC 1035 section 3.3.14 character string, 255 octets at most. A source id is 40 bytes at
@@ -1594,7 +1628,8 @@ fn blocked_record<'a>(question: &Question<'a>, rdata: RData<'a>, ttl: Ttl) -> Re
 fn report_of(matched: &blocklist::Matched<'_>) -> String {
     const MAX_OCTETS: usize = 255;
     let list = matched
-        .id
+        .origin
+        .list()
         .map(blocklist::SourceId::as_str)
         .unwrap_or(blocklist::telemetry::OWN_ENTRIES);
     let mut text = format!("blocked by ariadne: list {list}, rule {}", matched.rule());
@@ -1679,7 +1714,8 @@ impl<'a> Answer<'a> {
         // The strings for the log row, and only where a row will carry them. Rendering them for
         // every blocked answer allocated on a path that answers from memory. Found by review.
         let blocked = record.then(|| Blocked {
-            list: matched.id.map(|id| id.as_str().to_string()),
+            origin: origin_of(matched.origin),
+            list: matched.origin.list().map(|id| id.as_str().to_string()),
             rule: name.then(|| matched.rule()),
         });
         // A transfer is refused whatever the mode says. This server holds no zone for the name, so
@@ -2701,7 +2737,7 @@ mod tests {
             let query = query_for(b"\x03ads\x07example\x03com\x00", qtype);
             let message = Message::parse(&query).expect("a query").into_owned();
             let matched = blocklist::Matched {
-                id: Some(&id),
+                origin: blocklist::Origin::Source(&id),
                 name: b"\x03com\x07example\x03ads",
                 subtree: true,
             };
@@ -2724,6 +2760,7 @@ mod tests {
             assert_eq!(
                 answer.blocked,
                 Some(Blocked {
+                    origin: state::telemetry::Origin::Source,
                     list: Some("ours".to_string()),
                     rule: Some("*.ads.example.com".to_string()),
                 }),
@@ -2743,6 +2780,7 @@ mod tests {
             assert_eq!(
                 quiet.blocked,
                 Some(Blocked {
+                    origin: state::telemetry::Origin::Source,
                     list: Some("ours".to_string()),
                     rule: None,
                 })
@@ -2760,7 +2798,7 @@ mod tests {
     #[test]
     fn each_mode_answers_the_way_the_design_says() {
         let matched = blocklist::Matched {
-            id: None,
+            origin: blocklist::Origin::Baseline,
             name: b"\x03ads\x07example\x03com",
             subtree: true,
         };
@@ -2912,7 +2950,7 @@ mod tests {
 
         let id = blocklist::SourceId::new("hagezi-pro").expect("an id");
         let matched = blocklist::Matched {
-            id: Some(&id),
+            origin: blocklist::Origin::Source(&id),
             name: b"\x03com\x07example\x03ads",
             subtree: false,
         };
@@ -2944,7 +2982,7 @@ mod tests {
         // The operator's own entries belong to no list, so the report says so rather than
         // naming one.
         let own = blocklist::Matched {
-            id: None,
+            origin: blocklist::Origin::Baseline,
             name: b"\x03net\x07example\x04mine",
             subtree: true,
         };
@@ -2964,7 +3002,7 @@ mod tests {
             long.extend(std::iter::repeat_n(b'a', usize::from(len)));
         }
         let long_matched = blocklist::Matched {
-            id: Some(&id),
+            origin: blocklist::Origin::Source(&id),
             name: &long,
             subtree: false,
         };
@@ -2984,7 +3022,7 @@ mod tests {
             invalid.extend(std::iter::repeat_n(0xFFu8, 63));
         }
         let invalid_matched = blocklist::Matched {
-            id: Some(&short_id),
+            origin: blocklist::Origin::Source(&short_id),
             name: &invalid,
             subtree: false,
         };
@@ -5357,6 +5395,124 @@ mod tests {
         assert_eq!(quiet.name, None);
         assert_eq!(quiet.block_list.as_deref(), Some("ours"));
         assert_eq!(quiet.block_group.as_deref(), Some("default"));
+    }
+
+    /// A blocked row names the kind of rule that matched, beside the list that holds it.
+    ///
+    /// Three tiers answer here and each one names itself. A source reports `source` with its
+    /// id, a top-level entry of `blocking.toml` reports `baseline` with no id, and the group's
+    /// own entry reports `group`. A source id is any name an operator picks, so the word is its
+    /// own column rather than a value in `block_list` (`06-client-groups.md`).
+    #[tokio::test]
+    async fn a_blocked_row_names_the_kind_of_rule_that_matched() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = grouped(
+            &["ads.example.com"],
+            &["tracker.example.net", "both.example.com"],
+            |key| {
+                vec![Group {
+                    name: group("kids"),
+                    sources: vec![key],
+                    entries: Arc::new(rules_of(&["own.example.org", "both.example.com"], &[]).0),
+                    ..Group::default()
+                }]
+            },
+        )
+        .with_query_log(telemetry.log.clone());
+
+        for name in [
+            b"\x03ads\x07example\x03com\x00".as_slice(),
+            b"\x07tracker\x07example\x03net\x00".as_slice(),
+            b"\x03own\x07example\x03org\x00".as_slice(),
+            b"\x04both\x07example\x03com\x00".as_slice(),
+        ] {
+            answer_as(&service, &query_for(name, RecordType::A), "192.0.2.10").await;
+        }
+
+        // By the rule rather than by position: the four rows share a millisecond, and the
+        // rule is what says which tier answered a question.
+        let rows = wait_for_rows(&telemetry.store, 4);
+        let found = |rule: &str| {
+            let row = rows
+                .iter()
+                .find(|row| row.block_rule.as_deref() == Some(rule))
+                .unwrap_or_else(|| panic!("no row carries {rule}"));
+            (row.block_origin, row.block_list.clone())
+        };
+
+        assert_eq!(
+            found("*.ads.example.com"),
+            (
+                Some(state::telemetry::Origin::Source),
+                Some("strict".to_string())
+            )
+        );
+        assert_eq!(
+            found("*.tracker.example.net"),
+            (Some(state::telemetry::Origin::Baseline), None),
+            "the baseline entries are nobody's list"
+        );
+        assert_eq!(
+            found("*.own.example.org"),
+            (Some(state::telemetry::Origin::Group), None),
+            "a group's own entry is not the source the group names"
+        );
+        // The caller states the order as well as the word, so a name in two tiers reports the
+        // first of them. Without this, a swapped pair of tiers writes the wrong word and
+        // nothing else notices. Found by review.
+        assert_eq!(
+            found("*.both.example.com"),
+            (Some(state::telemetry::Origin::Group), None),
+            "the group tier is asked before the baseline one"
+        );
+    }
+
+    /// A blocked row keeps `block_origin` with both privacy switches off.
+    ///
+    /// The column names a kind of rule, and neither the machine that asked nor the name it
+    /// asked for. So neither switch covers it, the same as `policy` and `block_list`
+    /// (`12-privacy-levels.md`).
+    #[tokio::test]
+    async fn the_origin_survives_both_privacy_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service =
+            blocking(&["ads.example.com"], &[], &[], &[]).with_query_log(telemetry.log.clone());
+        let running = settings_of(&service);
+
+        // The writer checks the switches as well as the pipeline, so both have to be told.
+        telemetry
+            .store
+            .reload(state::telemetry::Retention::default(), false, false);
+        service.reload(
+            2,
+            Settings {
+                store_names: false,
+                store_clients: false,
+                ..running
+            },
+        );
+
+        answer_from(
+            &service,
+            &query_for(b"\x03ads\x07example\x03com\x00", RecordType::A),
+        )
+        .await;
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        let row = &rows[0];
+        assert_eq!(row.name, None);
+        assert_eq!(row.client, None);
+        assert_eq!(row.block_rule, None, "the rule is a name");
+        assert_eq!(row.block_group, None, "a group of one machine is a client");
+        assert_eq!(row.policy, state::telemetry::Policy::Applied);
+        assert_eq!(row.block_list.as_deref(), Some("ours"));
+        assert_eq!(
+            row.block_origin,
+            Some(state::telemetry::Origin::Source),
+            "the column under neither switch went with them"
+        );
     }
 
     /// The rows the log holds, read the way the API reads them.

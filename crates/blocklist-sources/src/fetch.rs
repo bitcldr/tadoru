@@ -1438,6 +1438,9 @@ mod tests {
         let mut compiler = blocklist::Compiler::new(blocklist::Reading::default());
         compiler.read_body(&bytes).expect("room for it");
         let (rules, counts) = compiler.finish();
+        // The id the lookups below report, which is what a log row carries for a published
+        // list. A `Rules` has no identity of its own, so the caller says what a hit is called.
+        let id = blocklist::SourceId::new("hagezi-pro").expect("an id");
         println!("{counts:?}");
         assert!(counts.rules > 200_000, "{counts:?}");
         assert_eq!(counts.invalid, 0, "{counts:?}");
@@ -1456,18 +1459,27 @@ mod tests {
             .nth(1000)
             .expect("a name in the middle of the list");
         assert!(
-            matches!(rules.decide(&key(listed)), blocklist::Decision::Blocked(_)),
+            matches!(
+                rules.decide(blocklist::Origin::Source(&id), &key(listed)),
+                blocklist::Decision::Blocked(_)
+            ),
             "{listed} is in the body and not in the set"
         );
         assert!(
             matches!(
-                rules.decide(&key(&format!("img.{listed}"))),
+                rules.decide(
+                    blocklist::Origin::Source(&id),
+                    &key(&format!("img.{listed}"))
+                ),
                 blocklist::Decision::Blocked(_)
             ),
             "a name under {listed} is not blocked, and this list is a wildcard list"
         );
         assert_eq!(
-            rules.decide(&key("nobody-lists-this.example")),
+            rules.decide(
+                blocklist::Origin::Source(&id),
+                &key("nobody-lists-this.example")
+            ),
             blocklist::Decision::Unlisted
         );
 
