@@ -21,7 +21,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use std::time::{Duration, Instant};
 
-use ariadne_core::{Generation, NegativeAnswer, RecordSet};
+use ariadne_core::{Generation, NegativeAnswer, Observed, RecordSet};
 use cache::{Cache, TtlLimits};
 use metrics::{counter, histogram};
 use resolver::{InFlight, Joined, Request, Resolution, UpstreamHealth, assemble, cacheable};
@@ -37,50 +37,42 @@ use dns_proto::{
     Record, RecordType, Ttl, TxtData,
 };
 
-/// How the query reached us.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Transport {
-    Udp,
-    Tcp,
-    Tls,
-    Https,
-    Quic,
-}
-
-impl Transport {
-    /// The name this transport carries in a metric label and a log line.
-    ///
-    /// A fixed string rather than `Debug`, because a metric label that changes
-    /// when someone renames a variant breaks every dashboard built on it.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Udp => "udp",
-            Self::Tcp => "tcp",
-            Self::Tls => "tls",
-            Self::Https => "https",
-            Self::Quic => "quic",
-        }
-    }
-
-    /// True when one message must fit one datagram.
-    ///
-    /// Only plain UDP is limited this way. The others carry a length prefix or a
-    /// stream, so a large answer is delivered rather than truncated. That is why
-    /// DNS over QUIC counts as a stream here despite riding on datagrams.
-    pub const fn is_datagram(self) -> bool {
-        matches!(self, Self::Udp)
-    }
-}
+// `QueryContext` carries this type, so a transport that cannot name it cannot
+// call `handle`. It moved to `core` because `Observed` holds one, and a crate
+// below this one cannot name a type inside it. Re-exported rather than
+// duplicated, so there stays one definition of a transport in the workspace
+// (`05-client-identity.md`).
+pub use ariadne_core::Transport;
 
 /// What a transport knows about a query before anything parses it.
 #[derive(Debug, Clone, Copy)]
 pub struct QueryContext {
     pub client: SocketAddr,
+    /// The local address the query was sent to, which names the listener.
+    ///
+    /// Every transport knows it: a UDP worker reads it from its own socket, and
+    /// a TCP transport reads it from the accepted connection.
+    pub arrived_on: SocketAddr,
     pub transport: Transport,
     /// The largest UDP response this server will send, before the peer's own
     /// limit is taken into account. Ignored on a stream transport.
     pub max_udp_payload: u16,
     pub received_at: Instant,
+}
+
+impl QueryContext {
+    /// What this server saw, as the observed part of an identity.
+    ///
+    /// The whole context is not that part: the payload limit and the arrival
+    /// moment are about answering the query rather than about who asked
+    /// (`05-client-identity.md`).
+    pub const fn observed(&self) -> Observed {
+        Observed {
+            client: self.client,
+            arrived_on: self.arrived_on,
+            transport: self.transport,
+        }
+    }
 }
 
 /// What the transport must do with the buffer after `handle` returns.
@@ -1641,6 +1633,7 @@ mod tests {
     fn context(transport: Transport) -> QueryContext {
         QueryContext {
             client: "192.0.2.1:53535".parse().expect("valid address"),
+            arrived_on: "192.0.2.53:53".parse().expect("valid address"),
             transport,
             max_udp_payload: Edns::DEFAULT_PAYLOAD_SIZE,
             received_at: Instant::now(),
@@ -1714,15 +1707,15 @@ mod tests {
         (response, out)
     }
 
-    /// A label is written once and read by every dashboard built on it, so it
-    /// cannot follow a variant name that someone renames later.
+    /// The observed part of an identity is the three things about the sender,
+    /// and none of the two about the answer.
     #[test]
-    fn every_transport_has_a_stable_label() {
-        assert_eq!(Transport::Udp.label(), "udp");
-        assert_eq!(Transport::Tcp.label(), "tcp");
-        assert_eq!(Transport::Tls.label(), "tls");
-        assert_eq!(Transport::Https.label(), "https");
-        assert_eq!(Transport::Quic.label(), "quic");
+    fn the_observed_part_carries_the_socket_and_nothing_else() {
+        let ctx = context(Transport::Tcp);
+        let observed = ctx.observed();
+        assert_eq!(observed.client, ctx.client);
+        assert_eq!(observed.arrived_on, ctx.arrived_on);
+        assert_eq!(observed.transport, Transport::Tcp);
     }
 
     /// A query with many questions gets FORMERR, and the response echoes every
