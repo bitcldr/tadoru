@@ -1,10 +1,15 @@
 //! What a client is called, the number the query path carries instead, and the table
 //! that turns one into the other.
 //!
-//! Three types, and the split is what each one is for. A [`ClientName`] is what an
+//! Five types, and the split is what each one is for. A [`ClientName`] is what an
 //! operator wrote and what a log row shows. A [`ClientId`] is where that name sits
 //! in one revision's table, so a request carries a number and the writer turns it
-//! back into a name. A [`Clients`] is that table.
+//! back into a name. A [`Clients`] is that table, and it holds which group each
+//! client is in. A [`GroupName`] and a [`GroupId`] are the same pair for a group.
+//!
+//! The group names are here and what a group blocks is in `config`. A group carries
+//! compiled rules and a list of source ids, and `core` cannot name those types
+//! (`04-blocking-and-first-deploy/06-client-groups.md`).
 //!
 //! In `core` because `config` builds the table and `pipeline` reads it, and neither
 //! crate can name a type inside the other (`00-project/01-architecture.md`). The
@@ -22,7 +27,10 @@ use std::net::IpAddr;
 
 use crate::{IpNet, Observed};
 
-/// Why some text is not a client name.
+/// Why some text is not a client name or a group name.
+///
+/// One enum for the two, because the two names have one alphabet and one length. A
+/// caller says which kind it was reading, and this says what was wrong with it.
 ///
 /// A detail enum rather than a crate error, the same as `blocklist::IdProblem`
 /// (`06-rust-style.md`).
@@ -38,11 +46,11 @@ impl core::fmt::Display for NameProblem {
         match self {
             Self::Empty => write!(out, "it is empty"),
             Self::TooLong { bytes, limit } => {
-                write!(out, "it is {bytes} bytes, and a client name holds {limit}")
+                write!(out, "it is {bytes} bytes, and a name holds {limit}")
             }
             Self::Character { byte } => write!(
                 out,
-                "it holds the byte {byte:#04x}, and a client name holds lower case letters, \
+                "it holds the byte {byte:#04x}, and a name holds lower case letters, \
                  digits and -"
             ),
         }
@@ -136,7 +144,10 @@ impl ClientId {
     /// an answer and the caller never handles an absent client.
     pub const FALLBACK: Self = Self(0);
 
-    /// How many clients one table can number.
+    /// The last place an id can name.
+    ///
+    /// A table holds one more client than this number, because the first place is
+    /// zero.
     pub const MAX: usize = u16::MAX as usize;
 
     /// The client at one place in the table, or `None` past what an id can count.
@@ -163,6 +174,108 @@ impl Default for ClientId {
     /// one.
     fn default() -> Self {
         Self::FALLBACK
+    }
+}
+
+/// What a group of clients is called.
+///
+/// A group is a policy with a name, and a client belongs to one
+/// (`06-client-groups.md`). The name reaches an operator in three places: the
+/// `[[group]]` block that declares it, the `group` key of a client that joins it, and
+/// the column a blocked query's log row carries.
+///
+/// Its own type rather than a [`ClientName`], for one difference that matters.
+/// `default` is a group an operator can declare and change, because every client with
+/// no `group` key is in it. `default` as a client name is refused, because the
+/// fallback client has no selectors to declare. One type with two rules about one
+/// word is a type whose `is_fallback` means two things.
+///
+/// The alphabet and the length are the client name's, and [`NameProblem`] is shared.
+/// A reader of a log row meets both names, so two spellings of "a name in this
+/// server" would be one thing written twice.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GroupName(String);
+
+impl GroupName {
+    /// The longest name, in bytes.
+    pub const MAX: usize = ClientName::MAX;
+
+    /// The group every client with no `group` key is in.
+    pub const DEFAULT: &'static str = "default";
+
+    /// Read one name.
+    ///
+    /// Uniqueness is not checked here, and neither is whether a group by this name is
+    /// declared. One file holds the groups and the clients, and the file is what
+    /// knows both.
+    pub fn new(text: &str) -> Result<Self, NameProblem> {
+        // The same check, once. A second copy of the alphabet is a second place to
+        // change it.
+        ClientName::new(text).map(|name| Self(name.0))
+    }
+
+    /// The name of the default group, which every revision has.
+    pub fn default_group() -> Self {
+        Self(String::from(Self::DEFAULT))
+    }
+
+    /// Whether this is the name of the default group.
+    pub fn is_default(&self) -> bool {
+        self.0 == Self::DEFAULT
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl core::fmt::Display for GroupName {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        out.write_str(&self.0)
+    }
+}
+
+/// Which group, as a place in one revision's group list.
+///
+/// A number for the same reason [`ClientId`] is one: a request reads it per query,
+/// and the list it indexes belongs to the revision that built it. So an id never
+/// reaches the disk and never leaves its revision.
+///
+/// [`Self::at`] is public, unlike [`ClientId::at`]. There is no group table in this
+/// crate to hand ids out, because a group carries its blocklist selection and its
+/// compiled rules, and those are types this crate cannot name. So the crate that
+/// builds the list is the crate that numbers it, and the invariant this type carries
+/// is the width of the number and nothing more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GroupId(u16);
+
+impl GroupId {
+    /// The default group, which every revision holds at index zero.
+    ///
+    /// A client with no `group` key is in this group, so "which policy" always has an
+    /// answer and no caller handles an absent group.
+    pub const DEFAULT: Self = Self(0);
+
+    /// The last place an id can name.
+    ///
+    /// A list holds one more group than this number, because the first place is zero.
+    pub const MAX: usize = u16::MAX as usize;
+
+    /// The group at one place in the list, or `None` past what an id can count.
+    pub fn at(index: usize) -> Option<Self> {
+        u16::try_from(index).ok().map(Self)
+    }
+
+    /// Where in the list this is.
+    pub fn index(self) -> usize {
+        usize::from(self.0)
+    }
+}
+
+impl Default for GroupId {
+    /// The default group. A client that joins nothing is in it, not in an absent one.
+    fn default() -> Self {
+        Self::DEFAULT
     }
 }
 
@@ -229,6 +342,13 @@ pub struct Clients {
     /// What each id means. `names[0]` is `default`, which is why an unmatched query
     /// has an answer.
     names: Vec<ClientName>,
+    /// Which group each client is in, at the same index as its name.
+    ///
+    /// Here rather than in a table of its own, because the two vectors have to be the
+    /// same length and one owner is what makes that true. [`add`](Self::add) grows
+    /// both, so every id this table names has a group, and a client that joins
+    /// nothing is in [`GroupId::DEFAULT`] (`06-client-groups.md`).
+    groups: Vec<GroupId>,
 }
 
 impl Default for Clients {
@@ -242,6 +362,7 @@ impl Default for Clients {
             subnets: Vec::new(),
             arrived_on: HashMap::new(),
             names: vec![ClientName::fallback()],
+            groups: vec![GroupId::DEFAULT],
         }
     }
 }
@@ -295,13 +416,19 @@ impl Clients {
         self.names.len().saturating_sub(1)
     }
 
-    /// Add a client, and get the id that answers for it.
+    /// Add a client in a group, and get the id that answers for it.
     ///
     /// The name is added before its selectors are claimed, so a refusal about one of
     /// them can say which client it is about. A version of this added the name after
     /// the selectors, and then a client that named one address twice was refused with
     /// `default` as the other client. Found by review.
-    pub fn add(&mut self, name: ClientName) -> Result<ClientId, NotAdded> {
+    ///
+    /// The group is an argument rather than a second call. An earlier version had a
+    /// `join(id, group)` beside this, and it ignored an id past the end of the table,
+    /// so a caller that passed the wrong id got a client in the default group and no
+    /// error. One call cannot leave a client in a group nobody asked for. Found by
+    /// review.
+    pub fn add(&mut self, name: ClientName, group: GroupId) -> Result<ClientId, NotAdded> {
         if let Some(at) = self.names.iter().position(|held| *held == name) {
             // Every position in `names` came from `at`, so this cannot be `None`.
             return Err(match ClientId::at(at) {
@@ -311,7 +438,17 @@ impl Clients {
         }
         let id = ClientId::at(self.names.len()).ok_or(NotAdded::Full)?;
         self.names.push(name);
+        self.groups.push(group);
         Ok(id)
+    }
+
+    /// Which group one client is in, or `None` for an id past the end of this table.
+    ///
+    /// `Option` for the reason [`name`](Self::name) gives: an id this table cannot
+    /// name is a caller holding a number from another revision, and answering with the
+    /// default group applies a policy nobody wrote.
+    pub fn group_of(&self, id: ClientId) -> Option<GroupId> {
+        self.groups.get(id.index()).copied()
     }
 
     /// Give one exact address to a client, or name the client that has it.
@@ -395,10 +532,10 @@ mod tests {
         }
     }
 
-    /// One client, with a name that is not `default`.
+    /// One client, with a name that is not `default`, in the default group.
     fn add(table: &mut Clients, name: &str) -> ClientId {
         table
-            .add(ClientName::new(name).expect("a name"))
+            .add(ClientName::new(name).expect("a name"), GroupId::DEFAULT)
             .expect("a client this table can hold")
     }
 
@@ -577,11 +714,14 @@ mod tests {
         let mut table = Clients::default();
         let first = add(&mut table, "kids-tablet");
         assert_eq!(
-            table.add(ClientName::new("kids-tablet").expect("a name")),
+            table.add(
+                ClientName::new("kids-tablet").expect("a name"),
+                GroupId::DEFAULT
+            ),
             Err(NotAdded::Already(first))
         );
         assert_eq!(
-            table.add(ClientName::fallback()),
+            table.add(ClientName::fallback(), GroupId::DEFAULT),
             Err(NotAdded::Already(ClientId::FALLBACK)),
             "the fallback is in every table, so its name is taken"
         );

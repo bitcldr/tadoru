@@ -1376,7 +1376,7 @@ fn pass_over_offline(
         config::Node::default(),
         config::Server::default(),
         blocking,
-        config::Clients::default(),
+        config::clients::Checked::default(),
     )));
 
     let runtime = tokio::runtime::Builder::new_multi_thread()

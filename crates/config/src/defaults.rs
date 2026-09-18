@@ -944,7 +944,7 @@ mod tests {
         let checked = crate::clients::validate(raw, Path::new("clients.toml"))
             .unwrap_or_else(|error| panic!("{error}\n{text}"));
         assert_eq!(
-            checked.declared(),
+            checked.clients().declared(),
             3,
             "the prose shows three clients, and one selector each kind"
         );
