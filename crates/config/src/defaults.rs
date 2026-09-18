@@ -487,9 +487,12 @@ const CLIENTS: &str = r#"#: clients.toml - who is asking, by name.
 #: client called default until you name a client here. Every entry below is an
 #: example inside this prose.
 #:
-#: What a name is for: you read it instead of an address. Nothing reads these
-#: names yet, so a name changes no answer and no log row so far. This build
-#: reads the file and holds you to it, which is what a later release needs.
+#: What a name is for: you read it instead of an address. The query log carries
+#: it, so a row says kids-tablet beside the address that asked. A name changes no
+#: answer yet, which is what a later release adds.
+#:
+#: store_clients = false in server.toml leaves out the name with the address. A row
+#: naming the client still says which machine asked.
 
 #: One client {{{
 
@@ -938,7 +941,7 @@ mod tests {
 
         let raw: crate::raw::Clients =
             toml::from_str(&text).unwrap_or_else(|error| panic!("{error}\n{text}"));
-        let checked = crate::Clients::validate(raw, Path::new("clients.toml"))
+        let checked = crate::clients::validate(raw, Path::new("clients.toml"))
             .unwrap_or_else(|error| panic!("{error}\n{text}"));
         assert_eq!(
             checked.declared(),

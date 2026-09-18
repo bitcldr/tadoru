@@ -700,6 +700,10 @@ pub(crate) mod testing {
         for (at, name) in [(1_000, "one.example."), (2_000, "two.example.")] {
             telemetry.log.record(state::QueryRow {
                 client: Some(std::net::IpAddr::from([192, 0, 2, 7])),
+                // The name of that client as well as its address, so a test about the
+                // client column is a test about both columns the switch covers. Without
+                // it, a redaction that left the name behind still passed. Found by review.
+                client_name: Some(String::from("kids-tablet")),
                 name: Some(name.to_string()),
                 answers: 1,
                 ..state::QueryRow::new(at, 1, 0, state::telemetry::Source::Forwarded)

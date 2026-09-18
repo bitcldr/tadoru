@@ -19,13 +19,18 @@
 //! file where the lookup has two answers and no rule to pick one, and the message
 //! names both clients.
 //!
+//! The table itself is `ariadne_core::Clients`, because `pipeline` reads it and
+//! cannot name a type inside this crate. This module is the file: the keys, the
+//! bounds and the refusals. `core` holds the lookup and refuses a key that is
+//! taken, and this module turns that refusal into a message with the file and both
+//! clients in it (`00-project/01-architecture.md`).
+//!
 //! See `docs/04-blocking-and-first-deploy/05-client-identity.md`.
 
-use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::Path;
 
-use ariadne_core::{ClientId, ClientName, IpNet, Observed};
+use ariadne_core::{ClientId, ClientName, Clients, IpNet, NotAdded, WrittenTwice};
 
 use crate::error::ConfigError;
 use crate::raw;
@@ -46,338 +51,249 @@ pub const MAX_CLIENTS: usize = 256;
 /// wants more per client wants more clients.
 pub const MAX_SELECTORS: usize = 64;
 
-/// The clients of one revision, ready to answer "who is this".
+/// Read, parse and check the file.
 ///
-/// The fields are private and `validate` is the only way to make one, so a value of
-/// this type holds one client per key in each table and a name for every id
-/// (`06-rust-style.md`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Clients {
-    /// Exact addresses, which is the common case on a home network.
-    exact: HashMap<IpAddr, ClientId>,
-    /// Prefixes, longest first, so the first match is the most specific.
-    subnets: Vec<(IpNet, ClientId)>,
-    /// The listening addresses a client claims.
-    arrived_on: HashMap<IpAddr, ClientId>,
-    /// What each id means. `names[0]` is `default`, which is why an unmatched query
-    /// has an answer.
-    names: Vec<ClientName>,
-}
-
-impl Default for Clients {
-    /// The `default` client alone.
-    ///
-    /// Not derived: a derived default has an empty `names`, and then the id every
-    /// unmatched query gets means nothing.
-    fn default() -> Self {
-        Self {
-            exact: HashMap::new(),
-            subnets: Vec::new(),
-            arrived_on: HashMap::new(),
-            names: vec![ClientName::fallback()],
-        }
-    }
-}
-
-impl Clients {
-    /// Who asked, or the `default` client.
-    ///
-    /// The order is fixed rather than by the order of the file: an exact address, the
-    /// longest matching subnet, an `arrived_on` address, then `default`. Most
-    /// specific first, and a file where moving two blocks changes the policy is a
-    /// file nobody can review.
-    ///
-    /// The scan over subnets is a scan because they are sorted longest prefix first,
-    /// so the first one that contains the address is the most specific one that
-    /// does. A home network names tens of prefixes, which is a handful of
-    /// comparisons and needs no tree.
-    pub fn of(&self, observed: &Observed) -> ClientId {
-        let client = observed.client.ip();
-        if let Some(id) = self.exact.get(&client) {
-            return *id;
-        }
-        if let Some((_, id)) = self.subnets.iter().find(|(net, _)| net.contains(client)) {
-            return *id;
-        }
-        if let Some(id) = self.arrived_on.get(&observed.arrived_on.ip()) {
-            return *id;
-        }
-        ClientId::FALLBACK
-    }
-
-    /// What one id means, or `None` for an id from another revision's table.
-    ///
-    /// `Option` rather than the `default` client, because an id that this table
-    /// cannot name is a caller holding a number from somewhere else. Answering
-    /// `default` writes a log row naming a client nobody asked about.
-    pub fn name(&self, id: ClientId) -> Option<&ClientName> {
-        self.names.get(id.index())
-    }
-
-    /// Every client, `default` first, in the order the ids number them.
-    pub fn names(&self) -> &[ClientName] {
-        &self.names
-    }
-
-    /// How many clients the file named, which is every name but `default`.
-    pub fn declared(&self) -> usize {
-        self.names.len().saturating_sub(1)
-    }
-
-    /// Read, parse and check the file.
-    ///
-    /// A file that is not there is the `default` client alone. The file is optional,
-    /// and a generation from a build before it existed has to start.
-    pub fn read(path: &Path) -> Result<Self, ConfigError> {
-        // The size before the read, from the same bound the write path applies.
-        match std::fs::metadata(path) {
-            Ok(found) if found.len() > crate::MAX_FILE_BYTES => {
-                return Err(ConfigError::invalid(
-                    path,
-                    "configuration",
-                    format!(
-                        "is {} bytes, and one configuration file holds {}",
-                        found.len(),
-                        crate::MAX_FILE_BYTES
-                    ),
-                ));
-            }
-            _ => {}
-        }
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
-            }
-            Err(error) => return Err(ConfigError::unreadable(path, &error)),
-        };
-        Self::from_text(&text, path)
-    }
-
-    /// Parse and check text that is this file, without reading a file.
-    pub fn from_text(text: &str, path: &Path) -> Result<Self, ConfigError> {
-        let raw: raw::Clients =
-            toml::from_str(text).map_err(|error| ConfigError::unparsable(path, &error, text))?;
-        Self::validate(raw, path)
-    }
-
-    /// Check every client, and build the table the query path reads.
-    ///
-    /// Nine refusals. The first six keep one client per key, which is what makes the
-    /// order total: two clients naming one address, two naming subnets that are
-    /// canonically equal, two naming one `arrived_on` address, one naming an address
-    /// another names as a whole subnet, two with one name, and a client called
-    /// `default`. The last two of those six are about the name rather than a selector,
-    /// so no rank comes into them (found by review of the prose). The next two are a
-    /// selector that cannot mean what it says: a `/0` subnet, which defeats every
-    /// `arrived_on` selector and is what `default` already means, and a link-local
-    /// IPv6 address, which names a different machine on every link. That covers a
-    /// subnet which holds the whole of `fe80::/10` as well as one written inside it.
-    /// The ninth is a client with no selector at all, which no query can ever be.
-    pub fn validate(raw: raw::Clients, file: &Path) -> Result<Self, ConfigError> {
-        let named = raw.client.unwrap_or_default();
-        if named.len() > MAX_CLIENTS {
+/// A file that is not there is the `default` client alone. The file is optional,
+/// and a generation from a build before it existed has to start.
+pub fn read(path: &Path) -> Result<Clients, ConfigError> {
+    // The size before the read, from the same bound the write path applies.
+    match std::fs::metadata(path) {
+        Ok(found) if found.len() > crate::MAX_FILE_BYTES => {
             return Err(ConfigError::invalid(
-                file,
-                "client",
+                path,
+                "configuration",
                 format!(
-                    "names {} clients, and this server carries {MAX_CLIENTS}",
-                    named.len()
+                    "is {} bytes, and one configuration file holds {}",
+                    found.len(),
+                    crate::MAX_FILE_BYTES
                 ),
             ));
         }
+        _ => {}
+    }
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Clients::default());
+        }
+        Err(error) => return Err(ConfigError::unreadable(path, &error)),
+    };
+    from_text(&text, path)
+}
 
-        let mut table = Self::default();
-        // In file order, so a message about two clients names them the way the file
-        // does.
-        let mut wide: Vec<(IpNet, ClientId)> = Vec::new();
+/// Parse and check text that is this file, without reading a file.
+pub fn from_text(text: &str, path: &Path) -> Result<Clients, ConfigError> {
+    let raw: raw::Clients =
+        toml::from_str(text).map_err(|error| ConfigError::unparsable(path, &error, text))?;
+    validate(raw, path)
+}
 
-        for client in named {
-            let text = client.name.unwrap_or_default();
-            let name = ClientName::new(&text).map_err(|problem| {
-                ConfigError::invalid(
-                    file,
-                    "name",
-                    format!("{text} is not a client name: {problem}"),
-                )
-            })?;
-            if name.is_fallback() {
-                return Err(ConfigError::invalid(
-                    file,
-                    "name",
-                    format!(
-                        "names a client {name}, which is the name every query that matches no \
-                         selector already has. Give this one a name of its own"
-                    ),
-                ));
-            }
-            if table.names.contains(&name) {
+/// Check every client, and build the table the query path reads.
+///
+/// Nine refusals. The first six keep one client per key, which is what makes the
+/// order total: two clients naming one address, two naming subnets that are
+/// canonically equal, two naming one `arrived_on` address, one naming an address
+/// another names as a whole subnet, two with one name, and a client called
+/// `default`. The last two of those six are about the name rather than a selector,
+/// so no rank comes into them (found by review of the prose). The next two are a
+/// selector that cannot mean what it says: a `/0` subnet, which defeats every
+/// `arrived_on` selector and is what `default` already means, and a link-local
+/// IPv6 address, which names a different machine on every link. That covers a
+/// subnet which holds the whole of `fe80::/10` as well as one written inside it.
+/// The ninth is a client with no selector at all, which no query can ever be.
+///
+/// Six of the nine are a key two clients want, and `ariadne_core::Clients` is what
+/// notices: each `claim` answers with the client that holds the key. This function
+/// is where that answer becomes a message an operator reads.
+pub fn validate(raw: raw::Clients, file: &Path) -> Result<Clients, ConfigError> {
+    let named = raw.client.unwrap_or_default();
+    if named.len() > MAX_CLIENTS {
+        return Err(ConfigError::invalid(
+            file,
+            "client",
+            format!(
+                "names {} clients, and this server carries {MAX_CLIENTS}",
+                named.len()
+            ),
+        ));
+    }
+
+    let mut table = Clients::default();
+
+    for client in named {
+        let text = client.name.unwrap_or_default();
+        let name = ClientName::new(&text).map_err(|problem| {
+            ConfigError::invalid(
+                file,
+                "name",
+                format!("{text} is not a client name: {problem}"),
+            )
+        })?;
+        if name.is_fallback() {
+            return Err(ConfigError::invalid(
+                file,
+                "name",
+                format!(
+                    "names a client {name}, which is the name every query that matches no \
+                     selector already has. Give this one a name of its own"
+                ),
+            ));
+        }
+        // Added before its selectors are read, so a refusal about one of them can say
+        // which client it is about. A version of this added the name after the
+        // selectors, and then a client that named one address twice was refused with
+        // `default` as the other client. Found by review.
+        let id = match table.add(name.clone()) {
+            Ok(id) => id,
+            Err(NotAdded::Already(_)) => {
                 return Err(ConfigError::invalid(
                     file,
                     "name",
                     format!("names the client {name} twice, and one name is one client"),
                 ));
             }
-            let id = ClientId::at(table.names.len()).ok_or_else(|| {
-                ConfigError::invalid(
+            Err(NotAdded::Full) => {
+                return Err(ConfigError::invalid(
                     file,
                     "client",
                     format!("names more clients than one revision can number, at {name}"),
-                )
-            })?;
-            // Named before its selectors are read, so a refusal about one of them can
-            // say which client it is about. A version of this pushed the name after the
-            // selectors, and then a client that named one address twice was refused
-            // with `default` as the other client. Found by review.
-            table.names.push(name.clone());
-
-            let addresses = client.addresses.unwrap_or_default();
-            let subnets = client.subnets.unwrap_or_default();
-            let arrived_on = client.arrived_on.unwrap_or_default();
-            let selectors = addresses.len() + subnets.len() + arrived_on.len();
-            if selectors == 0 {
-                return Err(ConfigError::invalid(
-                    file,
-                    "client",
-                    format!(
-                        "gives the client {name} no selector, so no query can ever be it. Name an \
-                         address, a subnet or an arrived_on address"
-                    ),
                 ));
             }
-            if selectors > MAX_SELECTORS {
-                return Err(ConfigError::invalid(
+        };
+
+        let addresses = client.addresses.unwrap_or_default();
+        let subnets = client.subnets.unwrap_or_default();
+        let arrived_on = client.arrived_on.unwrap_or_default();
+        let selectors = addresses.len() + subnets.len() + arrived_on.len();
+        if selectors == 0 {
+            return Err(ConfigError::invalid(
+                file,
+                "client",
+                format!(
+                    "gives the client {name} no selector, so no query can ever be it. Name an \
+                     address, a subnet or an arrived_on address"
+                ),
+            ));
+        }
+        if selectors > MAX_SELECTORS {
+            return Err(ConfigError::invalid(
+                file,
+                "client",
+                format!(
+                    "gives the client {name} {selectors} selectors, and one client carries \
+                     {MAX_SELECTORS}"
+                ),
+            ));
+        }
+
+        for written in &addresses {
+            let address = one_address(written, file, "addresses")?;
+            if let Err(before) = table.claim_address(address, id) {
+                return Err(names_it_twice(
                     file,
-                    "client",
-                    format!(
-                        "gives the client {name} {selectors} selectors, and one client carries \
-                         {MAX_SELECTORS}"
-                    ),
+                    "addresses",
+                    &table,
+                    before,
+                    id,
+                    format!("the address {written}"),
                 ));
-            }
-
-            for written in &addresses {
-                let address = one_address(written, file, "addresses")?;
-                if let Some(before) = table.exact.get(&address) {
-                    return Err(names_it_twice(
-                        file,
-                        "addresses",
-                        &table,
-                        *before,
-                        id,
-                        format!("the address {written}"),
-                    ));
-                }
-                table.exact.insert(address, id);
-            }
-
-            for written in &subnets {
-                let net = IpNet::parse(written).ok_or_else(|| {
-                    ConfigError::invalid(
-                        file,
-                        "subnets",
-                        format!("{written} is not an address or a subnet"),
-                    )
-                })?;
-                refuse_a_link_local(net.address(), written, file, "subnets")?;
-                if net.prefix() == 0 {
-                    return Err(ConfigError::invalid(
-                        file,
-                        "subnets",
-                        format!(
-                            "gives the client {name} the subnet {written}, which every address of \
-                             its family is inside. That is what the default client already means, \
-                             and it hides every arrived_on selector"
-                        ),
-                    ));
-                }
-                // A prefix wider than `fe80::/10` holds every link-local address without
-                // being one, so checking the network address alone let `fe00::/8` in.
-                // Found by review.
-                if net.contains(IpAddr::V6(LINK_LOCAL)) {
-                    return Err(ConfigError::invalid(
-                        file,
-                        "subnets",
-                        format!(
-                            "gives the client {name} the subnet {written}, which holds the whole \
-                             of fe80::/10. A link-local address names a different machine on \
-                             every link, so no rule is about one"
-                        ),
-                    ));
-                }
-                if let Some((_, before)) = table.subnets.iter().find(|(seen, _)| *seen == net) {
-                    return Err(names_it_twice(
-                        file,
-                        "subnets",
-                        &table,
-                        *before,
-                        id,
-                        format!("the subnet {net}"),
-                    ));
-                }
-                table.subnets.push((net, id));
-                if net.is_one_address() {
-                    wide.push((net, id));
-                }
-            }
-
-            for written in &arrived_on {
-                let address = one_address(written, file, "arrived_on")?;
-                if let Some(before) = table.arrived_on.get(&address) {
-                    return Err(names_it_twice(
-                        file,
-                        "arrived_on",
-                        &table,
-                        *before,
-                        id,
-                        format!("the listening address {written}"),
-                    ));
-                }
-                table.arrived_on.insert(address, id);
             }
         }
 
-        // A subnet that is one address, and an exact address that is the same one.
-        // Those are two rules about one machine at two ranks, and the rank that wins
-        // is an accident of which key the operator wrote. This pass is after the loop
-        // because either can be written first.
-        for (net, id) in wide {
-            let Some(other) = table.exact.get(&net.address()) else {
-                continue;
-            };
-            if *other == id {
+        for written in &subnets {
+            let net = IpNet::parse(written).ok_or_else(|| {
+                ConfigError::invalid(
+                    file,
+                    "subnets",
+                    format!("{written} is not an address or a subnet"),
+                )
+            })?;
+            refuse_a_link_local(net.address(), written, file, "subnets")?;
+            if net.prefix() == 0 {
                 return Err(ConfigError::invalid(
                     file,
                     "subnets",
                     format!(
-                        "gives the client {} both the address {} and the subnet {net}, which are \
-                         one address written twice",
-                        name_of(&table, id),
-                        net.address()
+                        "gives the client {name} the subnet {written}, which every address of \
+                         its family is inside. That is what the default client already means, \
+                         and it hides every arrived_on selector"
                     ),
                 ));
             }
-            let other = *other;
-            return Err(names_it_twice(
-                file,
-                "subnets",
-                &table,
-                other,
-                id,
-                format!("the address {}, once as a whole subnet", net.address()),
-            ));
+            // A prefix wider than `fe80::/10` holds every link-local address without
+            // being one, so checking the network address alone let `fe00::/8` in.
+            // Found by review.
+            if net.contains(IpAddr::V6(LINK_LOCAL)) {
+                return Err(ConfigError::invalid(
+                    file,
+                    "subnets",
+                    format!(
+                        "gives the client {name} the subnet {written}, which holds the whole \
+                         of fe80::/10. A link-local address names a different machine on \
+                         every link, so no rule is about one"
+                    ),
+                ));
+            }
+            if let Err(before) = table.claim_subnet(net, id) {
+                return Err(names_it_twice(
+                    file,
+                    "subnets",
+                    &table,
+                    before,
+                    id,
+                    format!("the subnet {net}"),
+                ));
+            }
         }
 
-        // Longest prefix first, so the first range that contains an address is the
-        // most specific one that does. Stable, so two ranges of one width stay in the
-        // order the file wrote them, which nothing depends on and a reader of a debug
-        // print expects.
-        table
-            .subnets
-            .sort_by_key(|(net, _)| std::cmp::Reverse(net.prefix()));
-
-        Ok(table)
+        for written in &arrived_on {
+            let address = one_address(written, file, "arrived_on")?;
+            if let Err(before) = table.claim_arrived_on(address, id) {
+                return Err(names_it_twice(
+                    file,
+                    "arrived_on",
+                    &table,
+                    before,
+                    id,
+                    format!("the listening address {written}"),
+                ));
+            }
+        }
     }
+
+    // A subnet that is one address, and an exact address that is the same one. Those
+    // are two rules about one machine at two ranks, and the rank that wins is an
+    // accident of which key the operator wrote. Asked after the loop because either
+    // can be written first.
+    if let Some(WrittenTwice {
+        net,
+        by_address,
+        by_subnet,
+    }) = table.written_twice()
+    {
+        if by_address == by_subnet {
+            return Err(ConfigError::invalid(
+                file,
+                "subnets",
+                format!(
+                    "gives the client {} both the address {} and the subnet {net}, which are \
+                     one address written twice",
+                    name_of(&table, by_subnet),
+                    net.address()
+                ),
+            ));
+        }
+        return Err(names_it_twice(
+            file,
+            "subnets",
+            &table,
+            by_address,
+            by_subnet,
+            format!("the address {}, once as a whole subnet", net.address()),
+        ));
+    }
+
+    Ok(table)
 }
 
 /// One address, of either family, and nothing else.
@@ -471,13 +387,12 @@ fn names_it_twice(
 
 /// What an id built in this file means, for a message.
 ///
-/// Every id here came from `names`, so an absent one cannot happen. It reads as
+/// Every id here came from `add`, so an absent one cannot happen. It reads as
 /// `default` rather than panicking, because a refusal is not the place to lose a
 /// message.
 fn name_of(table: &Clients, id: ClientId) -> &str {
     table
-        .names
-        .get(id.index())
+        .name(id)
         .map_or(ClientName::FALLBACK, ClientName::as_str)
 }
 
@@ -485,15 +400,15 @@ fn name_of(table: &Clients, id: ClientId) -> &str {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use ariadne_core::Transport;
+    use ariadne_core::{Observed, Transport};
 
     fn checked(text: &str) -> Clients {
-        Clients::from_text(text, Path::new("/etc/ariadne/clients.toml"))
+        from_text(text, Path::new("/etc/ariadne/clients.toml"))
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
     fn refused(text: &str) -> String {
-        Clients::from_text(text, Path::new("/etc/ariadne/clients.toml"))
+        from_text(text, Path::new("/etc/ariadne/clients.toml"))
             .expect_err("this file is refused")
             .to_string()
     }
@@ -676,8 +591,7 @@ addresses = ["192.168.1.42"]
         );
 
         let dir = tempfile::tempdir().unwrap();
-        let missing =
-            Clients::read(&dir.path().join(FILE)).expect("an absent file is not an error");
+        let missing = read(&dir.path().join(FILE)).expect("an absent file is not an error");
         assert_eq!(missing, Clients::default());
     }
 
@@ -703,16 +617,23 @@ subnets = ["2001:db8:20::/64"]
         );
     }
 
-    /// An id from another revision's table names nothing, rather than reading as
-    /// the `default` client.
+    /// The ids number the file in the order it was written, after `default`.
+    ///
+    /// So an id means a position in one revision's table and nothing outside it, which
+    /// is why the query log carries the name. An id past the end of a table is
+    /// `ariadne-core`'s own test, because only that crate can build one.
     #[test]
-    fn an_id_this_table_cannot_name_is_none() {
+    fn the_ids_number_the_file_in_order_after_default() {
         let table = checked(THREE);
         assert_eq!(
-            table.name(ClientId::at(3).unwrap()).map(ClientName::as_str),
-            Some("iot")
+            table
+                .names()
+                .iter()
+                .map(ClientName::as_str)
+                .collect::<Vec<_>>(),
+            vec!["default", "kids-tablet", "guest-network", "iot"]
         );
-        assert_eq!(table.name(ClientId::at(4).unwrap()), None);
+        assert_eq!(table.declared(), 3);
     }
 
     #[test]

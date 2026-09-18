@@ -78,6 +78,18 @@ pub struct Privacy {
     switches: AtomicU8,
 }
 
+/// What one row may carry, from one read of the switches.
+///
+/// Two fields rather than a call per column, because every column of one row must
+/// answer the same reading (`12-privacy-levels.md`).
+#[derive(Debug, Clone, Copy)]
+struct Reading {
+    /// Whether the question's name, and everything else that is a name, is written.
+    names: bool,
+    /// Whether who asked is written: the address, and the client name with it.
+    clients: bool,
+}
+
 /// The bit that says a name may be written.
 const NAMES: u8 = 0b001;
 
@@ -121,10 +133,23 @@ impl Privacy {
 
     /// Whether a column may be written.
     fn allows(&self, column: Column) -> bool {
-        let switches = self.switches.load(Ordering::Relaxed);
+        let reading = self.reading();
         match column {
-            Column::Name => switches & NAMES != 0,
-            Column::Client => switches & CLIENTS != 0,
+            Column::Name => reading.names,
+            Column::Client => reading.clients,
+        }
+    }
+
+    /// Both switches from one read.
+    ///
+    /// One row asks once. Two reads can straddle a change, and a switch covers several
+    /// columns, so two reads wrote a row that held the address of a client and dropped
+    /// its name. Found by review.
+    fn reading(&self) -> Reading {
+        let switches = self.switches.load(Ordering::Relaxed);
+        Reading {
+            names: switches & NAMES != 0,
+            clients: switches & CLIENTS != 0,
         }
     }
 
@@ -260,14 +285,19 @@ impl Policy {
 /// Owned, because it outlives the query that made it: the query path hands it to
 /// a queue and goes back to answering.
 ///
-/// `client` and `name` are `Option` because `12-privacy-levels.md` can leave them
-/// out. What is not written cannot leak, so the redaction happens before a row
-/// reaches here rather than when it is read.
+/// `client`, `client_name` and `name` are `Option` because `12-privacy-levels.md` can
+/// leave them out. What is not written cannot leak, so the redaction happens before a
+/// row reaches here rather than when it is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryRow {
     /// When the query arrived, in milliseconds since the Unix epoch.
     pub at: i64,
     pub client: Option<IpAddr>,
+    /// What the operator calls the client that asked, when `clients.toml` names one.
+    ///
+    /// The name and not the id, because an id is where a name sits in one revision's
+    /// table and a row outlives that revision. `default` is a name like any other.
+    pub client_name: Option<String>,
     pub name: Option<String>,
     pub qtype: u16,
     pub rcode: u16,
@@ -302,6 +332,7 @@ impl QueryRow {
         Self {
             at,
             client: None,
+            client_name: None,
             name: None,
             qtype,
             rcode,
@@ -477,6 +508,19 @@ const MIGRATIONS: &[Migration] = &[
         ALTER TABLE queries ADD COLUMN policy TEXT NOT NULL DEFAULT 'applied';
     ",
     },
+    Migration {
+        version: 5,
+        statements: "
+        -- Which client the operator named, beside the address the query came from
+        -- (`04-blocking-and-first-deploy/05-client-identity.md`). The name rather than the
+        -- number: a number means nothing once the file changes, and a reader of one row
+        -- must not need the revision it was written under.
+        --
+        -- Nullable, because `store_clients = false` leaves out who asked, and because every
+        -- row written before this migration has no name to give.
+        ALTER TABLE queries ADD COLUMN client_name TEXT;
+    ",
+    },
 ];
 
 /// The query log's database.
@@ -544,11 +588,15 @@ pub struct QueryLog {
 ///
 /// An enum and not a column name, so a caller cannot ask this store to write a
 /// statement of their own choosing.
+///
+/// One variant covers every database column that holds the same fact. `Client` is who
+/// asked, which is the address and the name `clients.toml` gives it. An operator who
+/// turns off one of them and keeps the other keeps the answer to "which machine".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Column {
     /// The name that was asked for.
     Name,
-    /// The address that asked.
+    /// Who asked: the address, and the client the operator named.
     Client,
 }
 
@@ -613,6 +661,7 @@ impl QueryLog {
         cut(&mut row.block_list, MAX_ROW_TEXT);
         cut(&mut row.block_rule, MAX_ROW_TEXT);
         cut(&mut row.block_name, MAX_ROW_TEXT);
+        cut(&mut row.client_name, MAX_ROW_TEXT);
         cut(&mut row.chain, MAX_CHAIN_TEXT);
 
         let at = row.at;
@@ -885,7 +934,11 @@ impl TelemetryStore {
                      OR block_name IS NOT NULL
                      OR chain IS NOT NULL"
             }
-            Column::Client => "SELECT COUNT(*) FROM queries WHERE client IS NOT NULL",
+            Column::Client => {
+                "SELECT COUNT(*) FROM queries
+                  WHERE client IS NOT NULL
+                     OR client_name IS NOT NULL"
+            }
         };
         let reader = self.reader()?;
         reader
@@ -980,7 +1033,7 @@ impl Reader {
                     .prepare(
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
-                                block_name, chain, policy
+                                block_name, chain, policy, client_name
                          FROM queries
                          WHERE client = ?1 AND at >= ?2 AND at <= ?3
                          ORDER BY at DESC, rowid DESC LIMIT ?4",
@@ -1004,7 +1057,7 @@ impl Reader {
                     .prepare(
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
-                                block_name, chain, policy
+                                block_name, chain, policy, client_name
                          FROM queries
                          WHERE at >= ?1 AND at <= ?2
                          ORDER BY at DESC, rowid DESC LIMIT ?3",
@@ -1250,6 +1303,9 @@ fn redact_column(
     // Clearing the name clears every column that holds one. The rule a block matched, the name
     // a chain matched and the chain itself are all names, and leaving them behind left the value
     // an operator asked to be gone readable in another column. Found by review.
+    //
+    // Clearing the client clears the name of the client for the same reason. An address gone
+    // and `kids-tablet` left behind still says which machine asked.
     let statement = match column {
         Column::Name => {
             "UPDATE queries
@@ -1259,7 +1315,12 @@ fn redact_column(
                  OR block_name IS NOT NULL
                  OR chain IS NOT NULL"
         }
-        Column::Client => "UPDATE queries SET client = NULL WHERE client IS NOT NULL",
+        Column::Client => {
+            "UPDATE queries
+                SET client = NULL, client_name = NULL
+              WHERE client IS NOT NULL
+                 OR client_name IS NOT NULL"
+        }
     };
     connection
         .execute_batch("BEGIN IMMEDIATE")
@@ -1376,19 +1437,25 @@ fn write_batch(
             "INSERT INTO queries
                  (at, client, name, qtype, rcode, answers, elapsed_us, source,
                   upstream, dnssec, block_group, block_list, block_rule, block_name, chain,
-                  policy)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                  policy, client_name)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                     ?17)",
         )?;
         for row in rows {
+            // One read for the whole row rather than one per column. A switch covers
+            // several columns, and a change that lands between two reads of it wrote a row
+            // that held the address and not the name of the same client. One row now
+            // answers from one reading, and the next row sees the change. Found by review.
+            let Reading { names, clients } = privacy.reading();
             // The last point before the disk. A query that read the old settings
             // and finished after the change reaches here with a value the operator
             // has turned off, and this is where it goes. Found by review.
             statement.execute(params![
                 row.at,
                 row.client
-                    .filter(|_| privacy.allows(Column::Client))
+                    .filter(|_| clients)
                     .map(|address| address.to_string()),
-                row.name.as_deref().filter(|_| privacy.allows(Column::Name)),
+                row.name.as_deref().filter(|_| names),
                 row.qtype,
                 row.rcode,
                 row.answers,
@@ -1403,16 +1470,15 @@ fn write_batch(
                 // A rule is a name and so is the name a chain matched, so both follow the same
                 // switch as `name`. Filtering `name` alone let a blocked query that started
                 // before the setting changed write the name it matched. Found by review.
-                row.block_rule
-                    .as_deref()
-                    .filter(|_| privacy.allows(Column::Name)),
-                row.block_name
-                    .as_deref()
-                    .filter(|_| privacy.allows(Column::Name)),
-                row.chain
-                    .as_deref()
-                    .filter(|_| privacy.allows(Column::Name)),
+                row.block_rule.as_deref().filter(|_| names),
+                row.block_name.as_deref().filter(|_| names),
+                row.chain.as_deref().filter(|_| names),
                 row.policy.label(),
+                // Who asked, by name, so it follows the same switch as the address. A name
+                // is a client fact and not a question fact, which is why it is
+                // `Column::Client` rather than `Column::Name`
+                // (`04-blocking-and-first-deploy/05-client-identity.md`).
+                row.client_name.as_deref().filter(|_| clients),
             ])?;
         }
         Ok(())
@@ -1645,6 +1711,7 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
         // out rather than refused: the row is a log line, and losing one field of
         // it beats losing the interval.
         client: client.and_then(|text| text.parse().ok()),
+        client_name: row.get(16)?,
         name: row.get(2)?,
         qtype: row.get(3)?,
         rcode: row.get(4)?,
@@ -1732,6 +1799,53 @@ mod tests {
         assert_eq!(answered.rows[0].source, Source::Forwarded);
         assert_eq!(answered.rows[0].policy, Policy::Applied);
         assert_eq!(answered.dropped_in_range, 0);
+    }
+
+    /// Every string a caller hands over is cut to the bound before it joins the queue.
+    ///
+    /// The bound is what makes a full queue bound memory, so a column added without a
+    /// `cut` is a column a caller can fill the queue with. `client_name` was that column
+    /// for one revision of this file. Found by review.
+    #[test]
+    fn a_caller_cannot_queue_a_string_past_the_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        // Past the wider of the two bounds, so one string tests every column.
+        let huge = "a".repeat(MAX_CHAIN_TEXT * 2);
+
+        telemetry.log.record(QueryRow {
+            client_name: Some(huge.clone()),
+            upstream: Some(huge.clone()),
+            dnssec: Some(huge.clone()),
+            block_group: Some(huge.clone()),
+            block_list: Some(huge.clone()),
+            block_rule: Some(huge.clone()),
+            block_name: Some(huge.clone()),
+            chain: Some(huge.clone()),
+            ..row(1_000, "192.0.2.10", &huge)
+        });
+        let reader = telemetry.store.reader().unwrap();
+        wait_for_rows(&reader, 1);
+
+        let answered = reader.between(0, 2_000, None, 10).unwrap();
+        let stored = &answered.rows[0];
+        for (column, held) in [
+            ("name", stored.name.as_deref()),
+            ("client_name", stored.client_name.as_deref()),
+            ("upstream", stored.upstream.as_deref()),
+            ("dnssec", stored.dnssec.as_deref()),
+            ("block_group", stored.block_group.as_deref()),
+            ("block_list", stored.block_list.as_deref()),
+            ("block_rule", stored.block_rule.as_deref()),
+            ("block_name", stored.block_name.as_deref()),
+        ] {
+            assert_eq!(
+                held.map(str::len),
+                Some(MAX_ROW_TEXT),
+                "{column} was not cut to the bound"
+            );
+        }
+        assert_eq!(stored.chain.as_deref().map(str::len), Some(MAX_CHAIN_TEXT));
     }
 
     /// A policy other than the default is written and read back as what it was.
@@ -2114,6 +2228,44 @@ mod tests {
         );
     }
 
+    /// The same, for the column that names the client.
+    ///
+    /// It reads back absent rather than `default`, which is the honest answer: nothing
+    /// recorded who asked, and the `default` client is a fact this build would be inventing.
+    #[test]
+    fn a_database_from_before_the_client_name_column_upgrades() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        {
+            // Migration 5 is the one that adds `client_name`, so opening at only the first
+            // four is a database from before it existed.
+            let connection = open(&path, Durability::Relaxed, &MIGRATIONS[..4]).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO queries (at, client, qtype, rcode, answers, elapsed_us, source)
+                     VALUES (1000, '192.0.2.9', 1, 0, 0, 0, 'forwarded')",
+                    [],
+                )
+                .unwrap();
+        }
+
+        let telemetry = opened(dir.path(), Retention::default());
+        let rows = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .between(0, 2_000, None, 10)
+            .unwrap()
+            .rows;
+        assert_eq!(
+            rows.len(),
+            1,
+            "the row from before the migration went missing"
+        );
+        assert_eq!(rows[0].client_name, None);
+        assert!(rows[0].client.is_some(), "the address it did hold is there");
+    }
+
     /// The names follow the rule `pipeline::telemetry` sets, which this crate
     /// cannot depend on and must not contradict.
     #[test]
@@ -2240,6 +2392,45 @@ mod tests {
             .redact(Column::Name, false, "alice", 3000)
             .unwrap();
         assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 0);
+    }
+
+    /// The client column is who asked, and the client's name is who asked as well.
+    ///
+    /// A count and a redaction that took the address alone left `kids-tablet` in the row,
+    /// which still says which machine it was
+    /// (`04-blocking-and-first-deploy/05-client-identity.md`).
+    #[test]
+    fn what_is_still_stored_counts_the_client_name_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        telemetry.log.record(QueryRow {
+            client: None,
+            client_name: Some(String::from("kids-tablet")),
+            ..QueryRow::new(1000, 1, 0, Source::Cache)
+        });
+        wait_for_rows(&telemetry.store.reader().unwrap(), 1);
+
+        assert_eq!(
+            telemetry.store.carrying(Column::Client).unwrap(),
+            1,
+            "a client name is who asked, with no address in the row"
+        );
+
+        telemetry
+            .log
+            .redact(Column::Client, false, "alice", 3000)
+            .unwrap();
+        assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
+
+        let rows = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .between(0, i64::MAX, None, 10)
+            .unwrap()
+            .rows;
+        assert_eq!(rows.len(), 1, "the row stays, and only who asked goes");
+        assert_eq!(rows[0].client_name, None);
     }
 
     /// A redaction clears the column in the rows already written, leaves the rows,

@@ -790,7 +790,11 @@ fn build_forwarding(settings: &config::Server) -> Forwarding {
 }
 
 /// What the pipeline runs, from what a generation says.
-fn build_settings(settings: &config::Server, blocking: &config::Blocking) -> pipeline::Settings {
+fn build_settings(
+    settings: &config::Server,
+    blocking: &config::Blocking,
+    clients: &config::Clients,
+) -> pipeline::Settings {
     pipeline::Settings {
         // What this revision blocks. The operator's own entries travel here compiled, and the
         // sources are named with the fingerprint of the settings they were named under, so a
@@ -810,6 +814,11 @@ fn build_settings(settings: &config::Server, blocking: &config::Blocking) -> pip
                 .map(|source| blocklist::SourceKey::new(source.id().clone(), source.inputs()))
                 .collect(),
         },
+        // Who each query is, from `clients.toml` as this generation checked it. Copied into
+        // an `Arc` here, once per revision, the same way the operator's own blocking entries
+        // are above. A query then reads the table and copies nothing
+        // (`04-blocking-and-first-deploy/05-client-identity.md`).
+        clients: std::sync::Arc::new(clients.clone()),
         // Applied where the row is made, so what is not written cannot leak
         // (`12-privacy-levels.md`).
         store_names: settings.store_names(),
@@ -912,7 +921,7 @@ impl Reload {
         // under the old upstreams is stored under the new bounds.
         self.service.reload(
             snapshot.revision,
-            build_settings(settings, &snapshot.blocking),
+            build_settings(settings, &snapshot.blocking, &snapshot.clients),
         );
         let (limits, bytes) = cache_policy(settings);
         self.cache.reload(limits, bytes);
@@ -1341,6 +1350,7 @@ mod tests {
             )),
             config::Server::default(),
             config::Blocking::default(),
+            config::Clients::default(),
         );
         let refusal = reload
             .bind_for(&asked)
@@ -1356,6 +1366,7 @@ mod tests {
             node(&format!("listen = [\"{}\"]\napi_listen = \"\"\n", free())),
             config::Server::default(),
             config::Blocking::default(),
+            config::Clients::default(),
         );
         reload
             .bind_for(&allowed)

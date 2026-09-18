@@ -2606,6 +2606,10 @@ pub struct Query {
     /// Absent for a row written with `store_clients` off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
+    /// What `clients.toml` calls the client that asked, or `default` when it names none.
+    /// Absent for a row written with `store_clients` off, and for a row an older build wrote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_name: Option<String>,
     /// Absent for a row written with `store_names` off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -2732,6 +2736,7 @@ async fn queries(
                 .map(|row| Query {
                     at: row.at,
                     client: row.client.map(|address| address.to_string()),
+                    client_name: row.client_name,
                     name: row.name,
                     qtype: row.qtype,
                     rcode: row.rcode,
@@ -4447,6 +4452,7 @@ mod tests {
             config::Node::default(),
             config::Server::default(),
             blocking_file,
+            config::Clients::default(),
         ));
 
         // One of them serving a set of one rule.
@@ -4571,6 +4577,7 @@ mod tests {
             config::Node::default(),
             config::Server::default(),
             blocking_file,
+            config::Clients::default(),
         ));
 
         let mut records = Records::new();
@@ -7053,11 +7060,15 @@ mod tests {
             rows.iter().all(|row| row["client"] == "192.0.2.7"),
             "{body}"
         );
+        assert!(
+            rows.iter().all(|row| row["client_name"] == "kids-tablet"),
+            "{body}"
+        );
         drop(writer);
     }
 
-    /// An operator clears a column, because the log is theirs to manage. The client
-    /// column is cleared the same way as the name.
+    /// An operator clears a column, because the log is theirs to manage. Asking for the
+    /// client clears the address and the client name, which are one fact in two columns.
     #[tokio::test]
     async fn an_operator_can_clear_the_client_column() {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Operator);
@@ -7081,6 +7092,12 @@ mod tests {
         let rows = answered["rows"].as_array().expect("rows");
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| row.get("client").is_none()), "{body}");
+        // Both columns of the one fact, because a row that kept `kids-tablet` still says
+        // which machine asked.
+        assert!(
+            rows.iter().all(|row| row.get("client_name").is_none()),
+            "{body}"
+        );
         // The name is a separate decision and it is still there.
         assert!(rows.iter().all(|row| row["name"].is_string()), "{body}");
         drop(writer);

@@ -287,6 +287,7 @@ mod tests {
             node,
             Server::default(),
             config::Blocking::default(),
+            config::Clients::default(),
         )
     }
 

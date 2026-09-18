@@ -33,6 +33,7 @@ No RFC. What is recorded is chosen so a question has one answer.
 | ------------- | ---------------------------------------------------- |
 | `at`          | When the query arrived, in milliseconds since epoch   |
 | `client`      | The address, subject to `12-privacy-levels.md`        |
+| `client_name` | The client this query is, subject to the same          |
 | `name`        | The question's name, subject to the same              |
 | `qtype`       | The question's type                                   |
 | `rcode`       | The response code sent                                |
@@ -230,6 +231,10 @@ it arrives. The number is here because it is the one that decides the default.
   latency is unchanged and the dropped counter moved.
 - **A batch is one transaction.** Assert the write count rather than the row
   count.
+- **Every text column is cut to the bound before the row joins the queue.** The bound
+  is what makes a full queue bound memory, so one row of over-long strings names every
+  column at once. A column added without a cut is a column a caller can fill the queue
+  with.
 - **A shutdown writes the whole queue**, not one batch of it.
 - **Rows written in one millisecond have an order**, so a caller paging through a
   range sees each of them once.

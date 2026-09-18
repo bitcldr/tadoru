@@ -106,7 +106,7 @@ impl Server {
         self.store_names
     }
 
-    /// Whether the query log stores the address that asked.
+    /// Whether the query log stores who asked: the address, and the client name.
     pub fn store_clients(&self) -> bool {
         self.store_clients
     }
