@@ -104,16 +104,18 @@ pub fn bind_all(address: SocketAddr, workers: usize) -> io::Result<Bound> {
     // Every socket binds before any worker starts, so a bind failure is
     // reported rather than leaving the listener half up.
     let mut sockets = Vec::with_capacity(workers);
-    for _ in 0..workers {
+    let first = bind(address, workers > 1)?;
+    // Read back from the first socket, so a requested port of zero becomes the
+    // port the operating system chose. Every other socket binds to that address
+    // rather than to the request, or a request for port zero would put each
+    // worker on a port of its own. One of those workers would then answer at an
+    // address `Bound::address` never named, and a worker reports its own address
+    // as the one a query arrived on (`05-client-identity.md`).
+    let address = first.local_addr()?;
+    sockets.push(first);
+    for _ in 1..workers {
         sockets.push(bind(address, workers > 1)?);
     }
-    // From the first socket, because they all share one address and the caller
-    // asked for one. They cannot disagree: every bind after the first is to the
-    // address the first reported.
-    let address = match sockets.first() {
-        Some(socket) => socket.local_addr()?,
-        None => address,
-    };
     Ok(Bound { address, sockets })
 }
 
@@ -232,6 +234,11 @@ fn is_transient(error: &io::Error) -> bool {
 /// query. The number in flight is bounded, and the bound is what keeps a flood
 /// from turning into memory.
 async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) -> io::Result<()> {
+    // The same for every datagram this worker reads, because the socket is bound
+    // to one address and a wildcard bind is refused. A wildcard socket would need
+    // the destination address of each datagram from the kernel, which nothing here
+    // reads (`05-client-identity.md`).
+    let arrived_on = socket.local_addr()?;
     // One byte more than the limit, so a datagram that fills the buffer is
     // recognized as oversized rather than silently cut.
     let mut query = vec![0u8; MAX_DATAGRAM + 1];
@@ -271,6 +278,7 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
 
         let context = QueryContext {
             client,
+            arrived_on,
             transport: Transport::Udp,
             max_udp_payload,
             received_at: std::time::Instant::now(),
@@ -352,6 +360,20 @@ mod tests {
         let first = bind_all("127.0.0.1:0".parse().unwrap(), 2).unwrap();
         let second = bind_all(first.address(), 2).expect("sharing is what it is for");
         assert_eq!(first.address(), second.address());
+    }
+
+    /// Every worker of one listener answers at one address. A worker names its
+    /// own socket as the address a query arrived on, so two workers on two ports
+    /// would answer the same configured listener under two names
+    /// (`05-client-identity.md`). A requested port of zero is what used to do
+    /// that, and only a test asks for one.
+    #[test]
+    fn every_worker_socket_of_one_listener_holds_its_address() {
+        let bound = bind_all("127.0.0.1:0".parse().unwrap(), 3).unwrap();
+        assert_eq!(bound.sockets.len(), 3);
+        for socket in &bound.sockets {
+            assert_eq!(socket.local_addr().unwrap(), bound.address());
+        }
     }
 
     /// A wildcard is refused at the bind, so a configuration that asks for one

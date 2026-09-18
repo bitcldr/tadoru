@@ -6,20 +6,24 @@
 pub mod account;
 pub mod blocked;
 pub mod command;
+pub mod identity;
 pub mod ip_net;
 pub mod key;
 pub mod secret;
 pub mod switch;
+pub mod transport;
 pub mod value;
 pub mod verifier;
 
 pub use account::{Role, check_display, check_name};
 pub use blocked::Blocked;
 pub use command::{ChangeOrigin, CommandId, CommandState};
+pub use identity::{Delegated, Derived, Identity, Observed};
 pub use ip_net::IpNet;
 pub use key::{CacheKey, Generation};
 pub use secret::Secret;
 pub use switch::Switch;
+pub use transport::Transport;
 pub use value::{Denial, NegativeAnswer, RecordSet, Validation, Value};
 pub use verifier::{
     Presented, VerifierError, hash_password, hash_token, token_matches, verifier_is_usable,

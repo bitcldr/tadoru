@@ -107,6 +107,14 @@ pub async fn serve_bound(
     loop {
         let (stream, client) = listener.accept().await?;
 
+        // The connection's own local address, not the listener's. They differ for
+        // a listener bound to a wildcard address: the listener has no address to
+        // name and the accepted connection has the one the client reached. A
+        // client policy about a listening address needs the second one
+        // (`05-client-identity.md`). The listener's address is the fallback,
+        // because a socket this server is already reading from has one.
+        let arrived_on = stream.local_addr().unwrap_or(address);
+
         // Over budget, the connection is closed at once. Dropping the permit
         // guard here is cheaper than leaving the peer waiting in the backlog,
         // and it is visible rather than silent.
@@ -121,7 +129,9 @@ pub async fn serve_bound(
         let service = service.clone();
         tokio::spawn(async move {
             gauge!(telemetry::TCP_CONNECTIONS).increment(1.0);
-            if let Err(error) = serve_connection(stream, client, service, max_udp_payload).await {
+            if let Err(error) =
+                serve_connection(stream, client, arrived_on, service, max_udp_payload).await
+            {
                 debug!(%client, %error, "TCP connection ended");
             }
             gauge!(telemetry::TCP_CONNECTIONS).decrement(1.0);
@@ -144,6 +154,7 @@ pub async fn serve_bound(
 async fn serve_connection<S>(
     stream: S,
     client: SocketAddr,
+    arrived_on: SocketAddr,
     service: DnsService,
     max_udp_payload: u16,
 ) -> io::Result<()>
@@ -215,6 +226,7 @@ where
         queries.spawn(async move {
             let context = QueryContext {
                 client,
+                arrived_on,
                 transport: Transport::Tcp,
                 max_udp_payload,
                 received_at: std::time::Instant::now(),
@@ -247,16 +259,21 @@ where
 
 /// Serve one connection over any stream. Used by the tests, and by phase 08 for
 /// DNS over TLS.
+///
+/// `arrived_on` is the address the listener that accepted this connection is
+/// bound to. A stream with no socket under it, such as the one the tests use, has
+/// no such address, so the caller names the listener it stands for.
 pub async fn serve_stream<S>(
     stream: S,
     client: SocketAddr,
+    arrived_on: SocketAddr,
     service: DnsService,
     max_udp_payload: u16,
 ) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
-    serve_connection(stream, client, service, max_udp_payload).await
+    serve_connection(stream, client, arrived_on, service, max_udp_payload).await
 }
 
 /// Read one length-prefixed message from a stream.
@@ -348,8 +365,9 @@ mod tests {
     fn connected() -> (DuplexStream, tokio::task::JoinHandle<()>) {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let arrived_on: SocketAddr = "192.0.2.53:53".parse().unwrap();
         let task = tokio::spawn(async move {
-            let _ = serve_connection(server, address, DnsService::new(), 1232).await;
+            let _ = serve_connection(server, address, arrived_on, DnsService::new(), 1232).await;
         });
         (client, task)
     }
@@ -475,8 +493,9 @@ mod tests {
         // looks like from this side.
         let (mut client, server) = tokio::io::duplex(64);
         let address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let arrived_on: SocketAddr = "192.0.2.53:53".parse().unwrap();
         let task = tokio::spawn(async move {
-            let _ = serve_connection(server, address, DnsService::new(), 1232).await;
+            let _ = serve_connection(server, address, arrived_on, DnsService::new(), 1232).await;
         });
 
         for id in 1..=MAX_IN_FLIGHT as u16 + 10 {
