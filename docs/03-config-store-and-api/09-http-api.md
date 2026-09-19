@@ -376,6 +376,12 @@ history must not delay a configuration change.
 - [x] A request body size limit and a request timeout, and a change that outlasts
       the write timeout answers that its outcome is unknown.
 - [x] An `ETag` on every read, carrying the revision to send back in `If-Match`.
+- [ ] Every closed vocabulary in an answer is a schema enum rather than a `String` with
+      the words in a doc comment. Eight fields spell one that way today, including
+      `SourceReport::state`, `Revision::state` and `ClientGroup::sources`. A caller
+      generating a client from `/api/openapi.json` gets `string` for each of them. This is
+      one change across the crate, and part of it is a serde derive in `core`, which
+      carries no serde today. Raised by review of `GET /api/clients`.
 
 ## Testing
 
