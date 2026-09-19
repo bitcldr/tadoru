@@ -36,6 +36,27 @@ No RFC. The pattern syntax is the
 [`regex` crate's](https://docs.rs/regex/latest/regex/#syntax), which is a subset of Perl's with
 no backtracking.
 
+### Which part of that syntax is built in
+
+Not all of it. The crate's Unicode tables are optional features, and a DNS name is ASCII, so the
+build takes two of them and leaves the rest out. What that means for a pattern:
+
+| Written                             | Works | Because                                            |
+| ----------------------------------- | ----- | -------------------------------------------------- |
+| `\w`, `\d`, `\s`, `\b`              | Yes   | The `unicode-perl` feature is on                   |
+| `(?i)` and `(?-i)`                  | Yes   | The `unicode-case` feature is on                   |
+| `\p{Letter}`, `\p{Greek}`, `\p{Lu}` | No    | The general category and script tables are left out |
+| `\b{g}`                             | No    | The segmentation tables are left out               |
+
+A pattern that uses one of the last two is a refused revision, with the crate's own message. It
+is not a rule that quietly means something else. That is the point of leaving the tables
+out rather than accepting a class nobody needs against a name of ASCII letters and digits.
+
+One inline flag is worth knowing about. Patterns are compiled case-insensitively, and `(?-i)`
+inside a pattern turns that off for the rest of it. The name a rule is matched against is lower
+case already, so `(?-i)ADS\.` matches nothing at all. Review found the gap between what this
+file promised and what the build enables.
+
 ### The engine matters more than the syntax
 
 The `regex` crate matches in time linear in the length of the name, whatever the pattern. A
@@ -99,8 +120,15 @@ is cheaper than a pattern match. So the patterns are the last step of each half 
 - In the block half, after the group's own entries, the baseline entries and the group's
   sources.
 
-So a name on an allow list never reaches a pattern, and a name a list already blocks never
-reaches one either. The patterns are what answer for the names nobody listed.
+Each half answers for itself, and saying it once for both halves gets it wrong. A name on an
+allow list is answered, so it reaches no pattern at all. A name a block list blocks still
+reaches the allow patterns, because the whole allow half runs before any block list does. What
+it does not reach is a block pattern, because the answer is already a block by then.
+
+Review found the earlier wording here, which said a blocked name reaches no pattern. That
+reading contradicts `06-client-groups.md`, where an allow pattern is the last chance to cancel
+a block. So the block patterns are what answer for the names nobody listed, and the allow
+patterns are what rescue a name a list caught.
 
 ### One pass per action, per type
 
@@ -138,14 +166,36 @@ revision's patterns, and a change is a revision.
 | Patterns per revision    | 200     | A homelab writes tens. A thousand is a list in the wrong shape            |
 | Inverted rules per group | 8       | Each one is a match of its own, so these are the ones that cost per query |
 | Pattern length           | 1024    | A longer one is generated, and generated rules belong in a list           |
+| Query types per rule     | 16      | Each type a rule names is a set of its own, and the type is a `u16`       |
 | Builder size per set     | 10 MB   | The `regex` crate's own size limit, which bounds the program it builds    |
 
-A revision past a limit is refused with the number and the limit. The size limit is the
-one the crate's builder takes, so what refuses a pattern is the crate rather than a
-measurement of our own. It bounds the program the crate builds rather than counting bytes
-this server can report, which review was right to point out. The check happens by building
-the set during validation, which is where every other expensive check already happens
-(`03-config-store-and-api/07-hot-reload.md`).
+The type limit counts the types, not the entries. A list that names `A` three times is one type
+and one set, so it counts as one. An earlier version counted the entries, and review found it.
+
+A revision past one of the first four limits is refused with the number and the limit. The
+size limit is the one the crate's builder takes, so what refuses a set is the crate rather
+than a measurement of our own. It bounds the program the crate builds rather than counting
+bytes this server can report, which review was right to point out.
+
+So the size refusal reads differently from the other three. The crate says it stopped at the
+limit and reports no size. The message therefore names the limit and how many patterns the
+set held.
+It names no pattern either, because every pattern of such a set compiles on its own and the
+size belongs to all of them together. Review found an earlier draft here promising a size the
+engine never reports.
+
+One pattern that is too large on its own is that pattern's refusal, and it names the pattern. It
+is the set refusal only where the patterns each fit and their set does not. An earlier version
+reported one pattern as a set of one, which named a set nobody wrote. Review found it, and an
+inverted rule made it plain: such a rule has no set at all.
+
+The check happens by building the set during validation, which is where every other expensive
+check already happens (`03-config-store-and-api/07-hot-reload.md`).
+
+Validation reads every rule of the revision, rather than the rules one stage takes. A rule that
+names an empty list of groups belongs to no group, so no stage compiles it. A check that ran
+after the filter never saw it. Such a rule is refused: `groups = []` means a rule for nobody.
+Review found the gap.
 
 ### Importing a Pi-hole regex list
 
@@ -241,9 +291,17 @@ pub struct Patterns {
     /// Rules with no type restriction.
     any: Compiled,
     /// Rules restricted to a type, one entry per type.
-    by_type: HashMap<RecordType, Compiled>,
+    by_type: BTreeMap<RecordType, Compiled>,
     /// Rules evaluated one at a time, because a set cannot express "did not match".
-    inverted: Vec<Arc<RegexRule>>,
+    inverted: Vec<Inverted>,
+    /// How many rules `compile` took, which is what a limit counts.
+    count: usize,
+}
+
+/// One inverted rule, with the pattern it fires where it does not match.
+struct Inverted {
+    expression: Regex,
+    rule: Arc<RegexRule>,
 }
 
 /// One `RegexSet` and the rules its indexes mean.
@@ -272,21 +330,53 @@ them.
 
 The name is matched as a `&str`. The query path holds the name as wire bytes. So this is one
 conversion per request that reaches the pattern step, and that step runs only where a set lookup
-found nothing.
+found nothing. The text has the shape `blocklist::text_of` writes: outermost label first, dots
+between, lower case, and no trailing dot. That is the form somebody writes a pattern against.
+
+`text_of` itself is not that text, and the step that builds it owes two things more. It must
+write a dot inside a label as an escape. It must do the same for a byte that is not printable
+ASCII. `text_of` writes such a byte as it is and replaces one that is not valid UTF-8, so
+two names can arrive as one text. The task below carries this.
+
+### Three things the code does that the sketch above did not say
+
+An inverted rule holds its own compiled pattern beside it. The first sketch held a list of rules.
+A rule carries the pattern as text, so matching one needed the expression built again per query.
+
+An inverted rule is compared by `order` with the rest rather than answering after them. The
+paragraph above says the inverted rules are evaluated after the sets, which is about the work
+rather than about precedence. An operator reads one rule list with one order. So the
+rule that wins is the earliest rule that matched, inverted or not.
+
+`by_type` is a `BTreeMap`. It is built once per revision and read with a key that is one `u16`, so
+the tree costs nothing that matters. In return two revisions compare the same way twice, which
+`PartialEq` needs. A `RegexSet` does not compare, so `Patterns` compares its rules, and the
+compiled sets are a function of them.
 
 ## Tasks
 
-- [ ] `RegexRule` in `blocklist`, and `[[regex]]` in `blocking.toml` with every field, each with
-      its row in `manual/configuration.md`.
-- [ ] The `regex` crate as a workspace dependency, with the reason in the manifest comment, and
+- [x] `RegexRule` in `blocklist`, with every field of the table above.
+- [ ] `[[regex]]` in `blocking.toml` with every field, each with its row in
+      `manual/configuration.md`.
+- [x] The `regex` crate as a workspace dependency, with the reason in the manifest comment, and
       patterns compiled case-insensitively.
-- [ ] `Patterns` per group and per action, with a set per type bucket, each set carrying its own
+- [x] `Patterns` per group and per action, with a set per type bucket, each set carrying its own
       rules, and `matched` comparing by `order`.
-- [ ] Inverted rules evaluated one at a time after the sets, with their own limit.
-- [ ] `nodata` as a mode in `04-blocking-responses.md`, and `address` with its address field.
-- [ ] The four limits, checked during validation, with the numbers in the refusal.
+- [x] Inverted rules evaluated one at a time, each with its own compiled pattern.
+- [ ] The count of inverted rules held to its limit, which happens where the other three limits
+      are checked.
+- [ ] `nodata` as a mode in `04-blocking-responses.md`, and `address` with its address field. One
+      field carries both: `mode` is an `Option<Blocked>`, and the address rides inside the
+      `Blocked` value rather than in a field of its own.
+- [ ] The five limits, checked during validation, with the numbers in the refusal.
 - [ ] The regex step in the pipeline, in both the allow and the block stage, after the sorted
       sets.
+- [ ] The text the step matches against escapes every byte that can read as something other than
+      itself (RFC 1035 section 5.1). A dot inside a label is the plain case: the two
+      labels `ads.example` and `com` read as three labels, so one pattern answers for two
+      different names. A byte that is not valid UTF-8 is the other case, because `text_of`
+      replaces it and two names then arrive as one text. Review found both, and
+      `Patterns::matched` names the whole of it as the caller's part.
 - [ ] `ariadne blocklist import regex`, with the five mappings, and a refusal for a negated query
       type or an unknown `reply=` value. Its row goes in `manual/cli.md`.
 - [ ] `ariadne regex-test`, both forms, read-only, with its row in `manual/cli.md`.
@@ -312,10 +402,28 @@ found nothing.
   rather than with a pattern that also matches it.
 - **An allow list stops the pattern step.** A name on an allow list is answered even where a
   block pattern matches it.
+- **A rule for another group is not in this group's sets**, and neither is a rule of the other
+  action, which is what makes the two stages separate.
+- **Two rules that share an `order` count as two rules**, so a revision cannot get past the
+  limit by numbering rules the same.
+- **A query type named twice is one entry**, so one set holds the rule once. The set is read
+  directly, because a match answers the same either way and what the duplicate costs is the set.
+- **A rule that names an empty list of groups is refused**, because no stage compiles such a rule
+  and nothing reads its pattern.
+- **A rule of the other action is checked too**, so the refusal arrives at the first stage that
+  reads the rule rather than at the second.
+- **One pattern too large names the pattern**, and an inverted rule over the limit does the same,
+  because an inverted rule has no set.
 - **Each limit refuses a revision** with its number in the message: too many patterns, a
   pattern too long, and a compiled size too large.
+- **An empty list of query types is refused**, rather than read as every type. Such a rule went
+  into no set in the first version, so its pattern was never compiled.
+- **A rule naming more types than the limit is refused**, with both numbers in the message.
+- **A set too large names the set**, with the limit and how many patterns there were, and names
+  no pattern. Every pattern of such a set compiles on its own.
 - **A pattern that is not valid is a refused revision**, and the message names the pattern and
-  the position the parser stopped at.
+  the position the parser stopped at. The pattern named is the one that failed, whatever its
+  place in the set.
 - **A catastrophic pattern is not catastrophic.** `(a+)+b` against a 253 byte name answers in
   microseconds, which is the property the engine choice buys.
 - **A Pi-hole list imports.** The five mappings, and a refusal for `;querytype=!A` and for an

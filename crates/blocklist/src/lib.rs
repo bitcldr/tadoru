@@ -33,6 +33,7 @@ pub mod gate;
 pub mod header;
 mod line;
 mod name;
+pub mod pattern;
 pub mod record;
 mod set;
 pub mod telemetry;
@@ -43,7 +44,15 @@ pub use compile::{
 };
 pub use line::{Format, Invalid, Line, MAX_LINE, Reading, read_each, read_line};
 pub use name::{Key, Labels, Name, NameProblem, labels, text_of};
+pub use pattern::{Action, PatternProblem, Patterns, RegexRule};
 pub use set::Names;
+
+/// The type of a question, which a pattern rule can restrict itself to.
+///
+/// Re-exported so that a reader of a configuration file does not depend on `dns-proto` for
+/// one type. `config` says it knows nothing about DNS, and the rules it reads are this
+/// crate's (`01-architecture.md`).
+pub use dns_proto::RecordType;
 
 /// What can go wrong turning configuration or a body into a set of names.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -69,6 +78,29 @@ pub enum BlocklistError {
     /// here so that the type cannot fail quietly at the edge instead.
     #[error("this source compiles to {bytes} bytes of names, and one set addresses {limit}")]
     TooManyBytes { bytes: usize, limit: usize },
+
+    /// A pattern rule is not one this server can match names against.
+    ///
+    /// Reported while a revision is checked, so a pattern that does not compile is a refused
+    /// revision rather than a query that fails (`07-regex-rules.md`).
+    #[error("{pattern} is not a pattern this server can match: {problem}")]
+    Pattern {
+        pattern: String,
+        problem: pattern::PatternProblem,
+    },
+
+    /// A set of pattern rules builds a program the engine refuses as too large.
+    ///
+    /// The set rather than a pattern in it, because every pattern of this set compiles on its
+    /// own. The engine reports the limit it stopped at and no size, so this carries the limit
+    /// and how many patterns were in the set (`07-regex-rules.md`). One pattern that is too
+    /// large alone is [`Self::Pattern`] with [`PatternProblem::TooLarge`] instead.
+    #[error("these {patterns} patterns build a program over the {limit} byte limit: {problem}")]
+    PatternSet {
+        patterns: usize,
+        limit: usize,
+        problem: String,
+    },
 }
 
 impl BlocklistError {

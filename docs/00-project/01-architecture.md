@@ -12,7 +12,7 @@ ariadne/
 │   ├── dhcp-proto/   # DHCP/BOOTP wire format and options. No IO. Fuzzable.
 │   ├── core/         # Shared domain types: cache keys, query context, config snapshot types.
 │   ├── cache/        # L1 in-memory cache (concrete, sync) + optional async L2 trait.
-│   ├── blocklist/    # Reads published lists into compiled name sets. Pure: no IO, no async. Fuzzable.
+│   ├── blocklist/    # Compiles lists, entries and pattern rules into what a query is tested against. Pure. Fuzzable.
 │   ├── blocklist-sources/ # Fetches a source and keeps the sets current: HTTPS, files, the timer.
 │   ├── zone/         # Authoritative engine. Consumes immutable compiled zone data. Never touches storage.
 │   ├── resolver/     # Recursive iteration, forwarders, DNSSEC validation. Depends on cache, never the reverse.
@@ -61,6 +61,12 @@ Dependency rules that prevent cycles (from external review):
   (ADR-029). One crate for both halves is a cycle, because the task reads a checked source out
   of `config` and `config` reads the checked types out of `blocklist`. "They change together" is not a reason to put a socket in the request path's
   dependencies (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
+- `blocklist` depends on `dns-proto` and on `ariadne-core`, the two pure crates under it.
+  `dns-proto` is the leaf, and `ariadne-core` depends on it, so neither depends on `blocklist`.
+  A pattern rule names the query types it is about and the groups it is about. Those types
+  belong to the wire format and to the server rather than to blocking
+  (`04-blocking-and-first-deploy/07-regex-rules.md`). `blocklist` re-exports `RecordType`, so
+  `config` reads a `[[regex]]` block without depending on `dns-proto` for one type.
 - `config` depends on `blocklist`, and `blocklist` never on `config`. `blocking.toml` becomes
   the checked types of `blocklist` while a generation is checked, so a bad source id is a
   refused revision rather than a value the refresh task defends against. The reader must not

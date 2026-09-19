@@ -107,6 +107,20 @@ rustls-native-certs = "0.8"
 # only.
 rcgen = "0.14"
 
+# Pattern rules, which decide a name by its shape rather than by a list
+# (`docs/04-blocking-and-first-deploy/07-regex-rules.md`). This engine matches in time linear
+# in the length of the name whatever the pattern, so one line of a configuration file cannot
+# stop the server. A backtracking engine takes exponential time on a pattern such as `(a+)+b`.
+# A name is ASCII, so most of the Unicode tables are weight with nothing to match. Two of them
+# stay: `\w`, `\d` and `\b` are in the patterns people already wrote, and `(?i)` is what makes
+# a pattern case-insensitive. A refused `\w` would be a list an operator cannot carry over.
+regex = { version = "1", default-features = false, features = [
+  "std",
+  "perf",
+  "unicode-perl",
+  "unicode-case",
+] }
+
 # Filesystem events, so an edit made with an editor is noticed. Events are
 # hints: what decides is the hash of what is on disk when we look
 # (`docs/03-config-store-and-api/05-file-watcher.md`).
