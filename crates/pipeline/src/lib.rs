@@ -257,7 +257,8 @@ pub struct Group {
     ///
     /// Compiled while the revision was validated, because a compile can fail and a query cannot
     /// refuse a revision that is already current (`07-regex-rules.md`). Two groups whose rules
-    /// are the same list hold the same two sets.
+    /// are the same list hold the same two lists, and every group of the revision holds the one
+    /// program (ADR-034).
     pub patterns: blocklist::GroupPatterns,
     /// What a blocked answer is for this group.
     ///
@@ -1077,7 +1078,7 @@ impl DnsService {
         if group.entries.is_empty()
             && blocking.entries.is_empty()
             && group.sources.is_empty()
-            && group.patterns.block.is_empty()
+            && group.patterns.block().is_empty()
         {
             return (None, state::telemetry::Policy::Applied);
         }
@@ -1134,29 +1135,30 @@ impl DnsService {
         // it. It allocates and it escapes, so a group with no pattern pays nothing, and neither
         // does a name a list already blocked in a group whose allow half is empty
         // (`blocklist::escaped_text_of`). Review asked for the second case.
-        let reads_text = !group.patterns.allow.is_empty()
-            || (found.is_none() && !group.patterns.block.is_empty());
-        let text = reads_text.then(|| key.escaped_text());
-        // A function rather than a closure, because what it gives back borrows from the set it
-        // read, and a closure cannot say so.
-        fn pattern<'a>(
-            set: &'a blocklist::Patterns,
-            text: Option<&blocklist::EscapedText>,
-            qtype: RecordType,
-        ) -> Option<&'a blocklist::RegexRule> {
-            text.and_then(|text| set.matched(text, qtype))
-        }
-        let text = text.as_ref();
+        let reads_text = !group.patterns.allow().is_empty()
+            || (found.is_none() && !group.patterns.block().is_empty());
+        // One search, which both halves read. The revision compiles every pattern into one
+        // program, so a second search for the second half would be the same work twice
+        // (ADR-034). The answer carries the group it came from, so neither half reads it against
+        // the rules of another group.
+        let searched = reads_text.then(|| group.patterns.search(&key.escaped_text()));
         // The end of the allow half: after the group's entries, the baseline entries and the
         // global exceptions of the group's sources, which `decide` read above.
-        if pattern(&group.patterns.allow, text, question.qtype).is_some() {
+        if searched
+            .as_ref()
+            .and_then(|search| search.allow(question.qtype))
+            .is_some()
+        {
             return (None, state::telemetry::Policy::Applied);
         }
         // Then the end of the block half. A name a list blocked keeps that rule, because the
         // block patterns cannot beat a block that already answered.
-        let hit = match found
-            .or_else(|| pattern(&group.patterns.block, text, question.qtype).map(Hit::Pattern))
-        {
+        let hit = match found.or_else(|| {
+            searched
+                .as_ref()
+                .and_then(|search| search.block(question.qtype))
+                .map(Hit::Pattern)
+        }) {
             Some(hit) => hit,
             // Allowed by a rule and unlisted are the same answer here: the query goes on the
             // way it would have without any list.
@@ -2420,26 +2422,32 @@ mod tests {
         service
     }
 
-    /// The pattern sets of one group, compiled from rules this test wrote.
+    /// The pattern rules of one group, compiled from rules this test wrote.
     ///
-    /// Both halves from one list, the way `config::patterns` builds them: the compile takes the
-    /// rules that carry the action it is building for, so a caller does not split the list
+    /// Both halves from one list, the way `config::patterns` builds them: one program out of every
+    /// rule, and each half then takes the rules that carry the action it is for
     /// (`07-regex-rules.md`).
     fn patterns_of(
         rules: &[blocklist::RegexRule],
         name: &ariadne_core::GroupName,
     ) -> blocklist::GroupPatterns {
         let held: Vec<Arc<blocklist::RegexRule>> = rules.iter().cloned().map(Arc::new).collect();
+        let programs = Arc::new(
+            blocklist::Programs::compile(held.iter().map(|rule| rule.pattern.as_str()))
+                .expect("a pattern this test wrote"),
+        );
         let half = |action| {
             Arc::new(
-                blocklist::Patterns::compile(held.iter().map(Arc::clone), action, name)
-                    .expect("a pattern this test wrote"),
+                blocklist::Patterns::of(held.iter().map(Arc::clone), action, name, &programs)
+                    .expect("a rule this test wrote"),
             )
         };
-        blocklist::GroupPatterns {
-            allow: half(blocklist::Action::Allow),
-            block: half(blocklist::Action::Block),
-        }
+        blocklist::GroupPatterns::new(
+            Arc::clone(&programs),
+            half(blocklist::Action::Allow),
+            half(blocklist::Action::Block),
+        )
+        .expect("the program holds every pattern of these rules")
     }
 
     /// One rule of this action, for every type and every group.

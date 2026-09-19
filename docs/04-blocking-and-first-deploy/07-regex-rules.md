@@ -146,64 +146,71 @@ reading contradicts `06-client-groups.md`, where an allow pattern is the last ch
 a block. So the block patterns are what answer for the names nobody listed, and the allow
 patterns are what rescue a name a list caught.
 
-### One pass per action, per type
+### One program per revision, one search per query
 
-The rules of one group compile into sets, and the split is what the order needs. One set per
-action and per type bucket:
+Every pattern of a revision compiles into one `regex::RegexSet`, and a query searches it once
+(ADR-034). The set holds each distinct pattern once, whatever the number of groups and actions
+that take it. A rule holds the position of its pattern in the set.
 
-| Set             | Holds                                              |
-| --------------- | -------------------------------------------------- |
-| `allow_any`     | Allow rules with no `qtype`                        |
-| `allow_by_type` | Allow rules restricted to a type, one set per type |
-| `block_any`     | Block rules with no `qtype`                        |
-| `block_by_type` | Block rules restricted to a type, one set per type |
+A search answers with one boolean per pattern. So reading the answer for a rule is one boolean, and
+an inverted rule reads that boolean the other way round. An inverted rule needs no expression of its
+own, and it costs what any other rule costs.
 
-Two reasons for the split, and review found both. A mixed set cannot serve the order in
-`06-client-groups.md`, where allow rules run in one stage and block rules in another. And a set
-answers with its own indexes, so two sets need their rules mapped back before anything compares
-them by configuration order.
+A group and an action hold their rules in one list. The query walks that list and skips a rule whose
+`qtype` list does not hold the query type. Of the rules that are left, it takes the matching rule
+with the lowest configuration order. At most two hundred rules, each a type test and one boolean.
 
-A query therefore does at most two searches per stage: the set for every type, and the set for its
-own type. Each search reports the indexes that matched, each index maps to a rule, and the rule
-with the lowest configuration order wins.
+The first design split the rules into sets per group, per action, and per query type, to keep each
+search small. One search reads the name once whatever the number of patterns, because the engine
+builds one automaton for the lot. So the walk replaces a search per bucket rather than a cheaper
+search, and a group with one rule pays a larger automaton instead. No measurement here says which
+design runs faster. What the split left wrong is the size limit, which was per bucket and is now per
+revision (ADR-034).
 
-Inverted rules are not in the sets. A set says which patterns matched, and an inverted
-rule fires where its pattern did **not**, which a set cannot express as a member. They are
-a short list evaluated one at a time after the sets. That costs one match per inverted
-rule, which is why the limits below count them separately.
+The allow half and the block half read the same search. They stay separate lists, because the order
+in `06-client-groups.md` runs the allow rules in one stage and the block rules in another.
 
-The compiled sets live in the published snapshot with the rest of the policy. A request reads one
-revision's patterns, and a change is a revision.
+The compiled set lives in the published snapshot with the rest of the policy, beside the two rule
+lists of each group. It sits there rather than on its own, so a query reads one program and the
+rules built against it. A request reads one revision's patterns, and a change is a revision.
 
 ### The limits, and why each one is there
 
-| Limit                    | Default | Because                                                                   |
-| ------------------------ | ------- | ------------------------------------------------------------------------- |
-| Patterns per revision    | 200     | A homelab writes tens. A thousand is a list in the wrong shape            |
-| Inverted rules per group | 8       | Each one is a match of its own, so these are the ones that cost per query |
-| Pattern length           | 1024    | A longer one is generated, and generated rules belong in a list           |
-| Query types per rule     | 16      | Each type a rule names is a set of its own, and the type is a `u16`       |
-| Builder size per set     | 10 MiB  | The `regex` crate's own size limit, which bounds the program it builds    |
+| Limit                     | Default | Because                                                                |
+| ------------------------- | ------- | ---------------------------------------------------------------------- |
+| Patterns per revision     | 200     | A homelab writes tens. A thousand is a list in the wrong shape         |
+| Pattern length            | 1024    | A longer one is generated, and generated rules belong in a list        |
+| Query types per rule      | 16      | Each type a rule names costs a read per query, and the type is a `u16` |
+| Builder size per revision | 32 MiB  | The `regex` crate's own size limit, per automaton it builds             |
 
-The type limit counts the types, not the entries. A list that names `A` three times is one type
-and one set, so it counts as one. An earlier version counted the entries, and review found it.
+There is no limit on inverted rules. An earlier version allowed eight per group, because each one
+held an expression of its own. One program per revision took that cost away, so the pattern limit
+bounds an inverted rule with the rest (ADR-034).
 
-A revision past one of the first four limits is refused with the number and the limit. The
-size limit is the one the crate's builder takes, so what refuses a set is the crate rather
-than a measurement of our own. It bounds the program the crate builds rather than counting
-bytes this server can report, which review was right to point out.
+The type limit counts the types, not the entries. A list that names `A` three times is one type, so
+it counts as one. An earlier version counted the entries, and review found it.
 
-So the size refusal reads differently from the other three. The crate says it stopped at the
-limit and reports no size. The message therefore names the limit and how many patterns the
-set held.
-It names no pattern either, because every pattern of such a set compiles on its own and the
+A revision past one of the first three limits is refused with the number and the limit. The size
+limit is the one the crate's builder takes, so what refuses a program is the crate rather than a
+measurement of our own. The crate applies the number to each automaton it builds, and calls the
+number approximate. A set builds more than one, so a program can hold more bytes than the number
+says. It counts no byte this server can report, which review was right to point out.
+
+So the size refusal reads differently from the other three. The crate says it stopped at the limit
+and reports no size. The message therefore names the limit and how many patterns the revision held.
+It names no pattern either, because every pattern of such a program compiles on its own and the
 size belongs to all of them together. Review found an earlier draft here promising a size the
 engine never reports.
 
-One pattern that is too large on its own is that pattern's refusal, and it names the pattern. It
-is the set refusal only where the patterns each fit and their set does not. An earlier version
-reported one pattern as a set of one, which named a set nobody wrote. Review found it, and an
-inverted rule made it plain: such a rule has no set at all.
+One pattern that is too large on its own is that pattern's refusal, and it names the pattern. It is
+the program refusal only where the patterns each fit and their program does not. An earlier version
+reported one pattern as a set of one, which named a set nobody wrote. Review found it.
+
+Thirty-two megabytes rather than the ten a set was allowed. The number now covers a whole revision
+rather than one bucket of it. It is not a high point for the process. A query holds the policy it
+started with, so a reload keeps the old program until the last such query ends. Nothing here counts
+how many programs that leaves alive. Review found an earlier claim of sixty-four megabytes
+here, which assumed two. What the number does is refuse the revision an operator writes.
 
 The check happens by building the set during validation, which is where every other expensive
 check already happens (`03-config-store-and-api/07-hot-reload.md`).
@@ -323,7 +330,7 @@ rule. An operator who cannot preview one finds out from the household. `--invert
 beside `--running`, where the rules carry their own `invert`.
 
 The first form compiles the pattern into a real rule and puts each name through
-`Patterns::matched`. So a pattern this refuses is a pattern the configuration refuses. A name
+`GroupPatterns::search`. So a pattern this refuses is a pattern the configuration refuses. A name
 this matches is a name the same rule matches in the server. The rule is what the two share.
 Whether a query loses the name is a longer question: the kill switch, a `bypass` client and an
 allow pattern each cancel a block. A version that compared the two texts here answers about
@@ -402,66 +409,97 @@ pub struct RegexRule {
     pub groups: Option<Vec<GroupName>>,
 }
 
-/// The rules of one group and one action, compiled for one pass per query.
-pub struct Patterns {
-    /// Rules with no type restriction.
-    any: Compiled,
-    /// Rules restricted to a type, one entry per type.
-    by_type: BTreeMap<RecordType, Compiled>,
-    /// Rules evaluated one at a time, because a set cannot express "did not match".
-    inverted: Vec<Inverted>,
-    /// How many rules `compile` took, which is what a limit counts.
-    count: usize,
+/// Every pattern of a revision, in one program, with the position of each.
+pub struct Programs {
+    set: RegexSet,
+    at: BTreeMap<String, usize>,
 }
 
-/// One inverted rule, with the pattern it fires where it does not match.
-struct Inverted {
-    expression: Regex,
+/// What one search of a revision's program found. Private to the crate.
+struct Found(regex::SetMatches);
+
+/// The rules of one group and one action, each holding a position in the program.
+pub struct Patterns {
+    held: Vec<Held>,
+}
+
+struct Held {
+    at: usize,
     rule: Arc<RegexRule>,
 }
 
-/// One `RegexSet` and the rules its indexes mean.
-struct Compiled {
-    set: RegexSet,
-    rules: Vec<Arc<RegexRule>>,
+/// The program of a revision, and the two rule lists of one group reading it.
+pub struct GroupPatterns {
+    programs: Arc<Programs>,
+    allow: Arc<Patterns>,
+    block: Arc<Patterns>,
 }
 
-impl Patterns {
+impl GroupPatterns {
+    /// The three parts, refused where a rule's position or action is not the one it must be.
+    pub fn new(
+        programs: Arc<Programs>,
+        allow: Arc<Patterns>,
+        block: Arc<Patterns>,
+    ) -> Result<Self, BlocklistError>;
+
+    /// One search of the revision's program, which both halves then read.
+    pub fn search(&self, name: &EscapedText) -> Search<'_>;
+}
+
+/// One search answer, beside the group whose rules read it.
+pub struct Search<'a> {
+    patterns: &'a GroupPatterns,
+    found: Found,
+}
+
+impl<'a> Search<'a> {
     /// The matching rule with the lowest configuration order, or `None`.
-    pub fn matched(&self, name: &str, qtype: RecordType) -> Option<&RegexRule>;
+    pub fn allow(&self, qtype: RecordType) -> Option<&'a RegexRule>;
+    pub fn block(&self, qtype: RecordType) -> Option<&'a RegexRule>;
 }
 ```
 
-Every set carries its own rules, because a `RegexSet` answers with indexes into itself.
-Two sets therefore answer two index spaces, and `matched` maps both back to rules before
-it compares them by `order`. Review found the first draft treating one index space as the
-whole of them.
+A rule holds a position rather than the program holding rules, because one program serves every
+group and action. A position is meaningful only inside the program it came from. So the fields of
+`GroupPatterns` are private, and `new` reads every rule of both halves against the program. It
+refuses a rule the program does not hold, a rule it holds elsewhere, and a half of the other action.
+A search answer is reachable only inside a `Search`, which carries the group. So no rule reads
+another pattern's answer, and no caller reads a search of one group against the rules of another.
 
-`order` is a field rather than a position in a `Vec`. A rule keeps the number the file
-gave it even after the rules are split across four sets.
+What `new` cannot prove is that the three parts came from one revision. Parts of three revisions
+whose programs agree on every position pass the check, and each rule there reads its own pattern
+anyway. Review asked for that weaker claim, because it is the one the code makes.
+
+`Programs::at` maps a pattern to its position, which is what `Patterns::of` reads while it takes the
+rules of one group and action. A pattern the program does not hold is a wiring error inside this
+server, and `Patterns::of` refuses it rather than dropping the rule.
+
+`order` is a field rather than a position in a `Vec`. A rule keeps the number the file gave it
+wherever its pattern sits in the program.
 
 `Patterns` exists twice per group, once for the allow stage and once for the block stage. The two
-stages are separate steps in `06-client-groups.md`, and a set holding both actions cannot serve
+stages are separate steps in `06-client-groups.md`, and one list holding both actions cannot serve
 them.
 
-The per-group compile happens while a revision is validated, not while it is committed. Building a
-set can fail at the size limit even where every rule of it compiled alone. The commit hook returns
+The compile happens while a revision is validated, not while it is committed. Building the program
+can fail at the size limit even where every pattern of it compiled alone. The commit hook returns
 nothing, because what can fail ran before it (`03-generations.md`). A compile inside it has no way
 to refuse. Validation is also where `blocking.toml` and `clients.toml` are both in front of one
-function, which is what a per-group compile needs. So the sets are built in
-`config::patterns`, and the binary will copy them into `pipeline::Group` with the pipeline step of
-the task list below. Review found this, after a first plan that built them in the binary.
+function, which is what a per-group rule list needs. So `config::patterns` builds the program and
+the lists. The binary copies them into `pipeline::Group` with the pipeline step of the task list
+below. Review found this, after a first plan that built them in the binary.
 
 The compile is a value the revision carries, not a check that throws its work away. `Config` holds
-one pair of sets per group, under the group's name, and so does the `Snapshot` a start publishes.
+one `GroupPatterns` per group, under the group's name, and so does the `Snapshot` a start publishes.
 The name is the key rather than the group's position, because a position is right only while both
 lists are read together. A first version kept only the refusal, and review named that a defect.
-Validating is building what the server will run, so a version that drops the sets makes the next
+Validating is building what the server will run, so a version that drops the program makes the next
 step compile again inside a path that cannot refuse.
 
 One function reads the map: `config::patterns::of`, which takes the map, the group name and the
 revision. A name the map does not hold is a wiring error inside this server. So it logs at error
-with the revision and the group, and answers with two empty sets, which run no pattern that
+with the revision and the group, and answers with empty lists, which run no pattern that
 operator wrote. That can block more as well as less: the allow patterns go with the block ones, and
 a name an allow pattern cancelled stays blocked by a list. Review found this file calling the empty
 pair the safer answer. There is no safe answer to a wiring error. The alternative is to refuse the
@@ -474,14 +512,18 @@ The same reason moved the whole `Snapshot` into `build_groups` and `build_settin
 pairs the blocking of one revision with the patterns of another cannot write that call any more.
 
 Two groups whose rules are the same list share one `Arc`. The group name is read only to filter, so
-a revision whose rules name no group gives every group the same pair. Sixty-four groups then
-compile two sets rather than a hundred and twenty-eight. The key is the action and the `order`
-numbers of the rules the filter took.
+a revision whose rules name no group gives every group the same pair. Sixty-four groups then build
+two lists rather than a hundred and twenty-eight. The key is the action and the `order` numbers of
+the rules the filter took. Every group shares the one program besides.
 
-`Patterns::compile` leaves each pattern to the set that takes it. Compiling every rule again per
-call was up to 25,600 compiles that nothing read, which is the worst case at the limits. What
-answers for the pattern of a rule every group drops is the configuration reader, which compiles
-each rule of a revision once.
+`Patterns::of` compiles nothing. It reads a position out of the program for each rule it takes, and
+the program compiled each distinct pattern of the revision once. A pattern two groups take is
+therefore one program entry and two positions.
+
+`RegexRule::check` does compile, because a refusal that names one rule needs one rule compiled. It
+builds a `RegexSet` of one pattern rather than a `Regex`, with the flags the revision's program is
+built with. A `Regex` and a `RegexSet` do not build the same automaton, so a `Regex` there answered
+for a program this server never matches with. Review found that.
 
 The name is matched as text. The query path holds the name as wire bytes. So this is one
 conversion per request that reaches a pattern step. The text is built once for both halves, and
@@ -511,10 +553,10 @@ The cost is an escape an operator writes for a name that holds such a byte, and 
 such a name.
 
 The escaped text is a type and not a `String`. `blocklist::EscapedText` comes out of
-`escaped_text_of` and out of `Key::escaped_text`, and `Patterns::matched` takes it. `text_of` gives
+`escaped_text_of` and out of `Key::escaped_text`, and `GroupPatterns::search` takes it. `text_of` gives
 a `String`, and the two read the same for every ordinary name. A caller that passed the wrong one
-saw nothing wrong until a label held a dot. The first fix wrote the rule in the doc comment of
-`matched`. Review then found a test helper in `blocklist` passing `text_of` output, which is the
+saw nothing wrong until a label held a dot. The first fix wrote the rule in the doc comment of the
+search. Review then found a test helper in `blocklist` passing `text_of` output, which is the
 same mistake the comment warned against. So the text carries its own type (ADR-011).
 
 Injectivity is the only claim, and one more does not follow from it. An escape puts hex digits in
@@ -549,20 +591,16 @@ the list, the rule text, the counter label, and the mode a rule can override.
 of them. `state::telemetry::Origin` gains `Regex`, which needs no migration: the column stores the
 word rather than a number.
 
-### Three things the code does that the sketch above did not say
+### Two things the code does that the sketch above did not say
 
-An inverted rule holds its own compiled pattern beside it. The first sketch held a list of rules.
-A rule carries the pattern as text, so matching one needed the expression built again per query.
+An inverted rule is in the one program with the rest, and it is compared by `order` with the rest.
+A search says which patterns matched, so an inverted rule reads its own boolean the other way. An
+operator reads one rule list with one order. So the rule that wins is the earliest rule that
+matched, inverted or not.
 
-An inverted rule is compared by `order` with the rest rather than answering after them. The
-paragraph above says the inverted rules are evaluated after the sets, which is about the work
-rather than about precedence. An operator reads one rule list with one order. So the
-rule that wins is the earliest rule that matched, inverted or not.
-
-`by_type` is a `BTreeMap`. It is built once per revision and read with a key that is one `u16`, so
-the tree costs nothing that matters. In return two revisions compare the same way twice, which
-`PartialEq` needs. A `RegexSet` does not compare, so `Patterns` compares its rules, and the
-compiled sets are a function of them.
+`Programs` compares by its `at` map. A `RegexSet` does not compare, and two revisions have to
+compare the same way twice for `PartialEq`. The map holds every pattern of the revision with its
+position, and the set is a function of that map.
 
 ## Tasks
 
@@ -571,19 +609,19 @@ compiled sets are a function of them.
       `manual/configuration.md`.
 - [x] The `regex` crate as a workspace dependency, with the reason in the manifest comment, and
       patterns compiled case-insensitively.
-- [x] `Patterns` per group and per action, with a set per type bucket, each set carrying its own
-      rules, and `matched` comparing by `order`.
-- [x] Inverted rules evaluated one at a time, each with its own compiled pattern.
-- [x] The count of inverted rules held to its limit, in `config::patterns`, because a group's
-      count is the allow half plus the block half and no one rule knows it. Counted before the
-      compile, because an inverted rule holds a compiled expression of its own.
+- [x] `Patterns` per group and per action, holding a position in the revision's program per rule,
+      and `matched` comparing by `order`. The first version held a set per type bucket, with its own
+      rules per set. The revision-wide program of ADR-034 replaced the buckets with one list.
+- [x] Inverted rules in the one program with the rest, each reading its own boolean the other way
+      round. The first version gave each one an expression of its own.
 - [x] `nodata` as a mode in `04-blocking-responses.md`, and `address` with its address field. One
       field carries both: `mode` is an `Option<Blocked>`, and the address rides inside the
       `Blocked` value rather than in a field of its own.
-- [x] The five limits, checked during validation, with the numbers in the refusal. Three are in
+- [x] The four limits, checked during validation, with the numbers in the refusal. Three are in
       `config::blocking`: the rules of a revision, the length of a pattern, and the query types of
-      a rule. Two are in `config::patterns`, which compiles each group's rules: the size of a set
-      and the inverted count. Neither is a fact about one rule.
+      a rule. The fourth is in `config::patterns`, which builds the program: the size of that
+      program. It is a fact about the revision rather than about one rule. A fifth limit stood here,
+      on the inverted rules of a group, and ADR-034 deleted it.
 - [x] Every group a `[[regex]]` rule names is a group `clients.toml` declares, checked in
       `config::cross_file`. A typo in `groups` is otherwise a rule that applies nowhere, which
       nothing else can report.
@@ -594,7 +632,7 @@ compiled sets are a function of them.
       inside a label is the plain case: the two labels `ads.example` and `com` read as three
       labels, so one pattern answers for two different names. A byte that is not valid UTF-8 is
       the other case, because `text_of` replaces it and two names then arrive as one text. Review
-      found both, and `Patterns::matched` names the whole of it as the caller's part. Review then
+      found both, and `Programs::matches` names the whole of it as the caller's part. Review then
       found the backslash of RFC 1035 section 5.1 no protection here. A pattern can start a match
       after it, so the escape became `%2e`.
 - [x] `ariadne blocklist import regex`, with the five mappings, and a refusal for a negated query
@@ -619,13 +657,21 @@ compiled sets are a function of them.
       line of an import becoming a rule. And nothing bounding an inverted rule. It also found the
       refusal list naming the modifiers alone. A pattern this engine cannot compile and a file
       holding no rule are refused as well.
-- [ ] The compiled sets of one revision bounded together, rather than one set at a time. The
-      10 MiB limit is per set, and a revision whose groups take different rules holds one set
-      per group and action. Sixty-four groups are a hundred and twenty-eight of those. Each one
-      then splits by query type: one set for the rules that name no type, and one per type its
-      rules name, which is up to sixteen per rule. So a revision can hold thousands of sets, each
-      allowed 10 MiB. The shared `Arc` removes the common case and not this one. Review found the
-      gap, then found this line counting the halves and not the types.
+- [x] The compiled patterns of one revision bounded together, rather than one set at a time. The
+      10 MiB limit was per set, and a revision whose groups take different rules held one set per
+      group and action. Sixty-four groups are a hundred and twenty-eight of those. Each one then
+      split by query type, which is up to seventeen more. So a revision held thousands of sets, each
+      allowed 10 MiB. The shared `Arc` removed the common case and not this one. Review found the
+      gap, then found this line counting the halves and not the types. The fix is one program per
+      revision, built with a 32 MiB limit, which ADR-034 records. The per-group sets, the per-type
+      buckets and the per-group inverted limit all came out with it.
+- [x] A rule and the program it reads held to each other by `GroupPatterns`. Its fields are
+      private, `new` reads every rule of both halves against the program, and a search answer is
+      reachable only inside a `Search` that carries the group. Review found public fields letting a
+      caller pair one revision's rules with another revision's program. It then found the position
+      check alone taking the two halves the wrong way round.
+- [x] `ariadne config validate blocking.toml` builds the program the file's rules build, so it
+      refuses the size the write path refuses. Review found the command accepting such a file.
 
 ## Testing
 
@@ -638,35 +684,38 @@ compiled sets are a function of them.
 - **Inversion works both ways.** An inverted block rule blocks a name the pattern does not
   match, and an inverted allow rule allows one.
 - **The lowest configuration order wins.** Two patterns matching one name report the earlier one,
-  including where one is in the any-type set and the other in a type set.
+  including where one names a query type and the other names none.
 - **An allow pattern does not answer in the block stage**, which is what the split by action is
   for.
 - **A list beats a pattern to the answer.** A name on a block list is reported with the list
   rather than with a pattern that also matches it.
 - **An allow list stops the pattern step.** A name on an allow list is answered even where a
   block pattern matches it.
-- **A rule for another group is not in this group's sets**, and neither is a rule of the other
+- **A rule for another group is not in this group's lists**, and neither is a rule of the other
   action, which is what makes the two stages separate.
 - **Two rules that share an `order` count as two rules**, so a revision cannot get past the
   limit by numbering rules the same.
-- **A query type named twice is one entry**, so one set holds the rule once. The set is read
-  directly, because a match answers the same either way and what the duplicate costs is the set.
+- **A query type named twice is one type**, so the limit counts it once.
+- **One pattern written twice is one program entry**, and both rules read the same position.
 - **A rule that names an empty list of groups is refused**, because no stage compiles such a rule
   and nothing reads its pattern.
 - **A rule of the other action is checked too**, so the refusal arrives at the first stage that
   reads the rule rather than at the second.
-- **One pattern too large names the pattern**, and an inverted rule over the limit does the same,
-  because an inverted rule has no set.
+- **One pattern too large names the pattern**, rather than reading it as a set of one.
 - **Each limit refuses a revision** with its number in the message: too many patterns, a
   pattern too long, and a compiled size too large.
 - **An empty list of query types is refused**, rather than read as every type. Such a rule went
   into no set in the first version, so its pattern was never compiled.
 - **A rule naming more types than the limit is refused**, with both numbers in the message.
-- **A set too large names the set**, with the limit and how many patterns there were, and names
-  no pattern. Every pattern of such a set compiles on its own.
+- **A program too large names the revision**, with the limit and how many patterns there were, and
+  names no pattern. Every pattern of such a program compiles on its own.
+- **A rule whose pattern the program does not hold is refused**, because a position it cannot read
+  is a wiring error rather than a rule to drop.
+- **A rule the program holds at another position is refused**, and so is a pair of halves the wrong
+  way round. Both are wiring errors, and each one reads a rule an operator did not write.
 - **A pattern that is not valid is a refused revision**, and the message names the pattern and
   the position the parser stopped at. The pattern named is the one that failed, whatever its
-  place in the set.
+  place in the program.
 - **A catastrophic pattern is not catastrophic.** `(a+)+b` against a 253 byte name answers in
   microseconds, which is the property the engine choice buys.
 - **A blocker list imports.** The five mappings, and a refusal for `;querytype=!A` and for an

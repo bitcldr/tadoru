@@ -657,6 +657,12 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
     // refuses that. Meeting it after the restore replaced the state root leaves the mark
     // behind and an archive whose revision cannot be recorded, which is what this
     // function exists to prevent. Found by review.
+    //
+    // The order of the two steps here is the reverse of the write path, which runs the
+    // cross-file checks before it builds the pattern program. A bad archive is refused
+    // either way, because both steps run before anything is replaced. What differs is
+    // which message an operator reads first when an archive fails both steps. Review
+    // asked for this to be written down rather than left to the reader.
     let mut sets: std::collections::BTreeMap<PathBuf, Vec<(String, String)>> =
         std::collections::BTreeMap::new();
     for entry in &staged.manifest.entries {
@@ -967,16 +973,29 @@ fn one_pattern(words: &[String], qtype: &str, invert: bool) -> Result<String, St
     let mut rule = blocklist::RegexRule::new(0, pattern.clone(), blocklist::Action::Block);
     rule.invert = invert;
     // The rule's own check first, because it names the pattern and the limit it passed. The
-    // compile below says only that a set would not build.
+    // compile below says only that a program would not build.
     rule.check()
         .map_err(|problem| format!("{pattern} is not a rule this server can use: {problem}"))?;
     let group = ariadne_core::GroupName::default_group();
-    let set = blocklist::Patterns::compile(
-        [std::sync::Arc::new(rule)],
-        blocklist::Action::Block,
-        &group,
-    )
-    .map_err(|problem| format!("{pattern} is not a rule this server can use: {problem}"))?;
+    let refuse = |problem: blocklist::BlocklistError| {
+        format!("{pattern} is not a rule this server can use: {problem}")
+    };
+    // A program of one pattern, which is what a revision holding this one rule would build.
+    let programs =
+        std::sync::Arc::new(blocklist::Programs::compile([rule.pattern.as_str()]).map_err(refuse)?);
+    let block = std::sync::Arc::new(
+        blocklist::Patterns::of(
+            [std::sync::Arc::new(rule)],
+            blocklist::Action::Block,
+            &group,
+            &programs,
+        )
+        .map_err(refuse)?,
+    );
+    // The same pair a group of a revision holds, with nothing in the allow half. `search` below
+    // is then the call the query path makes.
+    let held =
+        blocklist::GroupPatterns::new(programs, Default::default(), block).map_err(refuse)?;
 
     let kind = match invert {
         true => "an inverted block rule",
@@ -985,7 +1004,7 @@ fn one_pattern(words: &[String], qtype: &str, invert: bool) -> Result<String, St
     let mut report = format!("{pattern} as {kind} for query type {qtype}\n");
     for name in names {
         let text = escaped_name(name)?;
-        let answer = match set.matched(&text, qtype).is_some() {
+        let answer = match held.search(&text).block(qtype).is_some() {
             true => "blocked",
             false => "not blocked",
         };
@@ -1055,9 +1074,9 @@ fn running_patterns(roots: &Roots, words: &[String], qtype: &str) -> Result<Stri
         // `compile` writes one entry per group of this same revision, so a name it does not hold
         // is a wiring error in this server rather than a configuration somebody wrote.
         for group in clients.groups() {
-            let Some(sets) = per_group.get(&group.name) else {
+            let Some(held) = per_group.get(&group.name) else {
                 report.push_str(&format!(
-                    "  {}: this build compiled no sets for the group\n",
+                    "  {}: this build compiled no pattern rules for the group\n",
                     group.name
                 ));
                 continue;
@@ -1072,11 +1091,14 @@ fn running_patterns(roots: &Roots, words: &[String], qtype: &str) -> Result<Stri
                 ));
                 continue;
             }
+            // One search of the group's program, read by both halves, the same as the query path
+            // does it.
+            let searched = held.search(&text);
             // The allow half first, because that is the order the query path asks in: an allow
             // pattern is the last chance to cancel a block, and a block pattern cannot beat it.
-            let answer = if let Some(rule) = sets.allow.matched(&text, qtype) {
+            let answer = if let Some(rule) = searched.allow(qtype) {
                 format!("allow rule {} matches", rule.pattern)
-            } else if let Some(rule) = sets.block.matched(&text, qtype) {
+            } else if let Some(rule) = searched.block(qtype) {
                 // "matches, and its answer is", rather than "blocked, and the server answers
                 // with". A name a list blocked already answers from that list, and the pattern
                 // below only matched. Both versions before this one said more than that. Found

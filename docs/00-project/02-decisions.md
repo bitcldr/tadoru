@@ -1021,3 +1021,52 @@ Decided 2026-09-17, with the identity types in `core`.
     the phase that wants it can add a fourth selector without moving this one.
   - `Delegated` and `Derived` are closed to a literal from outside `core`, so the phase that
     fills one adds a constructor beside it and says where the contents came from.
+
+## ADR-034: The pattern rules of a revision compile into one program
+
+Decided 2026-09-19, with the size limit of the pattern rules.
+
+- **Context:** the `regex` crate bounds the program it builds and reports no size.
+  `RegexSetBuilder::size_limit` takes a number of bytes and refuses to build past it, and that is
+  the only bound available. The first design built one set per group, per action, and per query-type
+  bucket, and gave each inverted rule an expression of its own. Sixty-four groups, two actions and
+  seventeen buckets is over two thousand programs, each allowed ten megabytes, with nothing
+  bounding the sum. So the number written down as the limit bounded one program rather than a
+  revision. A revision took gigabytes while every part of it passed.
+- **Decision:** every pattern of a revision compiles into one `regex::RegexSet`, and
+  `REVISION_BYTES` is the limit that set is built with. The set holds each distinct pattern once,
+  whatever the number of groups and actions that take it. A query searches the set once and reads
+  the answer twice, once for the allow rules of its group and once for the block rules. A rule
+  holds the position of its pattern in the set, so reading the answer for a rule is one boolean.
+- **Why the crate's own limit:** a limit of our own needs a size, and the crate does not report
+  one. Building the program and then measuring it is not possible. Counting patterns or bytes of
+  source text is not the same measure. Two hundred realistic host patterns build about 600
+  kilobytes. Two hundred patterns of the same length written with `\w` and `\d` build about 21
+  megabytes. So the source text says little about the program. Handing the number to the builder
+  puts the refusal where the program is built, and needs no new dependency.
+- **Why thirty-two megabytes:** it is far above what two hundred host patterns build. It is far
+  below what a homelab machine notices. The crate applies the number to each automaton it builds,
+  and calls the number approximate. A set builds more than one, so a program can hold more bytes
+  than the number says. It is not a bound on every byte a match uses. The cache the
+  search fills sits outside it, and the crate bounds that cache with a number of its own. It does
+  not bound how many revisions are alive either: a query holds the policy it started with, so a
+  reload keeps the old program until the last query reading it ends.
+- **Consequences:**
+  - The limit of eight inverted rules per group is deleted. `SetMatches::matched` gives a boolean
+    per pattern, so "did not match" is that boolean negated. An inverted rule costs what any other
+    rule costs, and `MAX_PATTERNS` bounds it with the rest.
+  - The query-type buckets are gone. A group and action holds its rules in one list, and a query
+    walks it: at most two hundred rules, each one a type test and one boolean read. One search reads the
+    name once whatever the number of patterns, so the walk replaces a search per bucket rather than
+    a cheaper search. What a group with one rule pays now is a larger automaton, because the program
+    holds the patterns of every group. No measurement here says which design runs faster, and the
+    reason for the change is the bound.
+  - The refusal names the revision rather than a group. `BlocklistError::PatternSet` carries the
+    number of patterns and the limit, and it is returned only after each pattern alone compiled.
+    So the message cannot accuse a rule that is not the problem.
+  - A position is meaningful only inside the set it came from. `GroupPatterns::new` takes the set
+    and the two rule lists. It refuses a rule the set does not hold. It refuses a rule the set holds
+    at another position. It refuses a rule list in the half of the other action. Its fields are
+    private and the search answer is private with them, so every rule reads the answer of its own
+    pattern. Common origin is what the check does not prove: parts of three revisions whose
+    positions agree pass, and each rule there still reads its own pattern.
