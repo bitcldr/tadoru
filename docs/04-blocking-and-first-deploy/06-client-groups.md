@@ -146,6 +146,8 @@ looser check.
 | `block_v4` | The A address, where `mode` is `address`                                  |
 | `block_v6` | The AAAA address, where `mode` is `address`                               |
 | `cname_blocking` | Whether the names inside an answer are tested. Absent takes the `blocking.toml` answer |
+| `canary`   | Whether the canary domain is answered. Absent takes the `blocking.toml` answer     |
+| `private_relay` | `allow` or `block`, for the Private Relay names. Absent takes the `blocking.toml` answer |
 
 A group states its whole blocked answer or none of it. A group that writes any of the three
 keys writes all of what it wants. A group that writes none takes the `blocking.toml` answer
@@ -186,7 +188,12 @@ Per request, in this order:
    (`04-blocking-responses.md`).
 2. The bypass list, by client address. A match answers normally.
 3. The client's group. `blocking = false` answers normally.
-4. Allow, narrowest first: the group's own allow entries, the baseline allow entries, the allow
+4. The two built-in answers, which are the canary domain and the Private Relay start-up names.
+   Only their own settings, `canary` and `private_relay`, turn them off
+   (`09-bypass-prevention.md`). Before step 5, because an allow entry is a rule about advertising.
+   These two answers are about which resolver a client uses. After step 3, because each step above
+   is the operator withdrawing the policy. A server that filters nothing must not say it filters.
+5. Allow, narrowest first: the group's own allow entries, the baseline allow entries, the allow
    entries of the group's sources that carry `exceptions = "global"`, and the group's `allow`
    regex rules (`07-regex-rules.md`). A hit at any step ends the test.
 5. Block: the group's own block entries, the baseline block entries, the group's sources in the
@@ -194,7 +201,7 @@ Per request, in this order:
    itself, with its own scoped exceptions inside it (`01-blocklist-engine.md`).
 
 Steps 1 to 3 are three ways to answer without testing anything, and the first draft of this file
-listed none of them. Step 4 gained the source exceptions that `01-blocklist-engine.md` had
+listed none of them. Step 5 gained the source exceptions that `01-blocklist-engine.md` had
 already put in the first allow tier. Review found both gaps.
 
 A group's allow entry beats a baseline block entry, and that is deliberate. It is the narrowest

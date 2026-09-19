@@ -260,6 +260,10 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 #: fresh install blocks nothing until you name a list here. Every entry below is
 #: an example inside this prose, not a setting that is commented out.
 #:
+#: One answer does not wait for a list. canary below is on by default, so a
+#: fresh install already refuses use-application-dns.net. Turn it off on a
+#: server you never mean to name a list in.
+#:
 #: What this build does with the file: it reads it, checks every entry, refuses a
 #: revision that names a source or a name it cannot use, fetches every source it
 #: names, and blocks what they hold. A blocked name answers 0.0.0.0 for an A
@@ -322,6 +326,28 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 #: this on, and reached with it off.
 
 # cname_blocking = true
+
+#: }}}
+
+#: Names this server answers about itself {{{
+
+#: Whether use-application-dns.net is answered NXDOMAIN, which tells Firefox
+#: that this network filters DNS. On by default. With it off, Firefox can turn
+#: on a resolver of its own and this server sees none of that browser's queries.
+#: Turn it off on a server that filters nothing.
+
+# canary = true
+
+#: What to do about the two names an Apple device starts Private Relay through.
+#: allow by default, because Private Relay is a feature people pay for. block
+#: refuses mask.icloud.com and mask-h2.icloud.com, and the device then sends its
+#: queries here.
+#:
+#: Neither answer here is a firewall rule. A device that carries its own
+#: resolver address past this server needs a rule on the router, and no setting
+#: in this file replaces one.
+
+# private_relay = "allow"
 
 #: }}}
 
@@ -724,6 +750,11 @@ mod tests {
         assert_eq!(written.answer_ttl(), default.answer_ttl());
         assert_eq!(written.block_report(), default.block_report());
         assert_eq!(written.cname_blocking(), default.cname_blocking());
+        assert_eq!(written.canary(), default.canary());
+        assert_eq!(
+            written.private_relay_blocked(),
+            default.private_relay_blocked()
+        );
         assert_eq!(written.bypass(), default.bypass());
         assert!(
             written.sources().is_empty(),
@@ -736,6 +767,7 @@ mod tests {
                 String::from("answer_ttl_seconds"),
                 String::from("block_report"),
                 String::from("bypass"),
+                String::from("canary"),
                 String::from("cname_blocking"),
                 String::from("max_compiled_bytes"),
                 String::from("max_count_drift_percent"),
@@ -745,6 +777,7 @@ mod tests {
                 String::from("min_rules"),
                 String::from("min_share_percent"),
                 String::from("mode"),
+                String::from("private_relay"),
                 String::from("refresh_hours"),
             ],
             "blocking.toml names a setting this test does not know about"
