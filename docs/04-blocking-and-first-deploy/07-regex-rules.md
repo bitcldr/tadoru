@@ -307,10 +307,67 @@ ariadne regex-test --running www.example.com
 ```
 
 The first form takes a pattern that is not in the configuration yet, which is the form an
-operator uses before writing a rule. The second asks the running revision and answers with the
-rule that matched, the group it belongs to, and what the answer becomes.
+operator uses before writing a rule. The second asks the revision the pointer names and answers
+with the rule that matched, the group it belongs to, and what that rule answers.
 
-Both are read-only, so neither needs the state root's lock and neither is a revision.
+Both are read-only, so neither needs the state root's lock and neither is a revision. The first
+form reads no file at all, not even `bootstrap.toml`: a damaged bootstrap file stopping a
+question about a pattern is the mistake `config validate` made once. The second reads the
+pointer and the generation directory the way `config show` does.
+
+Two options the plan did not name came out of building it. `--type` is one, because the matcher
+takes a query type and a rule that names types applies to those and to nothing else. It
+defaults to `A`. `--invert` is the other, and it is the whole reason this command exists: an
+inverted block rule blocks the internet apart from what it matches, and nothing refuses such a
+rule. An operator who cannot preview one finds out from the household. `--invert` is refused
+beside `--running`, where the rules carry their own `invert`.
+
+The first form compiles the pattern into a real rule and puts each name through
+`Patterns::matched`. So a pattern this refuses is a pattern the configuration refuses. A name
+this matches is a name the same rule matches in the server. The rule is what the two share.
+Whether a query loses the name is a longer question: the kill switch, a `bypass` client and an
+allow pattern each cancel a block. A version that compared the two texts here answers about
+this command rather than about the server.
+
+The second form answers for one query type, because the answer depends on it. A mode carries an
+address per family, so an IPv4-only rule answers an AAAA question with an empty answer rather
+than with that address. A transfer is refused whatever the mode says, and `block_report` answers
+a TXT question ahead of the mode. The report repeats that order from `pipeline`, which is the
+only place that builds the answer for real. Two copies of one order can differ, so a change
+there needs a change here. Review found the first version reporting an address for every type.
+
+The second form also honors `blocking = false`. A group that tests nothing reaches no rule, so
+naming a rule that matches says something the server does not do. That group's line says that
+nothing is tested and why.
+
+The answer the second form names is the rule's own, rather than the server's. The block patterns run after the lists.
+A name a list blocked keeps the list's answer, because a list entry carries no mode of its own. So the line reads "block rule X matches, and its answer is Y". It
+says what the rule is, and it leaves the decision to the tier that wins. Review read two earlier
+versions of this line and found a claim in each.
+
+Reading every tier here is possible, and it is a bigger command than this one. The two files
+hold the entries an operator wrote, and `blocklist_sources::store::stored` reads a compiled
+artifact of a published list from the state root. So nothing about the data stops it. The reason
+to stop at the patterns is the name of the command and the line at the top of the report. A
+report of three tiers out of four is more wrong than a report of one tier that names the tier it
+read. A running server answers the whole question already. A TXT query about a
+blocked name says the list and the rule that blocked it (`04-blocking-responses.md`).
+
+Both forms build the whole report before anything prints, which is what lets a test read what
+an operator reads. The report of the second form says once that it covers the pattern rules
+alone. A name list or a published list blocks names no rule here matches. A reader who takes
+`no pattern rule matches` for the whole decision reads it wrong.
+
+The second form reads the configuration root for one thing: a `path` source in `blocking.toml` is tested
+against it while the file is read. So an operator who puts a symbolic link in the configuration
+root gets a refusal here while the server keeps answering from its snapshot. The refusal is true about
+the checkout, and the next revision hears the same one. Passing a directory that holds nothing
+hides it, at the cost of a refusal that names a root nobody has.
+
+The second form reads the revision the pointer names. That is the revision the server commits
+to rather than the one it answers from this instant. A reload takes a moment, so a report taken
+inside that moment describes the next answer rather than the last one. `config show` reads the
+pointer the same way.
 
 ### What the log row carries
 
@@ -546,7 +603,12 @@ compiled sets are a function of them.
       because a rule with `mode = "address"` and no address of its own is refused. Review then
       found the groups missing from what makes two rules the same. A rule for one group counted
       as the house rule the operator was importing.
-- [ ] `ariadne regex-test`, both forms, read-only, with its row in `manual/cli.md`.
+- [x] `ariadne regex-test`, both forms, read-only, with its row in `manual/cli.md`. Two options
+      came out of building it: `--type`, because the matcher takes a query type, and `--invert`,
+      because an inverted rule is the hazard this command is for. The first form reads no file,
+      so a damaged `bootstrap.toml` cannot stop a question about a pattern. Review then found the
+      second form reporting one answer for every query type, and reporting a rule for a group that
+      sets `blocking = false`. Both now follow the order `pipeline` answers in.
 - [x] `block_origin = "regex"` and the pattern in `block_rule`, cleared with `store_names`.
 - [ ] `manual/blocking.md` gains a section on patterns, the inversion hazard, `regex-test`, and
       what an import refuses.

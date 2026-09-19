@@ -11,7 +11,7 @@ the files the server is reading, and `blocklist import`, because nothing serves
 
 ```
 ariadne [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
-        [config|accounts|blocklist|backup|restore] ...
+        [config|accounts|blocklist|blocking|regex-test|backup|restore] ...
 ```
 
 ## The flags every command takes
@@ -45,6 +45,7 @@ one command's own.
 | `blocklist status`  | Works. It reads what the server is serving            |
 | `blocklist refresh` | Works. The server makes the pass                     |
 | `blocklist accept`  | Works. The same way                                  |
+| `regex-test`        | Works. Both forms read only, and neither takes a lock  |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading       |
 
@@ -279,6 +280,59 @@ so you keep it and read it. It goes nowhere on the way back in, because a commen
 comment.
 
 `export` reads the file in the config root, so it works while the server runs.
+
+## `ariadne regex-test`
+
+Say what a pattern does, before you write it or after it is running.
+
+```bash
+# Does this pattern block these names?
+ariadne regex-test '^ad[sx]?[0-9]*\.' ads.example.com img.example.com
+
+# The same pattern as an inverted rule, which blocks the names it does not match.
+ariadne regex-test --invert '^school\.' school.example.com ads.example.com
+
+# What do the rules of the running configuration say about a name?
+ariadne regex-test --running www.example.com
+
+# Ask as another query type. A rule that names types applies to those and no other.
+ariadne regex-test --running --type AAAA www.example.com
+```
+
+| Argument or option | Means                                                        |
+| ------------------ | ------------------------------------------------------------ |
+| `WORD ...`         | A pattern and then the names, or only the names with `--running` |
+| `--running`        | Ask the pattern rules of the running revision                  |
+| `--type TYPE`      | The query type to ask as, `A` by default                       |
+| `--invert`         | Read the pattern as an inverted rule. Not with `--running`     |
+
+Both forms are read-only. They write nothing, they take no lock, and neither is a change. A
+server that is running changes none of that, so both answer at any time.
+
+The first form reads no file at all, not even `bootstrap.toml`. It compiles the pattern as a
+block rule. Each name then goes through the same matcher a query goes through. So a pattern
+this refuses is a pattern `blocking.toml` refuses.
+
+`--invert` shows the hazard. An inverted rule fires for every name the pattern does not match.
+An inverted block rule therefore blocks the whole internet apart from what it matches. Nothing
+refuses such a rule, and this is how you see what one does before it is running.
+
+The second form reads the running revision and answers per group. A rule can name groups, and
+a group can hold rules no other group holds. The answer names the rule that matches, the group,
+and the answer that rule carries for the query type you asked as. A group that sets
+`blocking = false` tests nothing, and the answer says so instead of naming a rule.
+
+Right after you adopt a change, this reports the new revision. The server can answer a query from
+the one before it for a moment longer, because this reads the pointer rather than the server.
+
+The second form tests the pattern rules and no name rule, so it is not the whole decision. Your
+block list and the published lists are read first, and a name one of them blocks keeps that
+answer rather than the rule's. A name marked `no pattern rule matches` can still be blocked by
+one of them. An allow rule that matches cancels a block from either. The kill switch and a
+`bypass` client cancel a block as well, and this applies neither.
+
+A query type is a word such as `A` or `AAAA`. For a type this build does not name by word, write
+the number form `TYPE65`. An unknown word is refused and the message names the number form.
 
 ## `ariadne blocking`
 
