@@ -95,10 +95,11 @@ enum Command {
         #[command(subcommand)]
         what: accounts::AccountCommand,
     },
-    /// Read a list of names in, or write one out.
+    /// Read a list in, write one out, and say what the published lists are doing.
     ///
-    /// Your own entries in `blocking.toml`, as a plain file of names. The names inside a
-    /// published source belong to that source, so neither command touches one.
+    /// Your own entries and pattern rules in `blocking.toml`, as a plain file of names or a
+    /// blocker regex list. The names inside a published source belong to that source, so
+    /// neither `import` nor `export` touches one.
     // The design is `04-blocking-and-first-deploy/01-blocklist-engine.md`. It is not in the
     // doc comment above, because that comment is what `--help` prints.
     Blocklist {
