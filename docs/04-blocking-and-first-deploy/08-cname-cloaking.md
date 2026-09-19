@@ -39,6 +39,21 @@ nothing.
 The answer this test reads is the one the cache or the resolver produced. Nothing about the
 answer changes because of this test, apart from replacing it with a blocked answer.
 
+A query whose type is CNAME is one exception. Such a query asks for the alias record itself, so the
+answer ends there and RFC 1034 section 4.3.2 forbids following it. The first test already read the
+question's name. `resolver::assemble` reads the same rule, and review found this test breaking it.
+
+The exception holds under a DNAME too. Review asked for the second test in that case, because a
+CNAME query below a DNAME owner comes back as the synthesized alias. The answer carries a name and
+no address either way. A client that wants what the name leads to asks for that name next, and the
+first test reads it.
+
+A query whose type is `ANY` is not an exception, even though RFC 1034 answers it with the alias and
+does not follow it. A forwarder can answer it with the chain walked and the address in it, and that
+answer is a route to the target. So `ANY` keeps the second test. The cost is a block for an `ANY`
+answer that carries the alias alone. The gain is a client that cannot reach a blocked name by
+asking for `ANY` instead of an address.
+
 ### What it walks
 
 The chain, from the question name forward, one hop at a time.
@@ -74,17 +89,29 @@ An allow entry exempts the name it is about and nothing else. An allowed name in
 middle of a chain therefore does not clear a blocked target after it. Review found that
 laundering. A publisher who owns one allowed name otherwise carries any tracker behind it.
 
-### DNAME is not in this
+### A DNAME this server cannot follow is refused
 
 A DNAME rewrites a subtree rather than one name ([RFC
 6672](https://datatracker.ietf.org/doc/html/rfc6672)). This server does not synthesize a
-CNAME from one. Phase 09 is where a zone engine gains that.
+CNAME from one. It reads the payload as opaque bytes (RFC 3597). Phase 09 is where a zone engine
+gains the rewrite.
 
-The walk follows CNAME owners, so a DNAME record in an answer is not walked and its target is not
-tested. A forwarded answer can carry one, because an upstream sends what it likes, and this feature
-steps over it. That is a gap rather than a decision: a tracker reached through a DNAME is not caught
-until this walk knows what a DNAME means. Review found the first draft's test claiming the target
-was treated as a name in the answer, which contradicted the algorithm.
+Most answers built from a DNAME are tested anyway. A server that answers from one sends the CNAME it
+synthesized beside it (RFC 6672 section 3.1). The walk follows that CNAME like any other.
+
+The answer with no such CNAME is the one this feature refuses. RFC 6672 section 5.3.1 permits it, and
+a client that knows the type follows the DNAME itself. The name it reaches is a name no rule was
+read against, and this build cannot even read that name. So the answer gets SERVFAIL, with a
+journal line, rather than going out untested.
+
+The test is narrow. Only a DNAME whose owner is a proper ancestor of the name the walk stopped at
+rewrites that name (RFC 6672 section 2.3). A DNAME of another subtree, or of the stopping name
+itself, changes nothing.
+
+Review corrected this three times. The first draft's test claimed the DNAME target was treated as a
+name in the answer, which contradicted the algorithm. The second claimed a tracker behind a DNAME
+was invisible here, which contradicted RFC 6672. The third sent a bare DNAME through, on the claim
+that it leads a client nowhere, which contradicts RFC 6672 section 5.3.1.
 
 ### The decision is not cached, and the answer is
 
@@ -113,13 +140,17 @@ a list of names.
 
 ### Turning it off
 
-`cname_blocking = true` in `blocking.toml`, global rather than per group. Off means the second
-test never runs.
+`cname_blocking = true` in `blocking.toml` is the answer for every group. A group in
+`clients.toml` can write its own `cname_blocking` and get another one. Off means the second test
+never runs for that group.
 
-Global because the cost is per answer rather than per group. A house that wants cloaking
-blocked on one machine wants it blocked on all of them. A per-group switch is a setting
-with no question behind it, and `06-client-groups.md` has the answer for a machine that
-wants no blocking at all.
+The first draft made it one switch for the whole server. The argument was that the cost is per
+answer, and that a group wanting no blocking can turn its blocking off. Review was right that both
+halves are wrong. The setting changes what this server protects, so it belongs where the rest of
+the group's protection is. `00-phase.md` says blocking settings attach to groups. Turning a
+group's blocking off instead takes every rule away from it, which is not what one tolerated vendor
+is worth. `Group.blocked` is the precedent: the group's own value where it wrote one, and the
+`blocking.toml` answer where it did not.
 
 ### What this does not catch
 
@@ -165,19 +196,116 @@ came from.
 The `chain` column is built only where a block happens. Serializing a chain for every
 answer that is not blocked is work for a column nobody reads.
 
+### What was built
+
+Two names of the sketch above changed, and one rule got an answer the sketch left open.
+
+`chain_of(question, records)` takes the records rather than the whole answer, because the walk
+reads the answer section and nothing else. `cloaked` became a method on the pipeline and answers
+the `Answer` to send rather than a `Matched`. It has to build the blocked answer anyway. The
+name-by-name decision came out of the first test as `hit_of`, so both tests read one order.
+
+A chain of 17 hops answers SERVFAIL. The walk stops at `MAX_CHAIN`, and `Chain::stop` says whether
+a 17th hop was there. A cut chain with nothing blocked in the walked part is refused rather than
+sent. The untested part of it is where a tracker hides from this test. Failing closed
+costs an answer for a chain no ordinary site publishes.
+
+The walk also stops at a name it saw before, or at the question's name again. A loop in an answer
+is a loop somebody else assembled, and walking it to the bound tests the same names twice. A 17th
+hop back into the chain is not a refusal either, because every name in it went through a rule.
+
+Review then changed eleven things in the feature.
+
+Both tests read one snapshot of the lists, taken once per query beside the policy. Two reads let a
+refresh land between them: the old content blocks only the target, the new content blocks only the
+question, and the query in the middle is answered by neither. `blocked` and `cloaked` take the
+snapshot as an argument, so neither can read a second one.
+
+A group with no rule that can block refuses nothing. The first test had that as a fast path, and
+the second test needed it as a rule: a fresh install blocks nothing, so it must answer a long chain
+rather than refuse it. `tests_nothing` is the one place that decides it.
+
+An answer whose response code is not NOERROR is sent as it arrived. The records of a failure are
+whatever the upstream sent with it, and the resolver recorded that failure before this runs. A
+block built from them answers one query with a block and the next from the cached failure.
+
+Two different aliases of one name are refused with SERVFAIL. One name owns one CNAME ([RFC 1034
+section 3.6.2](https://datatracker.ietf.org/doc/html/rfc1034#section-3.6.2)), and two of them are a
+bypass rather than a shape to choose from: the record the walk reads first decides the answer, so a
+harmless target above a blocked one carries the blocked one through. `resolver::cacheable`
+refuses the same shape. The same alias written twice has one next hop, so it is walked.
+`Chain::cut` became `Chain::stop`, which is a `Cut`, because each refusal logs a different line.
+The DNAME refusal of the next round made it a fourth value.
+
+Where `store_names` is on, the refusal line carries the name. Where it is off, the line carries the
+hop count and no name. A line in the journal is a name
+written down, which is the one thing that setting asks this server not to do.
+
+Where the chain's JSON is longer than the column holds, the column is left out. The queue cuts a long
+column to its bound, and half a JSON array is a column nothing can parse. Sixteen names of escaped
+bytes pass four kilobytes. The row still names the target that matched.
+
+`GET /api/queries` answers both columns. Storing an explanation an operator cannot read through the
+API is storing it for nobody. The `chain` field of that answer is a list of names rather than the
+text of one, because the column holds a list. A caller that parses a string twice is a caller
+reading the storage format.
+
+A second round of review then found four more.
+
+A query for a CNAME is answered rather than chased, which the "Where the second test runs" section
+above describes. A bare DNAME is refused, which the DNAME section describes.
+
+`tests_nothing` reads whether a rule can block rather than whether a container is empty. Reading
+emptiness refused a long chain for a group that blocks nothing. Five shapes are full containers that
+block nothing:
+
+- allow-only entries in the group,
+- a named source this server does not hold,
+- a held source whose set holds exceptions only,
+- a block pattern for another query type,
+- allow-only entries in `blocking.toml`.
+
+`tests_nothing` answers what a rule can do rather than what it will do. Take an allow entry and a
+block entry for one name, or a pattern that no name matches. Such a rule can never fire, and this
+function still says the group blocks. Deciding the other question per query means walking the name
+space, so the answer is the reachable one.
+
+The cache keeps nothing from a reply that holds a CNAME and the asked-for type at one owner.
+`resolver::cacheable` collected the direct records before the aliases, so such a reply cached the
+address alone. The first query was then blocked through the alias target, and the second was
+answered from a cache entry with no chain in it. The whole reply is now refused, which is what one
+name owning an alias and other data is worth (RFC 1034 section 3.6.2).
+
+One finding was rejected. It asked for a chain that stops on a loop to be refused like a chain cut
+at the bound. A loop's every name went through a rule, so there is no untested name to fail closed
+about. `resolver::cacheable` treats a loop the same way.
+
 ## Tasks
 
-- [ ] `chain_of`, taking the question and the answer, following CNAME owners from the question's
+- [x] `chain_of`, taking the question and the answer, following CNAME owners from the question's
       name, bounded at 16 hops.
-- [ ] The second test after the answer exists and before it is written, running only where the
+- [x] The second test after the answer exists and before it is written, running only where the
       first test found nothing, and taking both guards.
-- [ ] The first blocked target in chain order wins, and an allow entry exempts only the name it is
+- [x] The first blocked target in chain order wins, and an allow entry exempts only the name it is
       about.
-- [ ] `block_name` and `chain` filled, and cleared where `store_names` is false.
-- [ ] `cname_blocking` in `blocking.toml`, default true, with its row in
-      `manual/configuration.md`.
-- [ ] `manual/blocking.md` explains cloaking, what the chain column holds, and the four things
+- [x] `block_name` and `chain` filled, and cleared where `store_names` is false.
+- [x] `cname_blocking` in `blocking.toml`, default true, and per group in `clients.toml`, with a
+      row for each in `manual/configuration.md`.
+- [x] `manual/blocking.md` explains cloaking, what the chain column holds, and the four things
       this does not catch, including a DNAME.
+- [x] One snapshot of the lists per query, read beside the policy and passed to both tests.
+- [x] A group that can block nothing refuses nothing, and a response code that is not NOERROR is
+      sent as it arrived.
+- [x] Two different aliases of one name are refused, and the same alias twice is walked.
+- [x] The two columns in `GET /api/queries` and in `manual/query-log.md`.
+- [x] `cname_blocking = true` in the `blocking.toml` the installer writes.
+- [x] A CNAME query is answered rather than chased, and a DNAME this server cannot follow is
+      refused with a journal line.
+- [x] `tests_nothing` asks whether a rule can block, over entries, sources and patterns.
+- [x] `resolver::cacheable` keeps nothing from a reply holding an alias beside the asked-for type.
+- [x] The `chain` field of `GET /api/queries` is a list of names.
+- [x] `cname_blocking` in the group of `GET /api/clients/groups`, absent where the group names no
+      answer of its own.
 
 ## Testing
 
@@ -188,21 +316,40 @@ answer that is not blocked is work for a column nobody reads.
   wrong.
 - **The walk follows owners.** An answer whose records are in a shuffled order gives the same
   chain as one in order.
-- **The question's name is tested once.** A blocked question does not report a chain, and
-  `block_name` stays empty for it.
-- **The first blocked target is the one reported**, with two blocked names in one chain.
+- **A name the first test blocks reports no chain**, and `block_name` stays empty for it.
+- **The first blocked target is the one reported**, with two blocked names in one chain, and the
+  same pair of names in a shuffled answer section.
 - **An allowed name in the middle does not clear a later block.** A chain of an allowed name
   followed by a blocked one is blocked, which is the laundering this refuses.
 - **An allow entry for the final target answers the query**, because that is the name the entry is
   about.
 - **A chain of 17 hops stops at 16**, and the answer is refused rather than walked further.
-- **An answer with no CNAME costs nothing.** Assert no allocation and no search beyond the first
-  test.
+- **An answer with no CNAME is sent as it is.** What the walk costs is not asserted here, because a
+  test at this level cannot see an allocation.
 - **The cache holds the real answer.** Block a cloaked name for one group, then ask as a group with
   no blocking, and assert the second answer came from the cache and holds the chain.
 - **A policy change takes effect on the next query**, not at the next expiry.
-- **A DNAME target is not tested**, which is the gap this feature names rather than hides.
-- **`cname_blocking = false` sends the answer through** and logs no block.
+- **A DNAME with no alias beside it is refused**, **a DNAME that covers no name in the answer is
+  answered**, and **the alias a DNAME answer carries is walked**. **A conforming DNAME answer is
+  answered whole**, with the DNAME, the alias and the address all in it. That holds the refusal to
+  the case the RFC calls wrong.
+- **Two aliases of one name are refused**, with one alias of that name answered, and **the same
+  alias written twice is walked**.
+- **A long chain is not refused where the group blocks nothing**, and **a rule that cannot block
+  leaves an answer alone**, over each of the five shapes that hold rules and block nothing.
+- **A CNAME query is answered rather than chased.**
+- **One cached answer serves a group with the test off and a group with it on**, with one query to
+  the upstream.
+- **A list that commits while a query waits is not read by it**, and the next query reads it.
+- **A hop past the bound that goes back into the chain is answered**, because every name in it went
+  through a rule.
+- **A failure carrying an alias is not blocked**, with the same records under NOERROR blocked, so
+  the test cannot pass by doing nothing.
+- **A chain too long for the column is left out**, and one hop of the same size fits.
+- **The longest name a query can carry fits the column that holds one.** The test builds the 255
+  wire bytes, prints them as 1004 characters, and holds that against the query log bound.
+- **`cname_blocking = false` sends the answer through** and logs no block, and turning it back on
+  blocks the next query out of the same cache entry.
 - **`store_names = false` clears the chain** and leaves the origin column saying what matched.
 - **A `dig` against a running server**, which is how an operator sees this:
 

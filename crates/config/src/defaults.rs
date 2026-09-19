@@ -317,6 +317,12 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 
 # block_report = true
 
+#: Whether the names inside an answer are tested as well as the name asked
+#: for. On by default. A tracker behind an alias of the site is blocked with
+#: this on, and reached with it off.
+
+# cname_blocking = true
+
 #: }}}
 
 #: Clients this server never blocks {{{
@@ -717,6 +723,7 @@ mod tests {
         );
         assert_eq!(written.answer_ttl(), default.answer_ttl());
         assert_eq!(written.block_report(), default.block_report());
+        assert_eq!(written.cname_blocking(), default.cname_blocking());
         assert_eq!(written.bypass(), default.bypass());
         assert!(
             written.sources().is_empty(),
@@ -729,6 +736,7 @@ mod tests {
                 String::from("answer_ttl_seconds"),
                 String::from("block_report"),
                 String::from("bypass"),
+                String::from("cname_blocking"),
                 String::from("max_compiled_bytes"),
                 String::from("max_count_drift_percent"),
                 String::from("max_invalid_percent"),

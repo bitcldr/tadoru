@@ -894,6 +894,11 @@ fn build_groups(snapshot: &config::Snapshot) -> pipeline::Groups {
         // did not. `config` checks one file at a time, so this is the first reader that can
         // resolve it.
         blocked: group.blocked.unwrap_or_else(|| blocking.blocked()),
+        // And the same for whether the names inside an answer are tested, which a group can turn
+        // off without giving up its lists (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+        cname_blocking: group
+            .cname_blocking
+            .unwrap_or_else(|| blocking.cname_blocking()),
     };
 
     let mut groups = clients.groups().iter().map(built);
@@ -1447,7 +1452,7 @@ mod tests {
             let raw: config::raw::Clients = toml::from_str(
                 "[[group]]\nname = \"default\"\nsources = \"all\"\n\
                  [[group]]\nname = \"kids\"\nsources = [\"malware\", \"ads\"]\n\
-                 mode = \"zero\"\nblock = [\"games.example\"]\n\
+                 mode = \"zero\"\nblock = [\"games.example\"]\ncname_blocking = false\n\
                  [[group]]\nname = \"guest\"\nsources = []\nblocking = false\n",
             )
             .unwrap();
@@ -1486,6 +1491,8 @@ mod tests {
         assert!(default.blocking);
         // The group wrote no mode, so the answer is the one `blocking.toml` gives.
         assert_eq!(default.blocked, blocking.blocked());
+        // And the same for the names inside an answer, which this group left to the baseline.
+        assert_eq!(default.cname_blocking, blocking.cname_blocking());
 
         // A named list resolves in the group's own order, and the group's mode wins.
         let kids = groups.at(ariadne_core::GroupId::at(1).unwrap());
@@ -1496,6 +1503,11 @@ mod tests {
             blocking.blocked(),
             "the group's mode was lost"
         );
+        // The group turned the second test off, and the baseline leaves it on. So this asserts
+        // the override rather than the value the baseline happens to hold. Found by review, which
+        // found nothing here reading `cname_blocking` at all.
+        assert!(blocking.cname_blocking(), "the baseline leaves it on");
+        assert!(!kids.cname_blocking, "the group's answer was lost");
 
         // An empty list is no source at all, and the switch travels.
         let guest = groups.at(ariadne_core::GroupId::at(2).unwrap());

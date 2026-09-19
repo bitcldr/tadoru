@@ -103,6 +103,10 @@ A client with no `group` key is in the group `default`. Every server has that gr
 every enabled source with the blocked answer `blocking.toml` gives. Write a `[[group]]` named
 `default` to change it, and the whole house moves without one edit to one client entry.
 
+A group can also write `cname_blocking = false` and keep every list it names. Then the names inside
+an answer are not tested for those machines, and the name asked for still is.
+[configuration.md](configuration.md) has the key.
+
 ## Which lists a group uses
 
 `sources` says which, and every group needs the key.

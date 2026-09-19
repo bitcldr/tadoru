@@ -266,6 +266,15 @@ pub struct Group {
     /// them, and the `blocking.toml` answer where it did not. One file cannot read the
     /// other, and the binary reads both.
     pub blocked: ariadne_core::Blocked,
+    /// Whether the names inside an answer are tested as well as the name asked for.
+    ///
+    /// Resolved the same way as `blocked`: the group's own key where it wrote one, and the
+    /// `blocking.toml` answer where it did not. Per group rather than per server, because the
+    /// setting changes what this server protects and what it refuses: a group that keeps its
+    /// lists can still tolerate one vendor's alias behavior, and turning the group's blocking
+    /// off instead would take every rule away from it (`08-cname-cloaking.md`). Review found
+    /// the first version, which was one switch for everybody.
+    pub cname_blocking: bool,
 }
 
 impl Default for Group {
@@ -281,6 +290,7 @@ impl Default for Group {
             entries: Arc::default(),
             patterns: blocklist::GroupPatterns::default(),
             blocked: ariadne_core::Blocked::default(),
+            cname_blocking: true,
         }
     }
 }
@@ -295,7 +305,8 @@ impl Default for Group {
 /// What a blocked answer is is not here either, for the same reason. It was, and then a
 /// group could write its own, so [`Group::blocked`] holds the resolved value and nothing
 /// read the copy here. Found by review: one fact in two fields is one fact that can
-/// disagree with itself.
+/// disagree with itself. Whether the names inside an answer are tested went the same way, to
+/// [`Group::cname_blocking`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocking {
     /// How long a blocked answer lives.
@@ -704,6 +715,14 @@ impl DnsService {
         // built from two configurations (`07-hot-reload.md`).
         let policy = self.policy.load_full();
 
+        // The compiled lists, read once for the whole of this query, for the same reason as the
+        // policy above. Both blocking tests read them, and a read each would let a refresh land
+        // between the two: the old content blocks only the target, the new content blocks only
+        // the question, and the query in the middle is answered by neither. An `Arc` rather than
+        // a guard, because the second test runs after an await (`08-cname-cloaking.md`). Found by
+        // review.
+        let held = self.sources.load_full();
+
         // Fixed before `decide` runs, so the time `decide` spends leaves the resolution below
         // less of the budget rather than adding to it. A relative timeout here started counting
         // after the decision and gave a slow query the whole budget on top. This does not bound
@@ -726,7 +745,7 @@ impl DnsService {
         // awaited, so the timeout below can only cancel resolving the answer and never the
         // decision that was already made. Found by review, which is why `decide` is
         // synchronous and separate from the timed call.
-        let (answer, applied) = match self.decide(&request, &ctx, &policy, asker) {
+        let (answer, applied) = match self.decide(&request, &ctx, &policy, asker, &held) {
             (Some(answer), applied) => (answer, applied),
             (None, applied) => {
                 let answer = match tokio::time::timeout_at(
@@ -737,6 +756,17 @@ impl DnsService {
                 {
                     Ok(answer) => answer,
                     Err(_) => Answer::code(Rcode::SERVFAIL),
+                };
+                // The second blocking test, on the names inside the answer rather than the name
+                // in the question. It runs here, in the arm that resolved an answer, so it only
+                // ever reads an answer the first test let through, and only where the policy ran
+                // at all: a bypassed client and a group that tests nothing are past both tests
+                // (`08-cname-cloaking.md`).
+                let answer = match applied {
+                    state::telemetry::Policy::Applied => {
+                        self.cloaked(&request.questions[0], answer, asker.group, &policy, &held)
+                    }
+                    _ => answer,
                 };
                 (answer, applied)
             }
@@ -874,6 +904,7 @@ impl DnsService {
         ctx: &QueryContext,
         policy: &Arc<Policy>,
         asker: Asker<'_>,
+        held: &blocklist::Sources,
     ) -> (Option<Answer<'a>>, state::telemetry::Policy) {
         // An EDNS version we do not implement is answered with BADVERS and
         // nothing else (RFC 6891 section 6.1.3). The response advertises
@@ -937,7 +968,7 @@ impl DnsService {
         // A dynamic update or a two-question message never reaches here, because the checks
         // above answer those. A blocked answer to one of them is a protocol error dressed as
         // policy.
-        self.blocked(question, ctx.client.ip(), asker.group, policy)
+        self.blocked(question, ctx.client.ip(), asker.group, policy, held)
     }
 
     /// Everything the blocking test let through: the local zone this server holds, or the
@@ -1053,6 +1084,7 @@ impl DnsService {
         client: std::net::IpAddr,
         group: &Group,
         policy: &Arc<Policy>,
+        held: &blocklist::Sources,
     ) -> (Option<Answer<'a>>, state::telemetry::Policy) {
         let blocking = &policy.settings.blocking;
         // Bypass first, whatever else the file names: a client in it reads `bypassed` even
@@ -1068,103 +1100,147 @@ impl DnsService {
         if !group.blocking {
             return (None, state::telemetry::Policy::GroupOff);
         }
-        // Nothing configured for this group that can block it, in any of the four things that can
-        // hold a rule. The block patterns are in the list because a group can hold patterns and
-        // nothing else, and a fast path that forgot them would answer without testing them.
-        //
-        // The allow patterns are not, because this path answers what an allow rule answers. A
-        // group whose only rules are allow patterns cannot block anything, so matching them
-        // costs a pattern run per query and changes no answer. Found by review.
-        if group.entries.is_empty()
-            && blocking.entries.is_empty()
-            && group.sources.is_empty()
-            && group.patterns.block().is_empty()
-        {
+        // Nothing configured for this group that can block a query of this type, so there is
+        // nothing to test.
+        if tests_nothing(group, blocking, held, question.qtype) {
             return (None, state::telemetry::Policy::Applied);
         }
 
-        // The labels of the name asked for, lower-cased as the key is built. A name this cannot
-        // key is a name no rule can be about.
-        let Some(key) = blocklist::Key::new(question.name.labels()) else {
-            return (None, state::telemetry::Policy::Applied);
-        };
-
-        let held = self.sources.load();
-        // The sets this group asked for, in the order it named them, looked up by the key
-        // that carries the fingerprint. A set compiled under other settings answers to another
-        // key, so this finds nothing rather than the wrong thing
-        // (`02-atomic-list-compilation.md`).
-        //
-        // An iterator rather than a collected `Vec`: this runs on every query, and the
-        // allocation bought nothing. Found by review.
-        let named = group
-            .sources
-            .iter()
-            .filter_map(|key| held.get(key))
-            .map(std::sync::Arc::as_ref);
-
-        // Whether anything is worth rendering into strings. A log that is off has nothing to do
-        // with them, and a blocked answer is a hot path on a home network. Found by review.
-        let record = self.queries.is_some();
-        // And whether the rule in particular is, which is a name.
-        let name = policy.settings.store_names;
-        // The group's own entries, then the baseline entries, then the group's sources. The
-        // narrow tier first is what lets a group allow a name the baseline blocks
-        // (`06-client-groups.md`).
-        //
-        // Each tier says what a hit from it is called, because a `Rules` is four sets with no
-        // name of its own. That word is the `block_origin` column (`06-client-groups.md`).
-        let by_name = blocklist::decide(
-            &[
-                (blocklist::Origin::Group, &group.entries),
-                (blocklist::Origin::Baseline, &blocking.entries),
-            ],
-            named,
-            &key,
-        );
-        // An allow rule of a name answers, and no pattern runs. A block rule of a name is held
-        // rather than answered, because the allow half is not finished: an allow pattern is the
-        // last chance to cancel it (`07-regex-rules.md`).
-        let found = match by_name {
-            blocklist::Decision::Allowed(_) => return (None, state::telemetry::Policy::Applied),
-            blocklist::Decision::Blocked(matched) => Some(Hit::Name(matched)),
-            blocklist::Decision::Unlisted => None,
-        };
-
-        // The text the patterns read, built once for both halves and only where a half will read
-        // it. It allocates and it escapes, so a group with no pattern pays nothing, and neither
-        // does a name a list already blocked in a group whose allow half is empty
-        // (`blocklist::escaped_text_of`). Review asked for the second case.
-        let reads_text = !group.patterns.allow().is_empty()
-            || (found.is_none() && !group.patterns.block().is_empty());
-        // One search, which both halves read. The revision compiles every pattern into one
-        // program, so a second search for the second half would be the same work twice
-        // (ADR-034). The answer carries the group it came from, so neither half reads it against
-        // the rules of another group.
-        let searched = reads_text.then(|| group.patterns.search(&key.escaped_text()));
-        // The end of the allow half: after the group's entries, the baseline entries and the
-        // global exceptions of the group's sources, which `decide` read above.
-        if searched
-            .as_ref()
-            .and_then(|search| search.allow(question.qtype))
-            .is_some()
-        {
-            return (None, state::telemetry::Policy::Applied);
-        }
-        // Then the end of the block half. A name a list blocked keeps that rule, because the
-        // block patterns cannot beat a block that already answered.
-        let hit = match found.or_else(|| {
-            searched
-                .as_ref()
-                .and_then(|search| search.block(question.qtype))
-                .map(Hit::Pattern)
-        }) {
-            Some(hit) => hit,
+        match hit_of(&question.name, question.qtype, group, blocking, held) {
+            Some(hit) => (
+                Some(self.blocked_answer(question, &hit, group, policy)),
+                state::telemetry::Policy::Applied,
+            ),
             // Allowed by a rule and unlisted are the same answer here: the query goes on the
             // way it would have without any list.
-            None => return (None, state::telemetry::Policy::Applied),
-        };
+            None => (None, state::telemetry::Policy::Applied),
+        }
+    }
 
+    /// The second blocking test: the names inside the answer rather than the name in the question.
+    ///
+    /// A query for `metrics.example.com` can come back as an alias chain that ends at a tracker on
+    /// a list, and the name the client asked for is on no list at all. So the chain is walked and
+    /// every target goes through the same decision the question went through
+    /// (`08-cname-cloaking.md`).
+    ///
+    /// It runs where the first test found nothing, on the answer the cache or the resolver
+    /// produced, and before that answer is written to the client. The caller holds it to that:
+    /// this runs inside the arm that resolved an answer, so a query the first test answered never
+    /// reaches here.
+    ///
+    /// The decision is not cached and the answer is. So a cached cloaked answer is tested again on
+    /// every request, which buys one cache for every group and a policy change that takes effect
+    /// on the next query rather than at the next expiry (ADR-004).
+    ///
+    /// An answer with no CNAME leaves here having allocated nothing. That is nearly every answer.
+    fn cloaked<'a>(
+        &self,
+        question: &Question<'a>,
+        answer: Answer<'a>,
+        group: &Group,
+        policy: &Policy,
+        held: &blocklist::Sources,
+    ) -> Answer<'a> {
+        let blocking = &policy.settings.blocking;
+        if !group.cname_blocking {
+            return answer;
+        }
+        // A query for the alias itself is answered with the alias, and the chain it starts is not
+        // followed (RFC 1034 section 4.3.2). `resolver::assemble` reads the same rule. So the
+        // answer to such a query is data rather than a chain, and walking it would replace a valid
+        // CNAME answer with a block that no rule about the name asked for exists. Found by review.
+        if question.qtype == RecordType::CNAME {
+            return answer;
+        }
+        // A group with no rule that can block cannot block a target either, and the refusal below
+        // must not happen where no rule exists to hide from. A fresh install blocks nothing, and
+        // it has to answer a long chain rather than refuse it. Found by review.
+        if tests_nothing(group, blocking, held, question.qtype) {
+            return answer;
+        }
+        // A failure carries no chain worth reading. The records of a SERVFAIL or a REFUSED are
+        // whatever the upstream sent with its failure, and the resolver recorded that failure
+        // before this runs: a block built from them answers one query with a block and the next
+        // from the cached failure. An NXDOMAIN needs no block either, because the last name of
+        // its chain resolves for nobody. Found by review.
+        if answer.rcode != Rcode::NOERROR {
+            return answer;
+        }
+        let chain = chain_of(question, &answer.records);
+        if chain.targets.is_empty() && chain.stop == Cut::Ended {
+            return answer;
+        }
+
+        for target in &chain.targets {
+            // An allow rule exempts the name it is about and nothing else, so a target it
+            // exempts is a target this walks past rather than a chain it clears. A publisher who
+            // owns one allowed name would otherwise carry any tracker behind it
+            // (`08-cname-cloaking.md`).
+            let Some(hit) = hit_of(target, question.qtype, group, blocking, held) else {
+                continue;
+            };
+            let mut blocked = self.blocked_answer(question, &hit, group, policy);
+            // Which name matched, and the chain it sits in. Filled here rather than in
+            // `Answer::blocked`, because the first test has no chain to report.
+            if let Some(carried) = blocked.blocked.as_mut()
+                && policy.settings.store_names
+            {
+                carried.name = Some(target.to_string());
+                carried.chain = chain_json(question, &chain);
+            }
+            return blocked;
+        }
+
+        // The walk stopped before the end of the chain, and nothing was blocked in the part it
+        // covered. The answer is refused rather than sent: a target the walk never reached is a
+        // target no rule was read against, and sending the answer would make a chain this cannot
+        // read the way to reach a blocked tracker through this server (`08-cname-cloaking.md`).
+        //
+        // The name goes into the line only where the query log would hold it anyway. A line in
+        // the journal is a name written down, which is the one thing `store_names = false` asks
+        // this server not to do. Found by review.
+        match (chain.stop, policy.settings.store_names) {
+            (Cut::Ended, _) => answer,
+            (Cut::TooLong, names) => {
+                let reason = "an answer whose alias chain is longer than this server tests";
+                match names {
+                    true => tracing::warn!(name = %question.name, hops = MAX_CHAIN, "{reason}"),
+                    false => tracing::warn!(hops = MAX_CHAIN, "{reason}"),
+                }
+                Answer::code(Rcode::SERVFAIL)
+            }
+            (Cut::Ambiguous, names) => {
+                let reason = "an answer with two aliases of one name, which has no one chain";
+                match names {
+                    true => tracing::warn!(name = %question.name, "{reason}"),
+                    false => tracing::warn!("{reason}"),
+                }
+                Answer::code(Rcode::SERVFAIL)
+            }
+            (Cut::Rewritten, names) => {
+                let reason = "an answer that rewrites a name by a DNAME this server cannot follow";
+                match names {
+                    true => tracing::warn!(name = %question.name, "{reason}"),
+                    false => tracing::warn!("{reason}"),
+                }
+                Answer::code(Rcode::SERVFAIL)
+            }
+        }
+    }
+
+    /// The blocked answer a hit produces, with the counter a person watches.
+    ///
+    /// Both tests of a request end here. Everything after a decision is the same work whichever
+    /// name matched: the counter, the log strings, the report and the answer to send
+    /// (`08-cname-cloaking.md`).
+    fn blocked_answer<'a>(
+        &self,
+        question: &Question<'a>,
+        hit: &Hit<'_>,
+        group: &Group,
+        policy: &Policy,
+    ) -> Answer<'a> {
         // The counter a person watches, labelled by whose rule it was. A rule of the operator's
         // own belongs to no list, so it counts under its own label rather than an empty one
         // (`blocklist::telemetry`).
@@ -1181,21 +1257,22 @@ impl DnsService {
             "source" => hit.held_by().to_owned(),
         )
         .increment(1);
-        (
-            Some(Answer::blocked(
-                question,
-                &hit,
-                record,
-                name,
-                // The group's answer, which a pattern rule with a `mode` of its own overrides
-                // inside. `ttl` and `report` stay global on purpose: a lifetime per group is a
-                // setting with no question behind it, and the report is about what this server
-                // tells a device (`06-client-groups.md`).
-                group.blocked,
-                blocking.ttl,
-                blocking.report,
-            )),
-            state::telemetry::Policy::Applied,
+        Answer::blocked(
+            question,
+            hit,
+            // Whether anything is worth rendering into strings. A log that is off has nothing to
+            // do with them, and a blocked answer is a hot path on a home network. Found by
+            // review.
+            self.queries.is_some(),
+            // And whether the rule in particular is, which is a name.
+            policy.settings.store_names,
+            // The group's answer, which a pattern rule with a `mode` of its own overrides
+            // inside. `ttl` and `report` stay global on purpose: a lifetime per group is a
+            // setting with no question behind it, and the report is about what this server
+            // tells a device (`06-client-groups.md`).
+            group.blocked,
+            policy.settings.blocking.ttl,
+            policy.settings.blocking.report,
         )
     }
 
@@ -1563,6 +1640,11 @@ fn row_for(
         block_origin: blocked.as_ref().map(|blocked| blocked.origin),
         block_list: blocked.as_ref().and_then(|blocked| blocked.list.clone()),
         block_rule: blocked.as_ref().and_then(|blocked| blocked.rule.clone()),
+        // Which name in the answer matched, and the chain it sits in. Both are names, so both
+        // are cleared with the rule above, and both are empty for a block on the name asked for
+        // (`08-cname-cloaking.md`).
+        block_name: blocked.as_ref().and_then(|blocked| blocked.name.clone()),
+        chain: blocked.as_ref().and_then(|blocked| blocked.chain.clone()),
         // Whose policy blocked it (`06-client-groups.md`). It follows `store_clients` rather
         // than `store_names`: a group of one machine is that machine's name, which is the
         // reason `05-client-identity.md` gives for the address and the client name.
@@ -1643,6 +1725,15 @@ struct Blocked {
     /// not stored: a rule is a name, and the list and the group are not. Suppressing all three
     /// took away two columns that carry no name. Found by review.
     rule: Option<String>,
+    /// The name in the answer's alias chain that matched, which is the `block_name` column.
+    ///
+    /// `None` for a block on the name asked for, which is how a row says which of the two tests
+    /// fired. It is a name, so it follows `store_names` (`08-cname-cloaking.md`).
+    name: Option<String>,
+    /// The whole chain as JSON, the question's name first, which is the `chain` column.
+    ///
+    /// `None` where the answer held no alias. It is a list of names, so it follows `store_names`.
+    chain: Option<String>,
 }
 
 /// One record of a blocked answer, with the short lifetime a blocked answer has.
@@ -1672,6 +1763,322 @@ const fn origin_of(origin: blocklist::Origin<'_>) -> state::telemetry::Origin {
         blocklist::Origin::Baseline => state::telemetry::Origin::Baseline,
         blocklist::Origin::Group => state::telemetry::Origin::Group,
     }
+}
+
+/// What a group's rules say about one name, or `None` where they say nothing.
+///
+/// The name-by-name half of the order `06-client-groups.md` fixes, which the two tests of one
+/// request share: the question, before the lookup, and every target of the answer's alias chain
+/// afterward (`08-cname-cloaking.md`). One function for both, because a rule about a name means
+/// the same thing wherever the name came from.
+///
+/// The guards that answer without testing anything are not here. The switch, the bypass list and
+/// a group that tests nothing are about the client rather than the name, so they run once per
+/// request in [`DnsService::blocked`].
+///
+/// Allowed and unlisted are one answer. A caller that needs to know which of the two it is does
+/// not exist: the question goes on either way, and a target of a chain is walked past either way,
+/// because an allow rule exempts the name it is about and nothing else.
+///
+/// One read of the compiled sets and one key, whatever the answer. The key is built once and
+/// passed to every set, so a server with five sources reverses the name once
+/// (`01-blocklist-engine.md`).
+fn hit_of<'h>(
+    name: &Name<'_>,
+    qtype: RecordType,
+    group: &'h Group,
+    blocking: &'h Blocking,
+    held: &'h blocklist::Sources,
+) -> Option<Hit<'h>> {
+    // The labels of the name, lower-cased as the key is built. A name this cannot key is a name
+    // no rule can be about.
+    let key = blocklist::Key::new(name.labels())?;
+    // The sets this group asked for, in the order it named them, looked up by the key that
+    // carries the fingerprint. A set compiled under other settings answers to another key, so
+    // this finds nothing rather than the wrong thing (`02-atomic-list-compilation.md`).
+    //
+    // An iterator rather than a collected `Vec`: this runs on every query, and the allocation
+    // bought nothing. Found by review.
+    let named = group
+        .sources
+        .iter()
+        .filter_map(|key| held.get(key))
+        .map(std::sync::Arc::as_ref);
+    // The group's own entries, then the baseline entries, then the group's sources. The narrow
+    // tier first is what lets a group allow a name the baseline blocks (`06-client-groups.md`).
+    //
+    // Each tier says what a hit from it is called, because a `Rules` is four sets with no name of
+    // its own. That word is the `block_origin` column (`06-client-groups.md`).
+    let by_name = blocklist::decide(
+        &[
+            (blocklist::Origin::Group, &group.entries),
+            (blocklist::Origin::Baseline, &blocking.entries),
+        ],
+        named,
+        &key,
+    );
+    // An allow rule of a name answers, and no pattern runs. A block rule of a name is held
+    // rather than answered, because the allow half is not finished: an allow pattern is the last
+    // chance to cancel it (`07-regex-rules.md`).
+    let found = match by_name {
+        blocklist::Decision::Allowed(_) => return None,
+        blocklist::Decision::Blocked(matched) => Some(Hit::Name(matched)),
+        blocklist::Decision::Unlisted => None,
+    };
+
+    // The text the patterns read, built once for both halves and only where a half will read it.
+    // It allocates and it escapes, so a group with no pattern pays nothing, and neither does a
+    // name a list already blocked in a group whose allow half is empty
+    // (`blocklist::escaped_text_of`). Review asked for the second case.
+    let reads_text = !group.patterns.allow().is_empty()
+        || (found.is_none() && !group.patterns.block().is_empty());
+    // One search, which both halves read. The revision compiles every pattern into one program,
+    // so a second search for the second half would be the same work twice (ADR-034). The answer
+    // carries the group it came from, so neither half reads it against the rules of another group.
+    let searched = reads_text.then(|| group.patterns.search(&key.escaped_text()));
+    // The end of the allow half: after the group's entries, the baseline entries and the global
+    // exceptions of the group's sources, which `decide` read above.
+    if searched
+        .as_ref()
+        .and_then(|search| search.allow(qtype))
+        .is_some()
+    {
+        return None;
+    }
+    // Then the end of the block half. A name a list blocked keeps that rule, because the block
+    // patterns cannot beat a block that already answered.
+    found.or_else(|| {
+        searched
+            .as_ref()
+            .and_then(|search| search.block(qtype))
+            .map(Hit::Pattern)
+    })
+}
+
+/// Whether this group holds a block rule that can answer a query of this type.
+///
+/// Four things can hold one, and the block patterns are in the list because a group can hold
+/// patterns and nothing else. A fast path that forgot them would answer without testing them.
+///
+/// Every one of the four is counted rather than tested for emptiness, which review asked for. A
+/// container can be full of rules that block nothing:
+///
+/// - Entries that are all allow rules. An allow rule answers only where a block rule found the
+///   name first, so a tier of them alone blocks nothing.
+/// - A source the group names that the map does not hold. A list that never fetched, or one whose
+///   compiled set answers to another key, is a source no query can read
+///   (`02-atomic-list-compilation.md`).
+/// - A source whose compiled set holds allow rules only, which a list of exceptions is.
+/// - Block patterns that are all about another query type. A rule with a `qtype` is about that type
+///   and no other (`07-regex-rules.md`).
+///
+/// The allow patterns are not in the list, for the reason the allow entries are counted out of it:
+/// a group whose only rules are allow rules answers what an allow rule answers, so matching them
+/// costs a pattern run per query and changes no answer.
+///
+/// Both tests of a request read this. The second one has to: a group that blocks nothing must
+/// refuse nothing either, whatever shape an answer arrives in (`08-cname-cloaking.md`). Review
+/// found the second case, after the first was written as a fast path here.
+fn tests_nothing(
+    group: &Group,
+    blocking: &Blocking,
+    held: &blocklist::Sources,
+    qtype: RecordType,
+) -> bool {
+    group.entries.block_rules() == 0
+        && blocking.entries.block_rules() == 0
+        && !group
+            .sources
+            .iter()
+            .any(|key| held.get(key).is_some_and(|set| set.rules.block_rules() > 0))
+        && !group.patterns.block().any_applies(qtype)
+}
+
+/// The most hops of an alias chain this server tests.
+///
+/// Sixteen, which is the bound `resolver::cacheable` walks a chain under. A chain that goes past
+/// it is not walked further, and [`DnsService::cloaked`] refuses the answer rather than sending
+/// it. The first draft of the design said the resolver's bound covered this, and review was right
+/// that it does not: a forwarded answer arrives whole from somebody else, so a walk over an answer
+/// needs a number of its own (`08-cname-cloaking.md`).
+const MAX_CHAIN: usize = 16;
+
+/// The alias chain inside an answer, from the question's name forward.
+///
+/// The names are borrowed from the answer, so an answer with no CNAME builds an empty one and
+/// allocates nothing. That is nearly every answer.
+///
+/// The question's own name is not a target. The first test read it before the lookup, and reading
+/// it twice is work with no answer in it (`08-cname-cloaking.md`).
+#[derive(Debug, Default)]
+struct Chain<'a> {
+    /// The targets, in the order the chain reaches them.
+    targets: Vec<&'a Name<'a>>,
+    /// Why the walk stopped where it did.
+    stop: Cut,
+}
+
+/// Why a walk of an answer's alias chain stopped.
+///
+/// One value rather than a flag for each reason: the two reasons that are not `Ended` each refuse
+/// the answer, and they refuse it with a different line in the log. An enum keeps a third reason
+/// from arriving as a third flag that the caller can forget (ADR-011).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    /// The chain ran out, or it returned to a name the walk had been to. Every target was read.
+    #[default]
+    Ended,
+    /// A CNAME continued past [`MAX_CHAIN`], so there is a target no rule was read against.
+    TooLong,
+    /// Two CNAMEs of one name point at two targets, so the answer has no one chain to walk.
+    Ambiguous,
+    /// A DNAME rewrites the name the walk stopped at, and this server cannot say into what.
+    Rewritten,
+}
+
+/// The chain of an answer, walked by CNAME owner from the question's name.
+///
+/// Owners rather than the order of the answer section. A section holds the records a resolver
+/// collected, and their order is not the chain's order. A forwarded answer can hold a record about
+/// a name the chain never reaches, and testing that name blocks an answer for a reason nobody can
+/// see in it. Review asked for this correction (`08-cname-cloaking.md`).
+///
+/// A DNAME record itself is not walked, because `dns_proto` has no type for one and an unknown
+/// type is an opaque payload. A server that answers from a DNAME can send the CNAME it
+/// synthesized beside it (RFC 6672 section 3.1), and this walks that CNAME the same as any other.
+/// A DNAME with no CNAME beside it is a permitted answer as well (RFC 6672 section 5.3.1), and a
+/// resolver that knows the type follows it. So such an answer carries a rewrite this walk cannot
+/// compute, and [`rewritten`] sets [`Cut::Rewritten`] for it rather than calling the chain ended.
+/// Review corrected this twice: the first wording called a tracker behind a DNAME invisible here,
+/// and the second called a bare DNAME an answer that leads a client nowhere.
+///
+/// The class travels with the question, the same as in `resolver::cacheable`: an alias in one
+/// class does not carry a query in another to a name it could not otherwise reach.
+fn chain_of<'a>(question: &Question<'a>, records: &'a [Record<'a>]) -> Chain<'a> {
+    let mut chain = Chain::default();
+    // The name the walk stopped at, which is what the DNAME test below reads. It leaves the walk
+    // with the reason rather than after it, because every way out of the loop stops somewhere.
+    let mut at = &question.name;
+    let stopped = 'walk: {
+        for _ in 0..MAX_CHAIN {
+            let target = match alias_at(records, at, question.qclass) {
+                Alias::One(target) => target,
+                Alias::None => break 'walk at,
+                Alias::Many => {
+                    chain.stop = Cut::Ambiguous;
+                    break 'walk at;
+                }
+            };
+            // A chain that returns to a name it has been to is a loop, and an upstream sends what
+            // it likes. The bound below would stop it, and stopping here says why.
+            if *target == question.name || chain.targets.contains(&target) {
+                break 'walk at;
+            }
+            chain.targets.push(target);
+            at = target;
+        }
+        // A hop past the bound, which the caller refuses the answer for. A hop that comes back to
+        // a name the walk already read is not one: every name in the answer went through a rule,
+        // so there is nothing untested to refuse the answer over. Found by review.
+        chain.stop = match alias_at(records, at, question.qclass) {
+            Alias::One(target) if *target != question.name && !chain.targets.contains(&target) => {
+                Cut::TooLong
+            }
+            Alias::Many => Cut::Ambiguous,
+            _ => Cut::Ended,
+        };
+        at
+    };
+
+    // Only where the walk read every name it found. The other two reasons refuse the answer
+    // already, and a third reason for the same refusal buys nothing but a second log line.
+    if chain.stop == Cut::Ended && rewritten(records, stopped, question.qclass) {
+        chain.stop = Cut::Rewritten;
+    }
+    chain
+}
+
+/// Whether the answer rewrites the name the walk stopped at, by a DNAME this cannot follow.
+///
+/// A DNAME rewrites every name strictly below its owner and never the owner itself (RFC 6672
+/// section 2.3). So the owner has to be a proper ancestor of the name the walk stopped at.
+///
+/// The record's payload is opaque here, which is why the answer is a refusal rather than another
+/// hop: the name the rewrite leads to is the one thing a rule would have to be read against.
+/// Where the answer also carries the synthesized CNAME, the walk follows it and stops at a name
+/// the DNAME owner does not cover, so this finds nothing. Found by review, which was right that a
+/// bare DNAME is an answer a DNAME-aware client acts on (RFC 6672 section 5.3.1).
+fn rewritten(records: &[Record<'_>], stopped: &Name<'_>, qclass: Class) -> bool {
+    records.iter().any(|record| {
+        record.record_type() == RecordType::DNAME
+            && record.class == qclass
+            && *stopped != record.name
+            && stopped.is_subdomain_of(&record.name)
+    })
+}
+
+/// What an answer says the name `name` is an alias of.
+#[derive(Debug)]
+enum Alias<'a> {
+    /// No CNAME owns the name, so the chain ends here.
+    None,
+    /// One target, which is the next hop.
+    One(&'a Name<'a>),
+    /// Two CNAMEs of this name point at two targets.
+    Many,
+}
+
+/// What the answer makes of `name`: one alias, none, or an answer that cannot be walked.
+///
+/// A name owns one CNAME and nothing beside it (RFC 1034 section 3.6.2). Two of them with two
+/// targets are a bypass rather than a shape to pick from: whichever record this read first would
+/// decide the answer, so an upstream that puts a harmless target above a blocked one gets the
+/// blocked one past the test. `resolver::cacheable` refuses the same shape, and this refuses it
+/// too (`08-cname-cloaking.md`). Found by review.
+///
+/// Two records of one name and one target are the same alias written twice. That has one next hop,
+/// so it is walked rather than refused.
+fn alias_at<'a>(records: &'a [Record<'a>], name: &Name<'_>, qclass: Class) -> Alias<'a> {
+    let mut found: Option<&'a Name<'a>> = None;
+    for target in records.iter().filter_map(|record| match &record.rdata {
+        RData::Cname(target) if record.name == *name && record.class == qclass => Some(target),
+        _ => None,
+    }) {
+        match found {
+            None => found = Some(target),
+            Some(seen) if *seen == *target => {}
+            Some(_) => return Alias::Many,
+        }
+    }
+    match found {
+        Some(target) => Alias::One(target),
+        None => Alias::None,
+    }
+}
+
+/// The chain as the query log stores it: a JSON array of names, the question's name first.
+///
+/// JSON because the column holds a list, and a list in a column is a list whole or it is nothing.
+/// Built only where a block happened: serializing a chain for every answer is work for a column
+/// nobody reads (`08-cname-cloaking.md`).
+///
+/// `None` where the answer held no alias, and where the names do not serialize, which nothing in a
+/// `Vec<String>` does.
+///
+/// `None` as well where the text is longer than the column holds. The queue cuts a long column to
+/// its bound, and a cut JSON array is a column no reader can parse, so a chain that does not fit
+/// is left out whole. Sixteen names of escaped labels can pass four kilobytes. The row still names
+/// the target that matched, which is the part an operator acts on. Found by review.
+fn chain_json(question: &Question<'_>, chain: &Chain<'_>) -> Option<String> {
+    if chain.targets.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = std::iter::once(question.name.to_string())
+        .chain(chain.targets.iter().map(ToString::to_string))
+        .collect();
+    serde_json::to_string(&names)
+        .ok()
+        .filter(|text| text.len() <= state::telemetry::MAX_CHAIN_TEXT)
 }
 
 /// Which rule blocked a query: a name in a sorted set, or a pattern.
@@ -1853,6 +2260,10 @@ impl<'a> Answer<'a> {
             origin: hit.origin(),
             list: hit.list().map(str::to_string),
             rule: name.then(|| hit.rule()),
+            // Empty for a block on the name asked for. The second test fills both, because it
+            // is the test that has a chain to report (`08-cname-cloaking.md`).
+            name: None,
+            chain: None,
         });
         // The rule's own answer where it has one, which is a pattern rule with a `mode`. Resolved
         // here rather than by the caller, so no caller can forget the override
@@ -2956,6 +3367,9 @@ mod tests {
                     origin: state::telemetry::Origin::Source,
                     list: Some("ours".to_string()),
                     rule: Some("*.ads.example.com".to_string()),
+                    // The question's own name matched, so there is no chain to report.
+                    name: None,
+                    chain: None,
                 }),
                 "a refused transfer's row names the list and the rule"
             );
@@ -2976,6 +3390,8 @@ mod tests {
                     origin: state::telemetry::Origin::Source,
                     list: Some("ours".to_string()),
                     rule: None,
+                    name: None,
+                    chain: None,
                 })
             );
         }
@@ -4257,6 +4673,1122 @@ mod tests {
             after.answers[0].rdata,
             RData::A([203, 0, 113, 9].into()),
             "the cache answered with a block it had learned"
+        );
+    }
+
+    /// The wire form of a name, which is what a query and [`Name::parse`] both take.
+    ///
+    /// The tests below write a chain of names, and a chain written as wire bytes is a chain
+    /// nobody can read. A label with a dot inside it is not a fixture this file writes.
+    fn wire_of(text: &str) -> Vec<u8> {
+        let mut wire = Vec::new();
+        for label in text.split('.').filter(|label| !label.is_empty()) {
+            wire.push(u8::try_from(label.len()).expect("a short label"));
+            wire.extend_from_slice(label.as_bytes());
+        }
+        wire.push(0);
+        wire
+    }
+
+    /// A name from its text form.
+    fn name_of(text: &str) -> Name<'static> {
+        Name::parse(&wire_of(text), 0)
+            .expect("a name this test wrote")
+            .0
+            .into_owned()
+    }
+
+    /// One alias record of an answer a test writes.
+    fn alias(owner: &str, target: &str) -> Record<'static> {
+        Record {
+            name: name_of(owner),
+            class: Class::IN,
+            ttl: Ttl::new(300).expect("a lifetime this test wrote"),
+            rdata: RData::Cname(name_of(target)),
+        }
+    }
+
+    /// One address record of an answer a test writes.
+    fn address_of(owner: &str, address: [u8; 4]) -> Record<'static> {
+        Record {
+            name: name_of(owner),
+            class: Class::IN,
+            ttl: Ttl::new(300).expect("a lifetime this test wrote"),
+            rdata: RData::A(address.into()),
+        }
+    }
+
+    /// A name of three full labels whose every byte prints as an escape, so its presentation form
+    /// is near a thousand characters. `hop` makes each one different.
+    fn escaping_name(hop: usize) -> Name<'static> {
+        let mut wire = Vec::new();
+        for label in 0..3u8 {
+            wire.push(63);
+            wire.push(u8::try_from(hop).unwrap_or(0));
+            wire.extend(std::iter::repeat_n(label, 62));
+        }
+        wire.push(0);
+        Name::parse(&wire, 0)
+            .expect("a name this test wrote")
+            .0
+            .into_owned()
+    }
+
+    /// One DNAME record, whose payload this build reads as opaque bytes (RFC 3597). `dns_proto`
+    /// carries the type number and no type of its own for the payload.
+    fn dname_record(owner: &str, target: &str) -> Record<'static> {
+        let wire = wire_of(target);
+        Record {
+            name: name_of(owner),
+            class: Class::IN,
+            ttl: Ttl::new(300).expect("a lifetime this test wrote"),
+            rdata: RData::Unknown(
+                dns_proto::UnknownRdata::new(RecordType::DNAME, &wire)
+                    .expect("a payload this test wrote")
+                    .into_owned(),
+            ),
+        }
+    }
+
+    /// A chain of `hops` aliases from `h0.example.com`, with an address at the end of it.
+    fn long_chain(hops: usize) -> Vec<Record<'static>> {
+        let mut records: Vec<Record<'static>> = (0..hops)
+            .map(|hop| {
+                alias(
+                    &format!("h{hop}.example.com"),
+                    &format!("h{}.example.com", hop + 1),
+                )
+            })
+            .collect();
+        records.push(address_of(
+            &format!("h{hops}.example.com"),
+            [203, 0, 113, 5],
+        ));
+        records
+    }
+
+    /// An upstream that answers every query with these records, and counts the asking.
+    ///
+    /// The records are given in the order they go into the answer section, so a test can
+    /// shuffle a chain or put a record in one that no hop of the chain reaches.
+    async fn answering_upstream(records: Vec<Record<'static>>) -> (Upstream, Arc<AtomicUsize>) {
+        answering_upstream_after(Duration::ZERO, records).await
+    }
+
+    /// The same, holding each answer back for `delay`.
+    ///
+    /// The counter rises when the query arrives rather than when the answer goes out, so a test
+    /// can wait for the query to be in flight and then change what the server holds.
+    async fn answering_upstream_after(
+        delay: Duration,
+        records: Vec<Record<'static>>,
+    ) -> (Upstream, Arc<AtomicUsize>) {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        tokio::spawn(async move {
+            let socket = Arc::new(socket);
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+                let records = records.clone();
+                let socket = Arc::clone(&socket);
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let mut reply = Message::response_to(&query, 4096).into_owned();
+                    reply.answers = records;
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = socket.send_to(&out, from).await;
+                });
+            }
+        });
+        (Upstream::udp([local]), asked)
+    }
+
+    /// The one source key the cloaking tests use, so a swapped set answers the group's key.
+    fn cloaking_key() -> blocklist::SourceKey {
+        blocklist::SourceKey::new(
+            blocklist::SourceId::new("ours").expect("an id"),
+            blocklist::Checksum::new([19u8; 32]),
+        )
+    }
+
+    /// That source, holding these names.
+    fn cloaking_sources(block: &[&str], allow: &[&str]) -> Arc<blocklist::Sources> {
+        let key = cloaking_key();
+        let (rules, counts) = rules_of(block, allow);
+        Arc::new(
+            blocklist::Sources::empty().with(Arc::new(blocklist::Compiled {
+                id: key.id,
+                rules,
+                scope: blocklist::Exceptions::Source,
+                counts,
+                inputs: key.inputs,
+            })),
+        )
+    }
+
+    /// The chain the design's own example uses, and the address it ends at.
+    fn cloaked_chain() -> Vec<Record<'static>> {
+        vec![
+            alias("metrics.example.com", "cdn.example.net"),
+            alias("cdn.example.net", "tracker.adtech.test"),
+            address_of("tracker.adtech.test", [203, 0, 113, 5]),
+        ]
+    }
+
+    /// A service that forwards to `upstream` and tests these names, with the second test on.
+    ///
+    /// One source holding `block` and `allow`, named by the default group, so every client is
+    /// under it. A test that wants a setting changed reloads with one field of
+    /// [`settings_of`] replaced (`08-cname-cloaking.md`).
+    fn cloaking(block: &[&str], allow: &[&str], upstream: Upstream) -> DnsService {
+        let held = Arc::new(ArcSwap::new(cloaking_sources(block, allow)));
+        let service = DnsService::new().with_sources(held);
+        service.reload(
+            1,
+            Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                groups: Arc::new(Groups::new(
+                    Group {
+                        sources: vec![cloaking_key()],
+                        ..Group::default()
+                    },
+                    Vec::new(),
+                )),
+                ..Settings::default()
+            },
+        );
+        service
+    }
+
+    /// A query for the name the design's example starts at.
+    fn cloaked_query() -> Vec<u8> {
+        query_for(&wire_of("metrics.example.com"), RecordType::A)
+    }
+
+    /// The name the client asked for is on no list, and the name its answer ends at is. The
+    /// client gets the blocked answer, and the row names the target and the whole chain.
+    #[tokio::test]
+    async fn a_cloaked_name_is_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let (upstream, _) = answering_upstream(cloaked_chain()).await;
+        let service =
+            cloaking(&["tracker.adtech.test"], &[], upstream).with_query_log(telemetry.log.clone());
+
+        let message = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "the tracker behind the alias answered for itself"
+        );
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].source, state::telemetry::Source::Blocked);
+        assert_eq!(
+            rows[0].block_name.as_deref(),
+            Some("tracker.adtech.test."),
+            "the row did not say which name in the chain matched"
+        );
+        assert_eq!(
+            rows[0].chain.as_deref(),
+            Some(r#"["metrics.example.com.","cdn.example.net.","tracker.adtech.test."]"#),
+            "the chain is the walk, question's name first"
+        );
+    }
+
+    /// A blocked name in an answer that no hop of the chain reaches is not tested. This is the
+    /// case that reading the answer section in order gets wrong.
+    #[tokio::test]
+    async fn an_unrelated_record_in_the_answer_is_not_tested() {
+        let (upstream, _) = answering_upstream(vec![
+            alias("metrics.example.com", "cdn.example.net"),
+            address_of("cdn.example.net", [203, 0, 113, 5]),
+            // A record about a name the chain never reaches. An upstream sends what it likes.
+            address_of("tracker.adtech.test", [203, 0, 113, 9]),
+            // And a second chain, of a name nothing in this answer points at. Review asked for
+            // this record: an alias of a blocked name reads like a hop, and it is not one.
+            alias("other.example.com", "tracker.adtech.test"),
+        ])
+        .await;
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+
+        let message = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::Cname(name_of("cdn.example.net")),
+            "an answer was blocked for a name its chain does not reach"
+        );
+    }
+
+    /// The walk follows CNAME owners, so the order of the records changes nothing.
+    #[tokio::test]
+    async fn the_walk_follows_owners_rather_than_the_answer_order() {
+        let mut shuffled = cloaked_chain();
+        shuffled.reverse();
+        let (upstream, _) = answering_upstream(shuffled).await;
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+
+        let message = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "a chain written backwards was not walked"
+        );
+    }
+
+    /// A hop whose case differs is the same hop. An upstream that wrote a target in capitals
+    /// does not hide the rest of the chain, because a name comparison folds case (RFC 4343).
+    #[tokio::test]
+    async fn a_hop_written_in_capitals_is_still_walked() {
+        let (upstream, _) = answering_upstream(vec![
+            alias("metrics.example.com", "CDN.EXAMPLE.NET"),
+            alias("cdn.example.net", "tracker.adtech.test"),
+            address_of("tracker.adtech.test", [203, 0, 113, 5]),
+        ])
+        .await;
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+
+        let message = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "a capital letter in a target ended the walk"
+        );
+    }
+
+    /// A name the first test blocks reports no chain, and its query never reaches an upstream.
+    /// The empty chain column is how a reader tells the two tests apart.
+    ///
+    /// It does not count the reads of the name. Review was right that the first version of this
+    /// comment claimed that, and a test at this level cannot see them.
+    #[tokio::test]
+    async fn a_name_the_first_test_blocks_reports_no_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let (upstream, asked) = answering_upstream(cloaked_chain()).await;
+        let service =
+            cloaking(&["metrics.example.com"], &[], upstream).with_query_log(telemetry.log.clone());
+
+        let message = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED)
+        );
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            0,
+            "a name the first test blocks never reaches an upstream"
+        );
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].block_name, None, "the first test reported a target");
+        assert_eq!(rows[0].chain, None, "the first test reported a chain");
+    }
+
+    /// Two blocked names in one chain, and the first one in chain order is the one reported.
+    #[tokio::test]
+    async fn the_first_blocked_target_is_the_one_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let (upstream, _) = answering_upstream(cloaked_chain()).await;
+        let service = cloaking(&["cdn.example.net", "tracker.adtech.test"], &[], upstream)
+            .with_query_log(telemetry.log.clone());
+
+        answer_from(&service, &cloaked_query()).await;
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(
+            rows[0].block_name.as_deref(),
+            Some("cdn.example.net."),
+            "the walk reported a later hop than the one that stopped it"
+        );
+
+        // The same two blocked names with the records written backwards. Chain order is the
+        // walk's, so the answer is the same one. Review asked for the two halves together: a
+        // shuffled answer with one blocked name cannot tell chain order from section order.
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let mut shuffled = cloaked_chain();
+        shuffled.reverse();
+        let (upstream, _) = answering_upstream(shuffled).await;
+        let service = cloaking(&["cdn.example.net", "tracker.adtech.test"], &[], upstream)
+            .with_query_log(telemetry.log.clone());
+
+        answer_from(&service, &cloaked_query()).await;
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(
+            rows[0].block_name.as_deref(),
+            Some("cdn.example.net."),
+            "the order of the answer section decided which blocked name was reported"
+        );
+        assert_eq!(
+            rows[0].chain.as_deref(),
+            Some(r#"["metrics.example.com.","cdn.example.net.","tracker.adtech.test."]"#),
+            "the chain is the whole walk, in the order the walk read it"
+        );
+    }
+
+    /// An allow entry exempts the name it is about and nothing else. So an allowed name in the
+    /// middle of a chain does not clear a blocked name after it, which is the laundering this
+    /// refuses.
+    #[tokio::test]
+    async fn an_allowed_name_in_the_middle_does_not_clear_a_later_block() {
+        let (upstream, _) = answering_upstream(cloaked_chain()).await;
+        let service = cloaking(&["tracker.adtech.test"], &["cdn.example.net"], upstream);
+
+        let message = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "an allowed hop carried the tracker behind it"
+        );
+    }
+
+    /// An allow entry for the name that matched answers the query, because that is the name the
+    /// entry is about.
+    #[tokio::test]
+    async fn an_allow_entry_for_the_final_target_answers_the_query() {
+        let (upstream, _) = answering_upstream(cloaked_chain()).await;
+        let service = cloaking(&["tracker.adtech.test"], &["tracker.adtech.test"], upstream);
+
+        let message = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::Cname(name_of("cdn.example.net")),
+            "the allowed chain was blocked anyway"
+        );
+    }
+
+    /// A chain of one hop past the bound is refused rather than walked further. The part past
+    /// the bound is where a tracker hides from this test, so the answer fails closed.
+    #[tokio::test]
+    async fn a_chain_past_the_bound_is_refused() {
+        // Hops zero to seventeen, so the walk takes sixteen targets and a seventeenth is there.
+        let long = long_chain(17);
+        let (upstream, _) = answering_upstream(long.clone()).await;
+        let service = cloaking(&["nothing.example.com"], &[], upstream);
+        let query = query_for(&wire_of("h0.example.com"), RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(
+            message.rcode(),
+            Rcode::SERVFAIL,
+            "a chain longer than the walk was sent with a name nobody tested in it"
+        );
+
+        // The bound itself is answered: sixteen targets and no seventeenth hop.
+        let mut inside = long;
+        inside.truncate(16);
+        inside.push(address_of("h16.example.com", [203, 0, 113, 5]));
+        let (upstream, _) = answering_upstream(inside).await;
+        let service = cloaking(&["nothing.example.com"], &[], upstream);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(
+            message.rcode(),
+            Rcode::NOERROR,
+            "a chain the walk covers whole was refused"
+        );
+    }
+
+    /// An answer with no alias in it is sent as it is, which is nearly every answer. The walk
+    /// ends at the first hop.
+    ///
+    /// What it costs is not measured here. The claim that the walk allocates nothing belongs to
+    /// the code and to `benchmarks.md`, and review was right that this test cannot see an
+    /// allocation.
+    #[tokio::test]
+    async fn an_answer_with_no_alias_is_sent_as_it_is() {
+        let (upstream, _) =
+            answering_upstream(vec![address_of("metrics.example.com", [203, 0, 113, 5])]).await;
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+
+        let message = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(message.answers.len(), 1);
+        assert_eq!(message.answers[0].rdata, RData::A([203, 0, 113, 5].into()));
+    }
+
+    /// The cache holds the real answer, not the decision (ADR-004). A group with no source
+    /// reads the chain the upstream sent, and the upstream is asked once.
+    #[tokio::test]
+    async fn the_cache_holds_the_real_answer_behind_a_block() {
+        let (upstream, asked) = answering_upstream(cloaked_chain()).await;
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream.clone());
+
+        let blocked = answer_from(&service, &cloaked_query()).await;
+        assert_eq!(
+            blocked.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "the first answer was not the block"
+        );
+
+        // The same service with no list at all, which is what another group looks like to the
+        // query path.
+        service.reload(
+            2,
+            Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                ..Settings::default()
+            },
+        );
+        let after = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(
+            after.answers[0].rdata,
+            RData::Cname(name_of("cdn.example.net")),
+            "the cache answered with a block it had learned"
+        );
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the second query went out to an upstream"
+        );
+    }
+
+    /// `cname_blocking = false` sends the answer through, and a policy change takes effect on
+    /// the next query rather than at the next expiry.
+    #[tokio::test]
+    async fn turning_the_second_test_on_takes_effect_on_the_next_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let (upstream, asked) = answering_upstream(cloaked_chain()).await;
+        let service =
+            cloaking(&["tracker.adtech.test"], &[], upstream).with_query_log(telemetry.log.clone());
+        let running = settings_of(&service);
+        service.reload(
+            1,
+            Settings {
+                groups: Arc::new(Groups::new(
+                    Group {
+                        cname_blocking: false,
+                        ..running.groups.at(ariadne_core::GroupId::DEFAULT).clone()
+                    },
+                    Vec::new(),
+                )),
+                ..running.clone()
+            },
+        );
+
+        let through = answer_from(&service, &cloaked_query()).await;
+        assert_eq!(
+            through.answers[0].rdata,
+            RData::Cname(name_of("cdn.example.net")),
+            "the second test ran with the setting off"
+        );
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(
+            rows[0].source,
+            state::telemetry::Source::Forwarded,
+            "a row said blocked with the setting off"
+        );
+
+        // One field changed, and the answer the cache holds is the same one.
+        service.reload(2, running);
+        let after = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(
+            after.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "the setting took effect at the next expiry rather than the next query"
+        );
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the second query went out to an upstream"
+        );
+    }
+
+    /// A DNAME with no CNAME beside it is refused. It is a permitted answer (RFC 6672 section
+    /// 5.3.1), a client that knows the type follows it, and this build reads the payload as
+    /// opaque bytes. So the name it leads to is a name no rule was read against.
+    ///
+    /// Review corrected this twice. The first version called a tracker behind a DNAME invisible
+    /// here. The second sent the answer through, on the claim that a bare DNAME leads a client
+    /// nowhere, which is not true.
+    #[tokio::test]
+    async fn a_dname_with_no_alias_beside_it_is_refused() {
+        // The DNAME and nothing else, which is the answer this is about. The first version added
+        // an address for the rewritten name, which no server sends and which made the test a
+        // test of another answer. Found by review.
+        let (upstream, _) =
+            answering_upstream(vec![dname_record("example.com", "tracker.adtech.test")]).await;
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+
+        let message = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(
+            message.rcode(),
+            Rcode::SERVFAIL,
+            "an answer rewritten by a DNAME this server cannot follow was sent"
+        );
+    }
+
+    /// A DNAME of a name the question is not under changes nothing. Only a rewrite of the name
+    /// the walk stopped at leaves a target untested, and a DNAME never rewrites its own owner
+    /// (RFC 6672 section 2.3).
+    #[tokio::test]
+    async fn a_dname_that_does_not_cover_the_question_is_answered() {
+        let (upstream, _) = answering_upstream(vec![
+            dname_record("other.example", "adtech.test"),
+            dname_record("metrics.example.com", "adtech.test"),
+            address_of("metrics.example.com", [203, 0, 113, 5]),
+        ])
+        .await;
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+
+        let message = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(
+            message.rcode(),
+            Rcode::NOERROR,
+            "an answer was refused for a DNAME that rewrites no name in it"
+        );
+    }
+
+    /// A server that answers from a DNAME sends the CNAME it synthesized beside it (RFC 6672
+    /// section 3.1). That CNAME is a hop like any other, so the target behind the DNAME is tested.
+    #[tokio::test]
+    async fn the_alias_a_dname_answer_carries_is_walked() {
+        let (upstream, _) = answering_upstream(vec![
+            dname_record("example.com", "adtech.test"),
+            // What a conforming server puts beside the DNAME, and what the client follows.
+            alias("metrics.example.com", "metrics.adtech.test"),
+            address_of("metrics.adtech.test", [203, 0, 113, 5]),
+        ])
+        .await;
+        let service = cloaking(&["metrics.adtech.test"], &[], upstream);
+
+        let message = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "the target of the synthesized alias was not tested"
+        );
+    }
+
+    /// The same conforming answer with nothing blocked reaches the client.
+    ///
+    /// The test above blocks its target, so it returns before the DNAME test runs and passes even
+    /// where a conforming answer is refused. The walk follows the synthesized CNAME and stops at a
+    /// name the DNAME owner does not cover, so there is nothing left to refuse. Found by review.
+    #[tokio::test]
+    async fn a_dname_with_the_alias_beside_it_is_answered() {
+        let (upstream, _) = answering_upstream(vec![
+            dname_record("example.com", "adtech.test"),
+            alias("metrics.example.com", "metrics.adtech.test"),
+            address_of("metrics.adtech.test", [203, 0, 113, 5]),
+        ])
+        .await;
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+
+        let message = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(
+            message.rcode(),
+            Rcode::NOERROR,
+            "a DNAME answer carrying the alias it synthesized was refused"
+        );
+        assert_eq!(
+            message.answers.len(),
+            3,
+            "the answer reached the client with a record missing"
+        );
+    }
+
+    /// Two aliases of one name are refused. Which one a client follows depends on the order of
+    /// the answer section, so a harmless target above a blocked one would carry the blocked one
+    /// past this test.
+    #[tokio::test]
+    async fn two_aliases_of_one_name_are_refused() {
+        let (upstream, _) = answering_upstream(vec![
+            alias("metrics.example.com", "safe.example.net"),
+            alias("metrics.example.com", "tracker.adtech.test"),
+            address_of("safe.example.net", [203, 0, 113, 5]),
+            address_of("tracker.adtech.test", [203, 0, 113, 9]),
+        ])
+        .await;
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+
+        let message = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(
+            message.rcode(),
+            Rcode::SERVFAIL,
+            "an answer with two chains was sent, and the order decided which one"
+        );
+
+        // The same answer with one of the two aliases taken out, which the upstream and this
+        // server both answer. Without it a SERVFAIL from anything else would pass this test.
+        // Found by review.
+        let (upstream, _) = answering_upstream(vec![
+            alias("metrics.example.com", "safe.example.net"),
+            address_of("safe.example.net", [203, 0, 113, 5]),
+        ])
+        .await;
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+
+        let one = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(
+            one.rcode(),
+            Rcode::NOERROR,
+            "one alias was refused too, so the test above proves nothing"
+        );
+    }
+
+    /// The same alias written twice is one alias. It has one next hop, so the walk goes on rather
+    /// than refusing the answer.
+    #[tokio::test]
+    async fn the_same_alias_written_twice_is_walked() {
+        let mut twice = cloaked_chain();
+        twice.insert(0, alias("metrics.example.com", "cdn.example.net"));
+        let (upstream, _) = answering_upstream(twice).await;
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+
+        let message = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "a duplicated alias was read as two chains"
+        );
+    }
+
+    /// A group with no rule that can block refuses nothing, whatever shape an answer arrives in.
+    /// A fresh install blocks nothing, and a long chain has to reach the client. Found by review.
+    #[tokio::test]
+    async fn a_long_chain_is_not_refused_where_the_group_blocks_nothing() {
+        let (upstream, _) = answering_upstream(long_chain(17)).await;
+        let service = cloaking(&[], &[], upstream.clone());
+        // Every way to hold a rule empty, which is what a fresh install looks like. The group of
+        // `cloaking` names a source, and a source with no rule in it is still a source.
+        service.reload(
+            2,
+            Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                ..Settings::default()
+            },
+        );
+        let query = query_for(&wire_of("h0.example.com"), RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(
+            message.rcode(),
+            Rcode::NOERROR,
+            "a server that blocks nothing refused an answer for hiding something"
+        );
+    }
+
+    /// A query for a CNAME is answered rather than chased. Such a query asks for the alias record
+    /// itself, so RFC 1034 section 4.3.2 forbids following the chain it starts. `resolver::assemble`
+    /// reads the same rule, and review found this test breaking it.
+    #[tokio::test]
+    async fn a_cname_query_is_answered_rather_than_chased() {
+        let (upstream, _) = answering_upstream(cloaked_chain()).await;
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+        let query = query_for(&wire_of("metrics.example.com"), RecordType::CNAME);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::Cname(name_of("cdn.example.net")),
+            "a query for the alias was answered with a block from behind it"
+        );
+    }
+
+    /// The longest name there is fits the query log column that holds one name.
+    ///
+    /// `state` cannot read `dns_proto`, so the crate that reads both holds the two numbers
+    /// together, the same as the pattern bound does above. A cut name is a row that names another
+    /// name, and a cut inside an escape names a third one (`08-cname-cloaking.md`). Found by
+    /// review, which found the bound held against a name five characters short of the longest.
+    #[test]
+    fn the_longest_name_fits_the_column_that_holds_one() {
+        // Four labels of 63, 63, 63 and 61 zero bytes. With a length byte each and the root, that
+        // is the 255 bytes a name gets. A zero byte writes as four characters, so the text is
+        // 250 times four, plus the dot after each label.
+        let mut wire = Vec::new();
+        for label in [63usize, 63, 63, 61] {
+            wire.push(u8::try_from(label).expect("a short label"));
+            wire.resize(wire.len() + label, 0);
+        }
+        wire.push(0);
+        assert_eq!(wire.len(), 255, "the longest a name is on the wire");
+
+        let text = Name::parse(&wire, 0)
+            .expect("a name this test wrote")
+            .0
+            .to_string();
+
+        assert_eq!(text.len(), 1004, "the longest a name prints");
+        assert!(
+            text.len() <= state::telemetry::MAX_NAME_TEXT,
+            "the query log cuts the longest name"
+        );
+    }
+
+    /// A rule that cannot block is not a reason to refuse. Each shape here holds rules, and none
+    /// of them can block this query, so an answer no rule would test is sent as it arrived.
+    ///
+    /// Review found the first version of the test, which read whether a container was empty.
+    /// Allow-only rules, a named source the server does not hold, a held source of exceptions only
+    /// and a block pattern for another query type are all full containers that block nothing. The
+    /// second round found the third shape named in the design and missing from here.
+    #[tokio::test]
+    async fn a_rule_that_cannot_block_leaves_an_answer_alone() {
+        // Two aliases of one name, which a group that can block refuses.
+        let (upstream, _) = answering_upstream(vec![
+            alias("metrics.example.com", "safe.example.net"),
+            alias("metrics.example.com", "tracker.adtech.test"),
+            address_of("safe.example.net", [203, 0, 113, 5]),
+        ])
+        .await;
+        let name = Group::default().name;
+        let mut other_type = rule(r"^tracker\.adtech\.test$", blocklist::Action::Block);
+        other_type.qtype = Some(vec![RecordType::AAAA]);
+        let shapes = [
+            (
+                "a group whose own entries hold an exception and no block",
+                Group {
+                    entries: Arc::new(rules_of(&[], &["safe.example.net"]).0),
+                    ..Group::default()
+                },
+                Blocking::default(),
+                Arc::new(blocklist::Sources::empty()),
+            ),
+            (
+                "a group naming a source this server does not hold",
+                Group {
+                    sources: vec![cloaking_key()],
+                    ..Group::default()
+                },
+                Blocking::default(),
+                Arc::new(blocklist::Sources::empty()),
+            ),
+            (
+                // A list of exceptions, which is a compiled set this server holds and reads and
+                // which blocks nothing. The design names this shape, and the first version of
+                // this test left it out. Found by review.
+                "a held source whose compiled set holds exceptions only",
+                Group {
+                    sources: vec![cloaking_key()],
+                    ..Group::default()
+                },
+                Blocking::default(),
+                cloaking_sources(&[], &["safe.example.net"]),
+            ),
+            (
+                "a block pattern for a query type this query is not",
+                Group {
+                    patterns: patterns_of(&[other_type], &name),
+                    ..Group::default()
+                },
+                Blocking::default(),
+                Arc::new(blocklist::Sources::empty()),
+            ),
+            (
+                "baseline entries that hold an exception and no block",
+                Group::default(),
+                Blocking {
+                    entries: Arc::new(rules_of(&[], &["safe.example.net"]).0),
+                    ..Blocking::default()
+                },
+                Arc::new(blocklist::Sources::empty()),
+            ),
+        ];
+
+        for (shape, group, blocking, sources) in shapes {
+            // The sets this shape holds, which is nothing for every shape but the one about a
+            // source. A shape naming a key an empty map does not hold is a source no query reads.
+            let service = DnsService::new().with_sources(Arc::new(ArcSwap::new(sources)));
+            service.reload(
+                1,
+                Settings {
+                    forwarding: Forwarding::to(vec![upstream.clone()]),
+                    blocking,
+                    groups: Arc::new(Groups::new(group, Vec::new())),
+                    ..Settings::default()
+                },
+            );
+
+            let message = answer_from(&service, &cloaked_query()).await;
+
+            assert_eq!(
+                message.rcode(),
+                Rcode::NOERROR,
+                "{shape} refused an answer it would never have blocked"
+            );
+        }
+
+        // The same answer to a group that can block, which is the refusal the shapes above skip.
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+
+        let refused = answer_from(&service, &cloaked_query()).await;
+
+        assert_eq!(
+            refused.rcode(),
+            Rcode::SERVFAIL,
+            "nothing refuses this answer, so the shapes above prove nothing"
+        );
+    }
+
+    /// Two groups over one cached answer. The group with the second test on gets the block, and
+    /// the group with it off gets what the upstream sent, out of the same cache entry. The cache
+    /// holds the answer rather than the decision (ADR-004), so the setting is free to be per
+    /// group (`08-cname-cloaking.md`).
+    #[tokio::test]
+    async fn one_cached_answer_serves_a_group_with_the_test_off_and_one_with_it_on() {
+        let (upstream, asked) = answering_upstream(cloaked_chain()).await;
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+        let running = settings_of(&service);
+        let strict = running.groups.at(ariadne_core::GroupId::DEFAULT).clone();
+
+        // One named client in a second group, which holds the same source with the test off.
+        let mut clients = ariadne_core::Clients::default();
+        let client = clients
+            .add(
+                ClientName::new("loose").expect("a name this test wrote"),
+                ariadne_core::GroupId::at(1).expect("a group list of one"),
+            )
+            .expect("a small table");
+        clients
+            .claim_address(std::net::IpAddr::from([192, 0, 2, 11]), client)
+            .expect("one address once");
+        service.reload(
+            2,
+            Settings {
+                clients: Arc::new(clients),
+                groups: Arc::new(Groups::new(
+                    strict.clone(),
+                    vec![Group {
+                        name: group("loose"),
+                        cname_blocking: false,
+                        ..strict
+                    }],
+                )),
+                ..running
+            },
+        );
+
+        let blocked = answer_as(&service, &cloaked_query(), "192.0.2.9").await;
+        let through = answer_as(&service, &cloaked_query(), "192.0.2.11").await;
+
+        assert_eq!(
+            blocked.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "the group with the test on was not given the block"
+        );
+        assert_eq!(
+            through.answers[0].rdata,
+            RData::Cname(name_of("cdn.example.net")),
+            "the group with the test off was given the block of another group"
+        );
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the second group went out to an upstream of its own"
+        );
+    }
+
+    /// A query tests the lists the server held when it arrived. A refresh that commits while the
+    /// query waits on an upstream does not change its answer, because the query reads the sources
+    /// once (`02-atomic-list-compilation.md`). Found by review.
+    #[tokio::test]
+    async fn a_list_that_commits_while_a_query_waits_is_not_read_by_it() {
+        let (upstream, asked) =
+            answering_upstream_after(Duration::from_millis(200), cloaked_chain()).await;
+        let service = cloaking(&[], &[], upstream);
+        let waiting = {
+            let service = service.clone();
+            tokio::spawn(async move { answer_from(&service, &cloaked_query()).await })
+        };
+
+        // Wait for the query to reach the upstream, so the swap lands after the query read the
+        // sources rather than before. A sleep on its own would race a loaded machine.
+        while asked.load(Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        service
+            .sources
+            .store(cloaking_sources(&["tracker.adtech.test"], &[]));
+
+        let message = waiting.await.expect("the query answered");
+
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::Cname(name_of("cdn.example.net")),
+            "a list that arrived mid-query blocked it"
+        );
+
+        // The next query reads the set that committed. Without this the test would pass on a
+        // set that blocks nothing. The name is the second hop of the same chain, so the walk from
+        // it reaches the blocked target.
+        let after = answer_from(
+            &service,
+            &query_for(&wire_of("cdn.example.net"), RecordType::A),
+        )
+        .await;
+
+        assert_eq!(
+            after.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "the committed set blocked nothing, so the test above proves nothing"
+        );
+    }
+
+    /// A hop past the bound that goes back into the chain is not an untested name, so the answer
+    /// is sent. Only a name no rule was read against is worth a refusal. Found by review.
+    #[tokio::test]
+    async fn a_hop_past_the_bound_that_loops_back_is_answered() {
+        // Sixteen hops, and the sixteenth points back at the first. Every name went through a
+        // rule, and the walk still stopped at the bound.
+        let mut looping: Vec<Record<'static>> = (0..16)
+            .map(|hop| {
+                alias(
+                    &format!("h{hop}.example.com"),
+                    &format!("h{}.example.com", hop + 1),
+                )
+            })
+            .collect();
+        looping.push(alias("h16.example.com", "h1.example.com"));
+        let (upstream, _) = answering_upstream(looping).await;
+        let service = cloaking(&["nothing.example.com"], &[], upstream);
+        let query = query_for(&wire_of("h0.example.com"), RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(
+            message.rcode(),
+            Rcode::NOERROR,
+            "a chain that came back to a name already tested was refused"
+        );
+    }
+
+    /// A failure is not turned into a block. An upstream that fails and sends a CNAME with its
+    /// failure would otherwise answer one query with a block and the next from the cached
+    /// failure. Found by review.
+    #[tokio::test]
+    async fn a_failure_carrying_an_alias_is_not_blocked() {
+        let (upstream, _) = answering_upstream(cloaked_chain()).await;
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+        let policy = service.policy.load_full();
+        let held = service.sources.load_full();
+        let group = policy.settings.group_of(ariadne_core::ClientId::default());
+        let wire = cloaked_query();
+        let request = Message::parse(&wire).expect("a query this test wrote");
+        let question = &request.questions[0];
+
+        // The same records under two response codes, which is the whole difference.
+        let failed = service.cloaked(
+            question,
+            Answer {
+                records: cloaked_chain(),
+                ..Answer::code(Rcode::SERVFAIL)
+            },
+            group,
+            &policy,
+            &held,
+        );
+        let succeeded = service.cloaked(
+            question,
+            Answer {
+                records: cloaked_chain(),
+                ..Answer::code(Rcode::NOERROR)
+            },
+            group,
+            &policy,
+            &held,
+        );
+
+        assert_eq!(failed.rcode, Rcode::SERVFAIL);
+        assert_eq!(
+            failed.records,
+            cloaked_chain(),
+            "a failure was answered with a block"
+        );
+        assert_eq!(
+            succeeded.records[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "the same chain under NOERROR was not blocked, so this test proves nothing"
+        );
+    }
+
+    /// A chain too long for the column is left out whole. The queue cuts a long column to its
+    /// bound, and half a JSON array is a column nothing can read. Found by review.
+    #[test]
+    fn a_chain_too_long_for_the_column_is_left_out() {
+        // Three labels of bytes that print as an escape each, so one name is near a thousand
+        // characters. Sixteen plain names cannot pass the bound, and a name of any byte can
+        // (RFC 1035 section 5.1).
+        let long: Vec<Name<'static>> = (0..MAX_CHAIN).map(escaping_name).collect();
+        let chain = Chain {
+            targets: long.iter().collect(),
+            stop: Cut::Ended,
+        };
+        let wire = cloaked_query();
+        let request = Message::parse(&wire).expect("a query this test wrote");
+
+        let text = chain_json(&request.questions[0], &chain);
+
+        assert!(
+            text.is_none(),
+            "a chain longer than the column was written, and the queue cuts it into broken JSON"
+        );
+        // One hop of the same size fits, so the bound rather than the shape is what left it out.
+        let one = Chain {
+            targets: vec![&long[0]],
+            stop: Cut::Ended,
+        };
+        assert!(chain_json(&request.questions[0], &one).is_some());
+    }
+
+    /// `store_names = false` clears both name columns and leaves the row saying what kind of
+    /// rule matched, because a chain is a list of names.
+    #[tokio::test]
+    async fn store_names_off_clears_the_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let (upstream, _) = answering_upstream(cloaked_chain()).await;
+        let service =
+            cloaking(&["tracker.adtech.test"], &[], upstream).with_query_log(telemetry.log.clone());
+        service.reload(
+            2,
+            Settings {
+                store_names: false,
+                ..settings_of(&service)
+            },
+        );
+
+        answer_from(&service, &cloaked_query()).await;
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].source, state::telemetry::Source::Blocked);
+        assert_eq!(rows[0].block_name, None, "a matched name was written");
+        assert_eq!(rows[0].chain, None, "a chain of names was written");
+        assert_eq!(
+            rows[0].block_origin,
+            Some(state::telemetry::Origin::Source),
+            "the column under neither switch went with them"
         );
     }
 
