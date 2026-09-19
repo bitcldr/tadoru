@@ -3,10 +3,19 @@ name = "blocklist"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Reads a list of names somebody published and compiles it into a set the query path tests one name against. Pure: no HTTP, no filesystem, no timer, and no async."
+description = "Compiles what blocks a name into what the query path tests it against: a list somebody published, an operator's own entries, and a pattern rule. Pure: no HTTP, no filesystem, no timer, and no async."
 
 [dependencies]
 thiserror.workspace = true
+# Pattern rules match a name against an expression rather than against a list
+# (`docs/04-blocking-and-first-deploy/07-regex-rules.md`). Matching text is not IO, so this
+# crate stays pure.
+regex.workspace = true
+# A pattern rule can name the query types it is about, and a query type is this type.
+dns-proto.workspace = true
+# A pattern rule can name the groups it is about and what a blocked answer is, and both names
+# belong to the whole server rather than to blocking.
+ariadne-core.workspace = true
 # The artifact's trailing checksum and the checksum of the body it was compiled from
 # (`docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md`). Hashing bytes keeps this
 # crate pure: no file is opened here.
