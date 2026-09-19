@@ -14,7 +14,7 @@ ariadne/
 │   ├── cache/        # L1 in-memory cache (concrete, sync) + optional async L2 trait.
 │   ├── blocklist/    # Compiles lists, entries and pattern rules into what a query is tested against. Pure. Fuzzable.
 │   ├── blocklist-sources/ # Fetches a source and keeps the sets current: HTTPS, files, the timer.
-│   ├── zone/         # Authoritative engine. Consumes immutable compiled zone data. Never touches storage.
+│   ├── zone/         # Authoritative engine: compiles a master file, then answers from it. Pure. Fuzzable.
 │   ├── resolver/     # Recursive iteration, forwarders, DNSSEC validation. Depends on cache, never the reverse.
 │   ├── config/       # Config manager: TOML files, watcher, generations, snapshot builder. Sole writer of config.
 │   ├── state/        # SQLite stores: control, auth, leases, telemetry. Concrete types, one per concern.
@@ -34,8 +34,11 @@ Dependency rules that prevent cycles (from external review):
 
 - Cache keys and results live in `core`, so `resolver` depends on `cache` and never the
   reverse.
-- `zone` consumes immutable compiled zone data handed to it; it never opens a file or
-  a database.
+- `zone` takes master file text and answers from what it compiled. It never opens a file
+  or a database. `config` reads the two files of a zone and compiles them while it checks a
+  generation. The query path then holds zones that already parsed
+  (`04-blocking-and-first-deploy/10-local-zone-lite.md`). It depends on `dns-proto` alone,
+  for the record types and for reading a name written as text.
 - `api` and `cluster` both produce commands; neither calls the other.
 - `dhcpd` requests DNS record changes through an application-level coordinator in the
   binary crate, not by depending on `zone`.
