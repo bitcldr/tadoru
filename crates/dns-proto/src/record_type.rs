@@ -49,6 +49,13 @@ impl RecordType {
     pub const AAAA: Self = Self(28);
     /// Service location (RFC 2782).
     pub const SRV: Self = Self(33);
+    /// Redirection of a subtree ([RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672)).
+    ///
+    /// The payload stays opaque here, because synthesizing the alias a DNAME implies is the
+    /// zone engine's work in phase 09. This constant is the type number, which is all a reader
+    /// of an answer needs to see that a name below the owner was rewritten
+    /// (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+    pub const DNAME: Self = Self(39);
     /// EDNS pseudo-record (RFC 6891). Never stored in a zone.
     pub const OPT: Self = Self(41);
 
@@ -90,7 +97,7 @@ impl RecordType {
 /// One table, read by [`RecordType::fmt`] and by [`RecordType::parse`]. Two lists would be
 /// two places to add a type, and a type in one of them is a name that prints and does not
 /// read back.
-const NAMED: [(RecordType, &str); 19] = [
+const NAMED: [(RecordType, &str); 20] = [
     (RecordType::A, "A"),
     (RecordType::NS, "NS"),
     (RecordType::MD, "MD"),
@@ -106,6 +113,7 @@ const NAMED: [(RecordType, &str); 19] = [
     (RecordType::TXT, "TXT"),
     (RecordType::AAAA, "AAAA"),
     (RecordType::SRV, "SRV"),
+    (RecordType::DNAME, "DNAME"),
     (RecordType::OPT, "OPT"),
     (RecordType::IXFR, "IXFR"),
     (RecordType::AXFR, "AXFR"),
@@ -176,6 +184,7 @@ mod tests {
         assert_eq!(RecordType::TXT.value(), 16);
         assert_eq!(RecordType::AAAA.value(), 28);
         assert_eq!(RecordType::SRV.value(), 33);
+        assert_eq!(RecordType::DNAME.value(), 39);
         assert_eq!(RecordType::OPT.value(), 41);
         assert_eq!(RecordType::IXFR.value(), 251);
         assert_eq!(RecordType::AXFR.value(), 252);
@@ -261,6 +270,7 @@ mod tests {
             (RecordType::TXT, "TXT"),
             (RecordType::AAAA, "AAAA"),
             (RecordType::SRV, "SRV"),
+            (RecordType::DNAME, "DNAME"),
             (RecordType::OPT, "OPT"),
             (RecordType::IXFR, "IXFR"),
             (RecordType::AXFR, "AXFR"),

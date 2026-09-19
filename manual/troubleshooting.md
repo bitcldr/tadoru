@@ -288,6 +288,25 @@ A refusal about a file names the file, and the setting and the line where it kno
 That holds with a server answering and with none. A command can add a sentence of its
 own: `edit` says where your typing was kept.
 
+## One name answers SERVFAIL and the rest work
+
+The server tests the alias chain of an answer, and three shapes of answer are refused rather than
+sent. A chain longer than the 16 hops the walk covers holds a name no rule was read against. An
+answer with two different aliases of one name has no single chain, because the client picks
+whichever record comes first. An answer that a DNAME record rewrites, with no alias beside it,
+leads a client to a name this server cannot read. The log says which one it was:
+
+```
+WARN an answer whose alias chain is longer than this server tests name=deep.example.com hops=16
+WARN an answer with two aliases of one name, which has no one chain name=odd.example.com
+WARN an answer that rewrites a name by a DNAME this server cannot follow name=moved.example.com
+```
+
+With `store_names = false`, the line arrives without the name. No ordinary site publishes any of
+the three shapes. Ask the publisher of the name what their answer is for. To send the answer
+anyway, put `cname_blocking = false` in `blocking.toml`, which turns the second test off for every
+name. One group in `clients.toml` can carry that setting on its own.
+
 ## Nothing resolves
 
 Forwarding is off by default, so every name the server does not hold itself answers

@@ -126,6 +126,9 @@ pub struct Blocking {
     /// Whether a TXT question about a blocked name answers with the list and the rule. On by
     /// default.
     pub block_report: Option<bool>,
+    /// Whether the names inside an answer are tested as well as the name asked for. On by
+    /// default. It catches a tracker reached through an alias of the site that asked for it.
+    pub cname_blocking: Option<bool>,
     /// A client address or subnet a rule never blocks. Empty by default.
     pub bypass: Option<Vec<String>>,
     /// The most decoded bytes one source's body may hold. 64 mebibytes by default.
@@ -303,6 +306,9 @@ pub struct Group {
     pub block_v4: Option<String>,
     /// The IPv6 address to answer with, where this group's mode is `address`.
     pub block_v6: Option<String>,
+    /// Whether the names inside an answer are tested for this group as well as the name asked
+    /// for. The `cname_blocking` of `blocking.toml` where this group names none.
+    pub cname_blocking: Option<bool>,
 }
 
 /// `sources = "all"`, or `sources = ["one", "two"]`.
@@ -363,6 +369,7 @@ mod tests {
             block_v6: Some(String::from("::")),
             answer_ttl_seconds: Some(2),
             block_report: Some(true),
+            cname_blocking: Some(true),
             bypass: Some(vec![String::from("192.168.1.10")]),
             max_source_bytes: Some(1),
             max_invalid_percent: Some(1),
@@ -458,6 +465,7 @@ mod tests {
                 mode: Some(String::from("nxdomain")),
                 block_v4: Some(String::from("192.0.2.1")),
                 block_v6: Some(String::from("2001:db8::1")),
+                cname_blocking: Some(false),
             }]),
         };
         let value = serde_json::to_value(&example).unwrap();

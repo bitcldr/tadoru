@@ -716,6 +716,11 @@ pub(crate) mod testing {
                 block_origin: blocked.then_some(state::telemetry::Origin::Group),
                 block_group: blocked.then(|| String::from("kids")),
                 block_rule: blocked.then(|| String::from("*.one.example")),
+                // The two columns a cloaked block adds, so a test about the answer's `chain`
+                // has a chain to read. The column holds JSON text and the answer holds a list,
+                // and a row with the column empty passes a route that drops it. Found by review.
+                block_name: blocked.then(|| String::from("tracker.adtech.test.")),
+                chain: blocked.then(|| String::from(r#"["one.example.","tracker.adtech.test."]"#)),
                 ..state::QueryRow::new(at, 1, 0, source)
             });
         }

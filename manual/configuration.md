@@ -156,6 +156,27 @@ It is meant for one machine that has to keep working while you tune the rest. A 
 bypasses many clients at once. `0.0.0.0/0` bypasses every IPv4 client this server hears from,
 which is rarely what "one machine" means.
 
+```toml
+cname_blocking = true
+```
+
+| Key              | Default | Range     | What it does                                      |
+| ---------------- | ------- | --------- | -------------------------------------------------- |
+| `cname_blocking` | `true`  | On or off | Test the names inside an answer, not only the name asked for |
+
+A site can publish `metrics.example.com` as an alias for `tracker.adtech.test`. The name a browser
+asks for then belongs to the site, and the answer belongs to the tracker. No list can hold the
+first name, because it is different for every site. With this on, the server follows the alias chain in the answer and blocks the answer
+where a name in it is blocked. The query log says which name matched and what the whole chain was.
+
+Turn it off, and only the name asked for is tested. This is the answer for every group. A group in
+`clients.toml` can write its own `cname_blocking`. That group keeps the rest of its rules. It is the
+answer for a group that has to tolerate one vendor's aliases.
+
+An allow entry exempts the name it is about and nothing else. So allowing the name a browser asks
+for does not allow the tracker behind it. Allow the name in the chain that matched, which the
+query log names.
+
 Six more settings decide whether a body that arrived is worth serving. A body that fails one is
 not served and the source keeps what it had, so these are what stop a maintenance page or a
 download a proxy cut short from becoming a list that blocks almost nothing.
@@ -478,6 +499,7 @@ group = "kids"
 | `blocking`  | `true`   | `true` or `false`                       | Whether this group is tested at all             |
 | `block`     |          | Up to 1000 names                        | Names this group blocks, and the names under them |
 | `allow`     |          | Up to 1000 names                        | Names this group allows, and the names under them |
+| `cname_blocking` |     | `true` or `false`                       | Whether the names inside an answer are tested for this group |
 | `mode`      |          | `zero`, `nodata`, `nxdomain`, `address` | What to answer this group for a blocked name    |
 | `block_v4`  |          | An IPv4 address                         | The address to answer for A, where `mode` is `address` |
 | `block_v6`  |          | An IPv6 address                         | The address to answer for AAAA, where `mode` is `address` |
@@ -494,6 +516,11 @@ without `mode = "address"` is refused rather than half read.
 
 `blocking = false` tests nothing at all for that group, its own `block` names included. The
 lists you wrote stay in the file, so turning the group back on needs one line changed.
+
+`cname_blocking` in a group covers that group alone, and a group without the key takes the answer
+`blocking.toml` gives. Write `cname_blocking = false` for a group that keeps every
+list and still has to reach one service. `blocking = false` is the bigger hammer, because it takes
+every rule away from the group.
 
 `default` is a group you can write. A `[[group]]` named `default` changes the policy every
 client without a `group` key already runs on, and it does not add a second group. That is how
