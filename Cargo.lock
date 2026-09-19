@@ -1574,6 +1574,7 @@ dependencies = [
  "dns-proto",
  "metrics",
  "resolver",
+ "serde_json",
  "state",
  "tempfile",
  "tokio",

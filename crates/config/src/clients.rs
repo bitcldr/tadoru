@@ -121,6 +121,14 @@ pub struct GroupConfig {
     /// What a blocked answer is for this group, or `None` for the answer the global
     /// setting gives.
     pub blocked: Option<Blocked>,
+    /// Whether the names inside an answer are tested for this group, or `None` for the answer
+    /// the `blocking.toml` setting gives.
+    ///
+    /// Per group because it changes what the server protects and what it refuses. A group can
+    /// keep every list and still tolerate one vendor's alias behavior, and turning the group's
+    /// `blocking` off instead would take every rule away from it. Found by review, which was
+    /// right that the cost of a setting does not decide where the setting belongs.
+    pub cname_blocking: Option<bool>,
 }
 
 /// What `clients.toml` was checked as: the clients, and the groups they are in.
@@ -183,6 +191,7 @@ fn default_group() -> GroupConfig {
         blocking: true,
         entries: Arc::new(Rules::empty()),
         blocked: None,
+        cname_blocking: None,
     }
 }
 
@@ -544,6 +553,7 @@ fn groups_of(raw: Vec<raw::Group>, file: &Path) -> Result<Vec<GroupConfig>, Conf
             blocking: group.blocking.unwrap_or(true),
             entries: Arc::new(entries),
             blocked,
+            cname_blocking: group.cname_blocking,
         };
     }
     Ok(groups)

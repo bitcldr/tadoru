@@ -402,6 +402,12 @@ below.
 The load is one atomic read per value. A worker part way through a request keeps what it
 loaded and finishes against it. No lock, and no request waits for a pass.
 
+What it keeps is the whole map of sets, not the one set it is about to search. Every unchanged set
+in the new map is the same allocation as in the old one. So the two maps together cost one map of
+pointers plus the set that changed. The old set lives until the last request holding the old map
+finishes. That is the "twice one source" of the paragraph below. Review asked for it in writing,
+because the first draft said a request pinned one artifact. An atomic swap of a map pins the map.
+
 ### Passes do not overlap, and the peak is what it is
 
 One pass at a time, and sources inside a pass one after another. A manual refresh while a

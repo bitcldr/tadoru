@@ -2637,6 +2637,16 @@ pub struct ClientGroup {
     /// The IPv6 address this group answers with, where its mode is `address`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_v6: Option<String>,
+    /// Whether this group tests the names inside an answer as well as the name asked for.
+    ///
+    /// Absent where the group names no answer, and then the `blocking.toml` answer applies. The
+    /// group's own setting rather than the answer resolved out of the two files, the same as
+    /// `mode`.
+    //
+    // Review found the field missing from a route that otherwise described a group whole. A plain
+    // comment, because the generated page is for whoever runs the server (ADR-028).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cname_blocking: Option<bool>,
 }
 
 /// The clients and the groups the server is running.
@@ -2715,6 +2725,7 @@ async fn clients(State(state): State<ApiState>, headers: HeaderMap) -> axum::res
                 .blocked
                 .and_then(|blocked| blocked.v6())
                 .map(|six| six.to_string()),
+            cname_blocking: group.cname_blocking,
         })
         .collect();
     let clients: Vec<ClientRow> = snapshot
@@ -2823,6 +2834,18 @@ pub struct Query {
     /// `store_names` off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_rule: Option<String>,
+    /// Which name matched, where that is not the name in the question. A query for one name can
+    /// come back as an alias chain that ends at a blocked name, and this says which name that was.
+    /// Absent for a query the question's own name blocked, and for a row written with `store_names`
+    /// off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_name: Option<String>,
+    /// The alias chain the block sits in: the names of it, the question's name first. It is a
+    /// list here, because the column holds a list. A block that a name of a chain caused carries
+    /// this beside `block_name`. Absent where the question's own name blocked the query, absent
+    /// for a row written with `store_names` off, and absent for a chain too long for the column.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chain: Option<Vec<String>>,
 }
 
 /// What a range query answered, and whether it is the whole answer.
@@ -2926,6 +2949,15 @@ async fn queries(
                     block_origin: row.block_origin.map(|origin| origin.label().to_string()),
                     block_list: row.block_list,
                     block_rule: row.block_rule,
+                    block_name: row.block_name,
+                    // The column holds the list as JSON text, and this answer holds it as a
+                    // list: a client that had to parse a string out of a parsed answer would be
+                    // parsing JSON twice. Text that does not read as a list of names answers
+                    // `None` rather than a row nobody can read, which nothing this server writes
+                    // produces. Found by review.
+                    chain: row
+                        .chain
+                        .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok()),
                 })
                 .collect(),
             dropped_in_range: answered.dropped_in_range,
@@ -7228,7 +7260,7 @@ mod tests {
         let router = crate::router(state);
         let clients = config::clients::from_text(
             "[[group]]\nname = \"kids\"\nsources = []\nmode = \"address\"\n\
-             block_v4 = \"192.0.2.1\"\nblock_v6 = \"2001:db8::1\"\n",
+             block_v4 = \"192.0.2.1\"\nblock_v6 = \"2001:db8::1\"\ncname_blocking = false\n",
             std::path::Path::new("/etc/ariadne/clients.toml"),
         )
         .expect("a checked clients file");
@@ -7252,6 +7284,14 @@ mod tests {
         // `sources = []` is a named list of nothing, which is not the same as `all`.
         assert_eq!(kids["sources"], "named");
         assert_eq!(kids["resolved_sources"], serde_json::json!([]));
+        // The group's own answer about the names inside an answer, and the default group's
+        // absence of one. A field the DTO dropped would leave this route describing a group the
+        // server does not run. Found by review.
+        assert_eq!(kids["cname_blocking"], false, "{body}");
+        assert!(
+            answered["groups"][0]["cname_blocking"].is_null(),
+            "a group that wrote no answer was given one: {body}"
+        );
     }
 
     /// A viewer reads the policy. The route changes nothing, so a reader role is the whole bar.
@@ -7296,6 +7336,17 @@ mod tests {
         assert_eq!(rows[1]["block_origin"], "group");
         assert_eq!(rows[1]["block_group"], "kids");
         assert!(rows[0]["block_origin"].is_null(), "{body}");
+
+        // The two columns of a cloaked block. `chain` answers as a list of names rather than the
+        // JSON text the column holds, so a caller reads it without a second parse. Found by
+        // review, which had this route answering a column nothing asserted.
+        assert_eq!(rows[1]["block_name"], "tracker.adtech.test.", "{body}");
+        assert_eq!(
+            rows[1]["chain"],
+            serde_json::json!(["one.example.", "tracker.adtech.test."]),
+            "{body}"
+        );
+        assert!(rows[0]["chain"].is_null(), "{body}");
 
         // A range that holds one of them.
         let (_, body) = call(&router, get("/api/queries?from=1500&to=2500")).await;

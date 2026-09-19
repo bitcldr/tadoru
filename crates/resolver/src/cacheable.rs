@@ -58,9 +58,6 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
     // A truncated reply is part of an answer. The client asks again over a
     // stream rather than returning one, so this is a guard rather than a case
     // that happens.
-    // A truncated reply is part of an answer. The client asks again over a
-    // stream rather than returning one, so this is a guard rather than a case
-    // that happens.
     //
     // NXDOMAIN joins NOERROR here, because it is an answer: the name does not
     // exist, and remembering that is the point of this file's other half.
@@ -72,9 +69,43 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
     let mut wanted = question.name.clone();
 
     for _ in 0..MAX_CHAIN {
+        // The aliases at the name the chain has reached. A CNAME is the only
+        // record that can carry the chain on, and RFC 1034 section 3.6.2 allows
+        // nothing beside one. They are read before the answer, because the two
+        // together are a shape the guard below refuses.
+        let aliases: Vec<&Record<'_>> = reply
+            .answers
+            .iter()
+            .filter(|record| {
+                record.name == wanted
+                    && record.record_type() == RecordType::CNAME
+                    && record.class == question.qclass
+            })
+            .collect();
+
         // The records of the type that was asked for, at the name the chain has
         // reached. This is the end of the chain when it is there.
-        if let Some(set) = collect(reply, &wanted, question.qtype, question.qclass) {
+        let direct = collect(reply, &wanted, question.qtype, question.qclass);
+
+        // A name owns an alias or it owns other data, and never both. A reply
+        // that holds an alias and the type asked for at one name is malformed,
+        // and its two halves give different answers: whoever reads the records
+        // first decides which. Keeping the direct records would drop the alias,
+        // so the next query for this name would be answered out of the cache
+        // with no chain in it, and blocking would never see the target the first
+        // answer carried (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+        // Nothing from such a reply is kept. Review found it.
+        //
+        // DNSSEC is the exception, and it arrives in phase 07 with the types that
+        // carry it: a signature and a denial record sit beside a CNAME legally
+        // (RFC 4035). Until then no type here can, and a question about one of
+        // those types leaves this reply uncached rather than cached wrong.
+        // `cache::NameEntry::insert` holds the same position for the same reason.
+        if question.qtype != RecordType::CNAME && direct.is_some() && !aliases.is_empty() {
+            return Cacheable::default();
+        }
+
+        if let Some(set) = direct {
             if question.qtype == RecordType::CNAME {
                 // A CNAME that points at its own name answers nothing and is a
                 // loop for whoever follows it. A name with two of them is a
@@ -90,18 +121,8 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
             return Cacheable { sets, denial: None };
         }
 
-        // Otherwise the chain may go on. A CNAME is the only record that can
-        // continue it, and RFC 1034 section 3.6.2 allows nothing beside one.
-        let aliases: Vec<&Record<'_>> = reply
-            .answers
-            .iter()
-            .filter(|record| {
-                record.name == wanted
-                    && record.record_type() == RecordType::CNAME
-                    && record.class == question.qclass
-            })
-            .collect();
-
+        // Otherwise the chain goes on, through the one alias it is allowed.
+        //
         // Two aliases at one name is a reply the DNS does not allow. Which of
         // them the chain follows would be a guess, and a cache that guessed
         // would serve both to whoever asked for the alias next.
@@ -416,6 +437,52 @@ mod tests {
             cacheable(&reply, &question).sets.is_empty(),
             "a reply with two aliases at one name was stored anyway"
         );
+    }
+
+    /// A name that owns an alias and the type asked for at once keeps nothing.
+    ///
+    /// The shape is malformed, and keeping the direct records would drop the
+    /// alias. The upstream answer carries the chain, so blocking sees the target
+    /// and can refuse it; a cached answer with no chain in it has nothing for
+    /// blocking to read, and the same name then passes on the second query
+    /// (`04-blocking-and-first-deploy/08-cname-cloaking.md`). Review found the
+    /// bypass. The second reply puts the shape one hop along the chain, where the
+    /// walk arrives at a name rather than starting there.
+    #[test]
+    fn an_alias_beside_the_answer_keeps_nothing() {
+        let question = question(WWW, RecordType::A);
+        let at_the_question = reply(
+            &question,
+            vec![address(WWW, 1), alias(WWW, CDN), address(CDN, 2)],
+        );
+        assert!(
+            cacheable(&at_the_question, &question).sets.is_empty(),
+            "an alias beside the answer was stored without the alias"
+        );
+
+        let along_the_chain = reply(
+            &question,
+            vec![alias(WWW, CDN), address(CDN, 1), alias(CDN, BANK)],
+        );
+        assert!(
+            cacheable(&along_the_chain, &question).sets.is_empty(),
+            "the first link was kept from a malformed reply"
+        );
+    }
+
+    /// A query for the alias itself is the one case where both are one answer.
+    ///
+    /// The alias is the type that was asked for, so the guard above does not
+    /// apply to it. The address beside it belongs to nobody who asked, and the
+    /// rule that keeps only what the question reached leaves it out.
+    #[test]
+    fn an_alias_query_keeps_the_alias_beside_an_address() {
+        let asked = question(WWW, RecordType::CNAME);
+        let answered = reply(&asked, vec![address(WWW, 1), alias(WWW, CDN)]);
+
+        let kept = cacheable(&answered, &asked);
+        assert_eq!(kept.sets.len(), 1);
+        assert_eq!(kept.sets[0].rtype(), RecordType::CNAME);
     }
 
     /// The same for a query that asks for the alias itself, which is the one
