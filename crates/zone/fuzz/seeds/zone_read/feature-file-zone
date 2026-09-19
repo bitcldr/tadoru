@@ -1,0 +1,8 @@
+0$TTL 300
+@	IN SOA	ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )
+@	IN NS	ns.home.arpa.
+ns	IN A	192.168.1.2
+nas	IN A	192.168.1.10
+nas	IN AAAA	2001:db8::10
+printer	IN A	192.168.1.11
+files	IN CNAME nas

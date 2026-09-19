@@ -57,6 +57,99 @@ impl<'a> Name<'a> {
         }
     }
 
+    /// Build a name from presentation format (RFC 1035 section 5.1), which is what
+    /// [`Display`](fmt::Display) writes.
+    ///
+    /// The text is labels joined by dots. Two escapes are read, both from RFC 1035
+    /// section 5.1: `\X` is the character `X` with no special meaning, for any `X` that
+    /// is not a digit, and `\DDD` is one byte as exactly three decimal digits. So `\.`
+    /// is a dot inside a label and `\\` is a backslash, and `\q` is the letter `q`. A
+    /// single trailing dot is optional, because the name this returns is absolute
+    /// either way. A caller that has to tell a relative name from an absolute one looks
+    /// for that dot itself, before it calls here.
+    ///
+    /// `None` for empty text, an empty label, a label over 63 bytes, a name over 255
+    /// bytes, a backslash at the end of the text, and `\DDD` that is not three digits
+    /// or is over 255. The caller says which line the text came from, because this
+    /// function cannot know.
+    ///
+    /// This reads what [`Display`](fmt::Display) writes, and a name written and read
+    /// again is the same name. The other direction normalizes rather than repeats:
+    /// `a\q` and `aq` are one name, and writing it gives `aq.`. `Display` escapes only
+    /// what it has to.
+    pub fn from_text(text: &str) -> Option<Name<'static>> {
+        if text == "." {
+            return Some(Name::<'static>::root());
+        }
+        let raw = text.as_bytes();
+        if raw.is_empty() {
+            return None;
+        }
+
+        // A name holds 255 bytes, so text longer than that cannot make one. Reserving the
+        // text's length would hand an allocation of any size to whoever wrote the text.
+        let mut bytes = Vec::with_capacity((raw.len() + 1).min(limit::NAME));
+        let mut pos = 0;
+        while pos < raw.len() {
+            // The length byte is written after the label, which is the only point its
+            // value is known. Reserve the space now so the label lands behind it.
+            let length_at = bytes.len();
+            bytes.push(0);
+            while pos < raw.len() && raw[pos] != b'.' {
+                let byte = match raw[pos] {
+                    b'\\' => {
+                        let next = *raw.get(pos + 1)?;
+                        if next.is_ascii_digit() {
+                            let digits = raw.get(pos + 1..pos + 4)?;
+                            if !digits.iter().all(u8::is_ascii_digit) {
+                                return None;
+                            }
+                            let value = digits
+                                .iter()
+                                .fold(0u16, |sum, digit| sum * 10 + u16::from(digit - b'0'));
+                            pos += 4;
+                            u8::try_from(value).ok()?
+                        } else {
+                            pos += 2;
+                            next
+                        }
+                    }
+                    plain => {
+                        pos += 1;
+                        plain
+                    }
+                };
+                bytes.push(byte);
+                // Inside the loop, so a megabyte of text without a dot in it stops after 64
+                // bytes rather than allocating the megabyte first. Review found that.
+                if bytes.len() - length_at - 1 > limit::LABEL {
+                    return None;
+                }
+            }
+
+            let label = bytes.len() - length_at - 1;
+            if label == 0 {
+                return None;
+            }
+            bytes[length_at] = u8::try_from(label).ok()?;
+            // Checked per label rather than at the end, so long text cannot make a
+            // long name before anything notices. The root byte is still to come.
+            if bytes.len() + 1 > limit::NAME {
+                return None;
+            }
+
+            if pos < raw.len() {
+                // Step over the dot. Text that ends there ended in the root.
+                pos += 1;
+            }
+        }
+
+        bytes.push(0);
+        Some(Name {
+            bytes: Cow::Owned(bytes),
+        })
+    }
+
     /// Read a name starting at `start` in `message`.
     ///
     /// Returns the name and the offset just past it **in the original stream**.
@@ -295,6 +388,24 @@ impl<'a> Name<'a> {
 
     pub fn label_count(&self) -> usize {
         self.labels().count()
+    }
+
+    /// The name one label up, or `None` for the root.
+    ///
+    /// A name's suffixes are names in their own right, so this is the bytes after the
+    /// first label. Walking up is how a lookup finds the name that holds a zone, and
+    /// how a zone learns which of its names exist only because something below them
+    /// does.
+    pub fn parent(&self) -> Option<Name<'_>> {
+        if self.is_root() {
+            return None;
+        }
+        // A name that is not the root holds at least one label, so this stays inside
+        // the bytes. Both reads rely on the construction-time validation.
+        let above = 1 + usize::from(self.bytes[0]);
+        Some(Name {
+            bytes: Cow::Borrowed(&self.bytes[above..]),
+        })
     }
 
     /// True when `self` is `other` or sits beneath it. Comparison ignores ASCII
@@ -784,5 +895,100 @@ mod tests {
             name.into_owned()
         };
         assert_eq!(owned.to_string(), "example.com.");
+    }
+
+    #[test]
+    fn reads_a_name_from_text() {
+        let name = Name::from_text("example.com").unwrap();
+        assert_eq!(name.wire_len(), 13);
+        assert_eq!(
+            name.labels().collect::<Vec<_>>(),
+            vec![b"example".as_slice(), b"com".as_slice()]
+        );
+        assert_eq!(
+            name,
+            Name::from_text("example.com.").unwrap(),
+            "the trailing dot is optional, because the name is absolute either way"
+        );
+    }
+
+    #[test]
+    fn a_name_written_and_read_again_is_the_same_name() {
+        // A literal dot, a backslash, and a control byte, which are what Display escapes.
+        for wire in [
+            b"\x07example\x03com\x00".as_slice(),
+            b"\x05a.b\\c\x03com\x00".as_slice(),
+            b"\x02a\x09\x03com\x00".as_slice(),
+            b"\x00".as_slice(),
+        ] {
+            let (name, _) = Name::parse(wire, 0).unwrap();
+            let round = Name::from_text(&name.to_string())
+                .unwrap_or_else(|| panic!("what Display wrote: {name}"));
+            assert_eq!(round.wire_len(), name.wire_len());
+            assert_eq!(round, name, "{name}");
+        }
+    }
+
+    /// The other direction normalizes. `\q` is the letter `q` (RFC 1035 section 5.1), so the
+    /// two spellings are one name and writing it gives the shorter one. Review asked for this,
+    /// because the doc comment claimed an exact inverse in both directions.
+    #[test]
+    fn text_that_escapes_what_it_need_not_reads_as_the_plain_name() {
+        let escaped = Name::from_text("a\\q.example.").unwrap();
+        assert_eq!(escaped, Name::from_text("aq.example.").unwrap());
+        assert_eq!(escaped.to_string(), "aq.example.");
+    }
+
+    /// A label is refused inside the loop that reads it, so the allocation stays small.
+    /// Without that, text of any length became a Vec of that length before anything looked.
+    #[test]
+    fn a_label_of_a_million_bytes_is_refused() {
+        assert!(Name::from_text(&"a".repeat(1_000_000)).is_none());
+    }
+
+    #[test]
+    fn text_refuses_what_is_not_a_name() {
+        for text in [
+            "",       // no name at all
+            "a..b",   // an empty label
+            ".a",     // an empty label at the front
+            "a\\",    // an escape with nothing after it
+            "a\\1",   // a digit escape needs three digits
+            "a\\12",  // and still three
+            "a\\256", // a byte escape past 255
+            "a\\1x2", // digits that are not digits
+            "a.b..",  // an empty label before the root
+        ] {
+            assert!(Name::from_text(text).is_none(), "{text:?}");
+        }
+
+        let label = "a".repeat(64);
+        assert!(Name::from_text(&label).is_none(), "a 64 byte label");
+        let long = vec!["a".repeat(63); 5].join(".");
+        assert!(Name::from_text(&long).is_none(), "320 bytes of name");
+    }
+
+    #[test]
+    fn text_reads_the_root_and_the_longest_legal_name() {
+        assert!(Name::from_text(".").unwrap().is_root());
+
+        // Four 49 byte labels and one 48 byte label: 5 length bytes, 244 label bytes
+        // and the root byte make 250.
+        let mut labels = vec!["a".repeat(49); 4];
+        labels.push("a".repeat(48));
+        let name = Name::from_text(&labels.join(".")).unwrap();
+        assert_eq!(name.wire_len(), 250);
+        assert_eq!(name.label_count(), 5);
+    }
+
+    #[test]
+    fn a_name_walks_up_to_the_root() {
+        let (name, _) = Name::parse(b"\x04mail\x07example\x03com\x00", 0).unwrap();
+        let parent = name.parent().unwrap();
+        assert_eq!(parent.to_string(), "example.com.");
+        let grandparent = parent.parent().unwrap();
+        assert_eq!(grandparent.to_string(), "com.");
+        assert!(grandparent.parent().unwrap().is_root());
+        assert!(Name::root().parent().is_none(), "nothing is above the root");
     }
 }
