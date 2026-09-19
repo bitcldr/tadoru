@@ -85,32 +85,70 @@ impl RecordType {
     }
 }
 
+/// The types that have a name in presentation format, and the name each one has.
+///
+/// One table, read by [`RecordType::fmt`] and by [`RecordType::parse`]. Two lists would be
+/// two places to add a type, and a type in one of them is a name that prints and does not
+/// read back.
+const NAMED: [(RecordType, &str); 19] = [
+    (RecordType::A, "A"),
+    (RecordType::NS, "NS"),
+    (RecordType::MD, "MD"),
+    (RecordType::MF, "MF"),
+    (RecordType::CNAME, "CNAME"),
+    (RecordType::MB, "MB"),
+    (RecordType::MG, "MG"),
+    (RecordType::MR, "MR"),
+    (RecordType::MINFO, "MINFO"),
+    (RecordType::SOA, "SOA"),
+    (RecordType::PTR, "PTR"),
+    (RecordType::MX, "MX"),
+    (RecordType::TXT, "TXT"),
+    (RecordType::AAAA, "AAAA"),
+    (RecordType::SRV, "SRV"),
+    (RecordType::OPT, "OPT"),
+    (RecordType::IXFR, "IXFR"),
+    (RecordType::AXFR, "AXFR"),
+    (RecordType::ANY, "ANY"),
+];
+
+impl RecordType {
+    /// Read a type written as text, or `None` where the text is not a type.
+    ///
+    /// The names of [`NAMED`] in any case, and the `TYPE3597` form for the rest (RFC 3597
+    /// section 5). Presentation format does not care about case, so `aaaa` and `AAAA` are one
+    /// type.
+    ///
+    /// `None` rather than an error, because [`ProtoError`](crate::ProtoError) is about bytes
+    /// off a socket. A caller here is reading a configuration file or a command line, and it
+    /// has a better message to give than this crate does.
+    pub fn parse(text: &str) -> Option<Self> {
+        for (qtype, name) in NAMED {
+            if text.eq_ignore_ascii_case(name) {
+                return Some(qtype);
+            }
+        }
+        let (head, digits) = text.split_at_checked(4)?;
+        if !head.eq_ignore_ascii_case("TYPE") {
+            return None;
+        }
+        // `u16::from_str` takes a leading `+`, and `TYPE+1` is not a type.
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse().ok().map(Self)
+    }
+}
+
 impl fmt::Display for RecordType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = match *self {
-            Self::A => "A",
-            Self::NS => "NS",
-            Self::MD => "MD",
-            Self::MF => "MF",
-            Self::CNAME => "CNAME",
-            Self::MB => "MB",
-            Self::MG => "MG",
-            Self::MR => "MR",
-            Self::MINFO => "MINFO",
-            Self::SOA => "SOA",
-            Self::PTR => "PTR",
-            Self::MX => "MX",
-            Self::TXT => "TXT",
-            Self::AAAA => "AAAA",
-            Self::SRV => "SRV",
-            Self::OPT => "OPT",
-            Self::IXFR => "IXFR",
-            Self::AXFR => "AXFR",
-            Self::ANY => "ANY",
-            // RFC 3597 section 5 presentation format for unknown types.
-            Self(other) => return write!(f, "TYPE{other}"),
-        };
-        f.write_str(name)
+        for (qtype, name) in NAMED {
+            if *self == qtype {
+                return f.write_str(name);
+            }
+        }
+        // RFC 3597 section 5 presentation format for unknown types.
+        write!(f, "TYPE{}", self.0)
     }
 }
 
@@ -174,5 +212,98 @@ mod tests {
     fn display_uses_the_rfc_3597_form_for_unknown_types() {
         assert_eq!(RecordType::AAAA.to_string(), "AAAA");
         assert_eq!(RecordType::new(64000).to_string(), "TYPE64000");
+    }
+
+    /// Every value prints and reads back as the same type, named or not.
+    #[test]
+    fn every_wire_value_round_trips_through_its_text() {
+        for value in 0..=u16::MAX {
+            let qtype = RecordType::new(value);
+            assert_eq!(
+                RecordType::parse(&qtype.to_string()),
+                Some(qtype),
+                "{value}"
+            );
+        }
+    }
+
+    /// Presentation format does not care about case, so neither does the parser.
+    #[test]
+    fn a_type_name_reads_in_any_case() {
+        assert_eq!(RecordType::parse("aaaa"), Some(RecordType::AAAA));
+        assert_eq!(RecordType::parse("AaAa"), Some(RecordType::AAAA));
+        assert_eq!(RecordType::parse("type28"), Some(RecordType::AAAA));
+        assert_eq!(RecordType::parse("TyPe28"), Some(RecordType::AAAA));
+    }
+
+    /// Each type prints and reads as the name the RFCs give it.
+    ///
+    /// Written out one type at a time rather than read from [`NAMED`], because a test that reads
+    /// the table cannot see a wrong entry in it. Swap two names in `NAMED` and the round trip
+    /// above still passes, which review found. The numbers behind these constants are held by
+    /// `well_known_types_have_the_assigned_numbers`, so a name here is a name and a number
+    /// there is a number.
+    #[test]
+    fn each_type_prints_and_reads_as_its_own_name() {
+        let named = [
+            (RecordType::A, "A"),
+            (RecordType::NS, "NS"),
+            (RecordType::MD, "MD"),
+            (RecordType::MF, "MF"),
+            (RecordType::CNAME, "CNAME"),
+            (RecordType::SOA, "SOA"),
+            (RecordType::MB, "MB"),
+            (RecordType::MG, "MG"),
+            (RecordType::MR, "MR"),
+            (RecordType::PTR, "PTR"),
+            (RecordType::MINFO, "MINFO"),
+            (RecordType::MX, "MX"),
+            (RecordType::TXT, "TXT"),
+            (RecordType::AAAA, "AAAA"),
+            (RecordType::SRV, "SRV"),
+            (RecordType::OPT, "OPT"),
+            (RecordType::IXFR, "IXFR"),
+            (RecordType::AXFR, "AXFR"),
+            (RecordType::ANY, "ANY"),
+        ];
+        assert_eq!(named.len(), NAMED.len(), "a type gained or lost a name");
+        for (qtype, name) in named {
+            assert_eq!(RecordType::parse(name), Some(qtype), "{name}");
+            assert_eq!(qtype.to_string(), name, "{}", qtype.value());
+        }
+    }
+
+    /// A number with no name prints and reads as RFC 3597 section 5 writes it.
+    ///
+    /// The numbers here are ones no name in `NAMED` holds, so the fallback is what answers.
+    #[test]
+    fn a_type_with_no_name_is_a_number() {
+        for value in [0, 10, 11, 13, 64, 65_535] {
+            let qtype = RecordType::new(value);
+            assert_eq!(qtype.to_string(), format!("TYPE{value}"));
+            assert_eq!(RecordType::parse(&format!("TYPE{value}")), Some(qtype));
+        }
+    }
+
+    /// Text that is not a type answers `None` rather than a type nobody wrote.
+    #[test]
+    fn text_that_is_not_a_type_does_not_read() {
+        for text in [
+            "",
+            " A",
+            "A ",
+            "AAAAA",
+            "TYPE",
+            "TYPE ",
+            "TYPE+1",
+            "TYPE-1",
+            "TYPE65536",
+            "TYPE1.0",
+            "1",
+            "TYPEA",
+            "TYP",
+        ] {
+            assert_eq!(RecordType::parse(text), None, "{text:?}");
+        }
     }
 }

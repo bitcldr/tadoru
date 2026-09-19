@@ -366,8 +366,11 @@ dependencies = [
 name = "blocklist"
 version = "0.1.0"
 dependencies = [
+ "ariadne-core",
  "blake3",
  "criterion",
+ "dns-proto",
+ "regex",
  "serde",
  "thiserror",
  "toml",
