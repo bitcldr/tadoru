@@ -39,3 +39,42 @@ pub enum Blocked {
     /// One of each.
     Both(std::net::Ipv4Addr, std::net::Ipv6Addr),
 }
+
+impl Blocked {
+    /// The word a file writes for this answer: `zero`, `nodata`, `nxdomain` or `address`.
+    ///
+    /// Here rather than in each reader, because two readers that spell one value differently
+    /// make an operator compare a file against an answer and find no relation. `config` renders
+    /// `blocking.toml` back to text with it, and the management API answers a group's mode with
+    /// it.
+    ///
+    /// Three variants answer `address`. The word says which shape the file wrote, and
+    /// [`v4`](Self::v4) and [`v6`](Self::v6) say which addresses came with it.
+    #[must_use]
+    pub fn mode(&self) -> &'static str {
+        match self {
+            Self::Zero => "zero",
+            Self::NoData => "nodata",
+            Self::NxDomain => "nxdomain",
+            Self::V4(_) | Self::V6(_) | Self::Both(..) => "address",
+        }
+    }
+
+    /// The IPv4 address this answers with, where it answers with one.
+    #[must_use]
+    pub fn v4(&self) -> Option<std::net::Ipv4Addr> {
+        match self {
+            Self::V4(four) | Self::Both(four, _) => Some(*four),
+            Self::Zero | Self::NoData | Self::NxDomain | Self::V6(_) => None,
+        }
+    }
+
+    /// The IPv6 address this answers with, where it answers with one.
+    #[must_use]
+    pub fn v6(&self) -> Option<std::net::Ipv6Addr> {
+        match self {
+            Self::V6(six) | Self::Both(_, six) => Some(*six),
+            Self::Zero | Self::NoData | Self::NxDomain | Self::V4(_) => None,
+        }
+    }
+}
