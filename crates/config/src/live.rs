@@ -48,7 +48,7 @@ pub struct Snapshot {
     /// `GroupId`, and a snapshot without the group list holds a number that resolves to
     /// nothing. Found by review.
     pub clients: Checked,
-    /// The pattern rules of this revision, compiled, one pair of sets per group
+    /// The pattern rules of this revision, compiled: one program, and one pair of rule lists per group
     /// (`04-blocking-and-first-deploy/07-regex-rules.md`). One entry per group of `clients`,
     /// under the group's name, because a name cannot slip the way a position can.
     ///
