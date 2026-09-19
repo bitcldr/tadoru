@@ -1,0 +1,1338 @@
+//! Answers the names this server holds itself.
+//!
+//! One zone is a compiled master file: the records by owner, the names that exist only
+//! because something below them does, and the start-of-authority record a negative answer
+//! carries. [`Zone::look_up`] gives the four answers RFC 1034 section 4.3.2 asks for, and
+//! [`Zones::covering`] picks the zone that holds a name.
+//!
+//! This crate is pure. Text in, compiled data out, and it never opens a file: `config` reads
+//! the two files of a zone and compiles them while it checks a generation
+//! (`00-project/01-architecture.md`).
+//!
+//! It never panics on input, which is the rule `dns-proto` and `blocklist` follow. A master
+//! file is text somebody wrote by hand, and a refusal names the line.
+//!
+//! ```
+//! use zone::{Found, Zone, ZoneId};
+//! use dns_proto::{Name, RecordType};
+//!
+//! let apex = Name::from_text("home.arpa").unwrap();
+//! let text = "\
+//! $TTL 300
+//! @   IN SOA ns admin ( 1 3600 600 604800 300 )
+//! @   IN NS  ns
+//! ns  IN A   192.168.1.2
+//! nas IN A   192.168.1.10
+//! ";
+//! let zone = Zone::read(ZoneId::new("home-arpa").unwrap(), apex, text).unwrap();
+//!
+//! let nas = Name::from_text("nas.home.arpa").unwrap();
+//! assert!(matches!(zone.look_up(&nas, RecordType::A), Found::Data(_)));
+//! // The name is here and holds no AAAA, which is not the same as not being here.
+//! assert!(matches!(zone.look_up(&nas, RecordType::AAAA), Found::NoData));
+//! let absent = Name::from_text("nothing.home.arpa").unwrap();
+//! assert!(matches!(zone.look_up(&absent, RecordType::A), Found::Missing));
+//! ```
+//!
+//! See `docs/04-blocking-and-first-deploy/10-local-zone-lite.md`.
+
+mod master;
+
+pub use master::Problem;
+
+use std::collections::{HashMap, HashSet};
+
+use dns_proto::{Name, RData, Record, RecordType, Soa, Ttl};
+
+/// How many zones one server holds.
+///
+/// A homelab has one or two. Fifty is room, not a plan.
+pub const MAX_ZONES: usize = 50;
+
+/// How many records one zone holds.
+///
+/// A zone this size is a generated zone, and phase 09 is where those belong.
+pub const MAX_RECORDS: usize = 10_000;
+
+/// How many aliases one chain inside the zones follows.
+///
+/// A chain longer than this is a mistake, and it is found while the zone is compiled rather
+/// than while a query waits.
+pub const MAX_CHAIN: usize = 8;
+
+/// How many names one zone holds: every owner, plus every name that exists because something
+/// below it does.
+///
+/// The second half is what needs a limit. Ten thousand records of 125 labels each name a
+/// million names above them, and a file that does it is legal. Fifty thousand is room for a
+/// homelab and a bound on what compiling one zone costs (review found the gap).
+pub const MAX_NAMES: usize = 50_000;
+
+/// The longest key a name makes: the 255 bytes a name holds, less the root byte a key leaves
+/// out.
+const KEY: usize = 254;
+
+/// Why some text is not a zone id.
+///
+/// A detail enum, not the crate error, which is [`ZoneError`] (`06-rust-style.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdProblem {
+    Empty,
+    TooLong { bytes: usize, limit: usize },
+    Character { byte: u8 },
+}
+
+impl core::fmt::Display for IdProblem {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Empty => write!(out, "it is empty"),
+            Self::TooLong { bytes, limit } => {
+                write!(out, "it is {bytes} bytes, and an id holds {limit}")
+            }
+            Self::Character { byte } => write!(
+                out,
+                "it holds the byte {byte:#04x}, and an id holds lower case letters, digits and -"
+            ),
+        }
+    }
+}
+
+/// What a zone is called, which is the name of its directory.
+///
+/// The zone's own name is a field inside the directory, so `zones/home-arpa/` can hold a zone
+/// called `home.arpa`. The two are not the same string, and ADR-022 is the reason: an identity
+/// stays while the content changes, so a zone renamed from `home.arpa` to `house.arpa` keeps
+/// its history and its rollbacks.
+///
+/// It is checked like a name rather than kept as a string, because it decides a path. Without
+/// the check a zone called `../../etc` decides where a file is read.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ZoneId(String);
+
+impl ZoneId {
+    /// The longest id, in bytes.
+    pub const MAX: usize = 40;
+
+    /// Read one id.
+    ///
+    /// Uniqueness is not checked here. The directory holds the zones, and a directory cannot
+    /// hold one name twice.
+    pub fn new(text: &str) -> Result<Self, IdProblem> {
+        if text.is_empty() {
+            return Err(IdProblem::Empty);
+        }
+        if text.len() > Self::MAX {
+            return Err(IdProblem::TooLong {
+                bytes: text.len(),
+                limit: Self::MAX,
+            });
+        }
+        for byte in text.bytes() {
+            let allowed = byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+            if !allowed {
+                return Err(IdProblem::Character { byte });
+            }
+        }
+        Ok(Self(String::from(text)))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl core::fmt::Display for ZoneId {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        out.write_str(&self.0)
+    }
+}
+
+/// What can go wrong turning a master file into a zone.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ZoneError {
+    /// One line of the master file does not read.
+    #[error("zone {id} line {line}: {problem}")]
+    Line {
+        id: ZoneId,
+        line: usize,
+        problem: Problem,
+    },
+
+    /// A zone is what its SOA record says it is, so a file without one is not a zone.
+    #[error("zone {id} holds no SOA record for {apex}")]
+    NoSoa { id: ZoneId, apex: Name<'static> },
+
+    /// A SOA record anywhere but the apex claims authority this server does not have.
+    #[error("zone {id} holds a SOA record at {name}, and a zone holds one at {apex} only")]
+    SoaPlace {
+        id: ZoneId,
+        apex: Name<'static>,
+        name: Name<'static>,
+    },
+
+    /// Two SOA records, so two answers to what the zone is.
+    #[error("zone {id} holds {found} SOA records, and a zone holds one")]
+    TwoSoa { id: ZoneId, found: usize },
+
+    /// A zone apex holds a SOA record and an NS record (RFC 1034 section 4.2.1). Without the
+    /// NS, this server answers NODATA to the question every resolver asks of an authoritative
+    /// server.
+    #[error("zone {id} holds no NS record for {apex}, and a zone apex holds one")]
+    NoApexNs { id: ZoneId, apex: Name<'static> },
+
+    /// Two CNAME records at one name, so two answers to what the name is an alias for. RFC
+    /// 2181 section 10.1 allows one.
+    #[error("zone {id} holds two CNAME records at {name}, and one name is one alias")]
+    TwoAliases { id: ZoneId, name: Name<'static> },
+
+    /// Records of one name and one type with different lifetimes. They go in one answer, and
+    /// one answer carries one lifetime (RFC 2181 section 5.2).
+    #[error("zone {id} holds {rtype} records at {name} with different lifetimes")]
+    MixedTtl {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+
+    /// A record for a name the zone is not authoritative for.
+    #[error("zone {id} holds {name}, which is not at or under {apex}")]
+    Outside {
+        id: ZoneId,
+        apex: Name<'static>,
+        name: Name<'static>,
+    },
+
+    /// An NS record below the apex is a delegation, and answering one means a referral with
+    /// glue. That is phase 09's work, so this build refuses the record rather than answering
+    /// it as ordinary data.
+    #[error("zone {id} holds an NS record at {name}, and this build holds one at {apex} only")]
+    NsBelowApex {
+        id: ZoneId,
+        apex: Name<'static>,
+        name: Name<'static>,
+    },
+
+    /// Other data at the owner of a CNAME, which RFC 1034 section 3.6.2 forbids.
+    #[error("zone {id} holds a {rtype} record at {name}, which is the owner of a CNAME")]
+    DataAtAlias {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+
+    /// More records than one zone of this build holds.
+    #[error("zone {id} holds {records} records, and one zone holds {limit}")]
+    TooManyRecords {
+        id: ZoneId,
+        records: usize,
+        limit: usize,
+    },
+
+    /// More names than one zone of this build holds.
+    #[error("zone {id} names {names} names, and one zone holds {limit}")]
+    TooManyNames {
+        id: ZoneId,
+        names: usize,
+        limit: usize,
+    },
+
+    /// A chain of aliases inside the zone longer than the budget.
+    #[error("zone {id} follows more than {limit} aliases from {name}")]
+    ChainTooLong {
+        id: ZoneId,
+        name: Name<'static>,
+        limit: usize,
+    },
+
+    /// A chain of aliases that arrives back where it started.
+    #[error("zone {id} holds a loop of aliases at {name}")]
+    ChainLoops { id: ZoneId, name: Name<'static> },
+
+    /// One name answered by two zones is a question with two answers.
+    #[error("two zones are called {name}, and one name has one answer")]
+    TwoZones { name: Name<'static> },
+
+    /// More zones than this build holds.
+    #[error("{zones} zones, and this build holds {limit}")]
+    TooManyZones { zones: usize, limit: usize },
+}
+
+/// What the lookup found.
+///
+/// Four answers rather than an `Option`, because NODATA and NXDOMAIN are different answers
+/// and an `Option` has one way to say no. That difference is the reason this is a zone rather
+/// than a table of rewrites.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found<'a> {
+    /// Records of the type asked for.
+    Data(&'a [Record<'static>]),
+    /// A CNAME to follow, and its record.
+    Alias(&'a Record<'static>),
+    /// The name is here, with records of another type or with none at all.
+    NoData,
+    /// The name is not in this zone.
+    Missing,
+}
+
+/// A name as a map key: the wire bytes of its labels, folded to lower case.
+///
+/// The map is not keyed by `Name`. `HashMap<Name<'static>, _>::get` wants a `&Name<'static>`,
+/// and a query name borrows the request it arrived in, so keying by name made the answer's
+/// lifetime meet the question's. Bytes keep them apart, and the answer borrows the zone alone
+/// (review found the coupling).
+///
+/// Case is folded because a name means the same in any case (RFC 1035 section 2.3.3), which is
+/// what `Name`'s own equality does. The buffer is the caller's, so a lookup allocates nothing.
+fn key_in<'b>(name: &Name<'_>, buffer: &'b mut [u8; KEY]) -> &'b [u8] {
+    let mut at = 0;
+    for label in name.labels() {
+        let Some(slot) = buffer.get_mut(at..at + 1 + label.len()) else {
+            // A name holds 255 wire bytes and this buffer is 254, which is the same size less
+            // the root byte a key leaves out. So the slot is always there.
+            break;
+        };
+        if let Some((length, rest)) = slot.split_first_mut() {
+            *length = u8::try_from(label.len()).unwrap_or(0);
+            for (to, from) in rest.iter_mut().zip(label) {
+                *to = from.to_ascii_lowercase();
+            }
+        }
+        at += 1 + label.len();
+    }
+    buffer.get(..at).unwrap_or_default()
+}
+
+/// The same key, owned, for the map to hold.
+fn key_of(name: &Name<'_>) -> Vec<u8> {
+    let mut buffer = [0u8; KEY];
+    key_in(name, &mut buffer).to_vec()
+}
+
+/// One name's records, sorted by type, and the name itself.
+///
+/// Sorted so that the records of one type are one run of the slice, which is what lets the
+/// lookup hand out a slice rather than build a vector per query. A stable sort, so the order
+/// inside a type is the order of the file.
+#[derive(Debug)]
+struct Held {
+    /// The owner. The map is keyed by bytes, so a refusal that names the owner, and a caller
+    /// walking the zone, both read it from here.
+    name: Name<'static>,
+    records: Vec<Record<'static>>,
+}
+
+impl Held {
+    /// The records of one type, or an empty slice.
+    fn of(&self, rtype: RecordType) -> &[Record<'static>] {
+        let from = self
+            .records
+            .partition_point(|record| record.record_type().value() < rtype.value());
+        let to = self
+            .records
+            .partition_point(|record| record.record_type().value() <= rtype.value());
+        self.records.get(from..to).unwrap_or_default()
+    }
+
+    /// The CNAME at this name, if there is one. A name holds one CNAME and nothing else.
+    fn alias(&self) -> Option<&Record<'static>> {
+        self.of(RecordType::CNAME).first()
+    }
+}
+
+/// One zone, compiled from its master file, ready to answer.
+#[derive(Debug)]
+pub struct Zone {
+    id: ZoneId,
+    apex: Name<'static>,
+    soa: Soa<'static>,
+    /// The lifetime on the SOA record itself, which a negative answer needs beside the SOA's
+    /// own minimum field.
+    soa_ttl: Ttl,
+    /// Every name that holds records, with its records, by [`key_of`].
+    names: HashMap<Vec<u8>, Held>,
+    /// Every name that exists because something below it does, by [`key_of`].
+    ///
+    /// An empty non-terminal answers NODATA rather than NXDOMAIN, and a map of names with
+    /// records cannot tell the two apart. Built once, from the names above every record's
+    /// owner.
+    empty: HashSet<Vec<u8>>,
+}
+
+impl Zone {
+    /// Compile a zone from its identity, its name, and its master file.
+    ///
+    /// The apex is the `name` field of `zone.toml`, and it is the origin every relative name
+    /// in the file is read against.
+    pub fn read(id: ZoneId, apex: Name<'static>, text: &str) -> Result<Self, ZoneError> {
+        let records = master::read(text, &apex).map_err(|refused| ZoneError::Line {
+            id: id.clone(),
+            line: refused.line,
+            problem: refused.problem,
+        })?;
+        Self::compile(id, apex, records)
+    }
+
+    /// Build the zone from records that already parsed.
+    fn compile(
+        id: ZoneId,
+        apex: Name<'static>,
+        records: Vec<Record<'static>>,
+    ) -> Result<Self, ZoneError> {
+        if records.len() > MAX_RECORDS {
+            return Err(ZoneError::TooManyRecords {
+                id,
+                records: records.len(),
+                limit: MAX_RECORDS,
+            });
+        }
+
+        let mut soa: Option<(Soa<'static>, Ttl)> = None;
+        let mut found_soa = 0usize;
+        let mut names: HashMap<Vec<u8>, Held> = HashMap::new();
+        for record in records {
+            if !record.name.is_subdomain_of(&apex) {
+                return Err(ZoneError::Outside {
+                    id,
+                    apex,
+                    name: record.name.clone(),
+                });
+            }
+            let at_apex = record.name == apex;
+            match &record.rdata {
+                RData::Soa(fields) => {
+                    if !at_apex {
+                        return Err(ZoneError::SoaPlace {
+                            id,
+                            apex,
+                            name: record.name.clone(),
+                        });
+                    }
+                    found_soa += 1;
+                    if found_soa > 1 {
+                        return Err(ZoneError::TwoSoa {
+                            id,
+                            found: found_soa,
+                        });
+                    }
+                    soa = Some((fields.clone(), record.ttl));
+                }
+                RData::Ns(_) if !at_apex => {
+                    return Err(ZoneError::NsBelowApex {
+                        id,
+                        apex,
+                        name: record.name.clone(),
+                    });
+                }
+                _ => {}
+            }
+            names
+                .entry(key_of(&record.name))
+                .or_insert_with(|| Held {
+                    name: record.name.clone().into_owned(),
+                    records: Vec::new(),
+                })
+                .records
+                .push(record);
+        }
+
+        let Some((soa, soa_ttl)) = soa else {
+            return Err(ZoneError::NoSoa { id, apex });
+        };
+        for held in names.values_mut() {
+            held.records
+                .sort_by_key(|record| record.record_type().value());
+        }
+
+        // A zone apex holds a SOA and an NS (RFC 1034 section 4.2.1). Review found that a file
+        // with only the SOA compiled, and answered NODATA for the apex NS every resolver asks
+        // an authoritative server for.
+        //
+        // This runs after the sort, because `Held::of` looks for the run of one type by binary
+        // search. Review found it before the sort, where a file that wrote the NS above the SOA
+        // was refused as a file with no name server at all.
+        let apex_ns = names
+            .get(key_in(&apex, &mut [0; KEY]))
+            .map_or(0, |held| held.of(RecordType::NS).len());
+        if apex_ns == 0 {
+            return Err(ZoneError::NoApexNs { id, apex });
+        }
+
+        for held in names.values() {
+            // One name is one alias (RFC 2181 section 10.1). Two CNAME records at it answer a
+            // CNAME question with two targets and hand a query one of them, which review
+            // found. The records are sorted, so the CNAME run is one slice.
+            if held.of(RecordType::CNAME).len() > 1 {
+                return Err(ZoneError::TwoAliases {
+                    id,
+                    name: held.name.clone(),
+                });
+            }
+            // A CNAME owner holds that CNAME and nothing else (RFC 1034 section 3.6.2). The
+            // alias has to be there first, or every name with one record would look like one.
+            let other = held.alias().and_then(|_| {
+                held.records
+                    .iter()
+                    .find(|record| record.record_type() != RecordType::CNAME)
+            });
+            if let Some(other) = other {
+                return Err(ZoneError::DataAtAlias {
+                    id,
+                    name: held.name.clone(),
+                    rtype: other.record_type(),
+                });
+            }
+            // One answer carries one lifetime (RFC 2181 section 5.2), and the records of one
+            // type at one name are one answer. Two lifetimes in it make an answer a resolver
+            // caches inconsistently, so the file is refused instead (review found it).
+            if let Some(mixed) =
+                held.records
+                    .iter()
+                    .zip(held.records.iter().skip(1))
+                    .find(|(left, right)| {
+                        left.record_type() == right.record_type() && left.ttl != right.ttl
+                    })
+            {
+                return Err(ZoneError::MixedTtl {
+                    id,
+                    name: held.name.clone(),
+                    rtype: mixed.0.record_type(),
+                });
+            }
+        }
+
+        let empty = Self::empty_names(&id, &names, &apex)?;
+        let zone = Self {
+            id,
+            apex,
+            soa,
+            soa_ttl,
+            names,
+            empty,
+        };
+        zone.check_chains()?;
+        Ok(zone)
+    }
+
+    /// The names that exist only because something below them does.
+    ///
+    /// Refuses a zone that names more than [`MAX_NAMES`] of them. A legal file of ten thousand
+    /// deep records names a million names above them, and every one of them is a copy of a name
+    /// and a hash of it. The limit is what keeps compiling one zone bounded (review found it).
+    fn empty_names(
+        id: &ZoneId,
+        names: &HashMap<Vec<u8>, Held>,
+        apex: &Name<'static>,
+    ) -> Result<HashSet<Vec<u8>>, ZoneError> {
+        let mut empty = HashSet::new();
+        for held in names.values() {
+            let mut at = held.name.clone();
+            while let Some(above) = at.parent().map(Name::into_owned) {
+                // The apex holds the SOA, so it is never empty, and nothing above the apex
+                // belongs to this zone.
+                if above == *apex || above.is_root() {
+                    break;
+                }
+                let key = key_of(&above);
+                if names.contains_key(&key) {
+                    // A name a line wrote, so it is not empty. The walk goes on, because a name
+                    // above it can still be empty. Review found this key counted as well, which
+                    // refused a zone of 49,999 names as a zone of 50,001.
+                    at = above;
+                    continue;
+                }
+                if !empty.insert(key) {
+                    // This branch was walked for an earlier owner, so the rest of it is
+                    // already in the set.
+                    break;
+                }
+                if names.len() + empty.len() > MAX_NAMES {
+                    return Err(ZoneError::TooManyNames {
+                        id: id.clone(),
+                        names: names.len() + empty.len(),
+                        limit: MAX_NAMES,
+                    });
+                }
+                at = above;
+            }
+        }
+        Ok(empty)
+    }
+
+    /// Refuse a chain of aliases that is too long or that loops.
+    ///
+    /// Checked here rather than on the query path, because a zone with a mistake in it belongs
+    /// to whoever wrote the zone. A chain that leaves the zones ends here: the rest of it is
+    /// the resolver's walk, with its own budget.
+    fn check_chains(&self) -> Result<(), ZoneError> {
+        for start in self.names.values() {
+            let mut seen: Vec<Name<'static>> = vec![start.name.clone()];
+            let mut at = start.name.clone();
+            while let Some(alias) = self.held(&at).and_then(Held::alias) {
+                let RData::Cname(target) = &alias.rdata else {
+                    break;
+                };
+                if seen.len() > MAX_CHAIN {
+                    return Err(ZoneError::ChainTooLong {
+                        id: self.id.clone(),
+                        name: start.name.clone(),
+                        limit: MAX_CHAIN,
+                    });
+                }
+                let target = target.clone().into_owned();
+                if seen.contains(&target) {
+                    return Err(ZoneError::ChainLoops {
+                        id: self.id.clone(),
+                        name: start.name.clone(),
+                    });
+                }
+                seen.push(target.clone());
+                at = target;
+            }
+        }
+        Ok(())
+    }
+
+    /// What one name holds, or `None` for a name this zone does not hold records for.
+    fn held(&self, name: &Name<'_>) -> Option<&Held> {
+        self.names.get(key_in(name, &mut [0; KEY]))
+    }
+
+    pub fn id(&self) -> &ZoneId {
+        &self.id
+    }
+
+    pub fn apex(&self) -> &Name<'static> {
+        &self.apex
+    }
+
+    pub fn soa(&self) -> &Soa<'static> {
+        &self.soa
+    }
+
+    /// How many records the zone holds.
+    pub fn records(&self) -> usize {
+        self.holds().count()
+    }
+
+    /// Every record the zone holds, in no particular order.
+    ///
+    /// A caller that has to hold the zone to what its file said needs the records back. The
+    /// fuzz target is that caller: an oracle built from the lookup alone agrees with itself,
+    /// and one built from the records catches a lookup that answers nothing (review found
+    /// that).
+    pub fn holds(&self) -> impl Iterator<Item = &Record<'static>> {
+        self.names.values().flat_map(|held| held.records.iter())
+    }
+
+    /// The SOA record a negative answer carries in its authority section.
+    ///
+    /// Its lifetime is the smaller of the SOA record's own TTL and the SOA's minimum field
+    /// (RFC 2308 section 5), which is the same rule the resolver uses for the negative answers
+    /// it caches.
+    pub fn negative_soa(&self) -> Record<'static> {
+        let seconds = self.soa_ttl.seconds().min(self.soa.minimum);
+        Record::new(
+            self.apex.clone(),
+            dns_proto::Class::IN,
+            // The smaller of two lifetimes, one of which is already a lifetime, so this cannot
+            // be out of range. The fallback keeps the promise without an `expect`.
+            Ttl::new(seconds).unwrap_or(self.soa_ttl),
+            RData::Soa(self.soa.clone()),
+        )
+    }
+
+    /// What this zone holds for one name and one type.
+    ///
+    /// The name is assumed to belong to this zone, which is what [`Zones::covering`] decides.
+    /// A name from elsewhere is [`Found::Missing`], the same as a name the zone does not hold.
+    ///
+    /// The answer borrows the zone and nothing else. The question's own lifetime is free, so a
+    /// caller can hold the answer after the request the question came in is gone. The map is
+    /// keyed by bytes rather than by name for that reason ([`key_in`]), and a lookup allocates
+    /// nothing: the key goes on the stack.
+    pub fn look_up<'z>(&'z self, name: &Name<'_>, rtype: RecordType) -> Found<'z> {
+        let mut buffer = [0u8; KEY];
+        let key = key_in(name, &mut buffer);
+        let Some(held) = self.names.get(key) else {
+            return match self.empty.contains(key) {
+                true => Found::NoData,
+                false => Found::Missing,
+            };
+        };
+
+        // ANY answers with everything the name holds, including a CNAME. A client that sends
+        // it wants what is there, and answering NODATA for a name with records reads as a
+        // defect. The records are already one slice.
+        if rtype == RecordType::ANY {
+            return Found::Data(&held.records);
+        }
+
+        // A question for the CNAME type is answered with the CNAME itself. Chasing it answers
+        // a different question, and a client asking what the alias is wants the alias.
+        let records = held.of(rtype);
+        if !records.is_empty() {
+            return Found::Data(records);
+        }
+        match held.alias() {
+            Some(alias) => Found::Alias(alias),
+            None => Found::NoData,
+        }
+    }
+}
+
+/// The zones of one revision, matched longest suffix first.
+#[derive(Debug, Default)]
+pub struct Zones(Vec<Zone>);
+
+impl Zones {
+    /// Take the zones of one generation.
+    ///
+    /// Refuses two zones with one name, and more zones than this build holds. Both are
+    /// refusals about the set rather than about one zone, so they belong here.
+    pub fn new(zones: Vec<Zone>) -> Result<Self, ZoneError> {
+        if zones.len() > MAX_ZONES {
+            return Err(ZoneError::TooManyZones {
+                zones: zones.len(),
+                limit: MAX_ZONES,
+            });
+        }
+        for (at, zone) in zones.iter().enumerate() {
+            if let Some(twin) = zones
+                .get(at + 1..)
+                .unwrap_or_default()
+                .iter()
+                .find(|other| other.apex == zone.apex)
+            {
+                return Err(ZoneError::TwoZones {
+                    name: twin.apex.clone(),
+                });
+            }
+        }
+        let zones = Self(zones);
+        zones.check_chains()?;
+        Ok(zones)
+    }
+
+    /// Refuse a chain of aliases that crosses zones and is too long or loops.
+    ///
+    /// [`Zone::check_chains`] sees one zone. Two zones whose aliases point into each other each
+    /// pass on their own, and the chain between them never ends: review found that a pair like
+    /// that reached the query path with only the runtime hop budget to stop it. The budget is
+    /// the same [`MAX_CHAIN`], counted across the set, because a chain is a chain wherever its
+    /// links sit.
+    fn check_chains(&self) -> Result<(), ZoneError> {
+        // How many links the chain from a name still has, for a name the walk already finished.
+        // Every alias that points into one chain otherwise walks that whole chain again, and
+        // review measured fifty zones of ten thousand aliases at about two hundred million
+        // suffix tests. With this, each name resolves once.
+        let mut rest: HashMap<Vec<u8>, usize> = HashMap::new();
+
+        for zone in &self.0 {
+            for start in zone.names.values() {
+                if start.alias().is_none() {
+                    continue;
+                }
+                // The names walked from this start, in order, so the loop check is a look at a
+                // list of at most MAX_CHAIN names and the lengths fill in afterwards.
+                let mut path: Vec<Name<'static>> = Vec::new();
+                let mut at = start.name.clone();
+                let tail = loop {
+                    if let Some(known) = rest.get(&key_of(&at)) {
+                        // A name whose chain the walk already followed to its end. It cannot
+                        // lead back into this path, because a memory here means it terminates.
+                        break *known;
+                    }
+                    let target = self
+                        .covering(&at)
+                        .and_then(|held| held.held(&at))
+                        .and_then(Held::alias)
+                        .and_then(|alias| match &alias.rdata {
+                            RData::Cname(target) => Some(target.clone().into_owned()),
+                            _ => None,
+                        });
+                    // A name that is not an alias ends the chain.
+                    let Some(target) = target else { break 0 };
+                    if path.contains(&at) {
+                        return Err(ZoneError::ChainLoops {
+                            id: zone.id.clone(),
+                            name: start.name.clone(),
+                        });
+                    }
+                    path.push(at);
+                    if path.len() > MAX_CHAIN {
+                        return Err(ZoneError::ChainTooLong {
+                            id: zone.id.clone(),
+                            name: start.name.clone(),
+                            limit: MAX_CHAIN,
+                        });
+                    }
+                    at = target;
+                };
+                if path.len() + tail > MAX_CHAIN {
+                    return Err(ZoneError::ChainTooLong {
+                        id: zone.id.clone(),
+                        name: start.name.clone(),
+                        limit: MAX_CHAIN,
+                    });
+                }
+                for (step, name) in path.iter().enumerate() {
+                    rest.insert(key_of(name), path.len() - step + tail);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The zone that holds this name, or `None`.
+    ///
+    /// The longest apex that is a suffix of the name wins, so a zone for `home.arpa` and one
+    /// for `iot.home.arpa` both work and the more specific one answers. A linear walk, because
+    /// a server holds [`MAX_ZONES`] zones at most.
+    pub fn covering(&self, name: &Name<'_>) -> Option<&Zone> {
+        self.0
+            .iter()
+            .filter(|zone| name.is_subdomain_of(&zone.apex))
+            .max_by_key(|zone| zone.apex.label_count())
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> core::slice::Iter<'_, Zone> {
+        self.0.iter()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// The zone of the feature file, which every test here reads against.
+    const HOME: &str = "\
+$TTL 300
+@       IN SOA  ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )
+@       IN NS   ns.home.arpa.
+ns      IN A    192.168.1.2
+nas     IN A    192.168.1.10
+nas     IN AAAA 2001:db8::10
+printer IN A    192.168.1.11
+files   IN CNAME nas
+";
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap_or_else(|| panic!("a name this test wrote: {text}"))
+    }
+
+    fn id(text: &str) -> ZoneId {
+        ZoneId::new(text).expect("an id this test wrote")
+    }
+
+    fn home() -> Zone {
+        Zone::read(id("home-arpa"), name("home.arpa"), HOME).expect("the zone of the feature file")
+    }
+
+    fn read(text: &str) -> Result<Zone, ZoneError> {
+        Zone::read(id("home-arpa"), name("home.arpa"), text)
+    }
+
+    /// The same zone with one line added, so a test says what it changed and nothing else.
+    fn with_line(line: &str) -> Result<Zone, ZoneError> {
+        read(&format!("{HOME}{line}\n"))
+    }
+
+    #[test]
+    fn reads_the_zone_of_the_feature_file() {
+        let zone = home();
+        assert_eq!(zone.id().as_str(), "home-arpa");
+        assert_eq!(zone.apex(), &name("home.arpa"));
+        assert_eq!(zone.records(), 7);
+        assert_eq!(zone.soa().serial, 1);
+        assert_eq!(zone.soa().mname, name("ns.home.arpa"));
+        assert_eq!(zone.soa().rname, name("admin.home.arpa"));
+        assert_eq!(zone.soa().refresh, 3600);
+        assert_eq!(zone.soa().retry, 600);
+        assert_eq!(zone.soa().expire, 604_800);
+        assert_eq!(zone.soa().minimum, 300);
+    }
+
+    #[test]
+    fn answers_with_the_records_of_the_type_asked_for() {
+        let zone = home();
+        let Found::Data(records) = zone.look_up(&name("nas.home.arpa"), RecordType::A) else {
+            panic!("nas holds an A record");
+        };
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].rdata,
+            RData::A("192.168.1.10".parse().unwrap()),
+            "the address of the file, not another record's"
+        );
+        assert_eq!(records[0].ttl.seconds(), 300, "from $TTL");
+
+        let Found::Data(records) = zone.look_up(&name("nas.home.arpa"), RecordType::AAAA) else {
+            panic!("nas holds an AAAA record too");
+        };
+        assert_eq!(records.len(), 1);
+    }
+
+    #[test]
+    fn tells_no_data_from_no_name() {
+        let zone = home();
+        assert_eq!(
+            zone.look_up(&name("printer.home.arpa"), RecordType::AAAA),
+            Found::NoData,
+            "the name is here and holds no AAAA"
+        );
+        assert_eq!(
+            zone.look_up(&name("nothing.home.arpa"), RecordType::A),
+            Found::Missing,
+            "the name is not here at all"
+        );
+        assert_eq!(
+            zone.look_up(&name("elsewhere.example"), RecordType::A),
+            Found::Missing,
+            "a name this zone was never authoritative for"
+        );
+    }
+
+    #[test]
+    fn an_empty_non_terminal_holds_nothing_and_is_still_a_name() {
+        let zone = with_line("light.kitchen.iot IN A 192.168.1.30").expect("one name three deep");
+        assert_eq!(
+            zone.look_up(&name("kitchen.iot.home.arpa"), RecordType::A),
+            Found::NoData,
+            "something below it exists, so the name exists"
+        );
+        assert_eq!(
+            zone.look_up(&name("iot.home.arpa"), RecordType::A),
+            Found::NoData,
+            "and so does the name above that"
+        );
+        assert_eq!(
+            zone.look_up(&name("other.iot.home.arpa"), RecordType::A),
+            Found::Missing,
+            "a name with nothing below it is still missing"
+        );
+    }
+
+    #[test]
+    fn a_cname_question_is_answered_with_the_cname() {
+        let zone = home();
+        let Found::Data(records) = zone.look_up(&name("files.home.arpa"), RecordType::CNAME) else {
+            panic!("the alias itself is what was asked for");
+        };
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].rdata, RData::Cname(name("nas.home.arpa")));
+    }
+
+    #[test]
+    fn another_type_at_an_alias_is_the_alias_to_follow() {
+        let zone = home();
+        let Found::Alias(record) = zone.look_up(&name("files.home.arpa"), RecordType::A) else {
+            panic!("an A question at an alias gives the alias");
+        };
+        assert_eq!(record.rdata, RData::Cname(name("nas.home.arpa")));
+    }
+
+    #[test]
+    fn any_answers_with_everything_the_name_holds() {
+        let zone = home();
+        let Found::Data(records) = zone.look_up(&name("nas.home.arpa"), RecordType::ANY) else {
+            panic!("ANY answers with what is there");
+        };
+        assert_eq!(records.len(), 2, "the A record and the AAAA record");
+
+        let Found::Data(records) = zone.look_up(&name("files.home.arpa"), RecordType::ANY) else {
+            panic!("ANY at an alias answers with the alias");
+        };
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].record_type(), RecordType::CNAME);
+    }
+
+    #[test]
+    fn the_negative_lifetime_is_the_smaller_of_the_two_numbers() {
+        // The SOA's own TTL is 60 and its minimum is 300.
+        let zone = read("$TTL 300\n@ 60 IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n")
+            .expect("a SOA with a lifetime of its own");
+        assert_eq!(zone.negative_soa().ttl.seconds(), 60);
+
+        // And the other way round: a minimum of 30 under a TTL of 300.
+        let zone = read("$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 30 )\n@ IN NS ns\n")
+            .expect("a SOA with a small minimum");
+        assert_eq!(zone.negative_soa().ttl.seconds(), 30);
+        assert_eq!(zone.negative_soa().name, name("home.arpa"));
+        assert!(matches!(zone.negative_soa().rdata, RData::Soa(_)));
+    }
+
+    #[test]
+    fn a_zone_without_a_soa_is_not_a_zone() {
+        let refused = read("$TTL 300\nnas IN A 192.168.1.10\n").expect_err("no SOA");
+        assert!(matches!(refused, ZoneError::NoSoa { .. }), "{refused}");
+        assert!(refused.to_string().contains("home.arpa"), "{refused}");
+    }
+
+    #[test]
+    fn a_soa_below_the_apex_is_refused() {
+        let refused = with_line("iot IN SOA ns admin ( 1 3600 600 604800 300 )")
+            .expect_err("a second zone inside the first");
+        assert!(matches!(refused, ZoneError::SoaPlace { .. }), "{refused}");
+    }
+
+    #[test]
+    fn two_soa_records_are_refused() {
+        let refused = with_line("@ IN SOA ns admin ( 2 3600 600 604800 300 )")
+            .expect_err("two answers to what the zone is");
+        assert!(
+            matches!(refused, ZoneError::TwoSoa { found: 2, .. }),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_zone_without_an_apex_ns_is_refused() {
+        let refused = read("$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n")
+            .expect_err("an apex with no name server");
+        let ZoneError::NoApexNs { apex, .. } = &refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(apex, &name("home.arpa"));
+
+        // An NS at another name is not the apex's, so it does not satisfy the rule.
+        let refused =
+            read("$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\nns IN A 192.168.1.2\n")
+                .expect_err("still no name server for the zone itself");
+        assert!(matches!(refused, ZoneError::NoApexNs { .. }), "{refused}");
+    }
+
+    #[test]
+    fn the_apex_records_can_come_in_any_order() {
+        // The apex NS check looks for one type among the records of one name by binary search, so
+        // it needs them sorted. Review found the check running before the sort, which refused this
+        // zone for having no name server. Every other test writes the SOA first and missed it.
+        let zone = Zone::read(
+            id("home-arpa"),
+            name("home.arpa"),
+            "$TTL 300\n\
+             @ IN NS ns\n\
+             @ IN A 192.168.1.1\n\
+             @ IN SOA ns admin ( 1 3600 600 604800 300 )\n",
+        )
+        .expect("a zone whose apex records are not in type order");
+        assert!(matches!(
+            zone.look_up(&name("home.arpa"), RecordType::NS),
+            Found::Data(_)
+        ));
+    }
+
+    #[test]
+    fn two_aliases_at_one_name_are_refused() {
+        let refused = read(&format!("{HOME}two IN CNAME nas\ntwo IN CNAME printer\n"))
+            .expect_err("one name pointing two ways");
+        let ZoneError::TwoAliases { name: at, .. } = &refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(at.to_string(), "two.home.arpa.");
+    }
+
+    #[test]
+    fn one_set_of_records_with_two_lifetimes_is_refused() {
+        let refused = read(&format!(
+            "{HOME}host 60 IN A 192.168.1.90\nhost 300 IN A 192.168.1.91\n"
+        ))
+        .expect_err("one set of records, two lifetimes");
+        let ZoneError::MixedTtl {
+            name: at, rtype, ..
+        } = &refused
+        else {
+            panic!("{refused}");
+        };
+        assert_eq!(at.to_string(), "host.home.arpa.");
+        assert_eq!(*rtype, RecordType::A);
+
+        // Two types at one name keep their own lifetimes, because they are two answers.
+        read(&format!(
+            "{HOME}host 60 IN A 192.168.1.90\nhost 300 IN AAAA 2001:db8::90\n"
+        ))
+        .expect("two types, two lifetimes");
+    }
+
+    #[test]
+    fn a_zone_that_names_more_names_than_the_limit_is_refused() {
+        // Every label of an owner names a name above it, so a file well inside the record
+        // limit can still name far more names than the zone holds. Six labels of depth over
+        // eight thousand records is seven names each. Review found the gap.
+        let mut text = String::from(HOME);
+        for step in 0..8_000 {
+            text.push_str(&format!("a.b.c.d.e.f.host{step} IN A 192.168.1.10\n"));
+        }
+        let refused = read(&text).expect_err("more names than the limit");
+        let ZoneError::TooManyNames { names, limit, .. } = refused else {
+            panic!("{refused}");
+        };
+        assert!(names > limit, "{names} names past {limit}");
+        assert_eq!(limit, MAX_NAMES);
+    }
+
+    #[test]
+    fn a_name_a_line_wrote_is_counted_once() {
+        // A name under the limit stays under it. Review found the count adding a name twice when
+        // a line wrote a name that is also above another owner, which refused a zone of about
+        // 48,000 names as a zone of about 53,000. Each step below names eleven of them.
+        let mut text = String::from(HOME);
+        for step in 0..4_400 {
+            text.push_str(&format!(
+                "a.b.c.d.e.f.g.h.i.j.host{step} IN A 192.168.1.10\nhost{step} IN A 192.168.1.11\n"
+            ));
+        }
+        let zone = read(&text).expect("a zone inside the name limit");
+        assert!(matches!(
+            zone.look_up(&name("j.host0.home.arpa"), RecordType::A),
+            Found::NoData
+        ));
+    }
+
+    #[test]
+    fn a_record_outside_the_apex_is_refused() {
+        let refused = with_line("other.example. IN A 192.168.1.50").expect_err("another zone");
+        assert!(matches!(refused, ZoneError::Outside { .. }), "{refused}");
+        assert!(refused.to_string().contains("other.example."), "{refused}");
+    }
+
+    #[test]
+    fn an_ns_below_the_apex_is_refused_and_one_at_it_is_not() {
+        let refused = with_line("iot IN NS ns").expect_err("a delegation");
+        assert!(
+            matches!(refused, ZoneError::NsBelowApex { .. }),
+            "{refused}"
+        );
+
+        let zone = with_line("@ IN NS ns2").expect("a second name server for the zone itself");
+        let Found::Data(records) = zone.look_up(&name("home.arpa"), RecordType::NS) else {
+            panic!("the apex holds NS records");
+        };
+        assert_eq!(records.len(), 2);
+    }
+
+    #[test]
+    fn other_data_at_an_alias_is_refused() {
+        let refused = with_line("files IN A 192.168.1.60").expect_err("data beside a CNAME");
+        let ZoneError::DataAtAlias { name, rtype, .. } = &refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(name.to_string(), "files.home.arpa.");
+        assert_eq!(*rtype, RecordType::A);
+    }
+
+    #[test]
+    fn a_loop_of_aliases_is_refused() {
+        let refused = read(&format!("{HOME}here IN CNAME there\nthere IN CNAME here\n"))
+            .expect_err("two names pointing at each other");
+        assert!(matches!(refused, ZoneError::ChainLoops { .. }), "{refused}");
+
+        let refused = read(&format!("{HOME}self IN CNAME self\n")).expect_err("a name at itself");
+        assert!(matches!(refused, ZoneError::ChainLoops { .. }), "{refused}");
+    }
+
+    #[test]
+    fn a_chain_longer_than_the_budget_is_refused() {
+        // Eight links is the budget, so a ninth is one too many.
+        let chain = |links: usize| {
+            let mut text = String::from(HOME);
+            for step in 0..links {
+                text.push_str(&format!("hop{step} IN CNAME hop{}\n", step + 1));
+            }
+            text.push_str(&format!("hop{links} IN A 192.168.1.70\n"));
+            read(&text)
+        };
+
+        let refused = chain(MAX_CHAIN + 1).expect_err("nine links");
+        assert!(
+            matches!(refused, ZoneError::ChainTooLong { .. }),
+            "{refused}"
+        );
+        chain(MAX_CHAIN).expect("eight links, which is the budget");
+    }
+
+    #[test]
+    fn a_zone_past_the_record_limit_is_refused() {
+        let mut text = String::from("$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n");
+        for step in 0..MAX_RECORDS {
+            text.push_str(&format!("host{step} IN A 192.168.1.10\n"));
+        }
+        let refused = read(&text).expect_err("one record past the limit");
+        // The reader stops at the line that passes the limit, so the records never grow past
+        // it in memory. `compile` keeps its own check for anything else that builds records.
+        let ZoneError::Line { line, problem, .. } = &refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(*line, MAX_RECORDS + 2, "the line that passes the limit");
+        assert_eq!(*problem, Problem::TooManyRecords { limit: MAX_RECORDS });
+        assert!(refused.to_string().contains("10000"), "{refused}");
+    }
+
+    #[test]
+    fn the_longest_apex_answers() {
+        let inner = Zone::read(
+            id("iot-home-arpa"),
+            name("iot.home.arpa"),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\nlight IN A 192.168.1.80\n",
+        )
+        .expect("a zone below the other one");
+        let zones = Zones::new(vec![home(), inner]).expect("two zones with two names");
+
+        let found = zones
+            .covering(&name("light.iot.home.arpa"))
+            .expect("a zone holds it");
+        assert_eq!(found.apex(), &name("iot.home.arpa"));
+
+        let found = zones
+            .covering(&name("nas.home.arpa"))
+            .expect("the other one");
+        assert_eq!(found.apex(), &name("home.arpa"));
+
+        assert!(zones.covering(&name("example.com")).is_none());
+        assert_eq!(zones.len(), 2);
+    }
+
+    /// A zone below `home.arpa`, with the lines this test needs added to it.
+    fn iot(lines: &str) -> Zone {
+        let text = format!(
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns.home.arpa.\n{lines}"
+        );
+        Zone::read(id("iot-home-arpa"), name("iot.home.arpa"), &text)
+            .expect("a zone this test wrote")
+    }
+
+    #[test]
+    fn a_loop_of_aliases_across_two_zones_is_refused() {
+        // Each zone passes on its own, because each sees one link of the loop. Review found
+        // that the pair reached the query path with only the runtime hop budget to stop it.
+        let outer = read(&format!("{HOME}here IN CNAME there.iot.home.arpa.\n"))
+            .expect("one link, which this zone cannot see the end of");
+        let inner = iot("there IN CNAME here.home.arpa.\n");
+        let refused = Zones::new(vec![outer, inner]).expect_err("a loop between the two");
+        assert!(matches!(refused, ZoneError::ChainLoops { .. }), "{refused}");
+    }
+
+    #[test]
+    fn a_chain_across_two_zones_longer_than_the_budget_is_refused() {
+        let mut outer = String::from(HOME);
+        for step in 0..4 {
+            outer.push_str(&format!("hop{step} IN CNAME hop{}\n", step + 1));
+        }
+        outer.push_str("hop4 IN CNAME x0.iot.home.arpa.\n");
+
+        let mut inner = String::new();
+        for step in 0..4 {
+            inner.push_str(&format!("x{step} IN CNAME x{}\n", step + 1));
+        }
+        inner.push_str("x4 IN A 192.168.1.90\n");
+
+        // Five links in one zone and four in the other, which is nine across the set.
+        let refused = Zones::new(vec![
+            read(&outer).expect("five links, under the budget on its own"),
+            iot(&inner),
+        ])
+        .expect_err("nine links across two zones");
+        let ZoneError::ChainTooLong {
+            name: at, limit, ..
+        } = &refused
+        else {
+            panic!("{refused}");
+        };
+        assert_eq!(at.to_string(), "hop0.home.arpa.");
+        assert_eq!(*limit, MAX_CHAIN);
+    }
+
+    #[test]
+    fn a_chain_many_aliases_share_is_counted_from_each_of_them() {
+        // The walk remembers how many links are left from a name, because otherwise every alias
+        // pointing into one chain walks the whole chain again. The memory has to carry the
+        // length, or a start far from the end passes a budget it is over.
+        let build = |links: usize| {
+            let mut outer = String::from(HOME);
+            outer.push_str("hop0 IN CNAME hop1\nhop1 IN CNAME hop2\n");
+            outer.push_str("hop2 IN CNAME x0.iot.home.arpa.\n");
+            // Aliases into the middle of the chain, which is what the memory is for.
+            for step in 0..50 {
+                outer.push_str(&format!("spur{step} IN CNAME hop2\n"));
+            }
+
+            // Three links in the outer zone, so the rest of the budget sits in this one.
+            let mut inner = String::new();
+            for step in 0..links - 3 {
+                inner.push_str(&format!("x{step} IN CNAME x{}\n", step + 1));
+            }
+            inner.push_str(&format!("x{} IN A 192.168.1.90\n", links - 3));
+            // The inner zone comes first, because the walk takes the zones in order. Every name
+            // of the chain below the crossing is in the memory by the time `hop0` is walked, so
+            // the sum of the three links and the memory is the only thing that can refuse this.
+            Zones::new(vec![
+                iot(&inner),
+                read(&outer).expect("a zone under the budget"),
+            ])
+        };
+
+        build(MAX_CHAIN).expect("eight links across the two zones, which is the budget");
+        let refused = build(MAX_CHAIN + 1).expect_err("nine links across the two zones");
+        let ZoneError::ChainTooLong { name: at, .. } = &refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(at.to_string(), "hop0.home.arpa.");
+    }
+
+    #[test]
+    fn two_zones_with_one_name_are_refused() {
+        let refused = Zones::new(vec![home(), home()]).expect_err("one name, two answers");
+        assert!(matches!(refused, ZoneError::TwoZones { .. }), "{refused}");
+    }
+
+    #[test]
+    fn more_zones_than_the_limit_are_refused() {
+        let zones = (0..=MAX_ZONES)
+            .map(|step| {
+                Zone::read(
+                    id(&format!("z{step}")),
+                    name(&format!("z{step}.home.arpa")),
+                    "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n",
+                )
+                .expect("a zone with its SOA and its NS")
+            })
+            .collect();
+        let refused = Zones::new(zones).expect_err("one zone past the limit");
+        let ZoneError::TooManyZones { zones, limit } = refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(zones, MAX_ZONES + 1);
+        assert_eq!(limit, MAX_ZONES);
+    }
+
+    #[test]
+    fn an_id_is_checked_like_a_name() {
+        assert_eq!(ZoneId::new("home-arpa").unwrap().as_str(), "home-arpa");
+        assert_eq!(ZoneId::new(""), Err(IdProblem::Empty));
+        assert!(matches!(
+            ZoneId::new("../../etc"),
+            Err(IdProblem::Character { .. })
+        ));
+        assert!(matches!(
+            ZoneId::new("Home"),
+            Err(IdProblem::Character { byte: b'H' })
+        ));
+        let long = "a".repeat(ZoneId::MAX + 1);
+        assert!(matches!(ZoneId::new(&long), Err(IdProblem::TooLong { .. })));
+    }
+
+    #[test]
+    fn an_empty_set_of_zones_covers_nothing() {
+        let zones = Zones::default();
+        assert!(zones.is_empty());
+        assert!(zones.covering(&name("home.arpa")).is_none());
+    }
+}

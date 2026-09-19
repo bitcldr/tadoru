@@ -139,6 +139,7 @@ resolver = { path = "crates/resolver" }
 state = { path = "crates/state" }
 server = { path = "crates/server" }
 api = { path = "crates/api" }
+zone = { path = "crates/zone" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

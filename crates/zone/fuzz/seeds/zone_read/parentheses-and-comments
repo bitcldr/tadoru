@@ -1,0 +1,10 @@
+0$TTL 3600
+; a comment line
+@ IN SOA ns admin (
+    2026091901 ; serial
+    3600       ; refresh
+    600        ; retry
+    604800     ; expire
+    300 )      ; minimum
+@ IN NS ns
+ns IN A 192.168.1.2

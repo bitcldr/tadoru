@@ -67,9 +67,8 @@ files   IN CNAME nas
 
 ### Which name to use
 
-`home.arpa` is the name for this ([RFC
-8375](https://datatracker.ietf.org/doc/html/rfc8375)). It is reserved for the purpose,
-nobody delegates it, and nothing on the internet answers for it.
+`home.arpa` is the name for this ([RFC 8375](https://datatracker.ietf.org/doc/html/rfc8375)).
+It is reserved for the purpose, nobody delegates it, and nothing on the internet answers for it.
 
 Two names to avoid, and the reason for each. `.local` belongs to multicast DNS ([RFC
 6762](https://datatracker.ietf.org/doc/html/rfc6762)), so a unicast zone called `.local`
@@ -197,9 +196,20 @@ identities, and one name answered by two zones is a question with two answers.
 | ------------------------- | ------- | ------------------------------------------------------------------------ |
 | Zones                     | 50      | A homelab has one or two. Fifty is room, not a plan                      |
 | Records per zone          | 10,000  | A zone this size is a generated zone, and phase 09 is where those belong |
+| Names per zone            | 50,000  | Owners plus the empty names above them, which records alone do not bound |
 | Chain length inside zones | 8       | A chain longer than this is a mistake, and it is found while validating  |
+| One TXT record            | 65,535 bytes | RDLENGTH is 16 bits, so a longer record cannot go on the wire        |
+| Words on one line         | 65,543  | The payload limit plus four words, which bounds what one line allocates  |
 
 Each is checked while the generation is checked, so a zone past a limit never becomes current.
+
+The name limit is separate from the record limit because one does not bound the other. A name of
+127 labels names 126 names above it, so ten thousand deep records name a million names. The reader
+counts names while it builds the map, and it refuses past the limit. It counts records at the line
+that passes the limit, rather than after the whole file is in memory. Review found both gaps.
+
+The chain limit counts links across the whole set of zones, not inside one zone. Two zones whose
+aliases point into each other each pass on their own, and the chain between them never ends.
 
 ### Where the zone sits in a request
 
@@ -271,32 +281,131 @@ table.
 The parser for the master file lives in `zone` as well, and it is a fuzz target. Its input is a
 file an operator writes, so it never panics and every refusal names a line.
 
+### What ANY answers, decided while building
+
+A question of type ANY is answered with every record the name holds, the CNAME among them. The
+table above has no row for ANY, and both answers are defensible.
+[RFC 8482](https://datatracker.ietf.org/doc/html/rfc8482) covers an authoritative server as well as
+a resolver, and it permits a smaller answer rather than requiring one. So this is a choice, not a
+rule the server breaks. Review corrected an earlier claim here that the document was about open
+resolvers alone. Two reasons to send the whole set. NODATA for a name that plainly holds records
+reads as a defect to whoever runs `dig ANY`. The amplification a small answer prevents needs a
+server that answers the internet, and this one answers a LAN. A name holds one CNAME and nothing
+else, so ANY at an alias is that CNAME and no chase.
+
+### What the reader refuses, and what it refuses on purpose
+
+A zone that reads is a zone the query path cannot answer wrongly from, so the reader refuses more
+than a syntax error. Review added four of these rules.
+
+- An apex with no NS record ([RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034) section
+  4.2.1). Without it the server answers NODATA to the question every resolver asks of an
+  authoritative server.
+- Two CNAME records at one name ([RFC 2181](https://datatracker.ietf.org/doc/html/rfc2181) section
+  10.1). One name is one alias, and an A question through the pair followed whichever came first.
+- Records of one name and one type with different lifetimes (RFC 2181 section 5.2). They go in one
+  answer, and one answer carries one lifetime.
+- A chain of aliases that leaves the zone and comes back. The budget counts links across the set.
+
+Two refusals are narrower than the format allows, and both stay that way.
+
+A quoted owner name is refused. RFC 1035 section 5.1 expresses the labels of a domain name as
+character strings. A character string can carry quotes, so the form itself is arguable. The meaning
+is not. Under one reading the dots inside the quotes separate labels, and under the other they belong
+to the label. A second review pass argued that the quotes make the dot label content. That is one of
+the two readings rather than the only one. Taking it silently gives the operator a name they did not
+write. A refusal names the line, and the operator writes `odd\.name` instead, which means one thing.
+
+A quoted string is refused where it does not end on the line it started. Reading it across lines
+turns one missing quote into a file that means something else, and the file still reads. The refusal
+names the line the quote opened on. An escape does not carry the line end either, inside a quoted
+string or outside one. Review found both arms storing that line end and reading on, so one character
+stepped around the rule. The word then held a byte no name holds, and the line count stayed behind
+the reader.
+
+Two more rules came out of the same review. `CLASS1` is IN written the numbered way
+([RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597) section 5), so it reads as IN rather than
+joining the classes this server refuses. A record without its own lifetime takes `$TTL`. Without
+`$TTL`, it takes the last lifetime a record stated, which
+[RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 4 allows. A third word after
+`$TTL` or `$ORIGIN` is refused, because reading the value and dropping the rest hides a mistake.
+
+The second pass added two refusals about the shape of a line. One line holds at most 65,543 words,
+which is the payload limit plus the owner, the lifetime, the class and the type. Only a TXT record
+takes many words, and each of its strings carries a length byte, so no valid record passes that
+number. Without the limit a line of two million words allocated every one of them, to be refused for
+having four too many. Two words with nothing between them are refused as well, such as
+`"left""right"`. An entry separates its items by a space or a tab (RFC 1035 section 5.1). Reading the
+pair as two strings accepts a line that is missing one.
+
+This second rule refuses a line other readers accept. Review reads BIND as taking `"left""right"` as
+two strings, and its own attempt to run `named-checkzone` and measure that failed. The rule here is
+not the ambiguity rule the paragraphs above use, because nothing about the pair is ambiguous. It is a
+judgment about what somebody meant: a missing space is more likely than a deliberate joining. The
+cost of being wrong is a refusal that names the line, and the operator adds the space.
+
+A zone is validated on its own, and the set is validated after that. So the parent zone's records
+below a child zone's apex are validated too. The child answers for those names, so the parent's
+record there is unreachable. Review called the refusal of such a pair wrong, because the child
+shadows the record that closes the loop. It stays. The alternative makes one zone valid or invalid
+according to which other zones exist. Then adding a zone breaks a zone nobody edited, and rolling one
+back changes the verdict on another. The unreachable record is itself the mistake, and a refusal
+that names its line is what the operator needs.
+
+### Two additions to `dns-proto`, and why they are there
+
+Reading a name written as text is `dns-proto`'s job, not this crate's. `Name::from_text` reads
+presentation format ([RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) section 5.1), which is
+what `Display` writes. One direction round-trips: a name written and read again is the same name.
+The other normalizes instead. `a\q` and `aq` are one name, because `\X` is `X` for any `X` that is
+not a digit, so writing that name gives `aq.`. Review found the doc comment claiming an exact
+inverse in both directions. The escapes belong beside the code that writes them, and one test
+covers each direction. `Name` keeps its bytes private, so nothing outside that crate
+can build a name from text anyway. It returns `Option` rather than `ProtoError`. That error type is
+about bytes off a socket, with an offset in each variant. The caller here knows the line number a
+message needs. `Name::parent` is the second addition. A suffix of a name is a name, and the walk
+up a name is what finds the empty non-terminals.
+
+The file syntax stays in `zone`: `$TTL`, `$ORIGIN`, `@`, a relative name, a comment, a quoted string
+and the parentheses that join lines.
+
 `config` validates a zone while a generation is checked: it parses the file, builds the `Zone`, and
 refuses the revision where anything is wrong. So the running server holds zones that already
 parsed, and the query path has no error case beyond "no zone covers this name".
 
 ## Tasks
 
-- [ ] The `zone` crate, with its `description`, and the crate map row filled in
+- [x] The `zone` crate, with its `description`, and the crate map row filled in
       `00-project/01-architecture.md`.
-- [ ] The master file parser: `$TTL`, `$ORIGIN`, relative and absolute names, SOA, NS at the apex,
+- [x] `Name::from_text` and `Name::parent` in `dns-proto`, with a round trip against `Display`.
+      Reading a name written as text belongs beside writing one, and the walk up a name finds the
+      empty non-terminals. Neither existed, and the file did not list them.
+- [x] The master file parser: `$TTL`, `$ORIGIN`, relative and absolute names, SOA, NS at the apex,
       A, AAAA, CNAME, PTR and TXT. A type it does not know, and an NS below the apex, are each a
       refused revision naming the line.
-- [ ] Other data at a CNAME owner is a refused revision, which
+- [x] Other data at a CNAME owner is a refused revision, which
       [RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034) section 3.6.2 forbids.
+- [x] The four consistency rules review added: an apex NS, one CNAME per name, one lifetime per set
+      of records, and a chain of aliases counted across zones rather than inside one.
+      "What the reader refuses" above has the reason for each.
+- [x] The reader bounded while it reads: records counted at the line that passes the limit, a name
+      count of its own, and a TXT record refused past 65,535 bytes. One line holds a bounded number
+      of words too, so it cannot allocate more of them than any record takes.
 - [ ] `zone.toml` with `name` and `kind`, the pair of files validated together, and the directory
       name as the zone's identity.
-- [ ] Two zones with one name is a refused revision.
-- [ ] `Zone::look_up` with the five answers, the empty non-terminal set, and a CNAME question
+- [ ] Two zones with one name is a refused revision. (`Zones::new` refuses the pair. The revision half waits for `zone.toml` above.)
+- [x] `Zone::look_up` with the five answers, the empty non-terminal set, and a CNAME question
       answered without a chase.
-- [ ] `Zones::covering` with the longest suffix.
+- [x] `Zones::covering` with the longest suffix.
 - [ ] Negative answers carrying the SOA, with the lifetime as the smaller of its TTL and its
-      minimum.
+      minimum. (`Zone::negative_soa` gives the record. The pipeline puts it in the authority section.)
 - [ ] The AA bit set for a local answer, including one whose alias was chased outside the zone.
 - [ ] The external chase carrying the RD bit, the recursion list, the deadline, the forwarders, the
-      rebinding check and a hop budget.
-- [ ] The three limits, checked while validating, each naming its number.
-- [ ] A fuzz target for the master file parser, with seeds from real zone files.
+      rebinding check and a hop budget. (The recursion list needs `11-first-deploy-safety.md` and
+      the forwarders need `12-reverse-forwarding.md`.)
+- [ ] The three limits, checked while validating, each naming its number. (All three refuse inside `zone`. The validation pass that calls
+      it waits for `zone.toml` above.)
+- [x] A fuzz target for the master file parser, with seeds from real zone files.
 - [ ] `manual/zones.md`: the two files, `home.arpa`, the names to avoid, and what this build does
       not do yet. A new page goes in both README tables.
 
@@ -319,8 +428,26 @@ parsed, and the query path has no error case beyond "no zone covers this name".
   list.
 - **A chase inherits the deadline.** A slow target does not let a query outlive the deadline of the
   request that caused it.
-- **A CNAME loop is a refused revision**, and so is a chain of nine.
+- **A CNAME loop is a refused revision**, and so is a chain of nine. A loop between two zones is
+  refused as well, and so is a chain of five links in one zone and four in the other.
 - **An NS below the apex is a refused revision**, and one at the apex is accepted.
+- **An apex with no NS record is a refused revision.** An NS at another name does not satisfy it.
+- **Two CNAME records at one name are a refused revision**, and so are two A records at one name with
+  different lifetimes. Two types at one name keep their own lifetimes.
+- **A name count of its own.** Eight thousand records of six labels each name more than fifty
+  thousand names, which the record limit does not catch.
+- **A TXT record past 65,535 bytes is refused** while the reader reads the strings.
+- **A line of more words than any record takes is refused** as the line is cut into words.
+- **Two words with no space between them are refused.** A parenthesis and a comment still need none.
+- **A word does not carry the line end after an escape**, quoted or not. Both arms refuse it, and an
+  escape of any other byte still reads.
+- **The apex records read in any order.** An NS written above the SOA satisfies the apex NS rule.
+- **A name a line wrote is counted once.** A zone of about 48,000 names is accepted, and the same
+  file with the name limit counted twice was refused.
+- **A chain that many aliases share is counted from each of them.** Eight links across two zones is
+  accepted and nine is refused, whichever zone the walk reaches first.
+- **A word after what a directive takes is refused**, for `$TTL` and for `$ORIGIN`.
+- **`CLASS1` reads as IN**, and a record with no lifetime takes the last one stated.
 - **Two zones with one name are refused**, and a renamed zone in one directory keeps its history.
 - **The longest apex wins.** With zones for `home.arpa` and `iot.home.arpa`, a name under the second
   is answered by the second.

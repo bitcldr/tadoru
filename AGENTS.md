@@ -222,7 +222,7 @@ parses.
 
 Targets in `dns-proto`: `name_parse`, `rdata_parse`, `header_parse`,
 `record_parse`, `message_parse`, `write_within`. In `pipeline`: `pipeline`. In
-`blocklist`: `read_line` and `artifact_decode`. See
+`blocklist`: `read_line` and `artifact_decode`. In `zone`: `zone_read`. See
 `docs/01-wire-format-and-transports/08-fuzzing.md`.
 
 `artifact_decode` reads a binary format, so its seeds are written by the encoder
