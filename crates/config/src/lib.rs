@@ -17,6 +17,7 @@ pub mod error;
 pub mod generation;
 pub mod live;
 pub mod node;
+pub mod patterns;
 pub mod projected;
 pub mod raw;
 pub mod roots;
@@ -39,6 +40,7 @@ pub use error::ConfigError;
 pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope, Staged};
 pub use live::{Live, Snapshot};
 pub use node::{Node, Workers};
+pub use patterns::GroupPatterns;
 pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
 // The state root's owner, re-exported so a caller that claims it does not need
 // `state` for one type (`06-config-cli.md`).
@@ -130,9 +132,11 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
         server: Server::read(&roots.config.path.join(server::FILE))?,
         blocking: Blocking::read(&roots.config.path.join(blocking::FILE))?,
         clients: clients::read(&roots.config.path.join(clients::FILE))?,
+        patterns: std::collections::BTreeMap::new(),
     };
     cross_file::check(&roots.config.path, &config.blocking, &config.clients)?;
-    Ok(config)
+    let patterns = patterns::compile(&roots.config.path, &config.blocking, &config.clients)?;
+    Ok(Config { patterns, ..config })
 }
 
 /// Whether this build checks a file of that name.
@@ -219,7 +223,11 @@ pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError>
             _ => {}
         }
     }
-    cross_file::check(root, &blocking, &clients)
+    cross_file::check(root, &blocking, &clients)?;
+    // The value is dropped, because a restore checks a staged copy rather than publishing it.
+    // What the compile is here for is the refusal: a set the engine calls too large must stop
+    // the restore rather than the start that follows it.
+    patterns::compile(root, &blocking, &clients).map(|_| ())
 }
 
 /// One setting's value, as the text a person or a script reads.
@@ -287,6 +295,12 @@ pub struct Config {
     pub server: Server,
     pub blocking: Blocking,
     pub clients: clients::Checked,
+    /// The pattern rules of `blocking.toml`, compiled once per group, under the group's name.
+    ///
+    /// Part of the checked configuration rather than something a later step builds, because a
+    /// compile can fail and the commit path cannot. Validating is building what the server will
+    /// run (`command::validate`), so the sets a query reads are built here or nowhere.
+    pub patterns: std::collections::BTreeMap<ariadne_core::GroupName, GroupPatterns>,
 }
 
 /// What `prepare` did.

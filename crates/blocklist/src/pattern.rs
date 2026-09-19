@@ -190,10 +190,9 @@ impl RegexRule {
     /// answer on an allow rule, and a pattern the engine refuses. The pattern is checked by
     /// compiling it, which is the only check of a pattern that means anything.
     ///
-    /// Two callers. The configuration reader holds every `[[regex]]` entry to this as it reads
-    /// the entry, so a refusal names the file and the entry rather than a group the entry does
-    /// not mention. And [`Patterns::compile`] holds every rule that arrives to it, before it
-    /// drops the ones its stage does not take.
+    /// The configuration reader is the caller. It holds every `[[regex]]` entry to this as it
+    /// reads the entry, so a refusal names the file and the entry rather than a group the entry
+    /// does not mention. That is once per rule per revision.
     ///
     /// Every check is here rather than half here and half in the reader. A rule the reader never
     /// saw reaches [`Patterns::compile`] from a test and from a later caller, and a check the
@@ -201,10 +200,22 @@ impl RegexRule {
     /// refuses an empty pattern and an answer on an allow rule before it builds the rule, because
     /// it can name the key and this cannot.
     ///
-    /// The cost is one compile per rule per call, on top of the set. A revision holds tens of
-    /// patterns and a few groups, and this runs while a revision is checked rather than per
-    /// query.
+    /// [`Patterns::compile`] calls [`Self::check_fields`] and lets the set build check the
+    /// pattern, because a set build compiles every pattern it takes anyway.
     pub fn check(&self) -> Result<(), BlocklistError> {
+        self.check_fields()?;
+        expression(&self.pattern, SET_BYTES).map(|_| ())
+    }
+
+    /// The same, without compiling the pattern.
+    ///
+    /// For [`Patterns::compile`], which reads every rule of a revision and then builds a set out
+    /// of the ones its stage takes. The set build compiles each of those patterns, so a compile
+    /// here as well is the same work twice: sixty-four groups, two actions and two hundred rules
+    /// is up to 25,600 compiles nothing reads. What the set build cannot answer for is a rule the stage
+    /// drops, and a rule that names an empty list of groups is dropped by every stage, so the
+    /// field checks stay in front of the filter.
+    fn check_fields(&self) -> Result<(), BlocklistError> {
         let refuse = |problem| {
             Err(BlocklistError::Pattern {
                 pattern: self.pattern.clone(),
@@ -237,7 +248,7 @@ impl RegexRule {
             }
             Some(_) => {}
         }
-        expression(&self.pattern, SET_BYTES).map(|_| ())
+        Ok(())
     }
 }
 
@@ -422,16 +433,16 @@ impl Patterns {
     /// large is [`BlocklistError::PatternSet`] instead, because that failure belongs to no one
     /// rule.
     ///
-    /// Every rule that arrives is checked, rather than the ones this stage takes. A rule the
-    /// filter drops is a rule this call does not hold, and a rule that names no group is dropped
-    /// by every call, so checking after the filter left it unread.
+    /// Every rule that arrives has its fields checked, rather than the ones this stage takes. A
+    /// rule the filter drops is a rule this call does not hold, and a rule that names no group is
+    /// dropped by every call, so checking after the filter left it unread.
     ///
-    /// That costs one compile per rule per call, and a revision calls this twice per group. At
-    /// the limits, sixty-four groups and two hundred rules, it is twenty-five thousand compiles
-    /// on top of the sets. The configuration reader also compiles each rule once per revision,
-    /// so the work here is a duplicate of a check that already ran. It stays until the pipeline
-    /// step lands and can measure it, because the reader is the newer of the two and removing
-    /// the older one without a caller in front of it is a guess (`07-regex-rules.md`).
+    /// The pattern is checked by the set build rather than a second time per rule. A set compiles
+    /// every pattern it takes, and `config::patterns` calls this twice per group, so a compile per
+    /// rule per call was up to 25,600 compiles that nothing read. So the caller owes one thing:
+    /// every rule that arrives here has been through [`RegexRule::check`] already. The
+    /// configuration reader does that as it reads each rule, once per revision, and it is what
+    /// answers for the pattern of a rule every stage drops (`07-regex-rules.md`).
     pub fn compile(
         rules: impl IntoIterator<Item = Arc<RegexRule>>,
         action: Action,
@@ -455,8 +466,12 @@ impl Patterns {
         for rule in rules {
             // Before the filter, so that a rule this stage does not take is still read. A rule
             // with an empty list of groups belongs to no stage, and a filter first left its
-            // pattern unchecked by every one of them. Review found that.
-            rule.check()?;
+            // fields unchecked by every one of them. Review found that.
+            //
+            // The fields alone. The pattern of a rule this stage takes is compiled by the set
+            // build below, and the pattern of a rule it drops was compiled by the configuration
+            // reader.
+            rule.check_fields()?;
             if rule.action != action || !rule.in_group(group) {
                 continue;
             }
@@ -1060,6 +1075,23 @@ mod tests {
             .expect_err("the allow rule");
         let text = error.to_string();
         assert!(text.contains("query types is empty"), "{text}");
+    }
+
+    /// The pattern of a rule this stage drops is not compiled here.
+    ///
+    /// Deliberate, and the fields of such a rule are still read. A set build compiles every
+    /// pattern it takes, so a compile per rule per call was the same work twice: up to 25,600 of
+    /// them at the limits, once `config::patterns` calls this twice per group. What answers for the pattern
+    /// of a rule every stage drops is the configuration reader, which compiles each rule of a
+    /// revision once.
+    #[test]
+    fn the_pattern_of_a_rule_of_another_action_is_left_to_the_reader() {
+        let patterns = compile([
+            rule(0, r"^ads\.", Action::Block),
+            rule(1, r"^ad[s", Action::Allow),
+        ])
+        .expect("the block half takes neither the allow rule nor its pattern");
+        assert_eq!(patterns.len(), 1);
     }
 
     /// The refusal names the pattern that does not compile rather than the first of the set.

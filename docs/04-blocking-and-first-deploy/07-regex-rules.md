@@ -179,7 +179,7 @@ revision's patterns, and a change is a revision.
 | Inverted rules per group | 8       | Each one is a match of its own, so these are the ones that cost per query |
 | Pattern length           | 1024    | A longer one is generated, and generated rules belong in a list           |
 | Query types per rule     | 16      | Each type a rule names is a set of its own, and the type is a `u16`       |
-| Builder size per set     | 10 MB   | The `regex` crate's own size limit, which bounds the program it builds    |
+| Builder size per set     | 10 MiB  | The `regex` crate's own size limit, which bounds the program it builds    |
 
 The type limit counts the types, not the entries. A list that names `A` three times is one type
 and one set, so it counts as one. An earlier version counted the entries, and review found it.
@@ -345,8 +345,25 @@ set can fail at the size limit even where every rule of it compiled alone. The c
 nothing, because what can fail ran before it (`03-generations.md`). A compile inside it has no way
 to refuse. Validation is also where `blocking.toml` and `clients.toml` are both in front of one
 function, which is what a per-group compile needs. So the sets are built in
-`config::cross_file`, and the binary copies them into `pipeline::Group`. Review found this, after a
-first plan that built them in the binary.
+`config::patterns`, and the binary will copy them into `pipeline::Group` with the pipeline step of
+the task list below. Review found this, after a first plan that built them in the binary.
+
+The compile is a value the revision carries, not a check that throws its work away. `Config` holds
+one pair of sets per group, under the group's name, and so does the `Snapshot` a start publishes.
+The name is the key rather than the group's position, because a position is right only while both
+lists are read together. A first version kept only the refusal, and review named that a defect.
+Validating is building what the server will run, so a version that drops the sets makes the next
+step compile again inside a path that cannot refuse.
+
+Two groups whose rules are the same list share one `Arc`. The group name is read only to filter, so
+a revision whose rules name no group gives every group the same pair. Sixty-four groups then
+compile two sets rather than a hundred and twenty-eight. The key is the action and the `order`
+numbers of the rules the filter took.
+
+`Patterns::compile` leaves each pattern to the set that takes it. Compiling every rule again per
+call was up to 25,600 compiles that nothing read, which is the worst case at the limits. What
+answers for the pattern of a rule every group drops is the configuration reader, which compiles
+each rule of a revision once.
 
 The name is matched as a `&str`. The query path holds the name as wire bytes. So this is one
 conversion per request that reaches the pattern step, and that step runs only where a set lookup
@@ -383,15 +400,16 @@ compiled sets are a function of them.
 - [x] `Patterns` per group and per action, with a set per type bucket, each set carrying its own
       rules, and `matched` comparing by `order`.
 - [x] Inverted rules evaluated one at a time, each with its own compiled pattern.
-- [ ] The count of inverted rules held to its limit, which happens where the other three limits
-      are checked.
+- [x] The count of inverted rules held to its limit, in `config::patterns`, because a group's
+      count is the allow half plus the block half and no one rule knows it. Counted before the
+      compile, because an inverted rule holds a compiled expression of its own.
 - [x] `nodata` as a mode in `04-blocking-responses.md`, and `address` with its address field. One
       field carries both: `mode` is an `Option<Blocked>`, and the address rides inside the
       `Blocked` value rather than in a field of its own.
-- [ ] The five limits, checked during validation, with the numbers in the refusal. Three are in
+- [x] The five limits, checked during validation, with the numbers in the refusal. Three are in
       `config::blocking`: the rules of a revision, the length of a pattern, and the query types of
-      a rule. The size of a set and the inverted count both wait for the per-group compile, because
-      neither is a fact about one rule. Review found that this line claimed the set limit was done.
+      a rule. Two are in `config::patterns`, which compiles each group's rules: the size of a set
+      and the inverted count. Neither is a fact about one rule.
 - [x] Every group a `[[regex]]` rule names is a group `clients.toml` declares, checked in
       `config::cross_file`. A typo in `groups` is otherwise a rule that applies nowhere, which
       nothing else can report.
@@ -410,6 +428,10 @@ compiled sets are a function of them.
 - [ ] `block_origin = "regex"` and the pattern in `block_rule`, cleared with `store_names`.
 - [ ] `manual/blocking.md` gains a section on patterns, the inversion hazard, `regex-test`, and
       what an import refuses.
+- [ ] The compiled sets of one revision bounded together, rather than one set at a time. The
+      10 MiB limit is per set, and a revision whose groups take different rules holds two sets per
+      group. Sixty-four groups are then a hundred and twenty-eight sets, each allowed 10 MiB. The
+      shared `Arc` removes the common case and not this one. Review found it.
 
 ## Testing
 
