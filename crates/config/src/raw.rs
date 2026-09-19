@@ -153,6 +153,9 @@ pub struct Blocking {
     /// Names this operator allows whatever the lists say.
     #[serde(rename = "allow", skip_serializing_if = "Option::is_none")]
     pub allow: Option<Vec<Entry>>,
+    /// Rules that match a name by its shape rather than by the name.
+    #[serde(rename = "regex", skip_serializing_if = "Option::is_none")]
+    pub regex: Option<Vec<Regex>>,
 }
 
 /// One `[[source]]`: a published list, named by an id, at a URL or at a path.
@@ -194,6 +197,41 @@ pub struct Source {
     pub max_compiled_bytes: Option<u64>,
     /// How far below its own declared count this one source's body may read, as a percentage.
     pub max_count_drift_percent: Option<u32>,
+}
+
+/// One `[[regex]]`: a rule that matches a name by pattern rather than by name.
+///
+/// Typed fields rather than the modifiers a common blocker writes inside the pattern string. Three
+/// decisions inside one string cannot be checked one at a time, and a typo in the middle is a
+/// rule that quietly means something else
+/// (`04-blocking-and-first-deploy/07-regex-rules.md`).
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Regex {
+    /// The expression, matched against the name in lower case with no trailing dot. It is
+    /// required, and it is matched unanchored, so `ads\.` matches `img.ads.example.com`.
+    pub pattern: Option<String>,
+    /// What a match does: `block`, which is the default, or `allow`. An allow rule wins over
+    /// every block, the same as an `[[allow]]` entry.
+    pub action: Option<String>,
+    /// The query types this rule applies to, such as `["A", "AAAA"]`. Every type where the key
+    /// is absent, and 16 types at most. An empty list is refused.
+    pub qtype: Option<Vec<String>>,
+    /// Whether the rule fires for the names the pattern does **not** match. Off by default. An
+    /// inverted block rule blocks everything apart from what the pattern matches.
+    pub invert: Option<bool>,
+    /// What a blocked answer is for this rule: `zero`, `nodata`, `nxdomain` or `address`. The
+    /// group's answer where this rule names none.
+    pub mode: Option<String>,
+    /// The IPv4 address to answer with, where this rule's mode is `address`.
+    pub block_v4: Option<String>,
+    /// The IPv6 address to answer with, where this rule's mode is `address`.
+    pub block_v6: Option<String>,
+    /// The groups this rule applies to, by name. Every group where the key is absent, and an
+    /// empty list is refused: a rule for nobody is a rule nothing reads.
+    pub groups: Option<Vec<String>>,
+    /// Why, for the person reading the file in a year. Nothing reads it.
+    pub note: Option<String>,
 }
 
 /// `clients.toml`: who is asking, by name, and the policy each one is under.
@@ -353,6 +391,17 @@ mod tests {
             }]),
             allow: Some(vec![Entry {
                 name: Some(String::from("name")),
+                note: Some(String::from("note")),
+            }]),
+            regex: Some(vec![Regex {
+                pattern: Some(String::from("^ads\\.")),
+                action: Some(String::from("block")),
+                qtype: Some(vec![String::from("AAAA")]),
+                invert: Some(false),
+                mode: Some(String::from("nxdomain")),
+                block_v4: Some(String::from("192.0.2.1")),
+                block_v6: Some(String::from("2001:db8::1")),
+                groups: Some(vec![String::from("kids")]),
                 note: Some(String::from("note")),
             }]),
         };

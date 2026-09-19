@@ -306,12 +306,61 @@ An allow entry of yours cancels every block, from every list. You looked at the 
 decided. Nothing reads a note. The audit trail keeps the change that added it, so the note is
 in the history with the rest of the file.
 
+A `[[regex]]` rule matches a name by its shape instead of by the name:
+
+```toml
+[[regex]]
+pattern = "^ad[sx]?[0-9]*\\."
+note = "the hosts the lists keep missing"
+
+[[regex]]
+pattern = "\\.metrics\\.example\\.com$"
+action = "allow"
+qtype = ["A", "AAAA"]
+groups = ["work"]
+```
+
+| Key        | Default   | Range                                   | What it does                                          |
+| ---------- | --------- | --------------------------------------- | ----------------------------------------------------- |
+| `regex`    |           | Up to 200 rules                         | One `[[regex]]` per pattern rule                      |
+| `pattern`  |           | An expression, 1024 bytes at most       | What to match the name against. It is required        |
+| `action`   | `"block"` | `block` or `allow`                      | What a match does                                     |
+| `qtype`    |           | Up to 16 query types                    | The types this rule is about, and every type where the key is absent |
+| `invert`   | `false`   | On or off                               | Whether the rule fires for the names the pattern does not match |
+| `mode`     |           | `zero`, `nodata`, `nxdomain`, `address` | What to answer for this one rule, instead of the group's answer |
+| `block_v4` |           | An IPv4 address                         | The address this rule answers for A, where its `mode` is `address` |
+| `block_v6` |           | An IPv6 address                         | The address this rule answers for AAAA, where its `mode` is `address` |
+| `groups`   |           | Names `clients.toml` declares           | The groups this rule is about, and every group where the key is absent |
+| `note`     |           | Text                                    | Why, for whoever reads the file in a year                            |
+
+This build reads a `[[regex]]` rule and refuses a file that holds a bad one. Matching a query
+against these rules is not in it yet.
+
+The pattern is matched against the name in lower case with no trailing dot, and it is matched
+unanchored. So `ads\.` matches `ads.example.com` and `img.ads.example.com`, and `^ads\.` matches
+the first alone. Capital letters in a pattern match either case. A pattern that means one exact
+name belongs in `[[block]]`.
+
+`invert = true` is the sharp one. It turns the rule inside out, so a block rule blocks every name
+the pattern does **not** match. When you mean it, that is a walled garden for one machine. When
+you do not, nothing resolves.
+
 A file this server cannot use is refused, and the last good configuration keeps serving. What
 is refused: an id that is not lower case letters, digits and hyphens, two sources with one id,
 a source with both `url` and `path` or with neither, a plain `http` url, a url with a
 credential in it, a path that leaves the config root or goes through a symbolic link, an
 `exceptions` that is not one of the two words, a name this server cannot look up, and a count
-past one of the limits above. Each refusal names the source or the entry.
+past one of the limits above. A pattern rule is refused for any of these:
+
+- an empty `pattern`, or an expression this server cannot compile
+- an `action` that is neither word
+- a `qtype` or a `groups` that is empty
+- a query type or a group name this server does not read
+- a group name no `[[group]]` in `clients.toml` declares
+- an address where `mode` is not `address`
+- a `mode` on an allow rule, which answers nothing
+
+Each refusal names the source, the entry, or the rule by its position.
 [troubleshooting.md](troubleshooting.md) has what to do about one.
 
 A `path` source is read from the config root, so the list is part of every revision and every
