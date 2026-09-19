@@ -221,24 +221,61 @@ ariadne blocklist import regex ./regex.list
 
 Each line becomes one `[[regex]]` entry:
 
-| Blocker line            | Becomes                                 |
-| ----------------------- | --------------------------------------- |
-| `^ads\.`                | `pattern`, `action = "block"`           |
-| `^ads\.;querytype=AAAA` | plus `qtype = ["AAAA"]`                 |
-| `^ads\.;reply=NXDOMAIN` | plus `mode = "nxdomain"`                |
-| `^ads\.;reply=NODATA`   | plus `mode = "nodata"`                  |
-| `^ads\.;reply=IP`       | plus `mode = "address"` and the address |
-| `^ads\.;invert`         | plus `invert = true`                    |
+| Blocker line            | Becomes                                              |
+| ----------------------- | ---------------------------------------------------- |
+| `^ads\.`                | `pattern`, `action = "block"`                        |
+| `^ads\.;querytype=AAAA` | plus `qtype = ["AAAA"]`                              |
+| `^ads\.;reply=NXDOMAIN` | plus `mode = "nxdomain"`                             |
+| `^ads\.;reply=NODATA`   | plus `mode = "nodata"`                               |
+| `^ads\.;reply=IP`       | plus `mode = "address"` and the file's own addresses |
+| `^ads\.;invert`         | plus `invert = true`                                 |
 
 `reply=NODATA` needs a mode of its own. Ariadne's `zero` mode answers an address for A and
 AAAA, and NODATA answers no records at all. Mapping one onto the other changes what a rule
 does. Review found that, and `nodata` is the fourth mode in `04-blocking-responses.md`
 because of it.
 
-Two blocker constructs are refused on import rather than approximated. A negated query
-type, which a common blocker writes as `;querytype=!A`, has no field here. And any `reply=` value
-beyond the three above. A refused import names the line and changes nothing. That is
+`reply=IP` carries no address. It means the address that server answers with, and a rule here
+names its own: `blocked_of` refuses `mode = "address"` with neither `block_v4` nor `block_v6`
+beside it. So the import copies the two keys `blocking.toml` itself holds onto the rule, and it
+says which address the added rules answer with. Where the file names neither address, the import
+refuses and says to write one. Writing the mode alone builds a file the configuration check then
+refuses, with a message about a key the operator never typed. Found while implementing the table
+above, which promised "the address" without saying whose.
+
+Three blocker constructs are refused on import rather than approximated. A negated query
+type, which a common blocker writes as `;querytype=!A`, has no field here. Any `reply=` value
+beyond the three above. And a `;querytype=` word this build does not name, which covers two
+different things: `HTTPS` is a query type and the `TYPE65` form takes it, and `OTHER` is a
+blocker class rather than a type. One message names both ways out, because the line cannot say
+which it meant. A refused import names the line and changes nothing. That is
 better than a rule meaning less than the operator's old server made it mean.
+
+A modifier this reader does not know is refused for the same reason, and so is a second
+`;querytype=` or `;reply=` on one line. Two of one modifier is a line whose meaning this
+cannot decide, and deciding it silently is the approximation the paragraph above refuses.
+
+A rule the file already holds is counted rather than added, so a second run of the same list
+changes nothing. What makes two rules the same is every field a rule acts on. That is the
+pattern, the action, the query types as a set, the groups as a set, `invert`, the mode and its
+addresses. A missing key counts as its default, because a file that writes `action = "block"` and
+a file that leaves it out say the same thing. The note is not part of it: nothing reads a note.
+
+The groups are in that list, and leaving them out costs something. An imported rule names no
+group, so it covers the house, and a rule the file holds for one group is a different rule.
+Without the groups the import counts the narrow rule as this one, reports that nothing changed,
+and leaves every other group uncovered. Review found it. An address is compared as an address
+rather than as text, so `::1` and `0:0:0:0:0:0:0:1` are one address and not two rules.
+
+The bound on the rules of one revision is checked while the file is read, before a pattern
+compiles. The bound on the body is 4 mebibytes, which is two million lines. Compiling two million
+patterns under the state root's lock is a long wait for a refusal the first line already decided.
+A line the file holds twice is the same rule. It is skipped before it compiles, and it does not
+count toward the bound. The count of what the file already holds is of its entries rather than of
+the distinct rules among them. That is what the revision carries.
+
+A `regex` key that is neither a list of rules nor absent is refused. The configuration refuses
+such a file anyway, and writing over it passes the check and takes away what somebody typed.
 
 The import is one revision through the write path, all or nothing, like the other imports in
 `01-blocklist-engine.md`.
@@ -503,8 +540,12 @@ compiled sets are a function of them.
       found both, and `Patterns::matched` names the whole of it as the caller's part. Review then
       found the backslash of RFC 1035 section 5.1 no protection here. A pattern can start a match
       after it, so the escape became `%2e`.
-- [ ] `ariadne blocklist import regex`, with the five mappings, and a refusal for a negated query
-      type or an unknown `reply=` value. Its row goes in `manual/cli.md`.
+- [x] `ariadne blocklist import regex`, with the five mappings, and a refusal for a negated query
+      type or an unknown `reply=` value. Its row goes in `manual/cli.md`. The six mappings: the
+      table above counts the bare line as one. `reply=IP` takes the addresses the file holds,
+      because a rule with `mode = "address"` and no address of its own is refused. Review then
+      found the groups missing from what makes two rules the same. A rule for one group counted
+      as the house rule the operator was importing.
 - [ ] `ariadne regex-test`, both forms, read-only, with its row in `manual/cli.md`.
 - [x] `block_origin = "regex"` and the pattern in `block_rule`, cleared with `store_names`.
 - [ ] `manual/blocking.md` gains a section on patterns, the inversion hazard, `regex-test`, and

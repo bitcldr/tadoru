@@ -180,6 +180,9 @@ them.
 ariadne blocklist import allow ./allowlist.txt
 ariadne blocklist import block ./blocklist.txt
 
+# Read a blocker regex list into your pattern rules.
+ariadne blocklist import regex ./regex.list
+
 # Read from a pipe instead of a file.
 grep -v '^#' ./old-allow-list.txt | ariadne blocklist import allow -
 
@@ -190,7 +193,7 @@ ariadne blocklist export block > blocklist.txt
 
 | Command                  | Arguments                    | Options |
 | ------------------------ | ---------------------------- | ------- |
-| `import <which> <file>`  | `allow` or `block`, and a path or `-` | |
+| `import <which> <file>`  | `allow`, `block` or `regex`, and a path or `-` | |
 | `export <which>`         | `allow` or `block`           |         |
 | `blocklist status`       | A list id, or none for all of them | |
 | `blocklist refresh`      | A list id                    |         |
@@ -245,6 +248,24 @@ that is somebody's real mapping and not a rule. An Adblock Plus rule such as
 
 Each list holds 10,000 entries, and one file of names holds 4 mebibytes. An import that would
 pass either says so and writes nothing.
+
+`import regex` reads a blocker regex list into your pattern rules instead. Each line becomes
+one rule: the pattern, then the `;querytype=`, `;reply=` and `;invert` modifiers. A blank line
+and a `#` comment are skipped. One revision carries 200 pattern rules.
+
+`;reply=NXDOMAIN` and `;reply=NODATA` become that rule's answer. `;reply=IP` answers the
+address `block_v4` or `block_v6` holds, and the import refuses the file where `blocking.toml`
+names neither. A negated query type such as `;querytype=!A` is refused, because no rule here
+says "every type except this one". Any other `;reply=` value is refused, and so is any other
+modifier. A refusal names the line, and nothing is imported.
+
+A query type this build does not name by word is refused as well. Write the number form, such
+as `;querytype=TYPE65` for HTTPS. A common blocker's `;querytype=OTHER` has no form here, because it is
+a class of query rather than a type.
+
+An import adds a rule the file does not hold yet. The pattern, the action, the query types, the
+groups, `invert` and the answer together decide whether two rules are one rule. So a rule you
+wrote for one group stays, and the imported rule covers every group beside it.
 
 An import needs `blocking.toml` in the config root to be what the configuration holds. They
 differ after an edit nobody applied, and the refusal names the revision and says to run
