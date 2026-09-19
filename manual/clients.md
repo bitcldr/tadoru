@@ -13,8 +13,8 @@ addresses = ["192.168.1.42"]
 The watcher notices the save, and a query a moment later carries the name. There is no restart.
 [configuration.md](configuration.md) has every key this file takes, with its range.
 
-A name changes no answer yet. It is a label on a row today, and a policy per client is what a
-later release adds.
+A name also decides what this server blocks for that machine. The entry joins a group, and a
+group is a blocking policy. "Groups" below has the two machines on two policies.
 
 ## The three ways to recognize a client
 
@@ -61,6 +61,121 @@ stops reading as `guest-network`.
 `default` is the client of every query the file does not name, and no entry declares it. A
 server with no `clients.toml` names every query `default`, and so does a file with no
 `[[client]]` in it.
+
+## Groups
+
+A group is a blocking policy with a name, and every client is in one group. The group says which
+blocklists apply, which names you allow or block for those machines alone, and what a blocked
+answer looks like for them.
+
+```toml
+# ./data/config/clients.toml
+[[client]]
+name = "kids-tablet"
+addresses = ["192.168.1.42"]
+group = "kids"
+
+[[client]]
+name = "work-laptop"
+addresses = ["192.168.1.50"]
+group = "trusted"
+
+[[group]]
+name = "kids"
+sources = ["hagezi-pro"]
+block = ["socialmedia.example"]
+mode = "nxdomain"
+
+[[group]]
+name = "trusted"
+sources = "all"
+blocking = false
+```
+
+Those two groups behave differently on one server in the same second. The tablet gets NXDOMAIN
+for a name the strict list holds. The laptop gets the real answer for that same name, because
+nothing is tested for it at all.
+
+A client names its group and a group never names its clients. You add a machine in one place,
+and the policy you wrote once stays where you wrote it.
+
+A client with no `group` key is in the group `default`. Every server has that group, and it uses
+every enabled source with the blocked answer `blocking.toml` gives. Write a `[[group]]` named
+`default` to change it, and the whole house moves without one edit to one client entry.
+
+## Which lists a group uses
+
+`sources` says which, and every group needs the key.
+
+```toml
+sources = "all"            # every enabled source, and the ones you add later
+sources = ["hagezi-pro"]   # this one only
+sources = []               # no lists
+```
+
+`all` is a value rather than the absence of the key. A group on `all` follows a source you add
+tomorrow, and a group that names ids keeps the set you tuned. The key is required even where
+`blocking = false`, so turning that group back on takes one line.
+
+A group carries its own `block` and `allow` names too, up to 1000 of each, and each name covers
+the names under it. `mode`, `block_v4` and `block_v6` say what this group answers for a blocked
+name. A group that writes none of those three takes the answer `blocking.toml` gives.
+[configuration.md](configuration.md) has every group key with its bounds.
+
+`blocking = false` and `sources = []` are two different switches. `blocking = false` tests
+nothing: no list, no entry at the top of `blocking.toml`, and none of the group's own names.
+`sources = []` drops the lists and keeps every name an operator typed, the group's own and the
+ones in `blocking.toml`.
+
+## What a query is tested against
+
+Five steps, in this order. The first step that answers ends the test.
+
+1. The disable switch. Blocking turned off answers the query normally.
+2. The `bypass` list of `blocking.toml`, by the address that asked.
+3. The client's group. A group with `blocking = false` answers normally.
+4. Allow, narrowest first: the group's own `allow` names, then the `[[allow]]` entries at the top
+   of `blocking.toml`, then the allow rules inside the group's sources that carry
+   `exceptions = "global"`.
+5. Block: the group's own `block` names, then the `[[block]]` entries at the top of
+   `blocking.toml`, then the group's sources in the order the group names them.
+
+So a group's `allow` name beats a `block` entry in `blocking.toml`. That entry is what applies
+where nothing more specific does, and the group name is more specific: this name, for these
+machines. The order inside step 5 changes no answer, because a block is a block. It decides which
+rule the log row names, and your own entry comes before a list.
+
+A blocked row names the group whose policy applied, and `default` where no `[[group]]` claimed
+the client. [query-log.md](query-log.md) has that column and the three beside it.
+
+## Renaming a source
+
+Two files name one source, so a rename takes three steps in this order.
+
+1. Add the new id in `blocking.toml`.
+2. Switch the groups in `clients.toml` to the new id.
+3. Delete the old id from `blocking.toml`.
+
+The watcher makes one revision per file it sees change. Delete the old id first, and one
+revision has a group naming an id that is gone, which the server refuses.
+[troubleshooting.md](troubleshooting.md) has that refusal and what it prints.
+
+## Reading the policy back
+
+`GET /api/clients` answers the clients and the groups of the revision the server is running.
+
+```bash
+S=./data/run/api.sock
+A="authorization: Bearer $TOK"
+
+curl -s --unix-socket $S -H "$A" http://localhost/api/clients | jq
+```
+
+Each client answers its name and its group. Each group answers `sources` as you wrote it, which
+is `all` or `named`, beside `resolved_sources`, which is the ids it uses right now. Those two
+differ for a group on `all`, because that group follows the next source you add. Any role reads
+this route, because it answers policy and no query. [api.md](api.md) has the answer field by
+field.
 
 ## Reading the name back
 
@@ -128,6 +243,12 @@ Two clients cannot name one selector. That covers one address, one subnet, and o
 `arrived_on` address. It also covers one address written once bare and once as a whole subnet,
 such as `10.0.0.1` and `10.0.0.1/32`. A name is one client too, so one name twice is refused,
 and so is a client called `default`.
+
+A group has refusals of its own. One group name twice, `default` counted. A `[[group]]` with no
+`sources` key, or a `sources` word that is not `all`. One source id twice in one group. More than
+64 groups, counting `default`. A `group` key on a client that no `[[group]]` in the file declares.
+One refusal reads both files, which is a group naming a source `blocking.toml` does not define,
+and `ariadne config validate clients.toml` cannot see that one.
 
 A selector that cannot mean what it says is refused as well. A `/0` subnet is one, because
 that is what `default` already means. A link-local IPv6 address is another, and so is a subnet

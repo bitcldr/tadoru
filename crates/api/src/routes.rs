@@ -53,6 +53,7 @@ pub fn router() -> Router<ApiState> {
         .route("/session", post(log_in).delete(log_out))
         .route("/tokens", get(list_tokens).post(create_token))
         .route("/tokens/{token}", axum::routing::delete(revoke_token))
+        .route("/clients", get(clients))
         .route("/queries", get(queries))
         .route("/queries/redact", post(redact))
         .route("/blocking/sources", get(blocking_sources))
@@ -88,6 +89,7 @@ pub const PATHS: &[&str] = &[
     "/api/session",
     "/api/tokens",
     "/api/tokens/{token}",
+    "/api/clients",
     "/api/queries",
     "/api/queries/redact",
     "/api/stats/hourly",
@@ -2579,6 +2581,169 @@ async fn log_out(State(state): State<ApiState>, headers: HeaderMap) -> axum::res
         .into_response()
 }
 
+/// The clients and the groups of the running revision.
+///
+/// Two lists, and a client carries the name of its group rather than a copy of the policy. To read
+/// what one machine is tested against, take its `group` and find that name in `groups`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ClientPolicy {
+    /// Every client this revision names, `default` first.
+    pub clients: Vec<ClientRow>,
+    /// Every group this revision holds, `default` first.
+    pub groups: Vec<ClientGroup>,
+}
+
+/// One client, and the group whose policy applies to it.
+///
+/// The selectors are not here. This answers what a query gets, which is a name for a log row and a
+/// group. Read `clients.toml` for the addresses that pick the name.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ClientRow {
+    /// The name a log row carries. `default` is the client every unmatched query gets.
+    pub name: String,
+    /// The group this client joined, or `default` where it named none.
+    pub group: String,
+}
+
+/// One group, as the running revision holds it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ClientGroup {
+    /// What the group is called, which is what a blocked row carries in `block_group`.
+    pub name: String,
+    /// What the file wrote: `all` for `sources = "all"`, or `named` for a list of ids.
+    pub sources: String,
+    /// Which sources that is in this revision, in the order they are tried.
+    ///
+    /// Beside the word rather than instead of it. `all` follows a source added tomorrow and a
+    /// list does not, so an answer holding the resolved list alone cannot say whether the next
+    /// revision changes this group.
+    pub resolved_sources: Vec<String>,
+    /// Whether anything is tested for this group at all. `false` blocks nothing, including the
+    /// names the group itself names.
+    pub blocking: bool,
+    /// How many names of its own this group blocks, above the baseline entries.
+    pub blocks: usize,
+    /// How many names of its own this group allows.
+    pub allows: usize,
+    /// What a blocked answer is for this group: `zero`, `nodata`, `nxdomain` or `address`.
+    ///
+    /// Absent where the group names no mode, and then the `blocking.toml` answer applies. This is
+    /// the group's own setting rather than the answer resolved out of the two files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// The IPv4 address this group answers with, where its mode is `address`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_v4: Option<String>,
+    /// The IPv6 address this group answers with, where its mode is `address`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_v6: Option<String>,
+}
+
+/// The clients and the groups the server is running.
+///
+/// Role: any role. This is policy rather than content: it says which machines a name is grouped
+/// with, and no query, no name and no address of a query.
+///
+/// A caller needs a credential here. The socket alone does not admit a reader.
+#[utoipa::path(
+    get,
+    path = "/api/clients",
+    tag = "clients",
+    responses(
+        (
+            status = 200,
+            body = ClientPolicy,
+            description = "The clients and the groups of the running revision",
+            headers(("etag" = String, description = "The revision this answer is from. Send it back as If-Match to write against it")),
+            example = json!({"clients": [{"name": "default", "group": "default"}, {"name": "kids-tablet", "group": "kids"}], "groups": [{"name": "default", "sources": "all", "resolved_sources": ["hagezi-pro"], "blocking": true, "blocks": 0, "allows": 0}, {"name": "kids", "sources": "named", "resolved_sources": ["hagezi-pro"], "blocking": true, "blocks": 2, "allows": 1, "mode": "nxdomain"}]}),
+        ),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+    ),
+)]
+async fn clients(State(state): State<ApiState>, headers: HeaderMap) -> axum::response::Response {
+    // A credential, and not the kernel's word on the socket. ADR-025 admits the peer credential for
+    // the configuration routes and the revisions routes and says "for nothing else", and ADR-031
+    // extended it to the blocklist routes "and for no other route this phase adds". This route is
+    // one this phase adds. The workflow those two decisions were written for is a command reaching
+    // a running server, and no command reads this route yet: the command that wants it is where
+    // that extension belongs, with the workflow in front of it. A plain comment rather than a doc
+    // comment, because this reasoning is for whoever changes the code (`06-client-groups.md`).
+    if let Err(problem) = auth::reader(&state, &headers, now_seconds()) {
+        return problem.into_response();
+    }
+
+    // From the snapshot, so this answers the policy the query path is using rather than the text
+    // on disk, the same as every other read here.
+    let snapshot = state.live.snapshot();
+    // What `sources = "all"` means in this revision. Every source `blocking.toml` defines, in the
+    // order the file wrote them, which is the order the binary builds the keys in
+    // (`build_groups` in `ariadne/src/main.rs`).
+    let every: Vec<String> = snapshot
+        .blocking
+        .sources()
+        .iter()
+        .map(|source| String::from(source.id().as_str()))
+        .collect();
+    let groups: Vec<ClientGroup> = snapshot
+        .clients
+        .groups()
+        .iter()
+        .map(|group| ClientGroup {
+            name: String::from(group.name.as_str()),
+            sources: String::from(match group.sources {
+                config::clients::Selection::AllEnabled => "all",
+                config::clients::Selection::Only(_) => "named",
+            }),
+            resolved_sources: match &group.sources {
+                config::clients::Selection::AllEnabled => every.clone(),
+                // Every id here names a source this revision defines, because a group naming one
+                // nothing defines is a refused revision.
+                config::clients::Selection::Only(named) => {
+                    named.iter().map(|id| String::from(id.as_str())).collect()
+                }
+            },
+            blocking: group.blocking,
+            blocks: group.entries.block_rules(),
+            allows: group.entries.allow_rules(),
+            mode: group.blocked.map(|blocked| String::from(blocked.mode())),
+            block_v4: group
+                .blocked
+                .and_then(|blocked| blocked.v4())
+                .map(|four| four.to_string()),
+            block_v6: group
+                .blocked
+                .and_then(|blocked| blocked.v6())
+                .map(|six| six.to_string()),
+        })
+        .collect();
+    let clients: Vec<ClientRow> = snapshot
+        .clients
+        .clients()
+        .pairs()
+        .map(|(name, group)| ClientRow {
+            name: String::from(name.as_str()),
+            // The name of that group, or `default` for an id the group list does not hold. One
+            // file is checked as one value, so a published snapshot cannot disagree with itself.
+            // `pipeline::Groups::at` answers the same way for an id past its end, so this answers
+            // what the query path does to that client rather than a refusal about it.
+            group: String::from(
+                snapshot
+                    .clients
+                    .group(group)
+                    .map_or(ariadne_core::GroupName::default_group(), |found| {
+                        found.name.clone()
+                    })
+                    .as_str(),
+            ),
+        })
+        .collect();
+    let revision = snapshot.revision;
+    drop(snapshot);
+
+    tagged(revision, Json(ClientPolicy { clients, groups }))
+}
+
 /// What a range query asks for.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 pub struct Range {
@@ -4078,6 +4243,7 @@ fn now_seconds() -> i64 {
         create_token,
         revoke_token,
         set_password,
+        clients,
         queries,
         redact,
         hourly,
@@ -4097,6 +4263,9 @@ fn now_seconds() -> i64 {
         Accepting,
         BlockingState,
         SetBlockingState,
+        ClientPolicy,
+        ClientRow,
+        ClientGroup,
         Revision,
         Applied,
         Problem,
@@ -5685,6 +5854,7 @@ mod tests {
             ("PATCH", "/api/accounts/alice"),
             ("DELETE", "/api/accounts/alice"),
             ("GET", "/api/accounts/history"),
+            ("GET", "/api/clients"),
         ] {
             let (status, body) = call(&router, bare(method, path)).await;
             assert_eq!(
@@ -6931,6 +7101,169 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         assert_eq!(call(&router, revoke).await.0, StatusCode::NO_CONTENT);
+    }
+
+    /// The revision this test publishes: two sources, two groups, and two clients.
+    ///
+    /// Built here rather than written to the config root, because this is a test about the
+    /// answer and `adopt` in the fixture has already taken one generation.
+    fn house() -> config::Snapshot {
+        let blocking = config::Blocking::from_text(
+            "[[source]]\nid = \"strict\"\nurl = \"https://lists.example.com/a\"\n\
+             [[source]]\nid = \"extra\"\nurl = \"https://lists.example.com/b\"\n",
+            std::path::Path::new("/etc/ariadne/blocking.toml"),
+        )
+        .expect("a checked blocking file");
+        let clients = config::clients::from_text(
+            "[[group]]\nname = \"kids\"\nsources = [\"strict\"]\nmode = \"nxdomain\"\n\
+             block = [\"games.example.net\"]\nallow = [\"school.example.org\"]\n\
+             [[group]]\nname = \"guests\"\nsources = \"all\"\nblocking = false\n\
+             [[client]]\nname = \"kids-tablet\"\naddresses = [\"192.0.2.10\"]\ngroup = \"kids\"\n\
+             [[client]]\nname = \"desk\"\naddresses = [\"192.0.2.11\"]\n",
+            std::path::Path::new("/etc/ariadne/clients.toml"),
+        )
+        .expect("a checked clients file");
+        config::Snapshot::new(
+            7,
+            config::Node::default(),
+            config::Server::default(),
+            blocking,
+            clients,
+        )
+    }
+
+    /// The clients answer names every client with its group, and every group with the sources
+    /// it resolves to.
+    ///
+    /// The point of the route: an operator asking "which policy is this machine under" gets one
+    /// read rather than two files and the resolution in their head
+    /// (`06-client-groups.md`).
+    #[tokio::test]
+    async fn the_clients_answer_names_every_group_and_what_it_uses() {
+        let (_dir, state, _manager, _token) = crate::testing::served();
+        let live = std::sync::Arc::clone(&state.live);
+        let router = crate::router(state);
+        live.publish(house());
+
+        let (status, body) = call(&router, get("/api/clients")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+
+        // `default` first in both lists, because that is the order the ids number them.
+        let clients = answered["clients"].as_array().expect("clients");
+        assert_eq!(clients.len(), 3, "{body}");
+        assert_eq!(clients[0]["name"], "default");
+        assert_eq!(clients[0]["group"], "default");
+        assert_eq!(clients[1]["name"], "kids-tablet");
+        assert_eq!(clients[1]["group"], "kids");
+        // A client that named no group is in `default`, and the answer says so rather than
+        // leaving the field out.
+        assert_eq!(clients[2]["name"], "desk");
+        assert_eq!(clients[2]["group"], "default");
+
+        let groups = answered["groups"].as_array().expect("groups");
+        assert_eq!(groups.len(), 3, "{body}");
+        // The default group nothing declared: every source, and no entries of its own.
+        assert_eq!(groups[0]["name"], "default");
+        assert_eq!(groups[0]["sources"], "all");
+        assert_eq!(groups[0]["resolved_sources"][0], "strict");
+        assert_eq!(groups[0]["resolved_sources"][1], "extra");
+        assert_eq!(groups[0]["blocking"], true);
+        assert_eq!(groups[0]["blocks"], 0);
+        // No mode of its own, so the `blocking.toml` answer applies and the field is absent.
+        // `get` rather than an index, because indexing a missing key also reads as null.
+        assert!(groups[0].get("mode").is_none(), "{body}");
+
+        // The named group resolves to the one source it named, and not to the other one.
+        assert_eq!(groups[1]["name"], "kids");
+        assert_eq!(groups[1]["sources"], "named");
+        assert_eq!(
+            groups[1]["resolved_sources"],
+            serde_json::json!(["strict"]),
+            "a named list is the list, and `extra` is not in it"
+        );
+        assert_eq!(groups[1]["blocks"], 1);
+        assert_eq!(groups[1]["allows"], 1);
+        assert_eq!(groups[1]["mode"], "nxdomain");
+        // `nxdomain` answers with no address, so neither address field is there.
+        assert!(groups[1].get("block_v4").is_none(), "{body}");
+        assert!(groups[1].get("block_v6").is_none(), "{body}");
+
+        // `blocking = false` reads as false while the group still names sources. The two are
+        // separate keys, and an answer that hid the list would look like `sources = []`.
+        assert_eq!(groups[2]["name"], "guests");
+        assert_eq!(groups[2]["blocking"], false);
+        assert_eq!(groups[2]["sources"], "all");
+        assert_eq!(groups[2]["resolved_sources"][1], "extra");
+
+        // The revision it answered under, like every other read here.
+        let response = router
+            .clone()
+            .oneshot(get("/api/clients"))
+            .await
+            .expect("an answer");
+        assert_eq!(
+            response
+                .headers()
+                .get(header::ETAG)
+                .and_then(|value| value.to_str().ok()),
+            Some("\"7\"")
+        );
+    }
+
+    /// An address mode answers with the addresses, so a caller reads the whole policy.
+    ///
+    /// The word alone cannot say which address, and three variants of `Blocked` spell
+    /// `address`. Found by review of the first version, which answered the word and dropped the
+    /// addresses.
+    #[tokio::test]
+    async fn a_group_answering_an_address_names_it() {
+        let (_dir, state, _manager, _token) = crate::testing::served();
+        let live = std::sync::Arc::clone(&state.live);
+        let router = crate::router(state);
+        let clients = config::clients::from_text(
+            "[[group]]\nname = \"kids\"\nsources = []\nmode = \"address\"\n\
+             block_v4 = \"192.0.2.1\"\nblock_v6 = \"2001:db8::1\"\n",
+            std::path::Path::new("/etc/ariadne/clients.toml"),
+        )
+        .expect("a checked clients file");
+        live.publish(config::Snapshot::new(
+            8,
+            config::Node::default(),
+            config::Server::default(),
+            config::Blocking::default(),
+            clients,
+        ));
+
+        let (status, body) = call(&router, get("/api/clients")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let kids = &answered["groups"][1];
+        assert_eq!(kids["name"], "kids");
+        assert_eq!(kids["mode"], "address");
+        assert_eq!(kids["block_v4"], "192.0.2.1");
+        assert_eq!(kids["block_v6"], "2001:db8::1");
+        // `sources = []` is a named list of nothing, which is not the same as `all`.
+        assert_eq!(kids["sources"], "named");
+        assert_eq!(kids["resolved_sources"], serde_json::json!([]));
+    }
+
+    /// A viewer reads the policy. The route changes nothing, so a reader role is the whole bar.
+    ///
+    /// The test above it holds an administrator, and a route that took nobody but an
+    /// administrator would pass it. Found by review. The stranger with no credential is refused
+    /// in `a_request_without_credentials_is_refused`, which lists this route.
+    #[tokio::test]
+    async fn a_viewer_reads_the_client_policy() {
+        let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
+        let live = std::sync::Arc::clone(&state.live);
+        let router = crate::router(state);
+        live.publish(house());
+
+        let (status, body) = call(&router, get("/api/clients")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(answered["clients"][1]["group"], "kids", "{body}");
     }
 
     /// The query log answers a range, filters by client, and pages. Every role

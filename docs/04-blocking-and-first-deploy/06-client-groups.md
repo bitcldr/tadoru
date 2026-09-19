@@ -483,10 +483,16 @@ carried the name the operator asked not to store.
       the redaction. `state::telemetry::Column::Client` covers the group as well as the address
       and the client name. The metric label reads `(hidden)` with the switch off. Review found
       the first version holding the request path alone.
-- [ ] `GET /api/clients` answering clients and groups, with each group's resolved source list and
-      its `Selection` as written.
-- [ ] `manual/clients.md` explains groups, the order, `blocking = false`, the rename sequence,
-      and the two-group example from the exit criteria.
+- [x] `GET /api/clients` answering clients and groups, with each group's resolved source list and
+      its `Selection` as written. Two lists rather than a tree, because a tree repeats one policy
+      under every machine that holds it. The word beside the list is `all` or `named`: the
+      resolved ids alone cannot say whether the next revision changes the group. A reader role is
+      enough. `Blocked::mode`, `Blocked::v4` and `Blocked::v6` in `core` are what keep this route
+      and `config`'s render of `blocking.toml` spelling one setting one way.
+- [x] `manual/clients.md` explains groups, the order, `blocking = false`, the rename sequence,
+      and the two-group example from the exit criteria. The key tables stay in
+      `manual/configuration.md`, and the refusal messages stay in `manual/troubleshooting.md`.
+      Both pages had them already, so this page points at them rather than copying them.
 
 ## Testing
 

@@ -47,6 +47,7 @@ const GROUPS: &[&str] = &[
     "health",
     "session",
     "configuration",
+    "clients",
     "revisions",
     "accounts",
     "tokens",

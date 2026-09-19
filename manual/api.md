@@ -505,6 +505,68 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 }
 ```
 
+## Clients
+
+### GET /api/clients
+
+The clients and the groups the server is running.
+
+Role: any role. This is policy rather than content: it says which machines a name is grouped
+with, and no query, no name and no address of a query.
+
+A caller needs a credential here. The socket alone does not admit a reader.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`ClientPolicy`](#schema-clientpolicy) as `application/json` | The clients and the groups of the running revision. Carries `etag`. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/clients
+```
+
+```json
+{
+  "clients": [
+    {
+      "group": "default",
+      "name": "default"
+    },
+    {
+      "group": "kids",
+      "name": "kids-tablet"
+    }
+  ],
+  "groups": [
+    {
+      "allows": 0,
+      "blocking": true,
+      "blocks": 0,
+      "name": "default",
+      "resolved_sources": [
+        "hagezi-pro"
+      ],
+      "sources": "all"
+    },
+    {
+      "allows": 1,
+      "blocking": true,
+      "blocks": 2,
+      "mode": "nxdomain",
+      "name": "kids",
+      "resolved_sources": [
+        "hagezi-pro"
+      ],
+      "sources": "named"
+    }
+  ]
+}
+```
+
 ## Revisions
 
 ### GET /api/revisions
@@ -1364,6 +1426,52 @@ What to change about an account. Anything left out is left alone.
 | `display` | string | no | The name to show, at most 128 characters and no control characters. An empty string clears it. |
 | `name` | string | no | A new name: lower case letters, digits, and `-` `_` `.`, at most 64 characters. The tokens and the sessions stay, because they hang off the identifier rather than the name. |
 | `role` | string | no | A new role: `admin`, `operator` or `viewer`. |
+
+<a id="schema-clientgroup"></a>
+
+### ClientGroup
+
+One group, as the running revision holds it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allows` | integer | yes | How many names of its own this group allows. |
+| `block_v4` | string | no | The IPv4 address this group answers with, where its mode is `address`. |
+| `block_v6` | string | no | The IPv6 address this group answers with, where its mode is `address`. |
+| `blocking` | boolean | yes | Whether anything is tested for this group at all. `false` blocks nothing, including the names the group itself names. |
+| `blocks` | integer | yes | How many names of its own this group blocks, above the baseline entries. |
+| `mode` | string | no | What a blocked answer is for this group: `zero`, `nodata`, `nxdomain` or `address`. Absent where the group names no mode, and then the `blocking.toml` answer applies. This is the group's own setting rather than the answer resolved out of the two files. |
+| `name` | string | yes | What the group is called, which is what a blocked row carries in `block_group`. |
+| `resolved_sources` | array of string | yes | Which sources that is in this revision, in the order they are tried. Beside the word rather than instead of it. `all` follows a source added tomorrow and a list does not, so an answer holding the resolved list alone cannot say whether the next revision changes this group. |
+| `sources` | string | yes | What the file wrote: `all` for `sources = "all"`, or `named` for a list of ids. |
+
+<a id="schema-clientpolicy"></a>
+
+### ClientPolicy
+
+The clients and the groups of the running revision.
+
+Two lists, and a client carries the name of its group rather than a copy of the policy. To read
+what one machine is tested against, take its `group` and find that name in `groups`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `clients` | array of [`ClientRow`](#schema-clientrow) | yes | Every client this revision names, `default` first. |
+| `groups` | array of [`ClientGroup`](#schema-clientgroup) | yes | Every group this revision holds, `default` first. |
+
+<a id="schema-clientrow"></a>
+
+### ClientRow
+
+One client, and the group whose policy applies to it.
+
+The selectors are not here. This answers what a query gets, which is a name for a log row and a
+group. Read `clients.toml` for the addresses that pick the name.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `group` | string | yes | The group this client joined, or `default` where it named none. |
+| `name` | string | yes | The name a log row carries. `default` is the client every unmatched query gets. |
 
 <a id="schema-created"></a>
 
