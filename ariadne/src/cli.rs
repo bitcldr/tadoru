@@ -911,6 +911,277 @@ fn blocking_online(
     say_switch(&answer.body)
 }
 
+/// Say what one pattern does to the names after it, reading no file.
+///
+/// The pattern becomes a real rule and the names go through the real matcher. So a pattern this
+/// refuses is a pattern `blocking.toml` refuses, and a name this matches is a name the same rule
+/// matches in the server. Whether the query loses the name is a longer question, because a list,
+/// an allow rule, the kill switch and a `bypass` client all speak as well. A test that compared
+/// the two texts itself answers about this function rather than about the server
+/// (`07-regex-rules.md`).
+pub fn regex_pattern(words: &[String], qtype: &str, invert: bool) -> std::process::ExitCode {
+    reported(one_pattern(words, qtype, invert))
+}
+
+/// Say what the pattern rules of the running revision do to these names, group by group.
+///
+/// Read-only, and it takes no lock. It reads the pointer and the generation directory the way
+/// `show` does, so it answers while the server runs and it changes nothing in a state root this
+/// process has no business writing to.
+pub fn regex_running(roots: &Roots, words: &[String], qtype: &str) -> std::process::ExitCode {
+    reported(running_patterns(roots, words, qtype))
+}
+
+/// Print the report, or the refusal, and say which of the two it was.
+///
+/// The two forms build their whole report before anything prints it, so a test reads what an
+/// operator reads. A version that printed as it went could only be tested by what it refused,
+/// which is the half of this command that matters least.
+fn reported(report: Result<String, String>) -> std::process::ExitCode {
+    match report {
+        Ok(text) => {
+            print!("{text}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(problem) => {
+            eprintln!("ariadne regex-test: {problem}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn one_pattern(words: &[String], qtype: &str, invert: bool) -> Result<String, String> {
+    let qtype = qtype_of(qtype)?;
+    let Some((pattern, names)) = words.split_first() else {
+        return Err(String::from(
+            "takes a pattern and then the names to test it against",
+        ));
+    };
+    if names.is_empty() {
+        return Err(format!(
+            "names the pattern {pattern} and no name to test it against. Write the names after \
+             it, or ask the running configuration with --running"
+        ));
+    }
+
+    let mut rule = blocklist::RegexRule::new(0, pattern.clone(), blocklist::Action::Block);
+    rule.invert = invert;
+    // The rule's own check first, because it names the pattern and the limit it passed. The
+    // compile below says only that a set would not build.
+    rule.check()
+        .map_err(|problem| format!("{pattern} is not a rule this server can use: {problem}"))?;
+    let group = ariadne_core::GroupName::default_group();
+    let set = blocklist::Patterns::compile(
+        [std::sync::Arc::new(rule)],
+        blocklist::Action::Block,
+        &group,
+    )
+    .map_err(|problem| format!("{pattern} is not a rule this server can use: {problem}"))?;
+
+    let kind = match invert {
+        true => "an inverted block rule",
+        false => "a block rule",
+    };
+    let mut report = format!("{pattern} as {kind} for query type {qtype}\n");
+    for name in names {
+        let text = escaped_name(name)?;
+        let answer = match set.matched(&text, qtype).is_some() {
+            true => "blocked",
+            false => "not blocked",
+        };
+        report.push_str(&format!("  {name}: {answer}\n"));
+    }
+    Ok(report)
+}
+
+fn running_patterns(roots: &Roots, words: &[String], qtype: &str) -> Result<String, String> {
+    let qtype = qtype_of(qtype)?;
+    if words.is_empty() {
+        return Err(String::from("takes the names to ask about"));
+    }
+
+    let generations = config::Generations::new(&roots.state.path);
+    let revision = generations
+        .current()
+        .map_err(|error| error.to_string())?
+        .ok_or("there is no configuration yet: nothing has been adopted")?;
+    let files = generations
+        .files(revision)
+        .map_err(|error| error.to_string())?;
+    // A file a revision does not hold is a file nobody wrote, which is no rules and the default
+    // group. Both files are optional, and this is the same answer the readers give for one that
+    // is not on disk.
+    let text = |name: &str| {
+        files
+            .get(&PathBuf::from(name))
+            .map(|(contents, _)| String::from_utf8_lossy(contents).into_owned())
+    };
+    // The path under the config root rather than the bare file name. A `path` source is resolved
+    // against the parent of the file it was named in, so a bare name points that at the current
+    // directory. Found by review.
+    let blocking = match text(config::blocking::FILE) {
+        Some(text) => {
+            config::Blocking::from_text(&text, &roots.config.path.join(config::blocking::FILE))
+                .map_err(|error| error.to_string())?
+        }
+        None => config::Blocking::default(),
+    };
+    let clients = match text(config::clients::FILE) {
+        Some(text) => {
+            config::clients::from_text(&text, &roots.config.path.join(config::clients::FILE))
+                .map_err(|error| error.to_string())?
+        }
+        None => config::clients::Checked::default(),
+    };
+    // The same builder the validator runs, so the sets here are the sets the server holds. The
+    // config root is the argument it names a refusal with, and nothing under it is read.
+    let per_group = config::patterns::compile(&roots.config.path, &blocking, &clients)
+        .map_err(|error| error.to_string())?;
+
+    // The second line is said once, because the lines below are about the pattern rules and a
+    // reader who takes them for the whole decision reads them wrong. A name list can block a
+    // name no pattern matches, and a name a list blocked keeps the list's answer rather than the
+    // rule's. Review found the first version claiming the rule's answer for that case
+    // (`04-blocking-and-first-deploy/06-client-groups.md`).
+    let mut report = format!(
+        "revision {revision}, query type {qtype}\nthis reads the pattern rules only, and a name \
+         list can block or allow a name on its own\n"
+    );
+    for name in words {
+        let text = escaped_name(name)?;
+        report.push_str(&format!("{name}\n"));
+        // The group list rather than the compiled map, because a group carries two things the
+        // answer needs: whether it tests anything at all, and what its blocked answer is.
+        // `compile` writes one entry per group of this same revision, so a name it does not hold
+        // is a wiring error in this server rather than a configuration somebody wrote.
+        for group in clients.groups() {
+            let Some(sets) = per_group.get(&group.name) else {
+                report.push_str(&format!(
+                    "  {}: this build compiled no sets for the group\n",
+                    group.name
+                ));
+                continue;
+            };
+            // A group with `blocking = false` tests nothing, so a rule that matches here is a
+            // rule the query path never reaches. Saying which rule would have matched is a lie
+            // about what the server does. Found by review.
+            if !group.blocking {
+                report.push_str(&format!(
+                    "  {}: nothing is tested, because the group sets blocking = false\n",
+                    group.name
+                ));
+                continue;
+            }
+            // The allow half first, because that is the order the query path asks in: an allow
+            // pattern is the last chance to cancel a block, and a block pattern cannot beat it.
+            let answer = if let Some(rule) = sets.allow.matched(&text, qtype) {
+                format!("allow rule {} matches", rule.pattern)
+            } else if let Some(rule) = sets.block.matched(&text, qtype) {
+                // "matches, and its answer is", rather than "blocked, and the server answers
+                // with". A name a list blocked already answers from that list, and the pattern
+                // below only matched. Both versions before this one said more than that. Found
+                // by review, twice.
+                format!(
+                    "block rule {} matches, and its answer is {}",
+                    rule.pattern,
+                    answer_for(rule, group, &blocking, qtype)
+                )
+            } else {
+                String::from("no pattern rule matches")
+            };
+            report.push_str(&format!("  {}: {answer}\n", group.name));
+        }
+    }
+    Ok(report)
+}
+
+/// What this rule answers for this group and this query type.
+///
+/// This rule rather than this server. The caller reaches here with a pattern that matched, and a
+/// name a list blocked first never reaches the pattern at all. So this is the answer of the rule
+/// it is given, and the report says so in those words.
+///
+/// The query type is here because the answer depends on it. A mode carries an address per family,
+/// and a question for the other family gets an empty answer rather than that address. A transfer
+/// is refused whatever the mode says, and `block_report` answers a TXT question ahead of the mode.
+/// A version of this that read the mode alone reported an address for every type, which review
+/// found.
+///
+/// It repeats the order of `pipeline`, which is the only place that builds the answer for real.
+/// Two copies of one order can differ, so a change there needs a change here. The alternative,
+/// asking `pipeline` for a synthesized message, needs a `Question` and a `Hit` that no offline
+/// command holds.
+fn answer_for(
+    rule: &blocklist::RegexRule,
+    group: &config::clients::GroupConfig,
+    blocking: &config::Blocking,
+    qtype: blocklist::RecordType,
+) -> String {
+    use blocklist::RecordType;
+
+    if matches!(qtype, RecordType::AXFR | RecordType::IXFR) {
+        return String::from("REFUSED, because this server transfers no zone for the name");
+    }
+    if blocking.block_report() && qtype == RecordType::TXT {
+        return String::from("a TXT record explaining the block, because block_report is on");
+    }
+    // Rule, then group, then global. The rule's own `mode` is the override, and a group that
+    // names none takes what `blocking.toml` says.
+    let answer = rule
+        .mode
+        .or(group.blocked)
+        .unwrap_or_else(|| blocking.blocked());
+    if answer == ariadne_core::Blocked::NxDomain {
+        return String::from("NXDOMAIN");
+    }
+    // The addresses per family, the way `pipeline` reads the mode. `Blocked::v4` is not this:
+    // `zero` answers the null address and reports no address of its own.
+    let (four, six) = match answer {
+        ariadne_core::Blocked::Zero => (
+            Some(std::net::Ipv4Addr::UNSPECIFIED.to_string()),
+            Some(std::net::Ipv6Addr::UNSPECIFIED.to_string()),
+        ),
+        ariadne_core::Blocked::NoData | ariadne_core::Blocked::NxDomain => (None, None),
+        ariadne_core::Blocked::V4(four) => (Some(four.to_string()), None),
+        ariadne_core::Blocked::V6(six) => (None, Some(six.to_string())),
+        ariadne_core::Blocked::Both(four, six) => (Some(four.to_string()), Some(six.to_string())),
+    };
+    let empty = String::from("an empty answer, which is NOERROR and no records");
+    match qtype {
+        RecordType::A => four.map_or(empty, |four| format!("the address {four}")),
+        RecordType::AAAA => six.map_or(empty, |six| format!("the address {six}")),
+        RecordType::ANY => match (four, six) {
+            (Some(four), Some(six)) => format!("the addresses {four} and {six}"),
+            (Some(four), None) => format!("the address {four}"),
+            (None, Some(six)) => format!("the address {six}"),
+            (None, None) => empty,
+        },
+        // Every other type gets an empty answer, whatever addresses the mode carries.
+        _ => empty,
+    }
+}
+
+/// One name as the matcher reads it: parsed, then escaped.
+///
+/// The escaped form rather than the text somebody typed, because that is what a pattern is
+/// tested against. A caller cannot pass the other one, because the escaping is a type
+/// (`blocklist::EscapedText`).
+fn escaped_name(name: &str) -> Result<blocklist::EscapedText, String> {
+    let held = blocklist::Name::new(name.as_bytes())
+        .map_err(|problem| format!("{name} is not a name: {problem}"))?;
+    Ok(blocklist::escaped_text_of(held.encoded()))
+}
+
+/// One query type, by word or by number.
+fn qtype_of(word: &str) -> Result<blocklist::RecordType, String> {
+    blocklist::RecordType::parse(word).ok_or_else(|| {
+        format!(
+            "{word} is not a query type this build names. Write a type such as A or AAAA, or the \
+             number form such as TYPE65"
+        )
+    })
+}
+
 /// A number and a unit, as seconds: `10m` is 600, `2h` is 7200, `600s` is 600.
 ///
 /// One letter, so a caller who means minutes cannot silently mean seconds. The bound on how
@@ -3406,8 +3677,7 @@ mod tests {
     /// `blocking.toml` with this text, through the write path, so the config root and the
     /// configuration hold the same file.
     fn applied(roots: &Roots, text: &str) {
-        let manager = open(roots).unwrap();
-        submit(&manager, config::blocking::FILE, text.to_string()).unwrap();
+        submitted(roots, config::blocking::FILE, text);
     }
 
     /// An import adds the names and leaves the rest of the file alone.
@@ -4004,6 +4274,301 @@ mod tests {
         );
         let blocking = config::blocking::Blocking::read(&file).unwrap();
         assert!(blocking.patterns().is_empty());
+    }
+
+    /// A pattern on the command line says which of the names it blocks.
+    #[test]
+    fn a_pattern_says_which_names_it_blocks() {
+        let words = words(&[
+            r"^ad[sx]?[0-9]*\.",
+            "ads.example.com",
+            "adx3.example.com",
+            "img.example.com",
+        ]);
+        let report = one_pattern(&words, "A", false).unwrap();
+        assert!(
+            report.contains("as a block rule for query type A"),
+            "{report}"
+        );
+        assert!(report.contains("  ads.example.com: blocked\n"), "{report}");
+        assert!(report.contains("  adx3.example.com: blocked\n"), "{report}");
+        assert!(
+            report.contains("  img.example.com: not blocked\n"),
+            "{report}"
+        );
+    }
+
+    /// An inverted rule blocks the names the pattern misses, which is the hazard this command
+    /// exists to show (`07-regex-rules.md`).
+    #[test]
+    fn an_inverted_pattern_blocks_what_it_does_not_match() {
+        let words = words(&[r"^school\.", "school.example.com", "ads.example.com"]);
+        let report = one_pattern(&words, "A", true).unwrap();
+        assert!(report.contains("an inverted block rule"), "{report}");
+        assert!(
+            report.contains("  school.example.com: not blocked\n"),
+            "{report}"
+        );
+        assert!(report.contains("  ads.example.com: blocked\n"), "{report}");
+    }
+
+    /// A pattern the engine cannot read is refused with the pattern in the message.
+    #[test]
+    fn a_pattern_that_does_not_compile_is_refused() {
+        let words = words(&[r"^ad[sx", "ads.example.com"]);
+        let said = one_pattern(&words, "A", false).expect_err("an unclosed class");
+        assert!(said.contains("^ad[sx"), "{said}");
+    }
+
+    /// A pattern with no name after it says what to write rather than printing nothing.
+    #[test]
+    fn a_pattern_with_no_name_says_what_to_write() {
+        let words = words(&[r"^ads\."]);
+        let said = one_pattern(&words, "A", false).expect_err("no name to test");
+        assert!(said.contains("--running"), "{said}");
+    }
+
+    /// A query type is read by word or by number, and an unknown word names the number form.
+    #[test]
+    fn a_query_type_is_read_by_word_or_by_number() {
+        let words = words(&[r"^ads\.", "ads.example.com"]);
+        let report = one_pattern(&words, "type65", false).unwrap();
+        assert!(report.contains("query type TYPE65"), "{report}");
+
+        let said = one_pattern(&words, "HTTPS", false).expect_err("a word this build lacks");
+        assert!(said.contains("TYPE65"), "{said}");
+    }
+
+    /// The running form names the rule, the group and what the answer becomes.
+    #[test]
+    fn the_running_form_names_the_rule_the_group_and_the_answer() {
+        let (_dir, roots) = adopted();
+        submitted(
+            &roots,
+            config::clients::FILE,
+            "[[group]]\nname = \"kids\"\nsources = \"all\"\n",
+        );
+        submitted(
+            &roots,
+            config::blocking::FILE,
+            "[[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"kids\"]\nmode = \
+             \"nxdomain\"\n\n[[regex]]\npattern = \"^track\\\\.\"\n",
+        );
+
+        let report = running_patterns(&roots, &words(&["ads.example.com"]), "A").unwrap();
+        assert!(report.contains("pattern rules only"), "{report}");
+        assert!(
+            report.contains("  kids: block rule ^ads\\. matches, and its answer is NXDOMAIN\n"),
+            "{report}"
+        );
+        // The rule named one group, so the other group holds it and no other rule matches.
+        assert!(
+            report.contains("  default: no pattern rule matches\n"),
+            "{report}"
+        );
+
+        // The rule for every group, and the answer the group decides. `zero` is the default, so
+        // an A question answers the null address.
+        let report = running_patterns(&roots, &words(&["track.example.com"]), "A").unwrap();
+        assert!(
+            report.contains(
+                "  default: block rule ^track\\. matches, and its answer is the address 0.0.0.0\n"
+            ),
+            "{report}"
+        );
+    }
+
+    /// The whole report of the running form, byte for byte, because that is what an operator reads.
+    ///
+    /// The other tests here read one line each, which passes a report whose shape nobody would
+    /// accept. Review asked for one exact read per form.
+    ///
+    /// Two groups, so the order is pinned as well as the lines. `default` comes first because the
+    /// report walks the group list, which is the order the ids number them. Reading the compiled
+    /// map instead would sort the groups by name.
+    #[test]
+    fn the_running_report_reads_as_a_whole() {
+        let (_dir, roots) = adopted();
+        submitted(
+            &roots,
+            config::clients::FILE,
+            "[[group]]\nname = \"aaa\"\nsources = \"all\"\n",
+        );
+        submitted(
+            &roots,
+            config::blocking::FILE,
+            "[[regex]]\npattern = \"^ads\\\\.\"\nmode = \"address\"\nblock_v4 = \"10.0.0.1\"\n",
+        );
+        let revision = config::Generations::new(&roots.state.path)
+            .current()
+            .unwrap()
+            .unwrap();
+
+        let report =
+            running_patterns(&roots, &words(&["ads.example.com", "img.example.com"]), "A").unwrap();
+        assert_eq!(
+            report,
+            format!(
+                "revision {revision}, query type A\nthis reads the pattern rules only, and a name \
+                 list can block or allow a name on its own\nads.example.com\n  default: block \
+                 rule ^ads\\. matches, and its answer is the address 10.0.0.1\n  aaa: block rule \
+                 ^ads\\. matches, and its answer is the address 10.0.0.1\nimg.example.com\n  \
+                 default: no pattern rule matches\n  aaa: no pattern rule matches\n"
+            )
+        );
+    }
+
+    /// The whole report of the first form, byte for byte.
+    #[test]
+    fn the_pattern_report_reads_as_a_whole() {
+        let words = words(&[r"^ads\.", "ads.example.com", "img.example.com"]);
+        assert_eq!(
+            one_pattern(&words, "A", false).unwrap(),
+            "^ads\\. as a block rule for query type A\n  ads.example.com: blocked\n  \
+             img.example.com: not blocked\n"
+        );
+    }
+
+    /// A report exits zero and a refusal exits non-zero, which is what a script reads.
+    #[test]
+    fn a_report_and_a_refusal_exit_differently() {
+        assert_eq!(
+            format!("{:?}", reported(Ok(String::from("a report\n")))),
+            format!("{:?}", std::process::ExitCode::SUCCESS)
+        );
+        assert_eq!(
+            format!("{:?}", reported(Err(String::from("a refusal")))),
+            format!("{:?}", std::process::ExitCode::FAILURE)
+        );
+    }
+
+    /// A rule with one address answers the other family with an empty answer, and the report says
+    /// so rather than naming that address for every type (`07-regex-rules.md`).
+    #[test]
+    fn the_answer_depends_on_the_query_type() {
+        let (_dir, roots) = adopted();
+        submitted(
+            &roots,
+            config::blocking::FILE,
+            "block_report = true\n\n[[regex]]\npattern = \"^ads\\\\.\"\nmode = \
+             \"address\"\nblock_v4 = \"10.0.0.1\"\n",
+        );
+        let asked = |qtype: &str| {
+            running_patterns(&roots, &words(&["ads.example.com"]), qtype).expect("a report")
+        };
+
+        assert!(
+            asked("A").contains("the address 10.0.0.1\n"),
+            "{}",
+            asked("A")
+        );
+        // The rule carries no IPv6 address, so an AAAA question gets NOERROR and no records.
+        assert!(
+            asked("AAAA").contains("an empty answer"),
+            "{}",
+            asked("AAAA")
+        );
+        assert!(asked("MX").contains("an empty answer"), "{}", asked("MX"));
+        // A transfer is refused whatever the mode says, and `block_report` answers TXT ahead of it.
+        assert!(asked("AXFR").contains("REFUSED"), "{}", asked("AXFR"));
+        assert!(asked("TXT").contains("a TXT record"), "{}", asked("TXT"));
+    }
+
+    /// A group that turns blocking off tests nothing, so the report names no rule for it.
+    #[test]
+    fn a_group_that_tests_nothing_says_so() {
+        let (_dir, roots) = adopted();
+        submitted(
+            &roots,
+            config::clients::FILE,
+            "[[group]]\nname = \"open\"\nsources = \"all\"\nblocking = false\n",
+        );
+        submitted(
+            &roots,
+            config::blocking::FILE,
+            "[[regex]]\npattern = \"^ads\\\\.\"\n",
+        );
+
+        let report = running_patterns(&roots, &words(&["ads.example.com"]), "A").unwrap();
+        assert!(
+            report.contains("  open: nothing is tested, because the group sets blocking = false\n"),
+            "{report}"
+        );
+        assert!(
+            report.contains("  default: block rule ^ads\\. matches"),
+            "{report}"
+        );
+    }
+
+    /// An allow rule wins, because the query path asks the allow half first.
+    #[test]
+    fn an_allow_rule_beats_a_block_rule_in_the_report() {
+        let (_dir, roots) = adopted();
+        submitted(
+            &roots,
+            config::blocking::FILE,
+            "[[regex]]\npattern = \"^ads\\\\.\"\n\n[[regex]]\npattern = \
+             \"^ads\\\\.example\\\\.com\"\naction = \"allow\"\n",
+        );
+
+        let report = running_patterns(&roots, &words(&["ads.example.com"]), "A").unwrap();
+        assert!(
+            report.contains("  default: allow rule ^ads\\.example\\.com matches\n"),
+            "{report}"
+        );
+    }
+
+    /// A rule that names query types answers about those types and no other.
+    #[test]
+    fn the_running_form_asks_as_the_type_it_was_given() {
+        let (_dir, roots) = adopted();
+        submitted(
+            &roots,
+            config::blocking::FILE,
+            "[[regex]]\npattern = \"^ads\\\\.\"\nqtype = [\"AAAA\"]\n",
+        );
+
+        let report = running_patterns(&roots, &words(&["ads.example.com"]), "AAAA").unwrap();
+        assert!(
+            report.contains("  default: block rule ^ads\\. matches"),
+            "{report}"
+        );
+        let report = running_patterns(&roots, &words(&["ads.example.com"]), "A").unwrap();
+        assert!(
+            report.contains("  default: no pattern rule matches\n"),
+            "{report}"
+        );
+    }
+
+    /// A state root nothing was adopted in says so rather than answering about no rules.
+    #[test]
+    fn the_running_form_without_a_configuration_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let decided = |name: &str| Decided {
+            path: dir.path().join(name),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).unwrap();
+
+        let said = running_patterns(&roots, &words(&["ads.example.com"]), "A")
+            .expect_err("nothing is running");
+        assert!(said.contains("no configuration yet"), "{said}");
+    }
+
+    /// The words clap hands over, as the two forms read them.
+    fn words(said: &[&str]) -> Vec<String> {
+        said.iter().map(|word| (*word).to_string()).collect()
+    }
+
+    /// One config file through the write path, so the generation holds it.
+    fn submitted(roots: &Roots, name: &str, text: &str) {
+        let manager = open(roots).unwrap();
+        submit(&manager, name, text.to_string()).unwrap();
     }
 
     /// An export reads back in, which is the round trip an operator relies on.
