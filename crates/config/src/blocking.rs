@@ -17,9 +17,12 @@
 //! See `docs/04-blocking-and-first-deploy/01-blocklist-engine.md`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
-use blocklist::{Checksum, Compiler, Exceptions, Line, Reading, Rules, SourceId};
+use blocklist::{
+    Action, Checksum, Compiler, Exceptions, Line, Reading, RecordType, RegexRule, Rules, SourceId,
+};
 
 use crate::error::ConfigError;
 use crate::raw;
@@ -208,6 +211,7 @@ pub struct Blocking {
     blocks: Vec<Entry>,
     allows: Vec<Entry>,
     entries: Rules,
+    patterns: Vec<Arc<RegexRule>>,
     refresh: Duration,
     floor: Duration,
     thresholds: Thresholds,
@@ -228,6 +232,7 @@ impl Default for Blocking {
             blocks: Vec::new(),
             allows: Vec::new(),
             entries: Rules::empty(),
+            patterns: Vec::new(),
             refresh: Duration::from_secs(u64::from(REFRESH_HOURS) * 60 * 60),
             floor: Duration::from_secs(u64::from(MIN_REFRESH_MINUTES) * 60),
             thresholds: Thresholds::default(),
@@ -409,6 +414,21 @@ impl Blocking {
     /// The names this operator allows.
     pub fn allows(&self) -> &[Entry] {
         &self.allows
+    }
+
+    /// The pattern rules of the whole revision, in the order the file wrote them.
+    ///
+    /// Not compiled here, because a set belongs to one group and one action, and this file does
+    /// not know the groups. [`crate::cross_file`] has both files in front of it, so it compiles
+    /// these into the sets of each group of `clients.toml` while a revision is validated. Not at
+    /// commit time: building a set can fail, and the commit hook cannot refuse
+    /// (`07-regex-rules.md`). Every rule is checked here, so what a group compiles is a rule the
+    /// engine already accepted.
+    ///
+    /// `Arc` because a rule for every group is one rule in every group's sets, and a group holds
+    /// its rules by pointer rather than by copy.
+    pub fn patterns(&self) -> &[Arc<RegexRule>] {
+        &self.patterns
     }
 
     /// Read, parse and validate the file.
@@ -649,11 +669,32 @@ impl Blocking {
         }
         let [blocks, allows] = kept;
 
+        // The pattern rules, checked one at a time. Compiling them into sets needs the groups of
+        // `clients.toml`, so that happens later, and what happens here is every check one rule can
+        // answer on its own (`07-regex-rules.md`).
+        let written = raw.regex.unwrap_or_default();
+        if written.len() > blocklist::pattern::MAX_PATTERNS {
+            return Err(ConfigError::invalid(
+                file,
+                "regex",
+                format!(
+                    "holds {} rules, and this server carries {}",
+                    written.len(),
+                    blocklist::pattern::MAX_PATTERNS
+                ),
+            ));
+        }
+        let mut patterns = Vec::with_capacity(written.len());
+        for (at, rule) in written.into_iter().enumerate() {
+            patterns.push(Arc::new(regex_of(rule, at, file)?));
+        }
+
         Ok(Self {
             sources,
             blocks,
             allows,
             entries: compiler.finish().0,
+            patterns,
             refresh,
             floor,
             thresholds,
@@ -753,6 +794,146 @@ pub(crate) fn blocked_of(
             )),
         },
     }
+}
+
+/// One raw `[[regex]]` entry, checked.
+///
+/// `at` is where the file wrote it, counting from zero. It becomes the rule's `order`, which
+/// decides which of two matching rules is reported, and it names the rule in a refusal. A rule has
+/// no id of its own, so the position is what an operator counts to find it.
+///
+/// The pattern itself is checked by [`RegexRule::check`], which compiles it. The refusal that
+/// comes back names the key it is about rather than the pattern for all of them, because an
+/// operator who wrote sixteen query types needs to be sent to `qtype`.
+fn regex_of(raw: raw::Regex, at: usize, file: &Path) -> Result<RegexRule, ConfigError> {
+    let key = |setting: &str| format!("regex[{at}].{setting}");
+    let refuse =
+        |setting: &str, problem: String| ConfigError::invalid(file, &key(setting), problem);
+
+    let pattern = raw.pattern.unwrap_or_default();
+    if pattern.is_empty() {
+        return Err(refuse(
+            "pattern",
+            String::from("is missing or empty, and an empty pattern matches every name"),
+        ));
+    }
+    // `block` by default, because every published regex list is a list of things to block. An
+    // allow rule is the exception somebody writes on purpose.
+    let action = match raw.action.as_deref() {
+        None | Some("block") => Action::Block,
+        Some("allow") => Action::Allow,
+        Some(other) => {
+            return Err(refuse(
+                "action",
+                format!("is {other}, and a rule is `block` or `allow`"),
+            ));
+        }
+    };
+    let qtype = raw
+        .qtype
+        .map(|types| {
+            types
+                .iter()
+                .map(|text| {
+                    RecordType::parse(text).ok_or_else(|| {
+                        refuse("qtype", format!("names {text}, which is not a query type"))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    let groups = raw
+        .groups
+        .map(|names| {
+            names
+                .iter()
+                .map(|text| {
+                    ariadne_core::GroupName::new(text).map_err(|problem| {
+                        refuse("groups", format!("{text} is not a group name: {problem}"))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    // An allow rule has no answer to give, so an answer on one is a rule that does not mean what
+    // it says. Refused rather than ignored, because a file that carries a setting nothing reads is
+    // a file an operator trusts wrongly. Before the three keys are read, so an allow rule with a
+    // bad address is told what is actually wrong with it rather than sent to the address. Review
+    // found both halves of this.
+    if action == Action::Allow
+        && (raw.mode.is_some() || raw.block_v4.is_some() || raw.block_v6.is_some())
+    {
+        return Err(refuse(
+            "mode",
+            String::from(
+                "is set on an allow rule, and an allow rule answers nothing. Take `mode` and both \
+                 address keys out, or write `action = \"block\"`",
+            ),
+        ));
+    }
+    // The same three keys as the file itself and as a `[[group]]`, read by the same function, with
+    // the setting path rewritten so a refusal names the rule (`06-client-groups.md`).
+    let mode = match (&raw.mode, &raw.block_v4, &raw.block_v6) {
+        (None, None, None) => None,
+        (None, _, _) => {
+            return Err(refuse(
+                "mode",
+                String::from(
+                    "is missing, and the rule names an address. Write `mode = \"address\"` here, \
+                     or take both address keys out and let the group answer",
+                ),
+            ));
+        }
+        _ => Some(
+            blocked_of(
+                raw.mode.as_deref(),
+                raw.block_v4.as_deref(),
+                raw.block_v6.as_deref(),
+                file,
+            )
+            .map_err(|mut error| {
+                let setting = error.setting.unwrap_or_default();
+                error.setting = Some(key(&setting));
+                error
+            })?,
+        ),
+    };
+
+    let rule = RegexRule {
+        // `at` is under `MAX_PATTERNS`, which the caller checked, so this cannot saturate. The
+        // conversion is here rather than an `as` cast because the workspace denies one.
+        order: u32::try_from(at).unwrap_or(u32::MAX),
+        pattern,
+        action,
+        qtype,
+        invert: raw.invert.unwrap_or(false),
+        mode,
+        groups,
+        note: raw.note,
+    };
+    rule.check().map_err(|error| {
+        let setting = match &error {
+            blocklist::BlocklistError::Pattern {
+                problem: blocklist::PatternProblem::NoGroups,
+                ..
+            } => "groups",
+            blocklist::BlocklistError::Pattern {
+                problem:
+                    blocklist::PatternProblem::NoTypes
+                    | blocklist::PatternProblem::TooManyTypes { .. },
+                ..
+            } => "qtype",
+            // The two this function refuses first, with a message that names the key. They are
+            // here so that a refusal the type grows later still names something true.
+            blocklist::BlocklistError::Pattern {
+                problem: blocklist::PatternProblem::AnswerOnAllow,
+                ..
+            } => "mode",
+            _ => "pattern",
+        };
+        refuse(setting, error.to_string())
+    })?;
+    Ok(rule)
 }
 
 /// One raw source, checked.
@@ -1256,6 +1437,39 @@ impl From<&Blocking> for raw::Blocking {
             source: Some(source),
             block: Some(entries(&checked.blocks)),
             allow: Some(entries(&checked.allows)),
+            regex: Some(
+                checked
+                    .patterns
+                    .iter()
+                    .map(|rule| raw::Regex {
+                        pattern: Some(rule.pattern.clone()),
+                        // The word from the value, so the file and the API spell one action one
+                        // way (`blocklist::Action::word`).
+                        action: Some(String::from(rule.action.word())),
+                        qtype: rule
+                            .qtype
+                            .as_ref()
+                            .map(|types| types.iter().map(ToString::to_string).collect()),
+                        // `false` where the file wrote nothing, because that is what it means and
+                        // an export that leaves it out is a rule an operator reads as unset.
+                        invert: Some(rule.invert),
+                        mode: rule.mode.map(|blocked| String::from(blocked.mode())),
+                        block_v4: rule
+                            .mode
+                            .and_then(|blocked| blocked.v4())
+                            .map(|four| four.to_string()),
+                        block_v6: rule
+                            .mode
+                            .and_then(|blocked| blocked.v6())
+                            .map(|six| six.to_string()),
+                        groups: rule
+                            .groups
+                            .as_ref()
+                            .map(|names| names.iter().map(ToString::to_string).collect()),
+                        note: rule.note.clone(),
+                    })
+                    .collect(),
+            ),
         }
     }
 }
@@ -2024,5 +2238,331 @@ name = "clicks.example.com"
             let text = format!("[[source]]\nid = \"one\"\nurl = \"{url}\"\n");
             assert!(checked(&text).is_err(), "{url} was accepted");
         }
+    }
+
+    /// Every field of a `[[regex]]` rule is read into the checked rule.
+    #[test]
+    fn a_pattern_rule_is_read_with_every_field() {
+        let file = checked(
+            r#"
+[[regex]]
+pattern = "^ad[sx]?[0-9]*\\."
+
+[[regex]]
+pattern = "\\.metrics\\.example\\.com$"
+action = "allow"
+qtype = ["A", "aaaa", "TYPE65"]
+invert = true
+groups = ["kids", "work"]
+note = "the telemetry host"
+
+[[regex]]
+pattern = "^ads\\."
+mode = "address"
+block_v4 = "192.0.2.1"
+block_v6 = "2001:db8::1"
+"#,
+        )
+        .expect("a checked file");
+
+        let rules = file.patterns();
+        assert_eq!(rules.len(), 3);
+
+        // The first rule names nothing but a pattern, so it blocks, for every type and every
+        // group, and it answers what the group answers.
+        let first = &rules[0];
+        assert_eq!(first.order, 0);
+        assert_eq!(first.pattern, r"^ad[sx]?[0-9]*\.");
+        assert_eq!(first.action, Action::Block);
+        assert_eq!(first.qtype, None);
+        assert!(!first.invert);
+        assert_eq!(first.mode, None);
+        assert_eq!(first.groups, None);
+        assert_eq!(first.note, None);
+
+        let second = &rules[1];
+        assert_eq!(second.order, 1);
+        assert_eq!(second.action, Action::Allow);
+        // Any case, and the RFC 3597 form for a type with no name of its own.
+        assert_eq!(
+            second.qtype,
+            Some(vec![RecordType::A, RecordType::AAAA, RecordType::new(65)])
+        );
+        assert!(second.invert);
+        // No answer on an allow rule, which is refused. The rule below carries the answer.
+        assert_eq!(second.mode, None);
+        let groups = second.groups.as_ref().expect("two groups");
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].as_str(), "kids");
+        assert_eq!(second.note.as_deref(), Some("the telemetry host"));
+
+        // The answer of one rule, instead of the group's. One field carries the mode and the
+        // addresses together, so `address` with both of them is one value.
+        let third = &rules[2];
+        assert_eq!(third.order, 2);
+        assert_eq!(third.action, Action::Block);
+        assert_eq!(
+            third.mode,
+            Some(ariadne_core::Blocked::Both(
+                "192.0.2.1".parse().expect("an address"),
+                "2001:db8::1".parse().expect("an address")
+            ))
+        );
+    }
+
+    /// Each way of writing a rule this server cannot use, and the key the refusal names.
+    ///
+    /// One test over a table, because every one of these is the same call with one key changed.
+    /// The key matters as much as the refusal: an operator who wrote sixteen query types has to be
+    /// sent to `qtype` rather than to the pattern.
+    #[test]
+    fn a_rule_this_server_cannot_use_names_the_key() {
+        let types = (0..blocklist::pattern::MAX_TYPES + 1)
+            .map(|at| format!("\"TYPE{}\"", at + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let long = "a".repeat(blocklist::pattern::MAX_PATTERN_BYTES + 1);
+        let cases: [(String, &str, &str); 16] = [
+            (
+                String::from("[[regex]]\naction = \"block\"\n"),
+                "regex[0].pattern",
+                "is missing or empty",
+            ),
+            (
+                String::from("[[regex]]\npattern = \"\"\n"),
+                "regex[0].pattern",
+                "is missing or empty",
+            ),
+            (
+                String::from("[[regex]]\npattern = \"^ads\\\\.\"\naction = \"drop\"\n"),
+                "regex[0].action",
+                "is drop",
+            ),
+            (
+                String::from("[[regex]]\npattern = \"^ad[s\"\n"),
+                "regex[0].pattern",
+                "the engine refused it",
+            ),
+            (
+                format!("[[regex]]\npattern = \"{long}\"\n"),
+                "regex[0].pattern",
+                "bytes long",
+            ),
+            (
+                String::from("[[regex]]\npattern = \"^ads\\\\.\"\nqtype = [\"NOTATYPE\"]\n"),
+                "regex[0].qtype",
+                "which is not a query type",
+            ),
+            (
+                String::from("[[regex]]\npattern = \"^ads\\\\.\"\nqtype = []\n"),
+                "regex[0].qtype",
+                "is empty",
+            ),
+            (
+                format!("[[regex]]\npattern = \"^ads\\\\.\"\nqtype = [{types}]\n"),
+                "regex[0].qtype",
+                "query types, and the limit is",
+            ),
+            (
+                String::from("[[regex]]\npattern = \"^ads\\\\.\"\ngroups = []\n"),
+                "regex[0].groups",
+                "is empty",
+            ),
+            (
+                String::from("[[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"Not A Group\"]\n"),
+                "regex[0].groups",
+                "is not a group name",
+            ),
+            (
+                String::from("[[regex]]\npattern = \"^ads\\\\.\"\nblock_v4 = \"192.0.2.1\"\n"),
+                "regex[0].mode",
+                "is missing",
+            ),
+            // The three that `blocked_of` refuses, one per branch of it, so the rewrite of the
+            // setting path is held to each rather than to the branch above, which is this
+            // function's own. Review found that the rewrite was untested.
+            (
+                String::from(
+                    "[[regex]]\npattern = \"^ads\\\\.\"\nmode = \"address\"\nblock_v4 = \"nope\"\n",
+                ),
+                "regex[0].block_v4",
+                "is not an address",
+            ),
+            (
+                String::from(
+                    "[[regex]]\npattern = \"^ads\\\\.\"\nmode = \"zero\"\nblock_v4 = \"192.0.2.1\"\n",
+                ),
+                "regex[0].mode",
+                "an address is only answered where it is",
+            ),
+            (
+                String::from(
+                    "[[regex]]\npattern = \"^ads\\\\.\"\nmode = \"drop\"\nblock_v4 = \"192.0.2.1\"\n",
+                ),
+                "regex[0].mode",
+                "is not `zero`",
+            ),
+            // An allow rule answers nothing, so an answer on one is refused rather than ignored.
+            (
+                String::from(
+                    "[[regex]]\npattern = \"^ads\\\\.\"\naction = \"allow\"\nmode = \"nxdomain\"\n",
+                ),
+                "regex[0].mode",
+                "is set on an allow rule",
+            ),
+            // The address key alone on an allow rule, and a bad one, so the refusal is about the
+            // rule being an allow rule rather than about the address. Review found that the order
+            // of the two checks decided this.
+            (
+                String::from(
+                    "[[regex]]\npattern = \"^ads\\\\.\"\naction = \"allow\"\nblock_v4 = \"nope\"\n",
+                ),
+                "regex[0].mode",
+                "is set on an allow rule",
+            ),
+        ];
+
+        for (text, key, says) in cases {
+            let said = checked(&text)
+                .map(|_| ())
+                .expect_err(&format!("{text} was accepted"))
+                .to_string();
+            assert!(said.contains(key), "{text}: {said}");
+            assert!(said.contains(says), "{text}: {said}");
+        }
+    }
+
+    /// The rule that a refusal names is the rule that is wrong, by its position in the file.
+    #[test]
+    fn a_refusal_names_the_rule_by_its_position() {
+        let said = checked(
+            "[[regex]]\npattern = \"^ads\\\\.\"\n\n[[regex]]\npattern = \"^one\\\\.\"\n\n\
+             [[regex]]\npattern = \"^ad[s\"\n",
+        )
+        .map(|_| ())
+        .expect_err("the third rule does not compile")
+        .to_string();
+        assert!(said.contains("regex[2].pattern"), "{said}");
+    }
+
+    /// A revision past the limit on rules is refused with both numbers.
+    #[test]
+    fn too_many_pattern_rules_is_refused() {
+        let mut text = String::new();
+        for at in 0..blocklist::pattern::MAX_PATTERNS + 1 {
+            text.push_str(&format!("[[regex]]\npattern = \"^ads{at}\\\\.\"\n\n"));
+        }
+        let error = checked(&text).map(|_| ()).expect_err("one rule too many");
+        // The setting rather than only the numbers, because a count refusal is about the whole
+        // list rather than about a rule, so it names `regex` and no position. Review asked for it.
+        assert_eq!(error.setting.as_deref(), Some("regex"));
+        let said = error.to_string();
+        assert!(
+            said.contains(&(blocklist::pattern::MAX_PATTERNS + 1).to_string()),
+            "{said}"
+        );
+        assert!(
+            said.contains(&blocklist::pattern::MAX_PATTERNS.to_string()),
+            "{said}"
+        );
+
+        let mut text = String::new();
+        for at in 0..blocklist::pattern::MAX_PATTERNS {
+            text.push_str(&format!("[[regex]]\npattern = \"^ads{at}\\\\.\"\n\n"));
+        }
+        assert_eq!(
+            checked(&text).expect("the limit itself").patterns().len(),
+            blocklist::pattern::MAX_PATTERNS
+        );
+    }
+
+    /// Each limit accepts the number itself, so the refusal is off by nothing.
+    ///
+    /// The test above writes one past each limit. A check written with the wrong comparison passes
+    /// that one and refuses the limit itself, which only this can see. Review asked for it.
+    #[test]
+    fn a_rule_at_each_limit_is_accepted() {
+        let long = "a".repeat(blocklist::pattern::MAX_PATTERN_BYTES);
+        let file =
+            checked(&format!("[[regex]]\npattern = \"{long}\"\n")).expect("the limit itself");
+        assert_eq!(
+            file.patterns()[0].pattern.len(),
+            blocklist::pattern::MAX_PATTERN_BYTES
+        );
+
+        let types = (1..=blocklist::pattern::MAX_TYPES)
+            .map(|at| format!("\"TYPE{at}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let file = checked(&format!(
+            "[[regex]]\npattern = \"^ads\\\\.\"\nqtype = [{types}]\n"
+        ))
+        .expect("the limit itself");
+        assert_eq!(
+            file.patterns()[0].qtype.as_ref().map(Vec::len),
+            Some(blocklist::pattern::MAX_TYPES)
+        );
+    }
+
+    /// A key this server does not read is refused rather than dropped.
+    ///
+    /// `deny_unknown_fields` on the raw shape does it, so this holds that attribute rather than
+    /// code of this module. A typo would otherwise be a rule that quietly does something else.
+    #[test]
+    fn a_rule_with_a_key_this_server_does_not_read_is_refused() {
+        let said = Blocking::from_text(
+            "[[regex]]\npattern = \"^ads\\\\.\"\nqtypes = [\"A\"]\n",
+            Path::new("/etc/ariadne/blocking.toml"),
+        )
+        .map(|_| ())
+        .expect_err("`qtypes` is not a key")
+        .to_string();
+        assert!(said.contains("qtypes"), "{said}");
+    }
+
+    /// The rules survive the trip out to TOML text and back, so an export keeps them.
+    ///
+    /// Through the text rather than through `raw::Blocking` alone. Handing the raw value straight
+    /// back cannot see a pattern this server writes in a way TOML reads differently, and the
+    /// backslashes of a pattern are exactly where that happens. Review found that.
+    ///
+    /// Every field that converts in both directions is in here: a type with no name of its own, an
+    /// address mode, `invert` where the file wrote nothing, and two rules so the order is visible.
+    #[test]
+    fn a_pattern_rule_survives_the_write_back() {
+        let text = r#"
+[[regex]]
+pattern = "^ad[sx]?[0-9]*\\."
+qtype = ["A", "TYPE65"]
+mode = "address"
+block_v4 = "192.0.2.1"
+block_v6 = "2001:db8::1"
+
+[[regex]]
+pattern = "\\.metrics\\.example\\.com$"
+action = "allow"
+invert = true
+groups = ["kids"]
+note = "why"
+"#;
+        let file = checked(text).expect("a checked file");
+        let written =
+            toml::to_string(&raw::Blocking::from(&file)).expect("the file's shape writes as TOML");
+        let again = Blocking::from_text(&written, Path::new("/etc/ariadne/blocking.toml"))
+            .unwrap_or_else(|error| panic!("{written}: {error}"));
+        assert_eq!(again.patterns(), file.patterns());
+
+        // A file with no rule at all goes out and comes back with no rule. The key itself is
+        // written as an empty list, the same as every other list of this file, so what this holds
+        // is the trip rather than the absence of the key. Review found the weaker assertion.
+        let none = checked("").expect("a file with nothing in it");
+        let written = toml::to_string(&raw::Blocking::from(&none)).expect("it writes as TOML");
+        assert!(
+            Blocking::from_text(&written, Path::new("/etc/ariadne/blocking.toml"))
+                .unwrap_or_else(|error| panic!("{written}: {error}"))
+                .patterns()
+                .is_empty(),
+            "{written}"
+        );
     }
 }

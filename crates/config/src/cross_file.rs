@@ -18,6 +18,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use ariadne_core::GroupName;
 use blocklist::SourceId;
 
 use crate::blocking::Blocking;
@@ -36,11 +37,14 @@ const IDS_IN_A_MESSAGE: usize = 8;
 /// The config root is the argument rather than one file, because a refusal names the file
 /// the mistake is in and that is not always the same file.
 ///
-/// One check today: every source a group names is a source `blocking.toml` defines. A group
-/// with `sources = "all"` names none, so it can never be wrong, which is the point of that
-/// word (`06-client-groups.md`).
+/// Two checks today, one per direction. Every source a group names is a source
+/// `blocking.toml` defines. And every group a pattern rule names is a group `clients.toml`
+/// declares. A group with `sources = "all"` names no source and a rule with no `groups` names
+/// no group, so neither can be wrong, which is the point of leaving them out
+/// (`06-client-groups.md`, `07-regex-rules.md`).
 pub fn check(root: &Path, blocking: &Blocking, clients: &Checked) -> Result<(), ConfigError> {
-    every_source_a_group_names_exists(root, blocking, clients)
+    every_source_a_group_names_exists(root, blocking, clients)?;
+    every_group_a_pattern_names_exists(root, blocking, clients)
 }
 
 /// A group naming a source `blocking.toml` does not define is a refused revision.
@@ -80,6 +84,64 @@ fn every_source_a_group_names_exists(
         }
     }
     Ok(())
+}
+
+/// A `[[regex]]` rule naming a group `clients.toml` does not declare is a refused revision.
+///
+/// The other direction of the check above. A rule with a typo in `groups` belongs to no group,
+/// so it matches nothing, and the operator who wrote a block rule reads a server that does not
+/// block. Nothing else would ever say so, because a rule that applies nowhere is not an error
+/// the pipeline can report (`07-regex-rules.md`).
+///
+/// The refusal names `blocking.toml`, because that is the file to edit. The rule has no id, so
+/// its position in the file names it, the same as every other refusal about a rule.
+fn every_group_a_pattern_names_exists(
+    root: &Path,
+    blocking: &Blocking,
+    clients: &Checked,
+) -> Result<(), ConfigError> {
+    // The set once, for the reason the source check gives. Two hundred rules naming sixty-four
+    // groups is the worst case, and every revision runs this.
+    let declared: BTreeSet<&GroupName> = clients.groups().iter().map(|group| &group.name).collect();
+    for (at, rule) in blocking.patterns().iter().enumerate() {
+        let Some(named) = &rule.groups else {
+            continue;
+        };
+        for name in named {
+            if declared.contains(name) {
+                continue;
+            }
+            return Err(ConfigError::invalid(
+                &root.join(crate::blocking::FILE),
+                &format!("regex[{at}].groups"),
+                format!(
+                    "names the group {name}, and {} has no such group. {}",
+                    crate::clients::FILE,
+                    groups_there_are(&declared)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The group names a message offers instead of the one it refused.
+///
+/// The same shape as [`ids_there_are`], and cut the same way. Never empty: every revision has the
+/// `default` group, which a file that declares nothing still gets. So the wording says what the
+/// revision has rather than what the file declares, because `default` is one nobody wrote down.
+/// Review found the message claiming the file declared it.
+fn groups_there_are(declared: &BTreeSet<&GroupName>) -> String {
+    let named: Vec<String> = declared
+        .iter()
+        .take(IDS_IN_A_MESSAGE)
+        .map(ToString::to_string)
+        .collect();
+    let rest = declared.len().saturating_sub(named.len());
+    if rest == 0 {
+        return format!("The groups this revision has are {}", named.join(", "));
+    }
+    format!("It has {}, and {rest} more", named.join(", "))
 }
 
 /// The ids a message offers instead of the one it refused.
@@ -196,6 +258,56 @@ mod tests {
         let error = check(root(), &blocking(""), &clients).expect_err("there are no sources");
         let said = error.to_string();
         assert!(said.contains("no sources at all"), "{said}");
+    }
+
+    /// A pattern rule naming a group that exists is accepted, and `default` always exists.
+    #[test]
+    fn a_pattern_rule_naming_a_group_that_exists_is_accepted() {
+        let clients = clients("[[group]]\nname = \"kids\"\nsources = \"all\"\n");
+        let rules = blocking("[[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"kids\"]\n");
+        assert!(check(root(), &rules, &clients).is_ok());
+
+        let rules = blocking("[[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"default\"]\n");
+        assert!(check(root(), &rules, &Checked::default()).is_ok());
+    }
+
+    /// A rule with no `groups` is every group, so it can never name a wrong one.
+    #[test]
+    fn a_pattern_rule_naming_no_group_is_never_refused() {
+        let rules = blocking("[[regex]]\npattern = \"^ads\\\\.\"\n");
+        assert!(check(root(), &rules, &Checked::default()).is_ok());
+    }
+
+    /// The refusal an operator reads after a typo in `groups`. It names `blocking.toml`, the rule
+    /// by its position, the name they wrote and the names there are.
+    #[test]
+    fn a_pattern_rule_naming_a_group_that_does_not_exist_is_refused() {
+        let clients = clients("[[group]]\nname = \"kids\"\nsources = \"all\"\n");
+        let rules = blocking(
+            "[[regex]]\npattern = \"^one\\\\.\"\n\n\
+             [[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"kid\"]\n",
+        );
+        let error = check(root(), &rules, &clients).expect_err("no group is called `kid`");
+        assert_eq!(error.setting.as_deref(), Some("regex[1].groups"));
+        assert_eq!(error.file, root().join(crate::blocking::FILE));
+        let said = error.to_string();
+        assert!(said.contains("kid"), "{said}");
+        assert!(said.contains("kids"), "{said}");
+        assert!(said.contains(crate::clients::FILE), "{said}");
+    }
+
+    /// A long list of groups is cut the same way a long list of sources is.
+    #[test]
+    fn a_refusal_names_a_few_groups_and_counts_the_rest() {
+        let mut text = String::new();
+        for at in 0..12 {
+            text.push_str(&format!("[[group]]\nname = \"g{at}\"\nsources = \"all\"\n"));
+        }
+        let rules = blocking("[[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"nope\"]\n");
+        let error = check(root(), &rules, &clients(&text)).expect_err("no group is called `nope`");
+        let said = error.to_string();
+        // Twelve groups and the `default` one, so eight are named and five are counted.
+        assert!(said.contains("and 5 more"), "{said}");
     }
 
     /// A long list is cut, so one refusal cannot be a kilobyte of ids.
