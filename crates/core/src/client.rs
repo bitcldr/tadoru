@@ -411,6 +411,17 @@ impl Clients {
         &self.names
     }
 
+    /// Every client with the group it is in, `default` first.
+    ///
+    /// One iterator rather than a second slice beside [`names`](Self::names). A caller
+    /// outside this crate cannot build the id of the third name, because
+    /// [`ClientId::at`] is private to it, so a slice would make every caller zip two of
+    /// them. A zip of two lists that drifted apart answers the shorter one and says
+    /// nothing, and the two lists here grow in one place (`06-client-groups.md`).
+    pub fn pairs(&self) -> impl Iterator<Item = (&ClientName, GroupId)> {
+        self.names.iter().zip(self.groups.iter().copied())
+    }
+
     /// How many clients were added, which is every name but `default`.
     pub fn declared(&self) -> usize {
         self.names.len().saturating_sub(1)
