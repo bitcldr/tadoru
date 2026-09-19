@@ -1239,26 +1239,11 @@ impl From<&Blocking> for raw::Blocking {
             min_refresh_minutes: Some(
                 u32::try_from(checked.floor.as_secs() / 60).unwrap_or(MIN_REFRESH_MINUTES),
             ),
-            mode: Some(String::from(match checked.blocked {
-                ariadne_core::Blocked::Zero => "zero",
-                ariadne_core::Blocked::NoData => "nodata",
-                ariadne_core::Blocked::NxDomain => "nxdomain",
-                ariadne_core::Blocked::V4(_)
-                | ariadne_core::Blocked::V6(_)
-                | ariadne_core::Blocked::Both(..) => "address",
-            })),
-            block_v4: match checked.blocked {
-                ariadne_core::Blocked::V4(four) | ariadne_core::Blocked::Both(four, _) => {
-                    Some(four.to_string())
-                }
-                _ => None,
-            },
-            block_v6: match checked.blocked {
-                ariadne_core::Blocked::V6(six) | ariadne_core::Blocked::Both(_, six) => {
-                    Some(six.to_string())
-                }
-                _ => None,
-            },
+            // The word and the addresses from the value itself, so this file and the API
+            // answer one spelling of one setting (`ariadne_core::Blocked::mode`).
+            mode: Some(String::from(checked.blocked.mode())),
+            block_v4: checked.blocked.v4().map(|four| four.to_string()),
+            block_v6: checked.blocked.v6().map(|six| six.to_string()),
             answer_ttl_seconds: Some(checked.answer_ttl),
             block_report: Some(checked.block_report),
             bypass: Some(checked.bypass.iter().map(ToString::to_string).collect()),

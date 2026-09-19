@@ -25,8 +25,8 @@ a name, and the order they are read in.
 
 A blocked row carries four more things. The kind of rule that matched, the list that holds it, the
 rule as this server compiled it, and the group whose policy applied. The kind is
-`source` for a list, `baseline` for an entry at the top of `blocking.toml`, and `group` for an
-entry of the client's own group. The list is empty for one of your own entries, because that
+`source` for a list, and `baseline` for an entry at the top of `blocking.toml`. It is `group`
+for an entry of the client's own group. The list is empty for one of your own entries, because that
 rule is yours rather than a list's. The group is the one the client is in, and `default` where no
 group claims it. With `store_names` off, the rule is left out as well as the name: a rule is a
 name, and a server told not to store one must not store the other.
@@ -57,10 +57,18 @@ curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?limit=100"
 curl -s --unix-socket $S -H "$A" \
   "http://localhost/api/queries?client=192.0.2.10&from=1788900000000&to=1788999999999"
 
+# Why each blocked row was blocked.
+curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?limit=100" \
+  | jq '.rows[] | select(.source=="blocked")
+        | {client_name, name, block_group, block_origin, block_list, block_rule}'
+
 # Hour by hour, and the busiest names.
 curl -s --unix-socket $S -H "$A" http://localhost/api/stats/hourly
 curl -s --unix-socket $S -H "$A" "http://localhost/api/stats/top?kind=domains&limit=20"
 ```
+
+Those six fields answer "why was this name blocked for that machine". `block_group` is the
+policy that ran, and [clients.md](clients.md) has what each group tests against.
 
 Every role reads the log and the statistics. [api.md](api.md) has each parameter, its
 range, and what the answer carries.
