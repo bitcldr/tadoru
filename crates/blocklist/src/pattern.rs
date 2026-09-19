@@ -13,7 +13,7 @@
 //! Compiling happens while a revision is checked, so a pattern that will not compile is a
 //! refused revision rather than a query that fails.
 
-use crate::BlocklistError;
+use crate::{BlocklistError, EscapedText};
 use ariadne_core::{Blocked, GroupName};
 use dns_proto::RecordType;
 use std::collections::{BTreeMap, BTreeSet};
@@ -512,23 +512,28 @@ impl Patterns {
 
     /// The matching rule with the lowest configuration order, or `None`.
     ///
-    /// `name` is the name as [`text_of`](crate::text_of) writes it: outermost label first,
-    /// dots between, lower case, and no trailing dot. That is what an operator writes a
-    /// pattern against, so `^ads\.` and `\.example\.com$` both mean what they look like
-    /// (`07-regex-rules.md`).
+    /// `name` is the name as [`Key::escaped_text`](crate::Key::escaped_text) writes it:
+    /// outermost label first, dots between, lower case, and escaped. That is what an operator
+    /// writes a pattern against, so `^ads\.` and `\.example\.com$` both mean what they look
+    /// like (`07-regex-rules.md`).
     ///
-    /// The caller owes one thing that this cannot check. A label off the wire can hold a dot,
-    /// and `text_of` writes the dot as it is, so the two labels `ads.example` and `com` read
-    /// as the three labels `ads`, `example` and `com`. A pattern for one name then answers for
-    /// the other. Whoever builds the text must write such a byte as an escape, which is what
-    /// RFC 1035 section 5.1 presentation format does. Review found this, and the step that
-    /// builds the text is the pipeline step of `07-regex-rules.md`.
+    /// The escaping is the argument's type rather than a rule the caller remembers. A label off
+    /// the wire can hold a dot, and `text_of` writes the dot as it is, so the two labels
+    /// `ads.example` and `com` read as the three labels `ads`, `example` and `com`. A pattern
+    /// for one name then answers for the other. Review found the gap, and found a test helper
+    /// passing `text_of` output after the first fix, so the text carries its own type.
+    ///
+    /// A pattern here matches without regard to case, by the Unicode rules the `regex` crate
+    /// folds with. The text is ASCII, so the only rule that reaches an operator is that a capital
+    /// letter in a pattern matches the lower case name. A letter that folds to ASCII matches it
+    /// too: `ſ` matches `s`. That costs nothing, because such a letter is one an operator typed.
     ///
     /// Three places can answer: the set for every type, the set for this type, and the
     /// inverted rules. Each answers in its own index space, so every answer is a rule before
     /// anything compares them.
     #[must_use]
-    pub fn matched(&self, name: &str, qtype: RecordType) -> Option<&RegexRule> {
+    pub fn matched(&self, name: &EscapedText, qtype: RecordType) -> Option<&RegexRule> {
+        let name = name.as_str();
         let of_type = self.by_type.get(&qtype).and_then(|set| set.matched(name));
         let inverted = self
             .inverted
@@ -575,6 +580,36 @@ impl Patterns {
     #[must_use]
     pub fn inverted_rules(&self) -> usize {
         self.inverted.len()
+    }
+}
+
+/// The two compiled sets of one group: the allow rules and the block rules.
+///
+/// Two fields rather than a map from action, because there are two actions and a query reads
+/// both of them in a fixed order. The allow stage runs first, and a group built out of this
+/// cannot be missing one half.
+///
+/// Here rather than in `config`, because `config` builds one of these per group while a revision
+/// is validated and the query path reads it. Neither of those crates can name a type of the
+/// other, and both name this one (`01-architecture.md`).
+///
+/// An `Arc` per set, so two groups whose rules are the same list hold the same sets.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GroupPatterns {
+    /// The rules that let a name through.
+    pub allow: Arc<Patterns>,
+    /// The rules that block a name.
+    pub block: Arc<Patterns>,
+}
+
+impl GroupPatterns {
+    /// Whether this group has no pattern rule of either kind.
+    ///
+    /// The query path asks before it builds the text a pattern is matched against, because that
+    /// text allocates and most groups hold no pattern (`07-regex-rules.md`).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.allow.is_empty() && self.block.is_empty()
     }
 }
 
@@ -661,11 +696,12 @@ mod tests {
 
     /// A name as the query path writes it, through the type the query path holds.
     ///
-    /// Not the literal text. What a pattern is tested against is what `text_of` writes, and
-    /// a test that wrote its own string would pass while the two disagreed.
-    fn name(text: &str) -> String {
+    /// Not the literal text. What a pattern is tested against is the escaped form, and a test
+    /// that wrote its own string would pass while the two disagreed. This helper called
+    /// `text_of` until the escaped text became a type, which is the mistake review predicted.
+    fn name(text: &str) -> EscapedText {
         let held = crate::Name::new(text.as_bytes()).expect("a name");
-        crate::text_of(held.encoded())
+        crate::escaped_text_of(held.encoded())
     }
 
     /// A pattern blocks a family of names, which is what a list of names cannot express.
@@ -836,6 +872,30 @@ mod tests {
             patterns
                 .matched(&name("ads.example.com"), RecordType::A)
                 .is_some()
+        );
+    }
+
+    /// A letter outside ASCII that folds into ASCII matches, because the engine folds by the
+    /// Unicode rules.
+    ///
+    /// `ſ` is the long s, and Unicode folds it to `s`. So a pattern holding it matches a name
+    /// holding `s`. That reaches only a character an operator typed, because the escaped text is
+    /// ASCII and no name in it can hold one. The doc comment of `matched` says so, and review
+    /// asked for the test behind the sentence.
+    #[test]
+    fn a_letter_that_folds_into_ascii_matches() {
+        let patterns = compile([rule(0, "^adſ\\.", Action::Block)]).unwrap();
+        assert!(
+            patterns
+                .matched(&name("ads.example.com"), RecordType::A)
+                .is_some(),
+            "the long s did not fold to s"
+        );
+        assert!(
+            patterns
+                .matched(&name("adx.example.com"), RecordType::A)
+                .is_none(),
+            "the fold reached a letter it does not name"
         );
     }
 

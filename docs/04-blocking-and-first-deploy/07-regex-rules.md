@@ -78,6 +78,10 @@ is the answer to that.
 Patterns are compiled case-insensitively, which is what Pi-hole does. The name is lower case
 already, so this only matters for a pattern somebody wrote with a capital letter in it.
 
+The `regex` crate folds case by the Unicode rules, and the text it matches is ASCII. So a letter
+outside ASCII that folds into ASCII matches: `ſ` in a pattern matches `s` in a name. That reaches
+only a character an operator typed, because no name in the text can hold one.
+
 ### The fields
 
 | Field      | Holds                                                                        |
@@ -280,6 +284,12 @@ is empty, because a pattern belongs to a revision rather than to a published lis
 `store_names = false` clears the pattern as well, because a pattern is often a name with a
 character escaped (`03-config-store-and-api/12-privacy-levels.md`).
 
+The rule column holds a whole pattern. `state::telemetry::MAX_RULE_TEXT` is 1024 bytes, which is
+`MAX_PATTERN_BYTES`, and the other text columns keep the 512 of a name. The column cut at the name
+limit first, so two patterns sharing their first 512 bytes wrote one row that names neither. Review
+found that. `state` cannot read `blocklist`, so `pipeline` holds the two numbers together in a
+`const` assertion that fails the build.
+
 ## Design
 
 Crate `blocklist` holds the rule type and the compiled sets, and `config` turns the TOML into it
@@ -355,6 +365,20 @@ lists are read together. A first version kept only the refusal, and review named
 Validating is building what the server will run, so a version that drops the sets makes the next
 step compile again inside a path that cannot refuse.
 
+One function reads the map: `config::patterns::of`, which takes the map, the group name and the
+revision. A name the map does not hold is a wiring error inside this server. So it logs at error
+with the revision and the group, and answers with two empty sets, which run no pattern that
+operator wrote. That can block more as well as less: the allow patterns go with the block ones, and
+a name an allow pattern cancelled stays blocked by a list. Review found this file calling the empty
+pair the safer answer. There is no safe answer to a wiring error. The alternative is to refuse the
+query, and that turns one missing entry into an outage for a whole group. A lookup at each reader
+answered a
+miss with an empty pair and no line in the log. A group that tests nothing then looked like a group
+with no rules. Review named that a defect.
+
+The same reason moved the whole `Snapshot` into `build_groups` and `build_settings`. A caller that
+pairs the blocking of one revision with the patterns of another cannot write that call any more.
+
 Two groups whose rules are the same list share one `Arc`. The group name is read only to filter, so
 a revision whose rules name no group gives every group the same pair. Sixty-four groups then
 compile two sets rather than a hundred and twenty-eight. The key is the action and the `order`
@@ -365,15 +389,71 @@ call was up to 25,600 compiles that nothing read, which is the worst case at the
 answers for the pattern of a rule every group drops is the configuration reader, which compiles
 each rule of a revision once.
 
-The name is matched as a `&str`. The query path holds the name as wire bytes. So this is one
-conversion per request that reaches the pattern step, and that step runs only where a set lookup
-found nothing. The text has the shape `blocklist::text_of` writes: outermost label first, dots
-between, lower case, and no trailing dot. That is the form somebody writes a pattern against.
+The name is matched as text. The query path holds the name as wire bytes. So this is one
+conversion per request that reaches a pattern step. The text is built once for both halves, and
+only where a half will read it. A group with no pattern pays nothing. Neither does a name a list
+already blocked, in a group whose allow half is empty. The text has the shape
+`blocklist::text_of` writes: outermost label first, dots between, lower case, and no trailing dot.
+That is the form somebody writes a pattern against.
 
 `text_of` itself is not that text, and the step that builds it owes two things more. It must
 write a dot inside a label as an escape. It must do the same for a byte that is not printable
 ASCII. `text_of` writes such a byte as it is and replaces one that is not valid UTF-8, so
-two names can arrive as one text. The task below carries this.
+two names can arrive as one text. `blocklist::escaped_text_of` is that text. The query path calls
+`Key::escaped_text`, because the key already holds the name in lower case.
+
+The escape is percent-encoding rather than the backslash of RFC 1035 section 5.1. Every byte that
+is not `a-z`, `0-9`, `-` or `_` becomes `%` and two lower case hex digits. So the two labels
+`ads.example` and `com` read as `ads%2eexample.com`. A regular expression does not read a
+backslash in its subject as an escape, because it walks characters. It can start a match after the
+backslash. The RFC form `ads\.example.com` still holds the substring `.example.com`, so
+`\.example\.com$` matched a name that is not under `example.com`. Review found that, and the first
+implementation was the RFC form.
+
+The one rule the text keeps is that every `.` in it is a label boundary and nothing else is. The
+encoding is injective, because `%` is not a name byte and so encodes to `%25`. Two names are never
+one text, and the output is always ASCII, so no name arrives with a replacement character in it.
+The cost is an escape an operator writes for a name that holds such a byte, and nobody registers
+such a name.
+
+The escaped text is a type and not a `String`. `blocklist::EscapedText` comes out of
+`escaped_text_of` and out of `Key::escaped_text`, and `Patterns::matched` takes it. `text_of` gives
+a `String`, and the two read the same for every ordinary name. A caller that passed the wrong one
+saw nothing wrong until a label held a dot. The first fix wrote the rule in the doc comment of
+`matched`. Review then found a test helper in `blocklist` passing `text_of` output, which is the
+same mistake the comment warned against. So the text carries its own type (ADR-011).
+
+Injectivity is the only claim, and one more does not follow from it. An escape puts hex digits in
+the text, so `%ad` holds the characters `a` and `d`. A pattern spelling `ad` matches that escape as
+well as the letters. No readable escape avoids this, because its characters come from the alphabet
+of the text. What holds is the boundary: the match stays inside the label that holds the byte, and
+`\.example\.com$` still means a name under `example.com`. Review found the claim that injectivity
+ruled such a match out, and a test now pins what is true.
+
+### The step runs in the pipeline, not inside `blocklist::decide`
+
+`decide`'s own comment predicted a pattern tier inside it, on the ground that an allow pattern
+has to be read before every block. The implementation put the step in
+`pipeline::DnsService::blocked` instead, around the call to `decide`. The order that comes out is
+the one this file fixes.
+
+Two reasons. `decide` takes a `Key` and knows neither the escaped text nor the query type. A tier
+in there needs both, and nothing else in that function reads either. The second reason is that the
+answer is the same either way, because an allow beats a block wherever the two are found.
+
+So `blocked` holds a `Blocked` from `decide` rather than answering with it. Then it asks the allow
+patterns. It answers with the block only where no allow pattern matched. A name an allow rule
+answered returns before any pattern runs, which is what this file asks for.
+
+The carrier for the answer is a `pipeline::Hit`, which is either a `blocklist::Matched` or a
+`&RegexRule`. `Matched` holds encoded name bytes and an origin over the three tiers of sorted
+sets, so it cannot carry a pattern. `Matched::rule()` runs those bytes through `text_of`, which
+mangles a pattern. `Hit` is one place for the five things a blocked answer needs: the log origin,
+the list, the rule text, the counter label, and the mode a rule can override.
+
+`blocklist::Origin` gains nothing, because it names the tiers of sorted sets. A pattern is in none
+of them. `state::telemetry::Origin` gains `Regex`, which needs no migration: the column stores the
+word rather than a number.
 
 ### Three things the code does that the sketch above did not say
 
@@ -413,25 +493,29 @@ compiled sets are a function of them.
 - [x] Every group a `[[regex]]` rule names is a group `clients.toml` declares, checked in
       `config::cross_file`. A typo in `groups` is otherwise a rule that applies nowhere, which
       nothing else can report.
-- [ ] The regex step in the pipeline, in both the allow and the block stage, after the sorted
+- [x] The regex step in the pipeline, in both the allow and the block stage, after the sorted
       sets. `manual/configuration.md` says that this build does not match a query against these
       rules, and that sentence comes out with this task.
-- [ ] The text the step matches against escapes every byte that can read as something other than
-      itself (RFC 1035 section 5.1). A dot inside a label is the plain case: the two
-      labels `ads.example` and `com` read as three labels, so one pattern answers for two
-      different names. A byte that is not valid UTF-8 is the other case, because `text_of`
-      replaces it and two names then arrive as one text. Review found both, and
-      `Patterns::matched` names the whole of it as the caller's part.
+- [x] The text the step matches against percent-encodes every byte that is not a name byte. A dot
+      inside a label is the plain case: the two labels `ads.example` and `com` read as three
+      labels, so one pattern answers for two different names. A byte that is not valid UTF-8 is
+      the other case, because `text_of` replaces it and two names then arrive as one text. Review
+      found both, and `Patterns::matched` names the whole of it as the caller's part. Review then
+      found the backslash of RFC 1035 section 5.1 no protection here. A pattern can start a match
+      after it, so the escape became `%2e`.
 - [ ] `ariadne blocklist import regex`, with the five mappings, and a refusal for a negated query
       type or an unknown `reply=` value. Its row goes in `manual/cli.md`.
 - [ ] `ariadne regex-test`, both forms, read-only, with its row in `manual/cli.md`.
-- [ ] `block_origin = "regex"` and the pattern in `block_rule`, cleared with `store_names`.
+- [x] `block_origin = "regex"` and the pattern in `block_rule`, cleared with `store_names`.
 - [ ] `manual/blocking.md` gains a section on patterns, the inversion hazard, `regex-test`, and
       what an import refuses.
 - [ ] The compiled sets of one revision bounded together, rather than one set at a time. The
-      10 MiB limit is per set, and a revision whose groups take different rules holds two sets per
-      group. Sixty-four groups are then a hundred and twenty-eight sets, each allowed 10 MiB. The
-      shared `Arc` removes the common case and not this one. Review found it.
+      10 MiB limit is per set, and a revision whose groups take different rules holds one set
+      per group and action. Sixty-four groups are a hundred and twenty-eight of those. Each one
+      then splits by query type: one set for the rules that name no type, and one per type its
+      rules name, which is up to sixteen per rule. So a revision can hold thousands of sets, each
+      allowed 10 MiB. The shared `Arc` removes the common case and not this one. Review found the
+      gap, then found this line counting the halves and not the types.
 
 ## Testing
 

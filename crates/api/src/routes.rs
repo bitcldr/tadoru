@@ -2807,18 +2807,20 @@ pub struct Query {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_group: Option<String>,
     /// Which kind of rule blocked it: `source` for a list, `baseline` for a top-level entry of
-    /// `blocking.toml`, `group` for an entry of the client's own group. Absent for a query
-    /// nothing blocked, and for a row a build before this column wrote. Neither privacy setting
-    /// clears it: it names a kind of rule rather than a machine or a name. A source id can be
-    /// any name, so the word is its own column rather than a value in `block_list`.
+    /// `blocking.toml`, `group` for an entry of the client's own group, `regex` for a pattern
+    /// rule. Absent for a query nothing blocked, and for a row a build before this column wrote.
+    /// Neither privacy setting clears it: it names a kind of rule rather than a machine or a
+    /// name. A source id can be any name, so the word is its own column rather than a value in
+    /// `block_list`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_origin: Option<String>,
-    /// The source that holds the rule that blocked it. Absent for an operator's own entry,
-    /// because that rule belongs to no list.
+    /// The source that holds the rule that blocked it. Absent for an operator's own entry and
+    /// for a pattern rule, because neither belongs to a list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_list: Option<String>,
-    /// The rule as this server compiled it, which is `name` or `*.name`. A rule is a name, so it
-    /// is absent for a row written with `store_names` off.
+    /// The rule as this server compiled it, which is `name` or `*.name`, or the pattern where a
+    /// pattern rule blocked it. A rule is a name, so it is absent for a row written with
+    /// `store_names` off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_rule: Option<String>,
 }
