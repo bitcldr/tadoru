@@ -330,6 +330,7 @@ impl ConfigManager {
             checked.server,
             checked.blocking,
             checked.clients,
+            checked.patterns,
         ))
     }
 
@@ -895,6 +896,7 @@ impl ConfigManager {
             checked.server,
             checked.blocking,
             checked.clients,
+            checked.patterns,
         );
 
         // What cannot be published, checked before anything moves. A listener
@@ -1350,11 +1352,12 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
             "was in the file set and did not reach the reader",
         ))
     };
-    let config = crate::Config {
+    let mut config = crate::Config {
         node: node.ok_or_else(|| missing_file(crate::node::FILE))?,
         server: server.ok_or_else(|| missing_file(crate::server::FILE))?,
         blocking,
         clients,
+        patterns: std::collections::BTreeMap::new(),
     };
 
     // The files against each other, last, because each one has to be a file before it can
@@ -1363,6 +1366,13 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     // set this command would produce, so a group naming a source that a second edit deleted
     // is refused before the flip rather than found at the next start.
     crate::cross_file::check(&roots.config.path, &config.blocking, &config.clients)?;
+
+    // The pattern rules, compiled, after the names in them are known to be real. This is the
+    // last step that can refuse a revision, and it is the only one that builds something the
+    // query path reads: the commit path cannot fail, so a set that the engine calls too large
+    // must stop the revision here (`04-blocking-and-first-deploy/07-regex-rules.md`).
+    config.patterns =
+        crate::patterns::compile(&roots.config.path, &config.blocking, &config.clients)?;
     Ok(config)
 }
 
@@ -2276,6 +2286,7 @@ impl ConfigManager {
                 checked.server,
                 checked.blocking,
                 checked.clients,
+                checked.patterns,
             );
             if let Err(problem) = preflight(&snapshot) {
                 return Ok(Finished::Unservable(problem));

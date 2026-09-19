@@ -419,7 +419,7 @@ impl Blocking {
     /// The pattern rules of the whole revision, in the order the file wrote them.
     ///
     /// Not compiled here, because a set belongs to one group and one action, and this file does
-    /// not know the groups. [`crate::cross_file`] has both files in front of it, so it compiles
+    /// not know the groups. [`crate::patterns`] has both files in front of it, so it compiles
     /// these into the sets of each group of `clients.toml` while a revision is validated. Not at
     /// commit time: building a set can fail, and the commit hook cannot refuse
     /// (`07-regex-rules.md`). Every rule is checked here, so what a group compiles is a rule the

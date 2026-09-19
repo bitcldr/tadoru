@@ -10,14 +10,17 @@
 //!
 //! See `docs/03-config-store-and-api/07-hot-reload.md`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
+use ariadne_core::GroupName;
 use tokio::sync::watch;
 
 use crate::blocking::Blocking;
 use crate::clients::Checked;
 use crate::node::Node;
+use crate::patterns::GroupPatterns;
 use crate::server::Server;
 
 /// Everything the running server reads, from one generation.
@@ -46,17 +49,26 @@ pub struct Snapshot {
     /// `GroupId`, and a snapshot without the group list holds a number that resolves to
     /// nothing. Found by review.
     pub clients: Checked,
+    /// The pattern rules of this revision, compiled, one pair of sets per group
+    /// (`04-blocking-and-first-deploy/07-regex-rules.md`). One entry per group of `clients`,
+    /// under the group's name, because a name cannot slip the way a position can.
+    ///
+    /// Compiled here rather than on the query path, because a compile can fail and a query
+    /// cannot refuse a revision that is already current. Validating a revision is what builds
+    /// these, which is the same reason the rest of this struct is built there.
+    pub patterns: BTreeMap<GroupName, GroupPatterns>,
 }
 
 impl Snapshot {
-    /// Five arguments rather than three and two setters, so a caller cannot publish a
-    /// revision whose blocking or clients are silently the default.
+    /// Six arguments rather than three and three setters, so a caller cannot publish a
+    /// revision whose blocking, clients or patterns are silently the default.
     pub fn new(
         revision: u64,
         node: Node,
         server: Server,
         blocking: Blocking,
         clients: Checked,
+        patterns: BTreeMap<GroupName, GroupPatterns>,
     ) -> Self {
         Self {
             revision,
@@ -64,6 +76,7 @@ impl Snapshot {
             server,
             blocking,
             clients,
+            patterns,
         }
     }
 }
@@ -112,6 +125,7 @@ impl Live {
             Server::default(),
             Blocking::default(),
             Checked::default(),
+            BTreeMap::new(),
         ))
     }
 
@@ -241,6 +255,7 @@ mod tests {
             Server::default(),
             Blocking::default(),
             Checked::default(),
+            BTreeMap::new(),
         )
     }
 
