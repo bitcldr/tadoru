@@ -177,6 +177,39 @@ An allow entry exempts the name it is about and nothing else. So allowing the na
 for does not allow the tracker behind it. Allow the name in the chain that matched, which the
 query log names.
 
+```toml
+canary = true
+private_relay = "allow"
+```
+
+| Key             | Default   | Range                | What it does                                           |
+| --------------- | --------- | -------------------- | ------------------------------------------------------ |
+| `canary`        | `true`    | On or off            | Tell Firefox that this network filters DNS             |
+| `private_relay` | `"allow"` | `"allow"`, `"block"` | Let an Apple device start Private Relay, or refuse it  |
+
+Two settings decide the names this server answers about itself. Neither name comes from a list, so
+no allow entry changes either answer. Everything that stops filtering does stop them: a `bypass`
+address, a group with `blocking = false`, and `ariadne blocking disable`. A server that filters
+nothing must not tell Firefox that it does.
+
+A group can write either setting for itself, and the rows further down this page say so. `false`
+and `"allow"` mean "treat these names like any other name", so a list that holds one of them still
+blocks it.
+
+`canary = true` answers `use-application-dns.net` with NXDOMAIN. Firefox asks for that name before
+it turns on its own encrypted resolver. The NXDOMAIN tells Firefox to keep the resolver this network
+gave it. With it off, Firefox can resolve names itself and this server sees none of
+that browser's queries. Turn it off on a server that filters nothing.
+
+`private_relay = "block"` refuses `mask.icloud.com` and `mask-h2.icloud.com`, which are the names an
+Apple device starts Private Relay through. The device then sends its queries here. The default is
+`"allow"`, because Private Relay is a feature people pay for.
+
+Neither setting is a firewall rule. A device that carries a resolver address of its own, such as a
+television with `8.8.8.8` compiled in, goes around this server whatever these say. Block outbound
+port 53 and port 853 on the router for everything except this server.
+[blocking.md](blocking.md) has the rest of that, including the resolvers that answer on port 443.
+
 Six more settings decide whether a body that arrived is worth serving. A body that fails one is
 not served and the source keeps what it had, so these are what stop a maintenance page or a
 download a proxy cut short from becoming a list that blocks almost nothing.
@@ -500,6 +533,8 @@ group = "kids"
 | `block`     |          | Up to 1000 names                        | Names this group blocks, and the names under them |
 | `allow`     |          | Up to 1000 names                        | Names this group allows, and the names under them |
 | `cname_blocking` |     | `true` or `false`                       | Whether the names inside an answer are tested for this group |
+| `canary`    |          | `true` or `false`                       | Whether Firefox is told that this network filters DNS, for this group |
+| `private_relay` |      | `"allow"`, `"block"`                    | Whether this group's devices can start Private Relay |
 | `mode`      |          | `zero`, `nodata`, `nxdomain`, `address` | What to answer this group for a blocked name    |
 | `block_v4`  |          | An IPv4 address                         | The address to answer for A, where `mode` is `address` |
 | `block_v6`  |          | An IPv6 address                         | The address to answer for AAAA, where `mode` is `address` |
@@ -522,6 +557,11 @@ lists you wrote stay in the file, so turning the group back on needs one line ch
 list and still has to reach one service. `blocking = false` is the bigger hammer, because it takes
 every rule away from the group.
 
+`canary` and `private_relay` work the same way, one group at a time, and a group without the key
+takes the `blocking.toml` answer. They are the one pair of settings `blocking = false` does not
+turn off. A group with `blocking = false` and no `canary` key still answers the canary domain
+NXDOMAIN, because the group setting is what turns that answer off.
+
 `default` is a group you can write. A `[[group]]` named `default` changes the policy every
 client without a `group` key already runs on, and it does not add a second group. That is how
 you put the whole house on one list without naming a group on every client.
@@ -534,6 +574,7 @@ These are refused as well:
 - One source id twice inside one group.
 - A `group` key on a client that no `[[group]]` in this file declares.
 - `block_v4` or `block_v6` in a group with no `mode = "address"`.
+- A `private_relay` word that is not `"allow"` or `"block"`, in a group or in `blocking.toml`.
 - More than 64 groups, counting `default`, or more than 64 sources in one group.
 - A source id in `sources` that `blocking.toml` does not define.
 

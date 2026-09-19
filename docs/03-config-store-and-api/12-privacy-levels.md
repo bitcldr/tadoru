@@ -90,6 +90,16 @@ carries no rule and still says what kind of rule matched. That is the same reaso
 stays: the id of a published list is a fact about the list, and the fact that a query was
 blocked is already in the row.
 
+Two later values of that column, `canary` and `private-relay`, are the one exception, and Codex
+review found it (`04-blocking-and-first-deploy/09-bypass-prevention.md`). Each names a built-in
+rule, and each built-in rule has one name. So a `canary` row says the query was for
+`use-application-dns.net` even with `store_names` off. The column keeps them. Every Firefox and
+every Apple device asks those names on every network it joins. So such a row says which device
+features are on rather than what somebody read. The alternative is one word meaning "a built-in
+rule, and which one is not stored". That takes the log's answer to "why did Firefox stop using DNS
+over HTTPS" from the operator most likely to need it. The exception stops there: a reader of this
+column must not assume a future value names a name.
+
 ### The switches reach the metric label too
 
 `dns_blocked_total` counts blocked answers by group, and with `store_clients` off that label

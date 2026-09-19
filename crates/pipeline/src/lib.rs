@@ -275,6 +275,17 @@ pub struct Group {
     /// off instead would take every rule away from it (`08-cname-cloaking.md`). Review found
     /// the first version, which was one switch for everybody.
     pub cname_blocking: bool,
+    /// Whether `use-application-dns.net` is answered NXDOMAIN for this group.
+    ///
+    /// Resolved the same way as `blocked`. On by default, because a resolver that filters names
+    /// and lets Firefox switch to another resolver filters nothing after the next update
+    /// (`09-bypass-prevention.md`).
+    pub canary: bool,
+    /// Whether the two Private Relay start-up names are answered NXDOMAIN for this group.
+    ///
+    /// Off by default, and resolved the same way. Private Relay is a feature people pay for, so
+    /// the operator asks for this rather than finding it (`09-bypass-prevention.md`).
+    pub private_relay_blocked: bool,
 }
 
 impl Default for Group {
@@ -291,6 +302,8 @@ impl Default for Group {
             patterns: blocklist::GroupPatterns::default(),
             blocked: ariadne_core::Blocked::default(),
             cname_blocking: true,
+            canary: true,
+            private_relay_blocked: false,
         }
     }
 }
@@ -1100,6 +1113,21 @@ impl DnsService {
         if !group.blocking {
             return (None, state::telemetry::Policy::GroupOff);
         }
+        // Then the two built-in answers, ahead of the lists and the entries. An allow entry must
+        // not answer the canary normally, because such an entry is a rule about advertising and
+        // this answer is about which resolver a browser uses (`09-bypass-prevention.md`). They
+        // sit after the three checks above rather than before, because each of those three is the
+        // operator saying "stop filtering", and a server that filters nothing has no business
+        // telling Firefox that it does. Codex review found the first draft, which ran them ahead
+        // of the switch and so left `ariadne blocking disable` unable to bring Private Relay
+        // back. Only `canary` and `private_relay` turn these off, and `built_in` reads both from
+        // the group.
+        if let Some(kind) = built_in(&question.name, group) {
+            return (
+                Some(self.built_in_answer(kind, group, policy)),
+                state::telemetry::Policy::Applied,
+            );
+        }
         // Nothing configured for this group that can block a query of this type, so there is
         // nothing to test.
         if tests_nothing(group, blocking, held, question.qtype) {
@@ -1241,22 +1269,7 @@ impl DnsService {
         group: &Group,
         policy: &Policy,
     ) -> Answer<'a> {
-        // The counter a person watches, labelled by whose rule it was. A rule of the operator's
-        // own belongs to no list, so it counts under its own label rather than an empty one
-        // (`blocklist::telemetry`).
-        //
-        // The group label follows `store_clients`, the same as the log column: a counter
-        // per group is behavior per machine where a group holds one machine
-        // (`12-privacy-levels.md`). Found by review.
-        counter!(
-            blocklist::telemetry::BLOCKED,
-            "group" => match policy.settings.store_clients {
-                true => group.name.as_str().to_owned(),
-                false => String::from(blocklist::telemetry::HIDDEN_GROUP),
-            },
-            "source" => hit.held_by().to_owned(),
-        )
-        .increment(1);
+        count_blocked(hit.held_by(), group, policy);
         Answer::blocked(
             question,
             hit,
@@ -1274,6 +1287,36 @@ impl DnsService {
             policy.settings.blocking.ttl,
             policy.settings.blocking.report,
         )
+    }
+
+    /// The answer for a name this server holds an opinion about itself.
+    ///
+    /// NXDOMAIN for every type, with no record and no SOA, which is what Mozilla asks for and what
+    /// turns a Private Relay device back onto this resolver. No SOA, for the reason
+    /// [`Answer::blocked`] gives: a SOA lets a client cache the refusal, and a cached refusal
+    /// outlives the operator turning the setting off.
+    ///
+    /// It takes no [`Hit`], because there is none. No list holds the name, no operator wrote the
+    /// rule, and the mode of the group says nothing about it. So the three things a hit answers are
+    /// all absent here, and the log row says so (`09-bypass-prevention.md`).
+    fn built_in_answer<'a>(&self, kind: BuiltIn, group: &Group, policy: &Policy) -> Answer<'a> {
+        // The same counter as a blocked name, under a label of its own, so an operator reading
+        // "why is Firefox not using DNS over HTTPS" finds the answer in the metrics as well as in
+        // the log.
+        count_blocked(kind.label(), group, policy);
+        Answer {
+            source: Source::Blocked,
+            // Only where a row will carry it, the same as a blocked answer. Nothing in it is a
+            // name, so `store_names` has no say: the origin word is the whole row.
+            blocked: self.queries.is_some().then(|| Blocked {
+                origin: kind.origin(),
+                list: None,
+                rule: None,
+                name: None,
+                chain: None,
+            }),
+            ..Answer::code(Rcode::NXDOMAIN)
+        }
     }
 
     async fn resolve(
@@ -1751,6 +1794,29 @@ fn blocked_record<'a>(question: &Question<'a>, rdata: RData<'a>, ttl: Ttl) -> Re
     }
 }
 
+/// Counts one blocked answer, labelled by whose rule it was.
+///
+/// One function for both answer paths, so the group label is decided once. A rule of the
+/// operator's own belongs to no list, so it counts under its own label rather than an empty one,
+/// and a built-in answer counts under a bracketed label that no source id can spell
+/// (`blocklist::telemetry`).
+///
+/// The group label follows `store_clients`, the same as the log column: a counter per group is
+/// behavior per machine where a group holds one machine (`12-privacy-levels.md`). Found by review,
+/// twice. The second time was Codex, on the copy of this that `built_in_answer` held, which a
+/// later privacy change could have missed.
+fn count_blocked(source: &str, group: &Group, policy: &Policy) {
+    counter!(
+        blocklist::telemetry::BLOCKED,
+        "group" => match policy.settings.store_clients {
+            true => group.name.as_str().to_owned(),
+            false => String::from(blocklist::telemetry::HIDDEN_GROUP),
+        },
+        "source" => source.to_owned(),
+    )
+    .increment(1);
+}
+
 /// The log row's word for the tier that answered.
 ///
 /// Two enums for one idea, because the crates cannot share one. `blocklist` borrows a
@@ -1892,6 +1958,70 @@ fn tests_nothing(
             .iter()
             .any(|key| held.get(key).is_some_and(|set| set.rules.block_rules() > 0))
         && !group.patterns.block().any_applies(qtype)
+}
+
+/// The names this server answers about itself rather than from a list.
+///
+/// Two answers that keep a client asking this server rather than somebody else's. Neither is a
+/// list entry: they are not a list an operator curates, and a list entry for them is one an update
+/// removes (`09-bypass-prevention.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BuiltIn {
+    /// Mozilla's canary domain, answered NXDOMAIN so Firefox keeps the resolver it was given.
+    Canary,
+    /// A Private Relay start-up name, answered NXDOMAIN where an operator asked for that.
+    PrivateRelay,
+}
+
+impl BuiltIn {
+    /// Which kind of answer this is, which is the `block_origin` column.
+    const fn origin(self) -> state::telemetry::Origin {
+        match self {
+            Self::Canary => state::telemetry::Origin::Canary,
+            Self::PrivateRelay => state::telemetry::Origin::PrivateRelay,
+        }
+    }
+
+    /// The `source` label of the blocked counter for this answer.
+    ///
+    /// Its own word rather than the label of the operator's own entries, because an operator
+    /// watching the counter wants to know that the canary is what answers. The brackets keep it
+    /// apart from a source id, the same as `blocklist::telemetry::OWN_ENTRIES`.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Canary => "(canary)",
+            Self::PrivateRelay => "(private-relay)",
+        }
+    }
+}
+
+/// Which built-in answer covers this name, if any.
+///
+/// The group carries both settings, resolved, so this reads no other file. A group with `canary`
+/// off reads the canary as an ordinary name, which is the only way to turn either answer off
+/// (`09-bypass-prevention.md`).
+///
+/// The names are compiled in as wire bytes and parsed where they are compared, which allocates
+/// nothing: `Name::parse` borrows the slice it reads, and `Name` compares case-insensitively. The
+/// design said to build a `blocklist::Key` for each. A key exists to binary-search a compiled set,
+/// and there is no set here, so three name comparisons are the cheaper shape and the one the local
+/// zone already uses.
+fn built_in(name: &Name<'_>, group: &Group) -> Option<BuiltIn> {
+    /// `use-application-dns.net`, which Firefox asks for before it turns on its own resolver.
+    const CANARY: &[u8] = b"\x13use-application-dns\x03net\x00";
+    /// The two names a device starts Private Relay through, which Apple documents.
+    const RELAY: [&[u8]; 2] = [
+        b"\x04mask\x06icloud\x03com\x00",
+        b"\x07mask-h2\x06icloud\x03com\x00",
+    ];
+    let is = |wire: &[u8]| Name::parse(wire, 0).is_ok_and(|(held, _)| &held == name);
+    if group.canary && is(CANARY) {
+        return Some(BuiltIn::Canary);
+    }
+    if group.private_relay_blocked && RELAY.iter().any(|wire| is(wire)) {
+        return Some(BuiltIn::PrivateRelay);
+    }
+    None
 }
 
 /// The most hops of an alias chain this server tests.
@@ -3285,6 +3415,443 @@ mod tests {
 
         let rows = wait_for_rows(&telemetry.store, 1);
         assert_eq!(rows[0].policy, state::telemetry::Policy::Disabled);
+    }
+
+    /// The canary domain and the two Private Relay names, in the wire form a query carries them.
+    const CANARY: &[u8] = b"\x13use-application-dns\x03net\x00";
+    const MASK: &[u8] = b"\x04mask\x06icloud\x03com\x00";
+    const MASK_H2: &[u8] = b"\x07mask-h2\x06icloud\x03com\x00";
+
+    /// How long a query that reaches the silent upstream waits before it fails.
+    const DEAF: Duration = Duration::from_millis(300);
+
+    /// A service with an upstream that reads every query and answers none, and [`DEAF`] to wait.
+    ///
+    /// It is what tells a built-in answer from an ordinary name. Without a forwarder every name
+    /// this server does not hold is NXDOMAIN, which is the answer the canary gets too, so a test
+    /// with no upstream proves nothing about which path answered. Here a name that goes upstream
+    /// is SERVFAIL after the deadline, and a built-in answer is NXDOMAIN at once.
+    ///
+    /// A task owns the socket and reads into a bucket forever, which is the part Codex review
+    /// fixed. The first version bound the port and dropped it on the way out. A send to a closed
+    /// local port is refused at once, so every test passed without a query ever leaving and
+    /// without the deadline ever elapsing, and the same port could be handed to something else.
+    async fn with_dead_upstream(service: DnsService) -> DnsService {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut bucket = [0u8; 1232];
+            while socket.recv_from(&mut bucket).await.is_ok() {}
+        });
+        service
+            .with_upstreams(vec![Upstream::udp([address])])
+            .with_deadline(DEAF)
+    }
+
+    /// The canary answers NXDOMAIN for every type, with nothing in it and no SOA.
+    ///
+    /// No SOA, so no resolver in between holds the refusal after the operator turns `canary` off
+    /// (`09-bypass-prevention.md`). The lists hold an unrelated name, so the answer comes from the
+    /// built-in table rather than from anything compiled.
+    #[tokio::test]
+    async fn the_canary_answers_nxdomain_for_every_type() {
+        let service = with_dead_upstream(blocking(&["ads.example.com"], &[], &[], &[])).await;
+
+        // `ANY` among them, because a client that sends it gets the same answer as one that asks
+        // for a type. Codex review asked for it.
+        for qtype in [
+            RecordType::A,
+            RecordType::AAAA,
+            RecordType::TXT,
+            RecordType::MX,
+            RecordType::ANY,
+        ] {
+            let message = answer_from(&service, &query_for(CANARY, qtype)).await;
+            assert_eq!(message.rcode(), Rcode::NXDOMAIN, "{qtype}");
+            assert!(message.answers.is_empty(), "{qtype}");
+            assert!(
+                message.authorities.is_empty(),
+                "a SOA would let a resolver hold the refusal: {qtype}"
+            );
+            assert!(
+                !message.flags.authoritative(),
+                "this server holds no zone for the canary: {qtype}"
+            );
+        }
+
+        // The control, so the NXDOMAIN above is the table rather than the shape of every answer
+        // here. An ordinary name spends the deadline on the upstream that never answers.
+        let ordinary = answer_from(
+            &service,
+            &query_for(b"\x07example\x03com\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(
+            ordinary.rcode(),
+            Rcode::SERVFAIL,
+            "an ordinary name goes upstream, and this upstream never answers"
+        );
+    }
+
+    /// The silent upstream is reached, and the deadline is what fails the query.
+    ///
+    /// The control every test below leans on, so it is proved once here rather than assumed. An
+    /// ordinary name is SERVFAIL and it takes the deadline to get there, which is a query that
+    /// left the process. The canary is NXDOMAIN and it takes almost none, which is a query that
+    /// did not. Codex review asked for this: with the socket dropped, both answers were fast
+    /// failures and every assertion below held for the wrong reason.
+    #[tokio::test]
+    async fn an_ordinary_name_spends_the_deadline_and_the_canary_does_not() {
+        let service = with_dead_upstream(blocking(&[], &[], &[], &[])).await;
+
+        let started = std::time::Instant::now();
+        let ordinary = answer_from(
+            &service,
+            &query_for(b"\x07example\x03com\x00", RecordType::A),
+        )
+        .await;
+        let upstream_took = started.elapsed();
+        assert_eq!(ordinary.rcode(), Rcode::SERVFAIL);
+        assert!(
+            upstream_took >= DEAF,
+            "the query failed in {upstream_took:?}, so it never waited on the upstream"
+        );
+
+        let started = std::time::Instant::now();
+        let canary = answer_from(&service, &query_for(CANARY, RecordType::A)).await;
+        let built_in_took = started.elapsed();
+        assert_eq!(canary.rcode(), Rcode::NXDOMAIN);
+        assert!(
+            built_in_took < DEAF,
+            "the canary took {built_in_took:?}, so it went upstream rather than to the table"
+        );
+    }
+
+    /// An allow entry does not turn the canary off.
+    ///
+    /// The hole review found in the first draft. An allow entry is a rule about advertising, and
+    /// this answer is about which resolver a browser uses, so a broad entry written for one must
+    /// not decide the other (`09-bypass-prevention.md`).
+    #[tokio::test]
+    async fn an_allow_entry_does_not_reach_past_the_canary() {
+        let service =
+            with_dead_upstream(blocking(&[], &[], &["use-application-dns.net"], &[])).await;
+
+        assert_eq!(
+            answer_from(&service, &query_for(CANARY, RecordType::A))
+                .await
+                .rcode(),
+            Rcode::NXDOMAIN,
+            "an allow entry beat the canary"
+        );
+        // The control: the same entry list answers an ordinary name from upstream.
+        assert_eq!(
+            answer_from(
+                &service,
+                &query_for(b"\x07example\x03com\x00", RecordType::A)
+            )
+            .await
+            .rcode(),
+            Rcode::SERVFAIL
+        );
+    }
+
+    /// Everything that stops filtering stops the canary too.
+    ///
+    /// Three ways for an operator to say "do not filter this", each its own service: the disable
+    /// switch, a bypassed client, and a group with `blocking = false`. A server that filters
+    /// nothing must not tell Firefox that it filters, and an operator running `ariadne blocking
+    /// disable` to find out whether this server is the cause has to get a straight answer. Codex
+    /// review found the first draft, which answered the canary through all three
+    /// (`09-bypass-prevention.md`).
+    #[tokio::test]
+    async fn what_stops_filtering_stops_the_canary() {
+        let query = query_for(CANARY, RecordType::A);
+
+        let disabled = with_dead_upstream(blocking(&[], &[], &[], &[]).with_switch(Arc::new(
+            ArcSwap::from_pointee(ariadne_core::Switch::OffUntilRestart),
+        )))
+        .await;
+        assert_eq!(
+            answer_from(&disabled, &query).await.rcode(),
+            Rcode::SERVFAIL,
+            "the disable switch left the canary answered"
+        );
+
+        let bypassed = with_dead_upstream(blocking(&[], &[], &[], &["192.0.2.1"])).await;
+        assert_eq!(
+            answer_as(&bypassed, &query, "192.0.2.1").await.rcode(),
+            Rcode::SERVFAIL,
+            "a bypassed client still got the canary answered"
+        );
+        // And the bypass is a subnet rather than the whole world: a client outside it still does.
+        assert_eq!(
+            answer_as(&bypassed, &query, "192.0.2.9").await.rcode(),
+            Rcode::NXDOMAIN,
+            "a client outside the bypass list lost the canary"
+        );
+
+        let open = with_dead_upstream(grouped(&[], &[], |_| {
+            vec![Group {
+                name: group("open"),
+                blocking: false,
+                ..Group::default()
+            }]
+        }))
+        .await;
+        assert_eq!(
+            answer_as(&open, &query, "192.0.2.10").await.rcode(),
+            Rcode::SERVFAIL,
+            "a group with blocking off still got the canary answered"
+        );
+    }
+
+    /// The row of a query the switch turned off says `disabled`, canary or not.
+    ///
+    /// The half of the reorder a rcode cannot show. A built-in answer ahead of the switch wrote
+    /// `applied` while blocking was off, which is a log an operator cannot read. Found by Codex
+    /// review, with ADR-032: the switch is the narrow form of a bypass of everything, and both
+    /// have to mean the same thing.
+    #[tokio::test]
+    async fn the_switch_writes_disabled_for_the_canary_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = with_dead_upstream(
+            blocking(&[], &[], &[], &[])
+                .with_switch(Arc::new(ArcSwap::from_pointee(
+                    ariadne_core::Switch::OffUntilRestart,
+                )))
+                .with_query_log(telemetry.log.clone()),
+        )
+        .await;
+
+        answer_from(&service, &query_for(CANARY, RecordType::A)).await;
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        let row = rows.first().expect("one row");
+        assert_eq!(row.policy, state::telemetry::Policy::Disabled);
+        assert_eq!(row.block_origin, None, "nothing blocked this query");
+    }
+
+    /// `canary = false` on a group turns it off for that group and for no other.
+    #[tokio::test]
+    async fn a_group_can_turn_the_canary_off() {
+        let service = with_dead_upstream(grouped(&[], &[], |_| {
+            vec![
+                Group {
+                    name: group("firefox"),
+                    canary: false,
+                    ..Group::default()
+                },
+                Group {
+                    name: group("strict"),
+                    ..Group::default()
+                },
+            ]
+        }))
+        .await;
+        let query = query_for(CANARY, RecordType::A);
+
+        // `192.0.2.10` is in the first group of the list, and `192.0.2.11` in the second.
+        assert_eq!(
+            answer_as(&service, &query, "192.0.2.10").await.rcode(),
+            Rcode::SERVFAIL,
+            "the group turned the canary off, so the name goes upstream"
+        );
+        assert_eq!(
+            answer_as(&service, &query, "192.0.2.11").await.rcode(),
+            Rcode::NXDOMAIN,
+            "one group's setting reached another group"
+        );
+        assert_eq!(
+            answer_as(&service, &query, "198.51.100.1").await.rcode(),
+            Rcode::NXDOMAIN,
+            "a client in no group takes the default group's answer, which is on"
+        );
+    }
+
+    /// Private Relay resolves until the operator asks for it to stop, and then both names stop.
+    #[tokio::test]
+    async fn private_relay_answers_only_where_the_operator_asked() {
+        let allowed = with_dead_upstream(blocking(&[], &[], &[], &[])).await;
+        for name in [MASK, MASK_H2] {
+            assert_eq!(
+                answer_from(&allowed, &query_for(name, RecordType::A))
+                    .await
+                    .rcode(),
+                Rcode::SERVFAIL,
+                "the default is allow, so the name goes upstream"
+            );
+        }
+
+        let blocked = with_dead_upstream(grouped(&[], &[], |_| {
+            vec![Group {
+                name: group("strict"),
+                private_relay_blocked: true,
+                ..Group::default()
+            }]
+        }))
+        .await;
+        for name in [MASK, MASK_H2] {
+            for qtype in [RecordType::A, RecordType::AAAA, RecordType::TXT] {
+                let message = answer_as(&blocked, &query_for(name, qtype), "192.0.2.10").await;
+                assert_eq!(message.rcode(), Rcode::NXDOMAIN, "{qtype}");
+                assert!(message.answers.is_empty(), "{qtype}");
+                assert!(message.authorities.is_empty(), "{qtype}");
+            }
+        }
+
+        // The group that asked for it, and no other. The default group here left the setting alone.
+        assert_eq!(
+            answer_as(&blocked, &query_for(MASK, RecordType::A), "198.51.100.1")
+                .await
+                .rcode(),
+            Rcode::SERVFAIL,
+            "one group's private_relay reached a client in another group"
+        );
+    }
+
+    /// The three names this server deliberately leaves alone, which is a test that nobody added a
+    /// rule for them later (`09-bypass-prevention.md`).
+    #[tokio::test]
+    async fn the_names_this_server_leaves_alone() {
+        let service = with_dead_upstream(blocking(&[], &[], &[], &[])).await;
+        for name in [
+            b"\x08resolver\x04arpa\x00".as_slice(),
+            b"\x04_dns\x08resolver\x04arpa\x00".as_slice(),
+            b"\x05_esni\x07example\x03com\x00".as_slice(),
+        ] {
+            let message = answer_from(&service, &query_for(name, RecordType::TXT)).await;
+            assert_eq!(
+                message.rcode(),
+                Rcode::SERVFAIL,
+                "the name went somewhere other than upstream"
+            );
+        }
+    }
+
+    /// A built-in row names the kind of answer and nothing else.
+    ///
+    /// No list, because no list holds the name. No rule, because nobody wrote one. That is what
+    /// tells this row from a blocked one, and it is how "why did Firefox stop using DNS over
+    /// HTTPS" has an answer in the log.
+    #[tokio::test]
+    async fn a_built_in_row_names_the_origin_and_no_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = grouped(&[], &[], |_| {
+            vec![Group {
+                name: group("strict"),
+                private_relay_blocked: true,
+                ..Group::default()
+            }]
+        })
+        .with_query_log(telemetry.log.clone());
+
+        for name in [CANARY, MASK] {
+            answer_as(&service, &query_for(name, RecordType::A), "192.0.2.10").await;
+        }
+
+        let rows = wait_for_rows(&telemetry.store, 2);
+        // By the name asked for rather than by the origin, so a row that carried the other
+        // origin fails here. Found by Codex review: the first version looked a row up by its
+        // origin, which held with the two origins swapped.
+        let found = |asked: &str| {
+            rows.iter()
+                .find(|row| row.name.as_deref() == Some(asked))
+                .unwrap_or_else(|| panic!("no row for {asked}"))
+        };
+        for (asked, origin) in [
+            ("use-application-dns.net.", state::telemetry::Origin::Canary),
+            ("mask.icloud.com.", state::telemetry::Origin::PrivateRelay),
+        ] {
+            let row = found(asked);
+            assert_eq!(row.block_origin, Some(origin), "{asked}");
+            assert_eq!(row.source, state::telemetry::Source::Blocked, "{asked}");
+            assert_eq!(row.block_list, None, "no list holds {asked}");
+            assert_eq!(row.block_rule, None, "nobody wrote a rule for {asked}");
+            assert_eq!(
+                row.block_name, None,
+                "the name asked for is the name matched: {asked}"
+            );
+            assert_eq!(row.chain, None, "no alias chain led here: {asked}");
+            assert_eq!(
+                row.policy,
+                state::telemetry::Policy::Applied,
+                "nothing bypassed or disabled this query: {asked}"
+            );
+        }
+    }
+
+    /// The counter labels of the two built-in answers cannot collide with a source id.
+    ///
+    /// The brackets are what keeps them apart, the same as `blocklist::telemetry::OWN_ENTRIES`. A
+    /// source called `canary` would otherwise count under the canary's own label.
+    #[test]
+    fn a_built_in_label_is_not_a_source_id() {
+        for kind in [BuiltIn::Canary, BuiltIn::PrivateRelay] {
+            assert!(
+                blocklist::SourceId::new(kind.label()).is_err(),
+                "{} is a source id somebody can write",
+                kind.label()
+            );
+        }
+        // And apart from each other and from the other two bracketed labels, so no two kinds of
+        // block share one line of the counter. Found by Codex review, which pointed out that the
+        // refusal above holds even where both labels read the same.
+        let labels = [
+            BuiltIn::Canary.label(),
+            BuiltIn::PrivateRelay.label(),
+            blocklist::telemetry::OWN_ENTRIES,
+            blocklist::telemetry::OWN_PATTERNS,
+        ];
+        for (at, label) in labels.iter().enumerate() {
+            assert!(
+                !labels[at + 1..].contains(label),
+                "{label} labels two kinds of block"
+            );
+        }
+    }
+
+    /// Every built-in name parses, and it parses to the name it is meant to be.
+    ///
+    /// `built_in` compares a parsed const against the question, and a const that does not parse
+    /// matches nothing at all. So a wrong length byte turns the feature off in silence rather
+    /// than failing anywhere. That already happened once in this file, and Codex review asked
+    /// for the test that catches it.
+    #[test]
+    fn every_built_in_name_parses_to_what_it_says() {
+        for (wire, text) in [
+            (CANARY, "use-application-dns.net."),
+            (MASK, "mask.icloud.com."),
+            (MASK_H2, "mask-h2.icloud.com."),
+        ] {
+            let (name, read) = Name::parse(wire, 0).expect("a built-in name that does not parse");
+            assert_eq!(name.to_string(), text);
+            assert_eq!(read, wire.len(), "a built-in name with bytes left over");
+        }
+    }
+
+    /// A name in any mixture of cases is the same built-in name.
+    ///
+    /// `Name` folds ASCII case in its comparison, and this is the test that holds it to that for
+    /// the path where it matters. A client that asks in capitals gets the same answer.
+    #[tokio::test]
+    async fn the_canary_in_capitals_is_the_canary() {
+        let service = with_dead_upstream(blocking(&[], &[], &[], &[])).await;
+
+        for wire in [
+            b"\x13USE-APPLICATION-DNS\x03NET\x00".as_slice(),
+            b"\x13Use-Application-Dns\x03Net\x00".as_slice(),
+        ] {
+            assert_eq!(
+                answer_from(&service, &query_for(wire, RecordType::A))
+                    .await
+                    .rcode(),
+                Rcode::NXDOMAIN,
+                "a canary in capitals went upstream"
+            );
+        }
     }
 
     /// A malformed query never reaches the blocking test, and its row still reads `applied`:

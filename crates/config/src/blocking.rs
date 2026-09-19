@@ -219,6 +219,8 @@ pub struct Blocking {
     answer_ttl: u32,
     block_report: bool,
     cname_blocking: bool,
+    canary: bool,
+    private_relay_blocked: bool,
     bypass: Vec<ariadne_core::IpNet>,
 }
 
@@ -241,6 +243,8 @@ impl Default for Blocking {
             answer_ttl: ANSWER_TTL_SECONDS,
             block_report: true,
             cname_blocking: true,
+            canary: true,
+            private_relay_blocked: false,
             bypass: Vec::new(),
         }
     }
@@ -380,6 +384,23 @@ impl Blocking {
     /// (`08-cname-cloaking.md`).
     pub fn cname_blocking(&self) -> bool {
         self.cname_blocking
+    }
+
+    /// Whether `use-application-dns.net` is answered NXDOMAIN.
+    ///
+    /// The answer for every group, the same as `cname_blocking`. A group of `clients.toml` that
+    /// writes its own `canary` gets another one (`09-bypass-prevention.md`).
+    pub fn canary(&self) -> bool {
+        self.canary
+    }
+
+    /// Whether the two Private Relay start-up names are answered NXDOMAIN.
+    ///
+    /// Off, until an operator writes `private_relay = "block"`. Private Relay is a feature people
+    /// pay for, and a server that quietly breaks it is a server somebody debugs for an afternoon
+    /// (`09-bypass-prevention.md`).
+    pub fn private_relay_blocked(&self) -> bool {
+        self.private_relay_blocked
     }
 
     /// A client address or subnet no rule blocks.
@@ -575,6 +596,9 @@ impl Blocking {
         }
         let block_report = raw.block_report.unwrap_or(true);
         let cname_blocking = raw.cname_blocking.unwrap_or(true);
+        let canary = raw.canary.unwrap_or(true);
+        let private_relay_blocked =
+            private_relay_of(raw.private_relay.as_deref(), file)?.unwrap_or(false);
         let bypass_text = raw.bypass.unwrap_or_default();
         if bypass_text.len() > MAX_BYPASS {
             return Err(ConfigError::invalid(
@@ -714,8 +738,34 @@ impl Blocking {
             answer_ttl,
             block_report,
             cname_blocking,
+            canary,
+            private_relay_blocked,
             bypass,
         })
+    }
+}
+
+/// What `private_relay` says, as a yes or a no, or `None` where nothing wrote it.
+///
+/// Two words rather than a boolean, because the file says what to do about a thing rather than
+/// whether a thing is on: `private_relay = true` reads as "Private Relay is on", which is the
+/// opposite of what it does (`09-bypass-prevention.md`).
+///
+/// `pub(crate)` because a `[[group]]` carries the same key and has to answer the same way. That
+/// caller rewrites the setting path of the error to name the group, the same as `blocked_of`.
+pub(crate) fn private_relay_of(
+    word: Option<&str>,
+    file: &Path,
+) -> Result<Option<bool>, ConfigError> {
+    match word {
+        None => Ok(None),
+        Some("allow") => Ok(Some(false)),
+        Some("block") => Ok(Some(true)),
+        Some(other) => Err(ConfigError::invalid(
+            file,
+            "private_relay",
+            format!("is {other}, and the two answers are `allow` and `block`"),
+        )),
     }
 }
 
@@ -1441,6 +1491,11 @@ impl From<&Blocking> for raw::Blocking {
             answer_ttl_seconds: Some(checked.answer_ttl),
             block_report: Some(checked.block_report),
             cname_blocking: Some(checked.cname_blocking),
+            canary: Some(checked.canary),
+            private_relay: Some(String::from(match checked.private_relay_blocked {
+                true => "block",
+                false => "allow",
+            })),
             bypass: Some(checked.bypass.iter().map(ToString::to_string).collect()),
             max_source_bytes: checked.thresholds.bytes,
             max_invalid_percent: checked.thresholds.invalid_percent,
@@ -1768,6 +1823,61 @@ url = "https://lists.example.com/l.txt"
             Some(false),
             "off does not read back as the default"
         );
+    }
+
+    /// The canary is answered unless the file turns it off.
+    #[test]
+    fn the_canary_is_on_by_default() {
+        assert!(checked("").unwrap().canary());
+        assert!(checked("canary = true").unwrap().canary());
+        let off = checked("canary = false").unwrap();
+        assert!(!off.canary());
+        assert_eq!(
+            raw::Blocking::from(&off).canary,
+            Some(false),
+            "off does not read back as the default"
+        );
+    }
+
+    /// Private Relay is allowed unless the file asks for it to be refused.
+    ///
+    /// The file writes a word and the code holds a bool. `private_relay = true` would read as
+    /// "Private Relay is on", which is the opposite of what the setting does, so the word stays in
+    /// the file and the field says what it means (`09-bypass-prevention.md`).
+    #[test]
+    fn private_relay_is_allowed_by_default() {
+        assert!(!checked("").unwrap().private_relay_blocked());
+        assert!(
+            !checked("private_relay = \"allow\"")
+                .unwrap()
+                .private_relay_blocked()
+        );
+        let blocked = checked("private_relay = \"block\"").unwrap();
+        assert!(blocked.private_relay_blocked());
+        assert_eq!(
+            raw::Blocking::from(&blocked).private_relay.as_deref(),
+            Some("block"),
+            "the word reads back the way it was written"
+        );
+        assert_eq!(
+            raw::Blocking::from(&checked("").unwrap())
+                .private_relay
+                .as_deref(),
+            Some("allow"),
+            "the default reads back as its own word"
+        );
+    }
+
+    /// A `private_relay` word this build does not know is refused, and the refusal names both
+    /// answers rather than only the word that was wrong.
+    #[test]
+    fn an_unrecognized_private_relay_word_is_refused() {
+        let said = checked("private_relay = \"off\"")
+            .expect_err("not one of the two words")
+            .to_string();
+        assert!(said.contains("private_relay"), "{said}");
+        assert!(said.contains("off"), "{said}");
+        assert!(said.contains("allow") && said.contains("block"), "{said}");
     }
 
     /// `bypass` is empty by default, and it reads an address or a subnet, of either family.

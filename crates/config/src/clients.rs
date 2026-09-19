@@ -129,6 +129,15 @@ pub struct GroupConfig {
     /// `blocking` off instead would take every rule away from it. Found by review, which was
     /// right that the cost of a setting does not decide where the setting belongs.
     pub cname_blocking: Option<bool>,
+    /// Whether the canary domain is answered NXDOMAIN for this group, or `None` for the answer
+    /// the `blocking.toml` setting gives.
+    ///
+    /// Per group because one group can need Firefox to keep its own encrypted resolver while the
+    /// rest of the house does not (`09-bypass-prevention.md`).
+    pub canary: Option<bool>,
+    /// Whether the Private Relay names are refused for this group, or `None` for the answer the
+    /// `blocking.toml` setting gives.
+    pub private_relay_blocked: Option<bool>,
 }
 
 /// What `clients.toml` was checked as: the clients, and the groups they are in.
@@ -192,6 +201,8 @@ fn default_group() -> GroupConfig {
         entries: Arc::new(Rules::empty()),
         blocked: None,
         cname_blocking: None,
+        canary: None,
+        private_relay_blocked: None,
     }
 }
 
@@ -547,6 +558,16 @@ fn groups_of(raw: Vec<raw::Group>, file: &Path) -> Result<Vec<GroupConfig>, Conf
         let sources = selection_of(group.sources, &name, file)?;
         let entries = entries_of(group.allow, group.block, &name, file)?;
         let blocked = blocked_of(group.mode, group.block_v4, group.block_v6, &name, file)?;
+        // The same two words `blocking.toml` reads, refused the same way, with the group named in
+        // the message: one group's `private_relay` is a different setting from another's.
+        let private_relay_blocked =
+            crate::blocking::private_relay_of(group.private_relay.as_deref(), file).map_err(
+                |mut error| {
+                    let setting = error.setting.unwrap_or_default();
+                    error.setting = Some(format!("group.{name}.{setting}"));
+                    error
+                },
+            )?;
         groups[at] = GroupConfig {
             name,
             sources,
@@ -554,6 +575,8 @@ fn groups_of(raw: Vec<raw::Group>, file: &Path) -> Result<Vec<GroupConfig>, Conf
             entries: Arc::new(entries),
             blocked,
             cname_blocking: group.cname_blocking,
+            canary: group.canary,
+            private_relay_blocked,
         };
     }
     Ok(groups)
@@ -1613,6 +1636,45 @@ block = ["games.example.net"]
         let said = refused("[[group]]\nname = \"kids\"\nsources = \"all\"\nmode = \"maybe\"\n");
         assert!(said.contains("group.kids.mode"), "{said}");
         assert!(said.contains("maybe"), "{said}");
+    }
+
+    /// A group's `private_relay` is read by the same code as `blocking.toml`, and its refusal names
+    /// the group: one group's setting is a different setting from another's.
+    #[test]
+    fn a_bad_private_relay_word_names_the_group_and_the_key() {
+        let said =
+            refused("[[group]]\nname = \"kids\"\nsources = \"all\"\nprivate_relay = \"never\"\n");
+        assert!(said.contains("group.kids.private_relay"), "{said}");
+        assert!(said.contains("never"), "{said}");
+    }
+
+    /// Both built-in settings are absent on a group that writes neither, and each carries the
+    /// group's own answer where it wrote one. Absent is what takes the `blocking.toml` answer, so
+    /// the difference between absent and `false` is the whole point (`09-bypass-prevention.md`).
+    #[test]
+    fn a_group_can_write_the_built_in_settings() {
+        let file = checked(
+            r#"
+[[group]]
+name = "firefox"
+sources = "all"
+canary = false
+private_relay = "block"
+
+[[group]]
+name = "rest"
+sources = "all"
+"#,
+        );
+        assert_eq!(file.groups()[1].canary, Some(false));
+        assert_eq!(file.groups()[1].private_relay_blocked, Some(true));
+        assert_eq!(file.groups()[2].canary, None, "a group that wrote neither");
+        assert_eq!(file.groups()[2].private_relay_blocked, None);
+        assert_eq!(
+            file.groups()[0].canary,
+            None,
+            "the default group wrote neither either"
+        );
     }
 
     #[test]

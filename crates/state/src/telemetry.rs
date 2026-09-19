@@ -316,6 +316,16 @@ pub enum Origin {
     /// than to a published list. `block_rule` carries the pattern as it was written
     /// (`04-blocking-and-first-deploy/07-regex-rules.md`).
     Regex,
+    /// Mozilla's canary domain, answered by this server rather than by a rule.
+    ///
+    /// `block_list` and `block_rule` are both empty, because no list holds this name and no
+    /// operator wrote it. So "why did Firefox stop using DNS over HTTPS" has an answer in the
+    /// log (`04-blocking-and-first-deploy/09-bypass-prevention.md`).
+    Canary,
+    /// A start-up name of Apple Private Relay, refused because the operator asked for that.
+    ///
+    /// Empty list and empty rule, for the reason [`Origin::Canary`] gives.
+    PrivateRelay,
 }
 
 impl Origin {
@@ -325,6 +335,8 @@ impl Origin {
             Self::Baseline => "baseline",
             Self::Group => "group",
             Self::Regex => "regex",
+            Self::Canary => "canary",
+            Self::PrivateRelay => "private-relay",
         }
     }
 
@@ -334,6 +346,8 @@ impl Origin {
             "baseline" => Some(Self::Baseline),
             "group" => Some(Self::Group),
             "regex" => Some(Self::Regex),
+            "canary" => Some(Self::Canary),
+            "private-relay" => Some(Self::PrivateRelay),
             _ => None,
         }
     }
@@ -2530,11 +2544,15 @@ mod tests {
         assert_eq!(Origin::Baseline.label(), "baseline");
         assert_eq!(Origin::Group.label(), "group");
         assert_eq!(Origin::Regex.label(), "regex");
+        assert_eq!(Origin::Canary.label(), "canary");
+        assert_eq!(Origin::PrivateRelay.label(), "private-relay");
         for origin in [
             Origin::Source,
             Origin::Baseline,
             Origin::Group,
             Origin::Regex,
+            Origin::Canary,
+            Origin::PrivateRelay,
         ] {
             assert_eq!(Origin::from_label(origin.label()), Some(origin));
         }

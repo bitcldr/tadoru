@@ -129,6 +129,12 @@ pub struct Blocking {
     /// Whether the names inside an answer are tested as well as the name asked for. On by
     /// default. It catches a tracker reached through an alias of the site that asked for it.
     pub cname_blocking: Option<bool>,
+    /// Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this
+    /// network filters DNS. On by default. Turn it off on a server that filters nothing.
+    pub canary: Option<bool>,
+    /// What to do about the names Apple Private Relay starts up through: `allow`, which is the
+    /// default, or `block`, which turns Private Relay off for this network.
+    pub private_relay: Option<String>,
     /// A client address or subnet a rule never blocks. Empty by default.
     pub bypass: Option<Vec<String>>,
     /// The most decoded bytes one source's body may hold. 64 mebibytes by default.
@@ -309,6 +315,12 @@ pub struct Group {
     /// Whether the names inside an answer are tested for this group as well as the name asked
     /// for. The `cname_blocking` of `blocking.toml` where this group names none.
     pub cname_blocking: Option<bool>,
+    /// Whether the canary domain is answered NXDOMAIN for this group. The `canary` of
+    /// `blocking.toml` where this group names none.
+    pub canary: Option<bool>,
+    /// What this group does about the Private Relay names: `allow` or `block`. The
+    /// `private_relay` of `blocking.toml` where this group names none.
+    pub private_relay: Option<String>,
 }
 
 /// `sources = "all"`, or `sources = ["one", "two"]`.
@@ -370,6 +382,8 @@ mod tests {
             answer_ttl_seconds: Some(2),
             block_report: Some(true),
             cname_blocking: Some(true),
+            canary: Some(true),
+            private_relay: Some(String::from("allow")),
             bypass: Some(vec![String::from("192.168.1.10")]),
             max_source_bytes: Some(1),
             max_invalid_percent: Some(1),
@@ -466,6 +480,8 @@ mod tests {
                 block_v4: Some(String::from("192.0.2.1")),
                 block_v6: Some(String::from("2001:db8::1")),
                 cname_blocking: Some(false),
+                canary: Some(false),
+                private_relay: Some(String::from("block")),
             }]),
         };
         let value = serde_json::to_value(&example).unwrap();

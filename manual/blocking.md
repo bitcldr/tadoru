@@ -560,6 +560,60 @@ this server hears from. `bypass` holds 64 entries at most.
 A bypassed client's query is still logged. Its row carries no list and no rule, the same as a
 name nobody blocked.
 
+## Keeping a device on this server
+
+A browser or a phone can carry an encrypted resolver of its own and ask that one instead. Then this
+server sees none of its queries, and every rule above counts for nothing. Two settings answer the
+two cases this server can answer:
+
+```toml
+canary = true
+private_relay = "allow"
+```
+
+`canary = true` is the default. Firefox asks for `use-application-dns.net` before it turns on DNS
+over HTTPS. NXDOMAIN for that name is the agreed answer for "this network filters DNS", and Firefox
+then keeps the resolver the network gave it. Turn it off on a server that filters nothing, because
+the answer is then a claim about this network that is not true.
+
+`private_relay = "block"` refuses `mask.icloud.com` and `mask-h2.icloud.com`. An Apple device
+resolves those two names to start Private Relay. If they fail, the device sends its queries here.
+The default is `"allow"`, because people pay for Private Relay and a homelab that turns it off
+without being asked is a surprise.
+
+Both answers are NXDOMAIN, for every query type, and neither carries a SOA record. So no resolver
+in between holds the refusal after you turn the setting off. Neither name is a list entry, so an
+`allow` entry for it changes nothing.
+
+Anything that stops filtering stops these two answers as well. `ariadne blocking disable` turns
+them off for as long as it lasts. A `bypass` address never gets them. A group with
+`blocking = false` gets them for none of its machines. A server that filters nothing must not tell
+Firefox that it does. A disable command also has to answer "is this server the cause", with no name
+left behind.
+
+`canary = false` and `private_relay = "allow"` mean "treat these names like any other name" rather
+than "let them resolve". A list that holds `mask.icloud.com` still blocks it, under that list's own
+name in the log. Each setting is also a group key. So one group of machines can keep Firefox or
+Private Relay working while the rest of the house does not.
+
+A blocked row for either one reads `canary` or `private-relay` in `block_origin`, with no list and
+no rule. Nothing holds the name, so there is nothing to name. Those two words stay in the row with
+`store_names` off, and each one names its name: a `canary` row is a query for
+`use-application-dns.net`. Every Firefox asks that name on every network it joins, so the row says
+which device features are on rather than what somebody read.
+
+This server leaves three related things alone. `_esni` was part of an older way to hide which site
+a connection asks for, and nothing asks for it now. The names under `resolver.arpa` are how a
+client finds the encrypted addresses of the resolver it already uses, which is this server.
+Refusing either breaks clients that use this server correctly. Chrome upgrades only to a resolver
+on its own list, and a home address is never on it, so there is nothing to stop.
+
+None of this is a firewall rule. A television with `8.8.8.8` compiled in never asks this server at
+all. On the router, block outbound port 53 and port 853 for every address except this server, and
+redirect port 53 to it. Block the published addresses of the DNS over HTTPS resolvers you care about
+as well. Those answer on port 443, so no port rule finds them. That is the work that makes the
+settings above the last case rather than the first.
+
 ## Turning it off for a while
 
 ```bash
@@ -632,4 +686,5 @@ A row's `block_rule` is the rule as this server holds it, which is `*.ads.exampl
 name that covers the names under it. A pattern rule puts the pattern there, as you wrote it. Its
 `block_list` is the source's id. It is absent for an entry of your own and for a pattern, because
 neither rule belongs to a list. What names the kind of rule is `block_origin`, and it reads
-`regex` for a pattern.
+`regex` for a pattern. It reads `canary` or `private-relay` for the two names above, with no list
+and no rule beside it.
