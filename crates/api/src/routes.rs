@@ -2647,6 +2647,19 @@ pub struct ClientGroup {
     // comment, because the generated page is for whoever runs the server (ADR-028).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cname_blocking: Option<bool>,
+    /// Whether `use-application-dns.net` is answered NXDOMAIN for this group, which tells Firefox
+    /// that this network filters DNS.
+    ///
+    /// Absent where the group names no answer, and then the `blocking.toml` answer applies, the
+    /// same as `mode`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canary: Option<bool>,
+    /// What this group does about the two names Apple Private Relay starts up through: `allow` or
+    /// `block`.
+    ///
+    /// Absent where the group names no answer, and then the `blocking.toml` answer applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_relay: Option<String>,
 }
 
 /// The clients and the groups the server is running.
@@ -2726,6 +2739,15 @@ async fn clients(State(state): State<ApiState>, headers: HeaderMap) -> axum::res
                 .and_then(|blocked| blocked.v6())
                 .map(|six| six.to_string()),
             cname_blocking: group.cname_blocking,
+            canary: group.canary,
+            // The word the file writes rather than the bool the code checks, because an answer
+            // that a command sends back has to read as the file it came from.
+            private_relay: group.private_relay_blocked.map(|blocked| {
+                String::from(match blocked {
+                    true => "block",
+                    false => "allow",
+                })
+            }),
         })
         .collect();
     let clients: Vec<ClientRow> = snapshot
@@ -2819,10 +2841,15 @@ pub struct Query {
     pub block_group: Option<String>,
     /// Which kind of rule blocked it: `source` for a list, `baseline` for a top-level entry of
     /// `blocking.toml`, `group` for an entry of the client's own group, `regex` for a pattern
-    /// rule. Absent for a query nothing blocked, and for a row a build before this column wrote.
-    /// Neither privacy setting clears it: it names a kind of rule rather than a machine or a
-    /// name. A source id can be any name, so the word is its own column rather than a value in
-    /// `block_list`.
+    /// rule. Two more name no rule at all: `canary` for the Firefox canary domain and
+    /// `private-relay` for a Private Relay start-up name. Both carry no list and no rule, because
+    /// this server answers those names itself.
+    /// Absent for a query nothing blocked, and for a row a build before this column wrote.
+    /// Neither privacy setting clears it. The four rule words name a kind of rule rather than a
+    /// machine or a name. `canary` and `private-relay` do name their names, because each built-in
+    /// rule has one. They stay anyway, because every Firefox and every Apple device asks those
+    /// names on every network it joins. A source id can be any name, so the word is its own column
+    /// rather than a value in `block_list`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_origin: Option<String>,
     /// The source that holds the rule that blocked it. Absent for an operator's own entry and
@@ -7260,7 +7287,8 @@ mod tests {
         let router = crate::router(state);
         let clients = config::clients::from_text(
             "[[group]]\nname = \"kids\"\nsources = []\nmode = \"address\"\n\
-             block_v4 = \"192.0.2.1\"\nblock_v6 = \"2001:db8::1\"\ncname_blocking = false\n",
+             block_v4 = \"192.0.2.1\"\nblock_v6 = \"2001:db8::1\"\ncname_blocking = false\n\
+             canary = false\nprivate_relay = \"block\"\n",
             std::path::Path::new("/etc/ariadne/clients.toml"),
         )
         .expect("a checked clients file");
@@ -7288,9 +7316,27 @@ mod tests {
         // absence of one. A field the DTO dropped would leave this route describing a group the
         // server does not run. Found by review.
         assert_eq!(kids["cname_blocking"], false, "{body}");
+        // Absent rather than null, which is what `skip_serializing_if` promises and what tells a
+        // reader "the group wrote nothing" from "the group wrote nothing in particular". Codex
+        // review found `is_null` here, which holds for either.
+        let wrote_nothing = |key: &str| {
+            !answered["groups"][0]
+                .as_object()
+                .expect("a group is an object")
+                .contains_key(key)
+        };
         assert!(
-            answered["groups"][0]["cname_blocking"].is_null(),
+            wrote_nothing("cname_blocking"),
             "a group that wrote no answer was given one: {body}"
+        );
+        // The two built-in answers, in the words the file writes rather than the bool the code
+        // checks. `private_relay = true` would read as "Private Relay is on", which is the reverse
+        // of what the setting does.
+        assert_eq!(kids["canary"], false, "{body}");
+        assert_eq!(kids["private_relay"], "block", "{body}");
+        assert!(
+            wrote_nothing("canary") && wrote_nothing("private_relay"),
+            "a group that wrote neither was given both: {body}"
         );
     }
 

@@ -32,6 +32,14 @@ pattern where a pattern matched, written the way you wrote it. The group is the 
 in, and `default` where no group claims it. With `store_names` off, the rule is left out as well
 as the name: a rule is a name, and a server told not to store one must not store the other.
 
+Two more kinds name no rule at all. `canary` is the Firefox canary domain, and `private-relay` is
+an Apple Private Relay start-up name. This server answers both from a table of its own rather
+than from a list. The list, the rule and the name are all empty on such a row.
+[blocking.md](blocking.md) has the two settings that turn them on and off. These two kinds stay in
+the row with `store_names` off, and each of them names its name. Every Firefox and every Apple
+device asks these names on every network it joins. So the row says which device features are on
+rather than what somebody read.
+
 A row blocked for a name inside its answer carries two more. `block_name` is the name in the
 alias chain that matched. `chain` is the whole walk as a list of names, the name asked for first.
 Both are empty for a row the name asked for blocked, which is how a row says which of the

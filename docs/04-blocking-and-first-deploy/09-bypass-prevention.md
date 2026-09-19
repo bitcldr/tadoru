@@ -50,15 +50,26 @@ carry (`04-blocking-responses.md`). A client asks again, and this answer costs a
 An operator running Ariadne without blocking turns it off globally, because a resolver that filters
 nothing has no business claiming otherwise.
 
-The switch is the only way to turn it off. An allow entry does not, and neither does a
-bypassed client, a group with `blocking = false`, or the global disable timer. Review
-found that hole. This answer is not about one name being blocked. It is about which
-resolver a browser uses, and a broad allow rule written for something else must not switch
-it off.
+No allow entry turns it off. Review found that hole in the first draft. This answer is not about one
+name being blocked. It is about which resolver a browser uses, and a broad allow rule written for
+advertising must not decide that.
 
-That is a deliberate exception to the order in `06-client-groups.md`, and it is the only
-one. The log row says `block_origin = "canary"` with no list and no rule. So "why did
-Firefox stop using DNS over HTTPS" has an answer in the log.
+Three things do turn it off, because each of them is the operator saying "stop filtering": the
+global disable switch, a bypass subnet that holds the client, and a group with `blocking = false`.
+A server that filters nothing must not tell Firefox that it filters. The kill switch is the case
+that matters. An operator runs `ariadne blocking disable` to find out whether this server broke something. An
+answer that survives the switch leaves that question unanswerable. ADR-032 says the switch is the
+narrow form of `bypass = ["0.0.0.0/0", "::/0"]`, so the two have to mean the same thing here.
+
+The first draft ran the table ahead of all four, and Codex review took it apart. The four are not
+one kind of thing. An allow entry is content policy. The other three are the operator withdrawing
+the policy. The log row proves the difference: with the table ahead of the switch, a query wrote
+`policy = "applied"` while blocking was off.
+
+So this is a step inside the order of `06-client-groups.md` rather than an exception to it: after
+the switch, the bypass and the group's own flag, and before the lists and the entries. The log row
+says `block_origin = "canary"` with no list and no rule. So "why did Firefox stop using DNS over
+HTTPS" has an answer in the log.
 
 ### Apple Private Relay
 
@@ -77,9 +88,15 @@ Off by default for a reason worth writing down. Private Relay is a feature peopl
 server that quietly breaks it is a server somebody debugs for an afternoon. So the operator turns
 it on. The log row then says `block_origin = "private-relay"` for every answer it gives.
 
-It follows the canary's precedence rather than the group order: on means on, and an allow entry
-does not undo it. A group turns it off for itself with `private_relay = "allow"`, which is the same
-shape the canary uses.
+It sits in the same place in the order as the canary: an allow entry does not undo it, and the
+disable switch, a bypass subnet and `blocking = false` all do. A group turns it off for itself with
+`private_relay = "allow"`, which is the same shape the canary uses.
+
+`allow` means "treat these two names like any other name" rather than "let them resolve". So a
+list that holds `mask.icloud.com` still blocks it under `private_relay = "allow"`, under the
+origin of whatever list holds it. Codex review read the first draft of the Testing list as a
+promise that the names resolve, and they do not. The setting decides the built-in answer and
+nothing else. `canary = false` reads the same way.
 
 ### What is deliberately not here
 
@@ -110,16 +127,18 @@ outside Ariadne.
 
 ### One place, one table
 
-The three built-in answers are one small table in the code rather than entries in a
+The two built-in answers are one small table in the code rather than entries in a
 blocklist. They are not a list an operator curates, and they carry their own origin in the
 log. A list entry for them is one an update removes.
 
-The table is read before the group's policy, and only its own settings turn it off. That is the
-reverse of the first draft, which let an allow entry win. Review was right: these three answers are
-about which resolver a client uses, and a rule written about advertising must not decide that.
+The table is read before the lists and the entries, and after the three checks that withdraw the
+policy. The first draft let an allow entry win, and review was right to reject that: these two
+answers are about which resolver a client uses, and a rule written about advertising must not
+decide that. The second draft went too far the other way and put the table ahead of the switch
+as well.
 
-An operator who really wants the canary answered normally for one group writes `canary = false` on
-that group. One switch, in the place where somebody looking for it will read it.
+An operator who wants the canary answered normally for one group writes `canary = false` on that
+group. One switch, in the place where somebody looking for it will read it.
 
 ## Design
 
@@ -135,46 +154,108 @@ enum BuiltIn {
 }
 
 /// Which built-in rule covers this name, if any.
-fn built_in(name: &Key, settings: &Blocking) -> Option<BuiltIn>;
+fn built_in(name: &Name<'_>, group: &Group) -> Option<BuiltIn>;
 ```
 
-The names are compiled in as reversed, length-prefixed keys, the same shape
-`01-blocklist-engine.md` compiles a list into. So the comparison is the comparison every other
-rule uses, and adding a fourth name later is one line rather than a new mechanism.
+The names are compiled in as wire bytes and parsed where they are compared. `Name` compares
+case-insensitively, and `Name::parse` borrows the slice it reads, so the comparison allocates
+nothing. The plan said to build a reversed, length-prefixed key for each, the shape
+`01-blocklist-engine.md` compiles a list into. A key exists to binary-search a compiled set, and
+there is no set here. So three name comparisons are the cheaper shape, and the local zone already
+uses that shape.
+
+The parameter is the group rather than the `blocking.toml` settings, for the same reason. Both
+settings resolve per group. The binary builds the groups once and resolves both there. A function
+that read the file settings has to resolve them again per query.
 
 `BuiltIn` answers NXDOMAIN whatever the group's mode says. The mode is about how to answer for a
-blocked name, and these three are about a signal a client reads. An address answer for the canary
+blocked name, and these two are about a signal a client reads. An address answer for the canary
 carries no signal, so it is not a choice this offers.
+
+A built-in answer is not a `Hit`, and it does not take the `blocked_answer` path. Every method of
+`Hit` answers "none" for it: no list holds the name, no operator wrote the rule, and the group's
+mode says nothing about it. A third variant of `Hit` carries three fields that are always empty,
+plus a fourth answer path inside `Answer::blocked`. So `built_in_answer` is its own short function.
+
+The counter is the one part the two answers share, so it is one function, `count_blocked`, that
+both call. Codex review found the copy: the group label follows `store_clients`, and a privacy rule
+written twice is a privacy rule that a later change fixes once. The label itself differs, and it is
+bracketed so no source id can spell it: `(canary)` and `(private-relay)`.
+
+`block_origin` is where this feature bends a promise, and it is worth naming rather than hiding.
+`12-privacy-levels.md` keeps that column through `store_names` off, because its words name a kind of
+rule rather than a name. These two words name a name, because each built-in rule has one. Found by
+Codex review. The column keeps them anyway, for three reasons. Every Firefox and every Apple device
+asks these two names on every network it joins. So the row says which device features are on rather
+than what somebody read. The counter already separates the two in aggregate. And the alternative is
+a third word meaning "a built-in rule, and which one is not stored". That takes the log's answer to
+"why did Firefox stop using DNS over HTTPS" away from the operator most likely to need it.
+
+`private_relay` is a word in the file and a bool in the code. `private_relay = true` reads as
+"Private Relay is on", which is the reverse of what the setting does. So the checked field is
+`private_relay_blocked`. Two words rather than an enum, because the pair is already the shape a bool
+has, and a third answer has nothing to add.
 
 ## Tasks
 
-- [ ] `use-application-dns.net` answered NXDOMAIN for every type, with no SOA, with `canary` in
+- [x] `use-application-dns.net` answered NXDOMAIN for every type, with no SOA, with `canary` in
       `blocking.toml` defaulting to true and a per-group `canary`.
-- [ ] `mask.icloud.com` and `mask-h2.icloud.com` answered NXDOMAIN where `private_relay =
+- [x] `mask.icloud.com` and `mask-h2.icloud.com` answered NXDOMAIN where `private_relay =
       "block"`, defaulting to `allow`.
-- [ ] `block_origin` values `canary` and `private-relay`, and no list or rule beside them.
-- [ ] Both settings with their rows in `manual/configuration.md`.
-- [ ] The built-in table read before the group's policy, so no allow entry, bypass, group switch
-      or disable timer turns it off. Only `canary` and `private_relay` do.
-- [ ] `manual/blocking.md` explains the canary, Private Relay, and the firewall rule this cannot
+- [x] `block_origin` values `canary` and `private-relay`, and no list or rule beside them.
+- [x] Both settings with their rows in `manual/configuration.md`.
+- [x] The built-in table read before the lists and the entries, so no allow entry turns it off, and
+      after the switch, the bypass list and the group's flag, which each do.
+- [x] The two settings resolved per group where `clients.toml` meets `blocking.toml`, with a test
+      on that bridge rather than on either side of it.
+- [x] `manual/blocking.md` explains the canary, Private Relay, and the firewall rule this cannot
       replace. It also says that `_esni` and `resolver.arpa` are deliberately untouched.
+- [x] Both settings in the `blocking.toml` the installer writes, commented out at their defaults.
+- [x] `canary` and `private_relay` in the group of `GET /api/clients`, absent where the group names
+      neither, and the word rather than the bool for `private_relay`.
 
 ## Testing
 
+Every test below tells a built-in answer from an ordinary name by the upstream. A test service holds
+an upstream that reads every query and answers none, and 300 milliseconds to wait for it. A built-in
+answer is NXDOMAIN at once, and a name that goes upstream is SERVFAIL after the deadline. Without
+that, every test passes on the NXDOMAIN a server with no forwarder gives every name it does not
+hold.
+
+A task owns that socket for the life of the test. Codex review found the first version binding a
+port and dropping it. Some systems then refuse the packet at once, and the deadline never elapses.
+One test asserts the two timings, so the control in every other test means something.
+
+- **An ordinary name spends the deadline and the canary does not.** The one test that proves the
+  upstream above is reached, by the clock rather than by the answer code.
 - **The canary answers NXDOMAIN** for A, AAAA and TXT, with no SOA and no lifetime, whatever the
   blocklists hold.
-- **`canary = false` sends it upstream**, and the answer is whatever the upstream says.
+- **The canary in capitals is the canary.** `Name` folds ASCII case, and this holds it to that.
+- **Every built-in name parses to the name it says.** A wrong length byte in a compiled-in name
+  matches nothing and fails nowhere, which happened once while this was written.
+- **`canary = false` stops the built-in answer.** The name then takes ordinary policy, which with
+  no list that holds it means the upstream.
 - **The canary is not a blocklist entry.** With every source disabled, it still answers NXDOMAIN.
-- **An allow entry does not beat the canary**, and neither does a bypassed client, a group with
-  `blocking = false`, or the disable timer. Each is a test of its own.
-- **A per-group `canary = false` does turn it off**, for that group and no other.
+- **An allow entry does not beat the canary.** That is the hole review found in the first draft.
+- **What stops filtering stops the canary.** The disable switch, a bypass subnet and a group with
+  `blocking = false`, each its own case, with a client outside the bypass list as the control.
+- **The switch writes `disabled` for the canary too.** The half of that order a response code
+  cannot show.
+- **A per-group `canary = false` does turn it off**, for that group and no other. A client in no
+  group takes the default group's answer, which is on.
+- **A group inherits or overrides both settings.** On the bridge from two files to a resolved
+  group, with `blocking.toml` writing the reverse of both defaults so no assertion passes on a
+  fallback.
 - **Private Relay is allowed by default.** Both names resolve normally with no setting.
 - **`private_relay = "block"` answers NXDOMAIN** for both names and for every type.
-- **The log names the origin.** A canary row says `canary`, a Private Relay row says
-  `private-relay`, and neither carries a list.
+- **The log names the origin.** The row is found by the name asked for, then its origin is checked,
+  so a row carrying the other origin fails. Neither carries a list, a rule or a chain.
 - **`resolver.arpa` is untouched.** A query for it is forwarded like any other name, which is
-  what phase 08 needs.
+  what phase 08 needs. So is `_dns.resolver.arpa`, which is the name RFC 9462 uses.
 - **`_esni` is untouched**, which is a test that nobody added a rule for it later.
+- **Neither counter label is a source id**, and no two labels of the four are the same string.
+- **A bad `private_relay` word is refused**, in `blocking.toml` and in a group. The group's refusal
+  names the group, because one group's setting is a different setting from another's.
 - **A `dig` against a running server:**
 
 ```bash
@@ -188,7 +269,8 @@ dig @127.0.0.1 mask.icloud.com A +short
 ## References
 
 - `04-blocking-responses.md` - the shape of a synthesized answer, and why it carries no SOA.
-- `06-client-groups.md` - the allow entries that beat a built-in rule.
+- `06-client-groups.md` - the order the group's own rules run in, which the two answers here sit
+  ahead of.
 - `11-first-deploy-safety.md` - the listening and access rules of a first deploy.
 - [Mozilla's canary domain](https://support.mozilla.org/en-US/kb/canary-domain-use-application-dnsnet) -
   what the NXDOMAIN answer means to Firefox.

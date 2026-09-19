@@ -899,6 +899,13 @@ fn build_groups(snapshot: &config::Snapshot) -> pipeline::Groups {
         cname_blocking: group
             .cname_blocking
             .unwrap_or_else(|| blocking.cname_blocking()),
+        // The two built-in answers resolve the same way. A group writes its own only to keep
+        // Firefox or Private Relay working for the machines in it
+        // (`04-blocking-and-first-deploy/09-bypass-prevention.md`).
+        canary: group.canary.unwrap_or_else(|| blocking.canary()),
+        private_relay_blocked: group
+            .private_relay_blocked
+            .unwrap_or_else(|| blocking.private_relay_blocked()),
     };
 
     let mut groups = clients.groups().iter().map(built);
@@ -1530,6 +1537,72 @@ mod tests {
         assert!(!kids.patterns.is_empty(), "the group's rule went missing");
         assert!(default.patterns.is_empty(), "a rule reached another group");
         assert!(guest.patterns.is_empty(), "a rule reached another group");
+    }
+
+    /// The two built-in settings cross the same bridge, in both directions.
+    ///
+    /// `blocking.toml` here writes the reverse of both defaults, so a group taking the baseline
+    /// takes a value the code does not fall back to by accident. One group then overrides each
+    /// setting the other way. Found by Codex review, which found the resolution in
+    /// `build_groups` tested nowhere: the pipeline tests build a `Group` by hand, and the
+    /// config tests stop at `GroupConfig`
+    /// (`docs/04-blocking-and-first-deploy/09-bypass-prevention.md`).
+    #[test]
+    fn a_group_inherits_or_overrides_the_two_built_in_answers() {
+        let blocking = {
+            let raw: config::raw::Blocking = toml::from_str(
+                "canary = false\nprivate_relay = \"block\"\n\
+                 [[source]]\nid = \"ads\"\nurl = \"https://example.test/ads.txt\"\n",
+            )
+            .unwrap();
+            config::Blocking::validate(raw, std::path::Path::new("blocking.toml")).unwrap()
+        };
+        // Both reversed, so neither assertion below can pass on the default.
+        assert!(!blocking.canary(), "the file is what sets the baseline");
+        assert!(blocking.private_relay_blocked());
+
+        let clients = {
+            let raw: config::raw::Clients = toml::from_str(
+                "[[group]]\nname = \"default\"\nsources = \"all\"\n\
+                 [[group]]\nname = \"firefox\"\nsources = \"all\"\ncanary = true\n\
+                 [[group]]\nname = \"apple\"\nsources = \"all\"\nprivate_relay = \"allow\"\n",
+            )
+            .unwrap();
+            config::clients::validate(raw, std::path::Path::new("clients.toml")).unwrap()
+        };
+
+        let patterns =
+            config::patterns::compile(std::path::Path::new("."), &blocking, &clients).unwrap();
+        let settings = build_settings(&config::Snapshot::new(
+            9,
+            config::Node::default(),
+            config::Server::default(),
+            blocking,
+            clients,
+            patterns,
+        ));
+        let groups = &settings.groups;
+
+        // The default group wrote neither, so it takes both baselines.
+        let default = groups.at(ariadne_core::GroupId::DEFAULT);
+        assert!(!default.canary, "the baseline canary was lost");
+        assert!(default.private_relay_blocked, "the baseline block was lost");
+
+        // One group turns the canary back on for itself, and nothing else moves with it.
+        let firefox = groups.at(ariadne_core::GroupId::at(1).unwrap());
+        assert!(firefox.canary, "the group's canary was lost");
+        assert!(
+            firefox.private_relay_blocked,
+            "one override moved the other setting"
+        );
+
+        // And the other lets Private Relay through, while keeping the baseline canary.
+        let apple = groups.at(ariadne_core::GroupId::at(2).unwrap());
+        assert!(
+            !apple.private_relay_blocked,
+            "the group's private_relay was lost"
+        );
+        assert!(!apple.canary, "one override moved the other setting");
     }
 
     /// A generation asking for the API on a network address is refused by the
