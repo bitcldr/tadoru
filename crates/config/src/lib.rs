@@ -23,6 +23,7 @@ pub mod raw;
 pub mod roots;
 pub mod server;
 pub mod watcher;
+pub mod zones;
 
 use std::path::Path;
 
@@ -132,6 +133,7 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
         blocking: Blocking::read(&roots.config.path.join(blocking::FILE))?,
         clients: clients::read(&roots.config.path.join(clients::FILE))?,
         patterns: std::collections::BTreeMap::new(),
+        zones: std::sync::Arc::new(zones::read(&roots.config.path)?),
     };
     cross_file::check(&roots.config.path, &config.blocking, &config.clients)?;
     let patterns = patterns::compile(&roots.config.path, &config.blocking, &config.clients)?;
@@ -150,13 +152,19 @@ pub fn checks_file(path: &Path) -> bool {
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     matches!(
         name.as_str(),
-        node::FILE | server::FILE | blocking::FILE | clients::FILE
+        node::FILE | server::FILE | blocking::FILE | clients::FILE | zones::META
     )
 }
 
 /// The files this build checks, for a message that names them.
-pub fn checked_files() -> [&'static str; 4] {
-    [node::FILE, server::FILE, blocking::FILE, clients::FILE]
+pub fn checked_files() -> [&'static str; 5] {
+    [
+        node::FILE,
+        server::FILE,
+        blocking::FILE,
+        clients::FILE,
+        zones::META,
+    ]
 }
 
 /// Check one config file's text, the way the write path checks it.
@@ -206,6 +214,14 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
             clients::validate(raw, path)?;
         }
+        // What a zone is called and what kind it is. The records beside it are not read here,
+        // because a zone is the pair and this call has one file. `zones::check_one` takes the
+        // directory and reads both, which is what the command line uses.
+        zones::META => {
+            let raw: raw::Zone = toml::from_str(text)
+                .map_err(|error| ConfigError::unparsable(path, &error, text))?;
+            zones::validate_meta(&raw, path)?;
+        }
         _ => {}
     }
     Ok(())
@@ -224,13 +240,21 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
 pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError> {
     let mut blocking = Blocking::default();
     let mut clients = clients::Checked::default();
+    let mut zone_parts = std::collections::BTreeMap::new();
     for (name, text) in files {
         match *name {
             blocking::FILE => blocking = Blocking::from_text(text, &root.join(name))?,
             clients::FILE => clients = clients::from_text(text, &root.join(name))?,
-            _ => {}
+            // Every other name, because a zone is a path rather than a name and the two
+            // files of one are found by where they are. A path under `zones/` that is
+            // neither of them is refused there.
+            _ => zones::collect(Path::new(name), text, &mut zone_parts)?,
         }
     }
+    // The zones of the set, built and dropped. A restore checks a staged copy rather than
+    // publishing it, and what this is here for is the refusal: a master file that does not
+    // read, or two zones with one name, must stop the restore rather than the start after it.
+    zones::assemble(root, zone_parts)?;
     cross_file::check(root, &blocking, &clients)?;
     // The value is dropped, because a restore checks a staged copy rather than publishing it.
     // What the compile is here for is the refusal: a set the engine calls too large must stop
@@ -310,6 +334,13 @@ pub struct Config {
     /// compile can fail and the commit path cannot. Validating is building what the server will
     /// run (`command::validate`), so what a query reads is built here or nowhere.
     pub patterns: std::collections::BTreeMap<ariadne_core::GroupName, blocklist::GroupPatterns>,
+    /// The names this server answers for itself, compiled from the two files of each zone
+    /// under `zones/` (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
+    ///
+    /// Behind an `Arc` because a zone holds every record of itself, and a `Config` is cloned
+    /// per revision while the records are the same in most of them. Equality stays what the
+    /// records are, so a revision that changed a zone is not equal to the one before it.
+    pub zones: std::sync::Arc<zone::Zones>,
 }
 
 /// What `prepare` did.

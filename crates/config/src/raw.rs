@@ -338,6 +338,25 @@ pub enum SourceChoice {
     Ids(Vec<String>),
 }
 
+/// `zones/<zone-id>/zone.toml`: what one local zone is.
+///
+/// The directory holding it is the zone's identity, and this file says what the zone is
+/// called. The two differ on purpose: a zone renamed keeps its directory, its history and its
+/// rollbacks (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
+///
+/// The records are in `records.zone` beside it, as an RFC 1035 master file. That file is not
+/// TOML, so it has no type here.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Zone {
+    /// The name this zone answers for, such as `home.arpa`. Required. The root is refused,
+    /// because a zone for the root answers every name and nothing would resolve.
+    pub name: Option<String>,
+    /// What kind of zone it is. `primary` means the records are here, and it is the one kind
+    /// this build holds.
+    pub kind: Option<String>,
+}
+
 /// One `[[block]]` or `[[allow]]`: a name an operator decided about.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -504,6 +523,18 @@ mod tests {
         out
     }
 
+    /// Every key a zone's `zone.toml` can carry.
+    ///
+    /// Two, and both are settings of the file rather than of a table in it. The records beside
+    /// it are a master file rather than TOML, so no key of this list is about them.
+    fn zones_keys() -> Vec<String> {
+        let example = Zone {
+            name: Some(String::from("home.arpa")),
+            kind: Some(String::from("primary")),
+        };
+        settings(&example)
+    }
+
     /// Every setting with the default the server uses, written the way TOML writes it.
     ///
     /// From the checked default rather than from the raw one, because the raw type's
@@ -526,7 +557,21 @@ mod tests {
         }
         out.extend(blocking_defaults());
         out.extend(clients_defaults());
+        out.extend(zones_defaults());
         out
+    }
+
+    /// The one default a zone's `zone.toml` has, which is its kind.
+    ///
+    /// `name` has none: a zone with no name is refused, because nothing can stand in for what
+    /// the zone answers for.
+    fn zones_defaults() -> Vec<(String, String)> {
+        vec![(
+            String::from("kind"),
+            toml::Value::try_from(crate::zones::KIND)
+                .unwrap()
+                .to_string(),
+        )]
     }
 
     /// The two defaults a `[[source]]` has, read out of a source that sets neither.
@@ -604,6 +649,7 @@ mod tests {
             .chain(settings(&Server::default()))
             .chain(blocking_keys())
             .chain(clients_keys())
+            .chain(zones_keys())
         {
             *wanted.entry(setting).or_default() += 1;
         }
@@ -652,6 +698,7 @@ mod tests {
             .chain(settings(&Server::default()))
             .chain(blocking_keys())
             .chain(clients_keys())
+            .chain(zones_keys())
             .collect();
         for line in text.lines().filter(|line| line.starts_with("| `")) {
             let setting = line

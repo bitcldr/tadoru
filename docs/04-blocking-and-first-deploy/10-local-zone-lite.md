@@ -370,8 +370,10 @@ The file syntax stays in `zone`: `$TTL`, `$ORIGIN`, `@`, a relative name, a comm
 and the parentheses that join lines.
 
 `config` validates a zone while a generation is checked: it parses the file, builds the `Zone`, and
-refuses the revision where anything is wrong. So the running server holds zones that already
-parsed, and the query path has no error case beyond "no zone covers this name".
+refuses the revision where anything is wrong. So a zone that reaches the snapshot already parsed,
+and the query path has no error case beyond "no zone covers this name". The validation landed with
+the config files. The snapshot field and the query path land with the wiring task below, so until
+that task is ticked a zone is checked and answers nothing.
 
 ## Tasks
 
@@ -391,9 +393,19 @@ parsed, and the query path has no error case beyond "no zone covers this name".
 - [x] The reader bounded while it reads: records counted at the line that passes the limit, a name
       count of its own, and a TXT record refused past 65,535 bytes. One line holds a bounded number
       of words too, so it cannot allocate more of them than any record takes.
-- [ ] `zone.toml` with `name` and `kind`, the pair of files validated together, and the directory
+- [x] `zone.toml` with `name` and `kind`, the pair of files validated together, and the directory
       name as the zone's identity.
-- [ ] Two zones with one name is a refused revision. (`Zones::new` refuses the pair. The revision half waits for `zone.toml` above.)
+- [x] Two zones with one name is a refused revision, and the refusal names both directories.
+- [x] Every zone change of one watcher pass in one command, which the file did not list. A zone is
+      two files, so a command per file makes half a zone, and a command per zone loses a renamed
+      zone. The cost is that one broken zone refuses every zone change beside it, including one
+      saved later. Somebody fixes that zone, or moves it out of `zones/`.
+- [x] The restore path checking a staged zone with the write path's own walk, which the file did not
+      list. It read the archive's manifest, so a crafted archive held a tree the server refuses. It
+      also judged a path only after reading its bytes, so a stray file that is not text was skipped.
+- [x] The zones directory spelled another way refused on every path, which the file did not list.
+      One case-insensitive filesystem holds `Zones/` and `zones/` as one directory, so the write
+      path wrote an ordinary file into a zone.
 - [x] `Zone::look_up` with the five answers, the empty non-terminal set, and a CNAME question
       answered without a chase.
 - [x] `Zones::covering` with the longest suffix.
@@ -403,8 +415,7 @@ parsed, and the query path has no error case beyond "no zone covers this name".
 - [ ] The external chase carrying the RD bit, the recursion list, the deadline, the forwarders, the
       rebinding check and a hop budget. (The recursion list needs `11-first-deploy-safety.md` and
       the forwarders need `12-reverse-forwarding.md`.)
-- [ ] The three limits, checked while validating, each naming its number. (All three refuse inside `zone`. The validation pass that calls
-      it waits for `zone.toml` above.)
+- [x] The three limits, checked while validating, each naming its number.
 - [x] A fuzz target for the master file parser, with seeds from real zone files.
 - [ ] `manual/zones.md`: the two files, `home.arpa`, the names to avoid, and what this build does
       not do yet. A new page goes in both README tables.

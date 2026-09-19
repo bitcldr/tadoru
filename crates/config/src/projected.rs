@@ -165,8 +165,8 @@ mod tests {
     #[test]
     fn a_recorded_file_that_is_gone_does_not_match() {
         let mut projection = Projection::default();
-        let path = Path::new("zones/example.test/zone.toml");
-        projection.set(path, b"# a zone\n");
+        let path = Path::new("notes/example.md");
+        projection.set(path, b"# a note\n");
 
         assert!(!projection.matches(path, None));
         projection.remove(path);

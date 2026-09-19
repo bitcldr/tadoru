@@ -26,6 +26,13 @@ ariadne-core.workspace = true
 # so a bad source id is a refused revision rather than a value the refresh task defends
 # against (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
 blocklist.workspace = true
+# A zone is two files in the config root, so the pair becomes a checked `zone::Zone` while a
+# generation is checked. A master file that does not read is a refused revision rather than a
+# zone the query path has to defend against
+# (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
+zone.workspace = true
+# For the apex name of a zone, which `zone.toml` carries as text.
+dns-proto.workspace = true
 state.workspace = true
 notify.workspace = true
 # The published snapshot (`07-hot-reload.md`): one pointer the query path reads

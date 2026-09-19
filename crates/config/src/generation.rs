@@ -410,7 +410,7 @@ impl Generations {
             if let Some(parent) = target.parent()
                 && parent != staging
             {
-                // Every level, not only the deepest. `zones/example.test` needs
+                // Every level, not only the deepest. `zones/example-test` needs
                 // `zones` flushed too, or a power failure can lose the entry
                 // that names it. Found by review.
                 directories.extend(make_directory(staging, parent)?);
@@ -1416,7 +1416,7 @@ mod tests {
 
         let mut set = files("one");
         set.insert(
-            PathBuf::from("zones/example.test/zone.toml"),
+            PathBuf::from("zones/example-test/zone.toml"),
             (b"# a zone\n".to_vec(), Scope::Shared),
         );
         let staged = store.stage(1, None, &set, Vec::new()).unwrap();
@@ -1425,7 +1425,7 @@ mod tests {
         assert!(
             store
                 .directory(1)
-                .join("zones/example.test/zone.toml")
+                .join("zones/example-test/zone.toml")
                 .is_file()
         );
         assert!(
@@ -1448,7 +1448,7 @@ mod tests {
         let (_dir, store) = store();
         let mut set = files("one");
         set.insert(
-            PathBuf::from("zones/example.test/zone.toml"),
+            PathBuf::from("zones/example-test/zone.toml"),
             (b"# a zone\n".to_vec(), Scope::Shared),
         );
         store.stage(1, None, &set, Vec::new()).unwrap();
@@ -1456,7 +1456,7 @@ mod tests {
         let file = std::fs::metadata(store.directory(1).join("node.toml")).unwrap();
         assert_eq!(file.permissions().mode() & 0o777, crate::CONFIG_FILE_MODE);
 
-        let nested = std::fs::metadata(store.directory(1).join("zones/example.test")).unwrap();
+        let nested = std::fs::metadata(store.directory(1).join("zones/example-test")).unwrap();
         assert_eq!(nested.permissions().mode() & 0o777, crate::DIRECTORY_MODE);
     }
 
@@ -1533,15 +1533,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let under = dir.path();
 
-        let made = make_directory(under, &under.join("zones/example.test")).unwrap();
+        let made = make_directory(under, &under.join("zones/example-test")).unwrap();
         assert_eq!(
             made,
-            vec![under.join("zones"), under.join("zones/example.test")],
+            vec![under.join("zones"), under.join("zones/example-test")],
             "a level was made and not reported"
         );
 
         // Again, over what is already there, still reports both.
-        let made = make_directory(under, &under.join("zones/example.test")).unwrap();
+        let made = make_directory(under, &under.join("zones/example-test")).unwrap();
         assert_eq!(made.len(), 2);
     }
 
@@ -1570,7 +1570,7 @@ mod tests {
 
         let mut set = files("one");
         set.insert(
-            PathBuf::from("zones/example.test/zone.toml"),
+            PathBuf::from("zones/example-test/zone.toml"),
             (b"# a zone\n".to_vec(), Scope::Shared),
         );
         let staged = store.stage(1, None, &set, Vec::new()).unwrap();
@@ -1641,7 +1641,7 @@ mod tests {
         let (dir, store) = store();
         let mut set = files("one");
         set.insert(
-            PathBuf::from("zones/example.test/zone.toml"),
+            PathBuf::from("zones/example-test/zone.toml"),
             (b"# a zone\n".to_vec(), Scope::Shared),
         );
         store.stage(1, None, &set, Vec::new()).unwrap();
@@ -1657,7 +1657,7 @@ mod tests {
             crate::DIRECTORY_MODE
         );
         assert_eq!(
-            mode(&store.directory(1).join("zones/example.test")),
+            mode(&store.directory(1).join("zones/example-test")),
             crate::DIRECTORY_MODE
         );
         assert_eq!(

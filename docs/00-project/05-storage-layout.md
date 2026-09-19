@@ -77,7 +77,7 @@ Where each piece of it lives, one row per file.
 | `blocking.toml`                | Blocklist source URLs, blocking defaults, rules      | Yes                |
 | `clients.toml`                 | Client identities, groups, selectors, group policies | Yes                |
 | `dhcp.toml`                    | Scopes, reservations, options, and never leases      | Yes                |
-| `zones/<zone-id>/zone.toml`    | Zone type, ACLs, update policy, DNSSEC policy        | Yes                |
+| `zones/<zone-id>/zone.toml`    | The name the zone answers for, and its kind          | Yes                |
 | `zones/<zone-id>/records.zone` | Unsigned primary zone data (RFC 1035 master file)    | Yes                |
 
 Rules:
@@ -88,9 +88,12 @@ Rules:
 - The split between `node.toml` and `server.toml` makes the replication boundary a file
   boundary. No per-key "is this replicated?" annotations. That holds for the
   configuration, and `auth.sqlite` is the one file whose content is split (ADR-023).
-- Every file may be absent. On first boot the server writes each one with commented
-  defaults. An **existing but damaged** file is never replaced by defaults - that
-  would silently destroy a user's configuration. It fails loudly instead.
+- Every file can be absent. On first boot the server writes `node.toml`, `server.toml`,
+  `blocking.toml` and `clients.toml` with commented defaults. A zone is not written, because
+  the server cannot guess a name it answers for: `zones/` is absent until an operator adds a
+  zone, and then both files of that zone are required. An **existing but damaged** file is
+  never replaced by defaults - that would silently destroy a user's configuration. It fails
+  loudly instead.
 - Deleting a config file loses nothing: the generation holds it, and the next pass over
   the config root judges the deletion as an edit (`03-config-store-and-api/03-generations.md`).
 - Programmatic edits (API, CLI) use `toml_edit` so comments and formatting survive.
