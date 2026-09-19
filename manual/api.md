@@ -1670,9 +1670,9 @@ One row of the query log, as the API answers it.
 | `answers` | integer | yes | How many records the answer carried. |
 | `at` | integer | yes | When the query arrived, in milliseconds since the Unix epoch. |
 | `block_group` | string | no | Which group's policy applied to a blocked query, and `default` where no group claims the client. Absent where the operator asked not to store which machine asked, because a group of one machine is that machine's name. |
-| `block_list` | string | no | The source that holds the rule that blocked it. Absent for an operator's own entry, because that rule belongs to no list. |
-| `block_origin` | string | no | Which kind of rule blocked it: `source` for a list, `baseline` for a top-level entry of `blocking.toml`, `group` for an entry of the client's own group. Absent for a query nothing blocked, and for a row a build before this column wrote. Neither privacy setting clears it: it names a kind of rule rather than a machine or a name. A source id can be any name, so the word is its own column rather than a value in `block_list`. |
-| `block_rule` | string | no | The rule as this server compiled it, which is `name` or `*.name`. A rule is a name, so it is absent for a row written with `store_names` off. |
+| `block_list` | string | no | The source that holds the rule that blocked it. Absent for an operator's own entry and for a pattern rule, because neither belongs to a list. |
+| `block_origin` | string | no | Which kind of rule blocked it: `source` for a list, `baseline` for a top-level entry of `blocking.toml`, `group` for an entry of the client's own group, `regex` for a pattern rule. Absent for a query nothing blocked, and for a row a build before this column wrote. Neither privacy setting clears it: it names a kind of rule rather than a machine or a name. A source id can be any name, so the word is its own column rather than a value in `block_list`. |
+| `block_rule` | string | no | The rule as this server compiled it, which is `name` or `*.name`, or the pattern where a pattern rule blocked it. A rule is a name, so it is absent for a row written with `store_names` off. |
 | `client` | string | no | Absent for a row written with `store_clients` off. |
 | `client_name` | string | no | What `clients.toml` calls the client that asked, or `default` when it names none. Absent for a row written with `store_clients` off, and for a row an older build wrote. |
 | `elapsed_us` | integer | yes | How long this server took, in microseconds, from arrival to answer. |

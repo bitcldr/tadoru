@@ -306,6 +306,12 @@ pub enum Origin {
     Baseline,
     /// An entry of the client's own group in `clients.toml`.
     Group,
+    /// A `[[regex]]` rule of `blocking.toml`.
+    ///
+    /// `block_list` is empty for one of these, because a pattern belongs to a revision rather
+    /// than to a published list. `block_rule` carries the pattern as it was written
+    /// (`04-blocking-and-first-deploy/07-regex-rules.md`).
+    Regex,
 }
 
 impl Origin {
@@ -314,6 +320,7 @@ impl Origin {
             Self::Source => "source",
             Self::Baseline => "baseline",
             Self::Group => "group",
+            Self::Regex => "regex",
         }
     }
 
@@ -322,6 +329,7 @@ impl Origin {
             "source" => Some(Self::Source),
             "baseline" => Some(Self::Baseline),
             "group" => Some(Self::Group),
+            "regex" => Some(Self::Regex),
             _ => None,
         }
     }
@@ -624,6 +632,15 @@ pub const MAX_ROW_TEXT: usize = 512;
 /// The most the alias chain holds, which is longer because it is several names.
 pub const MAX_CHAIN_TEXT: usize = 4096;
 
+/// The most the rule column holds, which is longer because a rule is not always a name.
+///
+/// A pattern rule is an expression of up to 1024 bytes (`blocklist::pattern::MAX_PATTERN_BYTES`),
+/// and the manual promises the rule as it was written. Cutting it at the row limit made two
+/// patterns with the same first 512 bytes one row that names neither. Review found that, and
+/// `pipeline` holds the two numbers together in a test, because `state` knows nothing of
+/// patterns (`04-blocking-and-first-deploy/07-regex-rules.md`).
+pub const MAX_RULE_TEXT: usize = 1024;
+
 /// Cut one field to a length, on a character boundary.
 ///
 /// Rebuilt rather than truncated. `String::truncate` changes the length and keeps
@@ -727,7 +744,7 @@ impl QueryLog {
         cut(&mut row.dnssec, MAX_ROW_TEXT);
         cut(&mut row.block_group, MAX_ROW_TEXT);
         cut(&mut row.block_list, MAX_ROW_TEXT);
-        cut(&mut row.block_rule, MAX_ROW_TEXT);
+        cut(&mut row.block_rule, MAX_RULE_TEXT);
         cut(&mut row.block_name, MAX_ROW_TEXT);
         cut(&mut row.client_name, MAX_ROW_TEXT);
         cut(&mut row.chain, MAX_CHAIN_TEXT);
@@ -1937,7 +1954,6 @@ mod tests {
             ("dnssec", stored.dnssec.as_deref()),
             ("block_group", stored.block_group.as_deref()),
             ("block_list", stored.block_list.as_deref()),
-            ("block_rule", stored.block_rule.as_deref()),
             ("block_name", stored.block_name.as_deref()),
         ] {
             assert_eq!(
@@ -1947,6 +1963,32 @@ mod tests {
             );
         }
         assert_eq!(stored.chain.as_deref().map(str::len), Some(MAX_CHAIN_TEXT));
+        // The rule holds a pattern, which is longer than a name.
+        assert_eq!(
+            stored.block_rule.as_deref().map(str::len),
+            Some(MAX_RULE_TEXT)
+        );
+    }
+
+    /// A rule as long as a pattern can be is stored whole.
+    ///
+    /// The row bound cut it at 512 bytes, so two patterns that share a first half were one row
+    /// that names neither of them. Found by review.
+    #[test]
+    fn a_rule_the_length_of_a_pattern_is_not_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        let pattern = format!("^{}$", "a".repeat(MAX_RULE_TEXT - 2));
+
+        telemetry.log.record(QueryRow {
+            block_rule: Some(pattern.clone()),
+            ..row(1_000, "192.0.2.10", "ads.example.com")
+        });
+        let reader = telemetry.store.reader().unwrap();
+        wait_for_rows(&reader, 1);
+
+        let answered = reader.between(0, 2_000, None, 10).unwrap();
+        assert_eq!(answered.rows[0].block_rule.as_deref(), Some(&*pattern));
     }
 
     /// A policy other than the default is written and read back as what it was.
@@ -2419,10 +2461,16 @@ mod tests {
         assert_eq!(Origin::Source.label(), "source");
         assert_eq!(Origin::Baseline.label(), "baseline");
         assert_eq!(Origin::Group.label(), "group");
-        for origin in [Origin::Source, Origin::Baseline, Origin::Group] {
+        assert_eq!(Origin::Regex.label(), "regex");
+        for origin in [
+            Origin::Source,
+            Origin::Baseline,
+            Origin::Group,
+            Origin::Regex,
+        ] {
             assert_eq!(Origin::from_label(origin.label()), Some(origin));
         }
-        assert_eq!(Origin::from_label("regex"), None, "a later feature's word");
+        assert_eq!(Origin::from_label("cname"), None, "a later feature's word");
         assert_eq!(Origin::from_label(""), None);
 
         let dir = tempfile::tempdir().unwrap();
@@ -2759,6 +2807,14 @@ mod tests {
         telemetry.log.record(QueryRow {
             name: Some(String::from("example.test.")),
             client: Some(std::net::IpAddr::from([192, 0, 2, 9])),
+            // Three more names by another road: a rule is a name, a pattern rule is a name in
+            // an expression, and a chain is the names a CNAME walked. Review asked for the rule
+            // here, because the request path can queue a row and the operator can then turn the
+            // setting off (`03-config-store-and-api/12-privacy-levels.md`).
+            block_rule: Some(String::from(r"\.ads\.example\.com$")),
+            block_name: Some(String::from("ads.example.com.")),
+            chain: Some(String::from("a.example.test. b.example.test.")),
+            block_origin: Some(Origin::Regex),
             ..QueryRow::new(1000, 1, 0, Source::Cache)
         });
         drop(telemetry.writer);
@@ -2775,8 +2831,13 @@ mod tests {
             rows[0].name, None,
             "a name was written after names went off"
         );
+        assert_eq!(rows[0].block_rule, None, "a rule was written");
+        assert_eq!(rows[0].block_name, None, "a matched name was written");
+        assert_eq!(rows[0].chain, None, "a chain was written");
         // The client is a separate switch, and it was left on.
         assert!(rows[0].client.is_some());
+        // Under neither switch: it names a kind of rule and no name at all.
+        assert_eq!(rows[0].block_origin, Some(Origin::Regex));
     }
 
     /// The group that blocked a query is who asked, so `store_clients` governs it in every

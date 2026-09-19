@@ -266,7 +266,7 @@ The columns exist and are empty until this phase
 | `block_group`  | The group whose policy applied, `default` where none claimed it      |
 | `block_origin` | `source`, `baseline`, `group`, `regex`, `canary` or `private-relay` |
 | `block_list`   | The source id, where the origin is a source. Empty otherwise        |
-| `block_rule`   | The rule this server compiled, as `name` or `*.name`                |
+| `block_rule`   | The rule, as `name`, `*.name`, or the pattern of a `[[regex]]` rule |
 | `block_name`   | The name that matched, where it is not the name asked for           |
 
 `block_rule` is the rule as this server holds it rather than the bytes the publisher wrote. The

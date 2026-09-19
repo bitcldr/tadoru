@@ -327,10 +327,11 @@ A source you take out of the file stops being measured, and the last value it pu
 endpoint until the server restarts. So the health line above, not a dashboard, is what says which
 sources this server has.
 
-`dns_blocked_total` carries `source="(entries)"` for one of your own rules, since those belong to no
-list, and `group` is the group whose policy blocked the answer. With `store_clients` off the group
-label reads `(hidden)`, because a group of one machine is that machine. The brackets keep both apart
-from a list you call `entries` and a group you call `hidden`.
+`dns_blocked_total` carries `source="(entries)"` for one of your own names and `source="(regex)"`
+for one of your pattern rules, since neither belongs to a list. `group` is the group whose policy
+blocked the answer. With `store_clients` off the group label reads `(hidden)`, because a group of
+one machine is that machine. The brackets keep all three apart from a list you call `entries` and a
+group you call `hidden`.
 
 `dns_blocklist_` is the four numbers per source, and `dns_blocked_total` is the one about answers.
 
@@ -387,7 +388,8 @@ NXDOMAIN under `nxdomain`.
 
 The string names the list and the rule, and nothing else. Whoever asks gets this answer, so it
 never names a group or a client. An entry of your own names `(entries)` in place of a list,
-because that rule belongs to no list. A rule too long for one 255 octet string is cut, and the
+because that rule belongs to no list. A `[[regex]]` rule names `(regex)` there, and the rule is
+the pattern as you wrote it. A rule too long for one 255 octet string is cut, and the
 string ends `...`. The list is the id you gave the source. A source you named after a person
 or a room says that back to whoever asks it.
 
@@ -486,5 +488,7 @@ curl -s --unix-socket ./data/run/api.sock -H "authorization: Bearer $TOK" \
 [api.md](api.md) has both.
 
 A row's `block_rule` is the rule as this server holds it, which is `*.ads.example.com` for a
-name that covers the names under it. Its `block_list` is the source's id, and it is absent
-for an entry of your own, because that rule belongs to no list.
+name that covers the names under it. A pattern rule puts the pattern there, as you wrote it. Its
+`block_list` is the source's id. It is absent for an entry of your own and for a pattern, because
+neither rule belongs to a list. What names the kind of rule is `block_origin`, and it reads
+`regex` for a pattern.

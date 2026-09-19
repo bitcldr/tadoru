@@ -804,10 +804,8 @@ fn build_forwarding(settings: &config::Server) -> Forwarding {
 /// A group naming a source `blocking.toml` does not define is a refused revision, so the
 /// missing case here cannot reach a running server
 /// (`04-blocking-and-first-deploy/06-client-groups.md`).
-fn build_groups(
-    blocking: &config::Blocking,
-    clients: &config::clients::Checked,
-) -> pipeline::Groups {
+fn build_groups(snapshot: &config::Snapshot) -> pipeline::Groups {
+    let (blocking, clients) = (&snapshot.blocking, &snapshot.clients);
     let keys: Vec<(&blocklist::SourceId, blocklist::SourceKey)> = blocking
         .sources()
         .iter()
@@ -836,6 +834,10 @@ fn build_groups(
         },
         blocking: group.blocking,
         entries: std::sync::Arc::clone(&group.entries),
+        // The sets this revision compiled for this group, found by the group's name rather than by
+        // its position (`04-blocking-and-first-deploy/07-regex-rules.md`). `config::patterns::of`
+        // owns what an absent name means, and says so in the log.
+        patterns: config::patterns::of(&snapshot.patterns, &group.name, snapshot.revision),
         // The group's own answer where it wrote one, and the `blocking.toml` answer where it
         // did not. `config` checks one file at a time, so this is the first reader that can
         // resolve it.
@@ -851,11 +853,12 @@ fn build_groups(
 }
 
 /// What the pipeline runs, from what a generation says.
-fn build_settings(
-    settings: &config::Server,
-    blocking: &config::Blocking,
-    clients: &config::clients::Checked,
-) -> pipeline::Settings {
+///
+/// The whole snapshot rather than a field per file. Everything here comes from one revision, and
+/// a caller that handed over the blocking of one revision and the patterns of another would build
+/// a group whose rules were never checked together.
+fn build_settings(snapshot: &config::Snapshot) -> pipeline::Settings {
+    let (settings, blocking, clients) = (&snapshot.server, &snapshot.blocking, &snapshot.clients);
     pipeline::Settings {
         // What this revision blocks. The operator's own entries travel here compiled, and the
         // sources are named with the fingerprint of the settings they were named under, so a
@@ -871,7 +874,7 @@ fn build_settings(
         },
         // What each group blocks, with the source ids it named turned into keys
         // (`04-blocking-and-first-deploy/06-client-groups.md`).
-        groups: std::sync::Arc::new(build_groups(blocking, clients)),
+        groups: std::sync::Arc::new(build_groups(snapshot)),
         // Who each query is, from `clients.toml` as this generation checked it. Copied into
         // an `Arc` here, once per revision, the same way the operator's own blocking entries
         // are above. A query then reads the table and copies nothing
@@ -981,10 +984,8 @@ impl Reload {
         // upstreams, and the bounds that apply to what it stores are the new
         // ones as well. The other order leaves a moment where a query fetched
         // under the old upstreams is stored under the new bounds.
-        self.service.reload(
-            snapshot.revision,
-            build_settings(settings, &snapshot.blocking, &snapshot.clients),
-        );
+        self.service
+            .reload(snapshot.revision, build_settings(snapshot));
         let (limits, bytes) = cache_policy(settings);
         self.cache.reload(limits, bytes);
 
@@ -1384,7 +1385,8 @@ mod tests {
             let raw: config::raw::Blocking = toml::from_str(
                 "mode = \"nxdomain\"\n\
                  [[source]]\nid = \"ads\"\nurl = \"https://example.test/ads.txt\"\n\
-                 [[source]]\nid = \"malware\"\nurl = \"https://example.test/bad.txt\"\n",
+                 [[source]]\nid = \"malware\"\nurl = \"https://example.test/bad.txt\"\n\
+                 [[regex]]\npattern = \"tracker\"\ngroups = [\"kids\"]\n",
             )
             .unwrap();
             config::Blocking::validate(raw, std::path::Path::new("blocking.toml")).unwrap()
@@ -1400,7 +1402,21 @@ mod tests {
             config::clients::validate(raw, std::path::Path::new("clients.toml")).unwrap()
         };
 
-        let groups = build_groups(&blocking, &clients);
+        let patterns =
+            config::patterns::compile(std::path::Path::new("."), &blocking, &clients).unwrap();
+
+        let snapshot = config::Snapshot::new(
+            7,
+            config::Node::default(),
+            config::Server::default(),
+            blocking.clone(),
+            clients.clone(),
+            patterns,
+        );
+        // Through `build_settings` rather than `build_groups`, because that is the seam the
+        // server runs and it is where a caller could pair two revisions. Review asked for it.
+        let settings = build_settings(&snapshot);
+        let groups = &settings.groups;
         assert_eq!(groups.len(), 3, "one group of the file went missing");
 
         let ids = |group: &pipeline::Group| -> Vec<String> {
@@ -1443,6 +1459,13 @@ mod tests {
             .find(|source| source.id().as_str() == "malware")
             .expect("the source is in the file");
         assert_eq!(kids.sources[0].inputs, named.inputs());
+
+        // The pattern rule named one group, so that group carries it and no other does. The
+        // lookup is by name, which is what stops a rule landing on the wrong group
+        // (`04-blocking-and-first-deploy/07-regex-rules.md`).
+        assert!(!kids.patterns.is_empty(), "the group's rule went missing");
+        assert!(default.patterns.is_empty(), "a rule reached another group");
+        assert!(guest.patterns.is_empty(), "a rule reached another group");
     }
 
     /// A generation asking for the API on a network address is refused by the

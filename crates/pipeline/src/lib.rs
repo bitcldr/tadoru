@@ -253,6 +253,12 @@ pub struct Group {
     pub blocking: bool,
     /// The names this group blocks and allows of its own, above the baseline entries.
     pub entries: Arc<blocklist::Rules>,
+    /// The pattern rules of this group, compiled: the allow half and the block half.
+    ///
+    /// Compiled while the revision was validated, because a compile can fail and a query cannot
+    /// refuse a revision that is already current (`07-regex-rules.md`). Two groups whose rules
+    /// are the same list hold the same two sets.
+    pub patterns: blocklist::GroupPatterns,
     /// What a blocked answer is for this group.
     ///
     /// Resolved, unlike the `Option` in `config`: the group's own three keys where it wrote
@@ -272,6 +278,7 @@ impl Default for Group {
             sources: Vec::new(),
             blocking: true,
             entries: Arc::default(),
+            patterns: blocklist::GroupPatterns::default(),
             blocked: ariadne_core::Blocked::default(),
         }
     }
@@ -1031,6 +1038,14 @@ impl DnsService {
     /// Steps 2 to 5 of the order `06-client-groups.md` sets. Step 1 is the switch, which
     /// `decide` reads before this: an operator who turned blocking off means off for
     /// everybody, group by group included.
+    ///
+    /// The pattern rules are the last step of each half, after the sorted sets, because a binary
+    /// search over a buffer is cheaper than a pattern match (`07-regex-rules.md`). They run here
+    /// rather than inside `blocklist::decide`, which that function's comment expected. `decide`
+    /// takes a key and knows nothing of the text a pattern reads or of the query type, and the
+    /// answer is the same either way: an allow beats a block wherever the two are found, so
+    /// asking the allow patterns after `decide` returns a block gives the order the design
+    /// wants.
     fn blocked<'a>(
         &self,
         question: &Question<'a>,
@@ -1052,7 +1067,18 @@ impl DnsService {
         if !group.blocking {
             return (None, state::telemetry::Policy::GroupOff);
         }
-        if group.entries.is_empty() && blocking.entries.is_empty() && group.sources.is_empty() {
+        // Nothing configured for this group that can block it, in any of the four things that can
+        // hold a rule. The block patterns are in the list because a group can hold patterns and
+        // nothing else, and a fast path that forgot them would answer without testing them.
+        //
+        // The allow patterns are not, because this path answers what an allow rule answers. A
+        // group whose only rules are allow patterns cannot block anything, so matching them
+        // costs a pattern run per query and changes no answer. Found by review.
+        if group.entries.is_empty()
+            && blocking.entries.is_empty()
+            && group.sources.is_empty()
+            && group.patterns.block.is_empty()
+        {
             return (None, state::telemetry::Policy::Applied);
         }
 
@@ -1087,60 +1113,88 @@ impl DnsService {
         //
         // Each tier says what a hit from it is called, because a `Rules` is four sets with no
         // name of its own. That word is the `block_origin` column (`06-client-groups.md`).
-        match blocklist::decide(
+        let by_name = blocklist::decide(
             &[
                 (blocklist::Origin::Group, &group.entries),
                 (blocklist::Origin::Baseline, &blocking.entries),
             ],
             named,
             &key,
-        ) {
-            blocklist::Decision::Blocked(matched) => {
-                // The counter a person watches, labelled by whose rule it was. A rule of the
-                // operator's own belongs to no list, so it counts under its own label rather than an
-                // empty one (`blocklist::telemetry`).
-                //
-                // The group label follows `store_clients`, the same as the log column: a counter
-                // per group is behavior per machine where a group holds one machine
-                // (`12-privacy-levels.md`). Found by review.
-                counter!(
-                    blocklist::telemetry::BLOCKED,
-                    "group" => match policy.settings.store_clients {
-                        true => group.name.as_str().to_owned(),
-                        false => String::from(blocklist::telemetry::HIDDEN_GROUP),
-                    },
-                    "source" => matched
-                        .origin
-                        .list()
-                        .map_or_else(
-                            || String::from(blocklist::telemetry::OWN_ENTRIES),
-                            |id| String::from(id.as_str()),
-                        ),
-                )
-                .increment(1);
-                (
-                    Some(Answer::blocked(
-                        question,
-                        &matched,
-                        record,
-                        name,
-                        // The group's answer. `ttl` and `report` stay global on purpose: a
-                        // lifetime per group is a setting with no question behind it, and the
-                        // report is about what this server tells a device
-                        // (`06-client-groups.md`).
-                        group.blocked,
-                        blocking.ttl,
-                        blocking.report,
-                    )),
-                    state::telemetry::Policy::Applied,
-                )
-            }
+        );
+        // An allow rule of a name answers, and no pattern runs. A block rule of a name is held
+        // rather than answered, because the allow half is not finished: an allow pattern is the
+        // last chance to cancel it (`07-regex-rules.md`).
+        let found = match by_name {
+            blocklist::Decision::Allowed(_) => return (None, state::telemetry::Policy::Applied),
+            blocklist::Decision::Blocked(matched) => Some(Hit::Name(matched)),
+            blocklist::Decision::Unlisted => None,
+        };
+
+        // The text the patterns read, built once for both halves and only where a half will read
+        // it. It allocates and it escapes, so a group with no pattern pays nothing, and neither
+        // does a name a list already blocked in a group whose allow half is empty
+        // (`blocklist::escaped_text_of`). Review asked for the second case.
+        let reads_text = !group.patterns.allow.is_empty()
+            || (found.is_none() && !group.patterns.block.is_empty());
+        let text = reads_text.then(|| key.escaped_text());
+        // A function rather than a closure, because what it gives back borrows from the set it
+        // read, and a closure cannot say so.
+        fn pattern<'a>(
+            set: &'a blocklist::Patterns,
+            text: Option<&blocklist::EscapedText>,
+            qtype: RecordType,
+        ) -> Option<&'a blocklist::RegexRule> {
+            text.and_then(|text| set.matched(text, qtype))
+        }
+        let text = text.as_ref();
+        // The end of the allow half: after the group's entries, the baseline entries and the
+        // global exceptions of the group's sources, which `decide` read above.
+        if pattern(&group.patterns.allow, text, question.qtype).is_some() {
+            return (None, state::telemetry::Policy::Applied);
+        }
+        // Then the end of the block half. A name a list blocked keeps that rule, because the
+        // block patterns cannot beat a block that already answered.
+        let hit = match found
+            .or_else(|| pattern(&group.patterns.block, text, question.qtype).map(Hit::Pattern))
+        {
+            Some(hit) => hit,
             // Allowed by a rule and unlisted are the same answer here: the query goes on the
             // way it would have without any list.
-            blocklist::Decision::Allowed(_) | blocklist::Decision::Unlisted => {
-                (None, state::telemetry::Policy::Applied)
-            }
-        }
+            None => return (None, state::telemetry::Policy::Applied),
+        };
+
+        // The counter a person watches, labelled by whose rule it was. A rule of the operator's
+        // own belongs to no list, so it counts under its own label rather than an empty one
+        // (`blocklist::telemetry`).
+        //
+        // The group label follows `store_clients`, the same as the log column: a counter
+        // per group is behavior per machine where a group holds one machine
+        // (`12-privacy-levels.md`). Found by review.
+        counter!(
+            blocklist::telemetry::BLOCKED,
+            "group" => match policy.settings.store_clients {
+                true => group.name.as_str().to_owned(),
+                false => String::from(blocklist::telemetry::HIDDEN_GROUP),
+            },
+            "source" => hit.held_by().to_owned(),
+        )
+        .increment(1);
+        (
+            Some(Answer::blocked(
+                question,
+                &hit,
+                record,
+                name,
+                // The group's answer, which a pattern rule with a `mode` of its own overrides
+                // inside. `ttl` and `report` stay global on purpose: a lifetime per group is a
+                // setting with no question behind it, and the report is about what this server
+                // tells a device (`06-client-groups.md`).
+                group.blocked,
+                blocking.ttl,
+                blocking.report,
+            )),
+            state::telemetry::Policy::Applied,
+        )
     }
 
     async fn resolve(
@@ -1618,21 +1672,105 @@ const fn origin_of(origin: blocklist::Origin<'_>) -> state::telemetry::Origin {
     }
 }
 
+/// Which rule blocked a query: a name in a sorted set, or a pattern.
+///
+/// One type for the two kinds, because everything after the decision is the same work: the
+/// counter, the log row, the report string and the answer to send. Two kinds handled apart would
+/// be two copies of all four, and a fix applied to one of them.
+///
+/// `blocklist::Matched` cannot carry a pattern. Its rule is an encoded name, and its `Origin`
+/// names the three tiers of sorted sets, while a pattern belongs to the revision rather than to a
+/// tier (`07-regex-rules.md`).
+#[derive(Debug, Clone, Copy)]
+enum Hit<'a> {
+    /// A name rule, from a source, the baseline entries or the group's entries.
+    Name(blocklist::Matched<'a>),
+    /// A `[[regex]]` rule of this revision.
+    Pattern(&'a blocklist::RegexRule),
+}
+
+impl Hit<'_> {
+    /// The kind of rule, which is the `block_origin` column.
+    const fn origin(&self) -> state::telemetry::Origin {
+        match self {
+            Self::Name(matched) => origin_of(matched.origin),
+            Self::Pattern(_) => state::telemetry::Origin::Regex,
+        }
+    }
+
+    /// The source that holds the rule, which is the `block_list` column.
+    ///
+    /// `None` for a rule of the operator's own, of either kind. A pattern belongs to a revision
+    /// rather than to a published list, so nothing goes in the column
+    /// (`07-regex-rules.md`).
+    fn list(&self) -> Option<&str> {
+        match self {
+            Self::Name(matched) => matched.origin.list().map(blocklist::SourceId::as_str),
+            Self::Pattern(_) => None,
+        }
+    }
+
+    /// The rule as an operator reads it: a name, `*.name`, or the pattern as it was written.
+    ///
+    /// It is the `block_rule` column, and `store_names` clears it for both kinds. A pattern is
+    /// often a name with a character escaped, so a server told not to store a name must not store
+    /// the pattern either (`07-regex-rules.md`).
+    fn rule(&self) -> String {
+        match self {
+            Self::Name(matched) => matched.rule(),
+            Self::Pattern(rule) => rule.pattern.clone(),
+        }
+    }
+
+    /// What holds the rule, for the counter's `source` label and for the TXT report.
+    ///
+    /// A source id where a list matched, and a bracketed word for a rule of the operator's own.
+    /// Two words rather than one, because a pattern is not an entry and an operator watching the
+    /// counter wants to know which of their own rules does the blocking
+    /// (`blocklist::telemetry`).
+    fn held_by(&self) -> &str {
+        match self {
+            Self::Name(_) => self.list().unwrap_or(blocklist::telemetry::OWN_ENTRIES),
+            Self::Pattern(_) => blocklist::telemetry::OWN_PATTERNS,
+        }
+    }
+
+    /// What a blocked answer is for this rule, given the group's answer.
+    ///
+    /// A pattern rule can carry a `mode` of its own, and it wins where it is written. A name rule
+    /// cannot, so the group's answer is what it gets (`07-regex-rules.md`).
+    fn answer(&self, group: ariadne_core::Blocked) -> ariadne_core::Blocked {
+        match self {
+            Self::Name(_) => group,
+            Self::Pattern(rule) => rule.mode.unwrap_or(group),
+        }
+    }
+}
+
+/// The query log column holds the longest pattern a revision can carry, whole.
+///
+/// Two crates own the two numbers, and `state` cannot read `blocklist`, so this is the check in
+/// the crate that reads both. It fails the build rather than a test, because a pattern the column
+/// cuts is a row that names a rule nobody wrote. Cutting at the row limit made two patterns with
+/// the same first 512 bytes one row that names neither, which review found
+/// (`04-blocking-and-first-deploy/07-regex-rules.md`).
+const _: () = assert!(blocklist::pattern::MAX_PATTERN_BYTES <= state::telemetry::MAX_RULE_TEXT);
+
 /// The string a TXT question about a blocked name answers with.
 ///
 /// One RFC 1035 section 3.3.14 character string, 255 octets at most. A source id is 40 bytes at
 /// most and a rule is a name, so an ordinary answer fits with room. A rule too long for it is
-/// cut, and the string ends `...`, so nobody reads a cut rule as the whole one. The report is
-/// never split into a second string, because a client reading the first string alone reads half
-/// a sentence (`04-blocking-responses.md`).
-fn report_of(matched: &blocklist::Matched<'_>) -> String {
+/// cut, and the string ends `...`, so nobody reads a cut rule as the whole one. A pattern is up
+/// to 1024 bytes, so a long one is cut the same way. The report is never split into a second
+/// string, because a client reading the first string alone reads half a sentence
+/// (`04-blocking-responses.md`).
+fn report_of(hit: &Hit<'_>) -> String {
     const MAX_OCTETS: usize = 255;
-    let list = matched
-        .origin
-        .list()
-        .map(blocklist::SourceId::as_str)
-        .unwrap_or(blocklist::telemetry::OWN_ENTRIES);
-    let mut text = format!("blocked by ariadne: list {list}, rule {}", matched.rule());
+    let mut text = format!(
+        "blocked by ariadne: list {}, rule {}",
+        hit.held_by(),
+        hit.rule()
+    );
     if text.len() > MAX_OCTETS {
         let mut end = MAX_OCTETS - 3;
         while !text.is_char_boundary(end) {
@@ -1645,12 +1783,8 @@ fn report_of(matched: &blocklist::Matched<'_>) -> String {
 }
 
 /// The TXT record a blocked name answers with, where the report is on.
-fn report_record<'a>(
-    question: &Question<'a>,
-    matched: &blocklist::Matched<'_>,
-    ttl: Ttl,
-) -> Record<'a> {
-    let text = report_of(matched);
+fn report_record<'a>(question: &Question<'a>, hit: &Hit<'_>, ttl: Ttl) -> Record<'a> {
+    let text = report_of(hit);
     let mut bytes = Vec::with_capacity(text.len() + 1);
     bytes.push(u8::try_from(text.len()).expect("cut to 255 octets or fewer above"));
     bytes.extend_from_slice(text.as_bytes());
@@ -1704,20 +1838,24 @@ impl<'a> Answer<'a> {
     /// stays policy-neutral (ADR-004).
     fn blocked(
         question: &Question<'a>,
-        matched: &blocklist::Matched<'_>,
+        hit: &Hit<'_>,
         record: bool,
         name: bool,
-        answer: ariadne_core::Blocked,
+        group_answer: ariadne_core::Blocked,
         ttl: Ttl,
         report: bool,
     ) -> Self {
         // The strings for the log row, and only where a row will carry them. Rendering them for
         // every blocked answer allocated on a path that answers from memory. Found by review.
         let blocked = record.then(|| Blocked {
-            origin: origin_of(matched.origin),
-            list: matched.origin.list().map(|id| id.as_str().to_string()),
-            rule: name.then(|| matched.rule()),
+            origin: hit.origin(),
+            list: hit.list().map(str::to_string),
+            rule: name.then(|| hit.rule()),
         });
+        // The rule's own answer where it has one, which is a pattern rule with a `mode`. Resolved
+        // here rather than by the caller, so no caller can forget the override
+        // (`07-regex-rules.md`).
+        let answer = hit.answer(group_answer);
         // A transfer is refused whatever the mode says. This server holds no zone for the name, so
         // it has nothing to transfer, and REFUSED is what a server says about a transfer it does not
         // serve.
@@ -1736,7 +1874,7 @@ impl<'a> Answer<'a> {
         if report && question.qtype == RecordType::TXT {
             return Self {
                 source: Source::Blocked,
-                records: vec![report_record(question, matched, ttl)],
+                records: vec![report_record(question, hit, ttl)],
                 blocked,
                 ..Self::code(Rcode::NOERROR)
             };
@@ -2211,14 +2349,34 @@ mod tests {
         baseline_block: &[&str],
         groups: impl FnOnce(blocklist::SourceKey) -> Vec<Group>,
     ) -> DnsService {
+        grouped_over(
+            source,
+            &[],
+            blocklist::Exceptions::Source,
+            baseline_block,
+            groups,
+        )
+    }
+
+    /// The same, with the source's own allow rules and the scope they carry.
+    ///
+    /// A second function rather than two more arguments on [`grouped`], because most tests are
+    /// about a block list and say nothing about an exception.
+    fn grouped_over(
+        source: &[&str],
+        source_allow: &[&str],
+        scope: blocklist::Exceptions,
+        baseline_block: &[&str],
+        groups: impl FnOnce(blocklist::SourceKey) -> Vec<Group>,
+    ) -> DnsService {
         let id = blocklist::SourceId::new("strict").expect("an id");
         let inputs = blocklist::Checksum::new([11u8; 32]);
-        let (rules, counts) = rules_of(source, &[]);
+        let (rules, counts) = rules_of(source, source_allow);
         let held = Arc::new(ArcSwap::from_pointee(blocklist::Sources::empty().with(
             Arc::new(blocklist::Compiled {
                 id: id.clone(),
                 rules,
-                scope: blocklist::Exceptions::Source,
+                scope,
                 counts,
                 inputs,
             }),
@@ -2260,6 +2418,33 @@ mod tests {
             },
         );
         service
+    }
+
+    /// The pattern sets of one group, compiled from rules this test wrote.
+    ///
+    /// Both halves from one list, the way `config::patterns` builds them: the compile takes the
+    /// rules that carry the action it is building for, so a caller does not split the list
+    /// (`07-regex-rules.md`).
+    fn patterns_of(
+        rules: &[blocklist::RegexRule],
+        name: &ariadne_core::GroupName,
+    ) -> blocklist::GroupPatterns {
+        let held: Vec<Arc<blocklist::RegexRule>> = rules.iter().cloned().map(Arc::new).collect();
+        let half = |action| {
+            Arc::new(
+                blocklist::Patterns::compile(held.iter().map(Arc::clone), action, name)
+                    .expect("a pattern this test wrote"),
+            )
+        };
+        blocklist::GroupPatterns {
+            allow: half(blocklist::Action::Allow),
+            block: half(blocklist::Action::Block),
+        }
+    }
+
+    /// One rule of this action, for every type and every group.
+    fn rule(pattern: &str, action: blocklist::Action) -> blocklist::RegexRule {
+        blocklist::RegexRule::new(0, pattern.to_owned(), action)
     }
 
     /// One answer from a service, with the bytes it wrote.
@@ -2736,11 +2921,11 @@ mod tests {
         for qtype in [RecordType::AXFR, RecordType::IXFR] {
             let query = query_for(b"\x03ads\x07example\x03com\x00", qtype);
             let message = Message::parse(&query).expect("a query").into_owned();
-            let matched = blocklist::Matched {
+            let matched = Hit::Name(blocklist::Matched {
                 origin: blocklist::Origin::Source(&id),
                 name: b"\x03com\x07example\x03ads",
                 subtree: true,
-            };
+            });
 
             let answer = Answer::blocked(
                 &message.questions[0],
@@ -2797,11 +2982,11 @@ mod tests {
     /// and this table is what a TXT question falls through to where it is.
     #[test]
     fn each_mode_answers_the_way_the_design_says() {
-        let matched = blocklist::Matched {
+        let matched = Hit::Name(blocklist::Matched {
             origin: blocklist::Origin::Baseline,
             name: b"\x03ads\x07example\x03com",
             subtree: true,
-        };
+        });
         let name = b"\x03ads\x07example\x03com\x00";
 
         // One answer, from one mode, for one type.
@@ -2923,7 +3108,7 @@ mod tests {
     #[test]
     fn the_txt_report_explains_the_block() {
         let name = b"\x03ads\x07example\x03com\x00";
-        let query_of = |matched: &blocklist::Matched<'_>,
+        let query_of = |matched: blocklist::Matched<'_>,
                         mode: ariadne_core::Blocked,
                         report: bool|
          -> Answer<'static> {
@@ -2931,7 +3116,7 @@ mod tests {
             let message = Message::parse(&query).expect("a query").into_owned();
             Answer::blocked(
                 &message.questions[0],
-                matched,
+                &Hit::Name(matched),
                 false,
                 false,
                 mode,
@@ -2963,7 +3148,7 @@ mod tests {
             ariadne_core::Blocked::NxDomain,
             ariadne_core::Blocked::V4(std::net::Ipv4Addr::new(10, 0, 0, 1)),
         ] {
-            let answer = query_of(&matched, mode, true);
+            let answer = query_of(matched, mode, true);
             assert_eq!(answer.rcode, Rcode::NOERROR, "{mode:?}");
             assert_eq!(
                 text_of(&answer),
@@ -2973,10 +3158,10 @@ mod tests {
 
         // Off, a TXT question gets whatever the mode says for any other type: an empty answer
         // for `zero`, and NXDOMAIN for `nxdomain`.
-        let off = query_of(&matched, ariadne_core::Blocked::Zero, false);
+        let off = query_of(matched, ariadne_core::Blocked::Zero, false);
         assert_eq!(off.rcode, Rcode::NOERROR);
         assert!(off.records.is_empty());
-        let off = query_of(&matched, ariadne_core::Blocked::NxDomain, false);
+        let off = query_of(matched, ariadne_core::Blocked::NxDomain, false);
         assert_eq!(off.rcode, Rcode::NXDOMAIN);
 
         // The operator's own entries belong to no list, so the report says so rather than
@@ -2986,7 +3171,7 @@ mod tests {
             name: b"\x03net\x07example\x04mine",
             subtree: true,
         };
-        let answer = query_of(&own, ariadne_core::Blocked::Zero, true);
+        let answer = query_of(own, ariadne_core::Blocked::Zero, true);
         assert_eq!(
             text_of(&answer),
             "blocked by ariadne: list (entries), rule *.mine.example.net"
@@ -3006,7 +3191,7 @@ mod tests {
             name: &long,
             subtree: false,
         };
-        let answer = query_of(&long_matched, ariadne_core::Blocked::Zero, true);
+        let answer = query_of(long_matched, ariadne_core::Blocked::Zero, true);
         let text = text_of(&answer);
         assert_eq!(text.len(), 255, "cut to the octet limit exactly");
         assert!(text.ends_with("..."), "{text}");
@@ -3035,7 +3220,7 @@ mod tests {
             !full.is_char_boundary(255 - 3),
             "the fixture needs to land the cut inside a replacement character"
         );
-        let answer = query_of(&invalid_matched, ariadne_core::Blocked::Zero, true);
+        let answer = query_of(invalid_matched, ariadne_core::Blocked::Zero, true);
         let text = text_of(&answer);
         assert!(text.len() <= 255, "{}", text.len());
         assert!(text.ends_with("..."), "{text}");
@@ -3305,6 +3490,573 @@ mod tests {
             rows.iter().filter(|row| row.block_group.is_some()).count(),
             1,
             "the group names the machine the operator asked not to store"
+        );
+    }
+
+    /// A pattern blocks a name no list holds, and the row says a pattern did it.
+    #[tokio::test]
+    async fn a_pattern_blocks_a_name_no_list_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let kids = group("kids");
+        let service = grouped(&[], &[], |_| {
+            vec![Group {
+                name: kids.clone(),
+                patterns: patterns_of(&[rule(r"^ad[sv]\.", blocklist::Action::Block)], &kids),
+                ..Group::default()
+            }]
+        })
+        .with_query_log(telemetry.log.clone());
+
+        let message = answer_as(
+            &service,
+            &query_for(b"\x03ads\x07example\x03com\x00", RecordType::A),
+            "192.0.2.10",
+        )
+        .await;
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "the pattern did not block"
+        );
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(
+            rows[0].block_origin,
+            Some(state::telemetry::Origin::Regex),
+            "the row does not say a pattern blocked it"
+        );
+        assert_eq!(rows[0].block_list, None, "a pattern belongs to no list");
+        assert_eq!(
+            rows[0].block_rule.as_deref(),
+            Some(r"^ad[sv]\."),
+            "the row carries the pattern as it was written"
+        );
+        assert_eq!(rows[0].block_group.as_deref(), Some("kids"));
+
+        // Names off takes the pattern out and leaves the origin, the same as a name rule
+        // (`12-privacy-levels.md`).
+        service.reload(
+            2,
+            Settings {
+                store_names: false,
+                ..settings_of(&service)
+            },
+        );
+        answer_as(
+            &service,
+            &query_for(b"\x03ads\x07example\x03com\x00", RecordType::A),
+            "192.0.2.10",
+        )
+        .await;
+        let rows = wait_for_rows(&telemetry.store, 2);
+        assert_eq!(
+            rows.iter().filter(|row| row.block_rule.is_some()).count(),
+            1,
+            "the pattern was stored for a query that asked not to store names"
+        );
+        assert!(
+            rows.iter()
+                .all(|row| row.block_origin == Some(state::telemetry::Origin::Regex)),
+            "the origin is not a name, so it stays"
+        );
+    }
+
+    /// An allow pattern cancels a block a list already found, because it is the last step of the
+    /// allow half rather than of the block half (`07-regex-rules.md`).
+    #[tokio::test]
+    async fn an_allow_pattern_cancels_a_block_from_a_list() {
+        let kids = group("kids");
+        let service = grouped(&["example.test", "ads.example.com"], &[], |key| {
+            vec![Group {
+                name: kids.clone(),
+                sources: vec![key],
+                patterns: patterns_of(&[rule(r"^example\.test$", blocklist::Action::Allow)], &kids),
+                ..Group::default()
+            }]
+        });
+
+        let allowed = answer_as(
+            &service,
+            &query_for(b"\x07example\x04test\x00", RecordType::A),
+            "192.0.2.10",
+        )
+        .await;
+        assert_eq!(
+            allowed.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            "the list block beat the allow pattern"
+        );
+
+        // And the allow pattern is about one name, so the rest of the list still blocks.
+        let blocked = answer_as(
+            &service,
+            &query_for(b"\x03ads\x07example\x03com\x00", RecordType::A),
+            "192.0.2.10",
+        )
+        .await;
+        assert_eq!(
+            blocked.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "one allow pattern turned the source off"
+        );
+    }
+
+    /// A rule that names query types is about those types and no others, `ANY` included.
+    #[tokio::test]
+    async fn a_pattern_that_names_types_leaves_another_type_alone() {
+        let kids = group("kids");
+        let service = grouped(&[], &[], |_| {
+            let mut only = rule(r"^example\.test$", blocklist::Action::Block);
+            only.qtype = Some(vec![RecordType::AAAA]);
+            vec![Group {
+                name: kids.clone(),
+                patterns: patterns_of(&[only], &kids),
+                ..Group::default()
+            }]
+        });
+        // The name this server answers itself, so a query nothing blocks has an answer to read
+        // rather than the NXDOMAIN of a server with no forwarder.
+        let name = b"\x07example\x04test\x00";
+
+        let six = answer_as(&service, &query_for(name, RecordType::AAAA), "192.0.2.10").await;
+        assert_eq!(
+            six.answers[0].rdata,
+            RData::Aaaa(std::net::Ipv6Addr::UNSPECIFIED),
+            "the type the rule names was not blocked"
+        );
+
+        let four = answer_as(&service, &query_for(name, RecordType::A), "192.0.2.10").await;
+        assert_eq!(
+            four.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            "a rule for AAAA blocked an A query"
+        );
+    }
+
+    /// An inverted rule blocks every name the pattern does not match, which is the walled garden
+    /// `07-regex-rules.md` describes.
+    #[tokio::test]
+    async fn an_inverted_pattern_blocks_what_it_does_not_match() {
+        let kids = group("kids");
+        let service = grouped(&[], &[], |_| {
+            let mut only = rule(r"^example\.test$", blocklist::Action::Block);
+            only.invert = true;
+            vec![Group {
+                name: kids.clone(),
+                patterns: patterns_of(&[only], &kids),
+                ..Group::default()
+            }]
+        });
+
+        // The garden holds the one name this server answers itself.
+        let inside = answer_as(
+            &service,
+            &query_for(b"\x07example\x04test\x00", RecordType::A),
+            "192.0.2.10",
+        )
+        .await;
+        assert_eq!(
+            inside.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            "the one name the garden allows was blocked"
+        );
+
+        let outside = answer_as(
+            &service,
+            &query_for(b"\x03ads\x07example\x03com\x00", RecordType::A),
+            "192.0.2.10",
+        )
+        .await;
+        assert_eq!(
+            outside.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "everything outside the garden is blocked"
+        );
+    }
+
+    /// A rule with its own `mode` answers its way, and the group's answer is what a rule without
+    /// one gets.
+    #[tokio::test]
+    async fn a_patterns_own_mode_beats_the_groups() {
+        let kids = group("kids");
+        let service = grouped(&[], &[], |_| {
+            let mut own = rule(r"^ads\.", blocklist::Action::Block);
+            own.mode = Some(ariadne_core::Blocked::NxDomain);
+            vec![Group {
+                name: kids.clone(),
+                blocked: ariadne_core::Blocked::V4(std::net::Ipv4Addr::new(10, 0, 0, 1)),
+                patterns: patterns_of(&[own, rule(r"^tracker\.", blocklist::Action::Block)], &kids),
+                ..Group::default()
+            }]
+        });
+
+        let own = answer_as(
+            &service,
+            &query_for(b"\x03ads\x07example\x03com\x00", RecordType::A),
+            "192.0.2.10",
+        )
+        .await;
+        assert_eq!(own.rcode(), Rcode::NXDOMAIN, "the rule's own mode was lost");
+        assert!(own.answers.is_empty());
+
+        let shared = answer_as(
+            &service,
+            &query_for(b"\x07tracker\x04test\x00", RecordType::A),
+            "192.0.2.10",
+        )
+        .await;
+        assert_eq!(
+            shared.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(10, 0, 0, 1)),
+            "a rule with no mode of its own takes the group's"
+        );
+    }
+
+    /// A dot inside a label is escaped, so a pattern that spells a dot cannot match across two
+    /// labels.
+    ///
+    /// One label can hold a dot, and a name written without the escape reads as two labels.
+    /// Without the escape, `ads.example` as one label and `ads` plus `example` as two produce one
+    /// text, and one pattern then answers for both. The escape is `%2e`, because a pattern
+    /// engine walks characters and can start a match after a backslash
+    /// (`blocklist::escaped_text_of`, `07-regex-rules.md`).
+    #[tokio::test]
+    async fn a_dot_inside_a_label_does_not_match_across_labels() {
+        let kids = group("kids");
+        let service = grouped(&[], &[], |_| {
+            vec![Group {
+                name: kids.clone(),
+                patterns: patterns_of(
+                    &[rule(r"^ads\.example\.com$", blocklist::Action::Block)],
+                    &kids,
+                ),
+                ..Group::default()
+            }]
+        });
+
+        // Three labels, which is what the pattern is about.
+        let three = answer_as(
+            &service,
+            &query_for(b"\x03ads\x07example\x03com\x00", RecordType::A),
+            "192.0.2.10",
+        )
+        .await;
+        assert_eq!(
+            three.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "the name the pattern is about was not blocked"
+        );
+
+        // Two labels, the first holding a dot. A different name, so the pattern says nothing
+        // about it, and this server holds no record for it either.
+        let two = answer_as(
+            &service,
+            &query_for(b"\x0bads.example\x03com\x00", RecordType::A),
+            "192.0.2.10",
+        )
+        .await;
+        assert_eq!(
+            two.rcode(),
+            Rcode::NXDOMAIN,
+            "a dot inside a label matched a pattern about a dot between labels"
+        );
+        assert!(two.answers.is_empty());
+    }
+
+    /// An allow pattern cancels a block the operator wrote in `blocking.toml`, the same as it
+    /// cancels one a list holds.
+    ///
+    /// The baseline tier is the operator's own entries, and it is read before every source. An
+    /// allow pattern is still the last step of the allow half, so it beats this too
+    /// (`07-regex-rules.md`).
+    #[tokio::test]
+    async fn an_allow_pattern_cancels_a_baseline_block() {
+        let kids = group("kids");
+        let service = grouped(&[], &["example.test"], |_| {
+            vec![Group {
+                name: kids.clone(),
+                patterns: patterns_of(&[rule(r"^example\.test$", blocklist::Action::Allow)], &kids),
+                ..Group::default()
+            }]
+        });
+
+        let allowed = answer_as(
+            &service,
+            &query_for(b"\x07example\x04test\x00", RecordType::A),
+            "192.0.2.10",
+        )
+        .await;
+        assert_eq!(
+            allowed.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            "the baseline block beat the allow pattern"
+        );
+    }
+
+    /// A name rule that blocked keeps its own rule in the row, even where a block pattern
+    /// matches the same name.
+    ///
+    /// The block patterns are the end of the block half, so they run only where nothing else
+    /// blocked. A row that named the pattern would send an operator to `blocking.toml` for a
+    /// block a list did (`07-regex-rules.md`).
+    #[tokio::test]
+    async fn a_name_rule_that_blocked_keeps_its_rule_over_a_pattern() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let kids = group("kids");
+        let service = grouped(&["ads.example.com"], &[], |key| {
+            vec![Group {
+                name: kids.clone(),
+                sources: vec![key],
+                patterns: patterns_of(&[rule(r"^ads\.", blocklist::Action::Block)], &kids),
+                ..Group::default()
+            }]
+        })
+        .with_query_log(telemetry.log.clone());
+
+        let message = answer_as(
+            &service,
+            &query_for(b"\x03ads\x07example\x03com\x00", RecordType::A),
+            "192.0.2.10",
+        )
+        .await;
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED)
+        );
+
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(
+            rows[0].block_origin,
+            Some(state::telemetry::Origin::Source),
+            "the pattern took a block the list made"
+        );
+        assert_eq!(rows[0].block_list.as_deref(), Some("strict"));
+        assert_eq!(
+            rows[0].block_rule.as_deref(),
+            Some("*.ads.example.com"),
+            "the row carries the pattern rather than the list rule"
+        );
+    }
+
+    /// A source with global exceptions stops a block pattern, and a source whose exceptions are
+    /// its own does not.
+    ///
+    /// The scope is what the difference is about. A global exception is an allow rule of the
+    /// whole allow half, so it answers before any pattern runs. An exception scoped to its own
+    /// source cancels a block of that source and says nothing about the operator's patterns
+    /// (`06-client-groups.md`, `07-regex-rules.md`).
+    #[tokio::test]
+    async fn a_global_exception_stops_a_block_pattern_and_a_scoped_one_does_not() {
+        let kids = group("kids");
+        let of = |scope| {
+            let kids = kids.clone();
+            grouped_over(&[], &["example.test"], scope, &[], move |key| {
+                vec![Group {
+                    name: kids.clone(),
+                    sources: vec![key],
+                    patterns: patterns_of(
+                        &[rule(r"^example\.test$", blocklist::Action::Block)],
+                        &kids,
+                    ),
+                    ..Group::default()
+                }]
+            })
+        };
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+
+        let global = answer_as(&of(blocklist::Exceptions::Global), &query, "192.0.2.10").await;
+        assert_eq!(
+            global.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            "a global exception did not stop the pattern"
+        );
+
+        let scoped = answer_as(&of(blocklist::Exceptions::Source), &query, "192.0.2.10").await;
+        assert_eq!(
+            scoped.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "an exception of one source cancelled a rule the operator wrote"
+        );
+    }
+
+    /// A pattern belongs to no list, so both places that name a source name the patterns
+    /// instead: the counter's `source` label and the TXT report.
+    #[tokio::test]
+    async fn a_pattern_names_the_patterns_where_a_list_would_be_named() {
+        let matched = rule(r"^ads\.", blocklist::Action::Block);
+        let hit = Hit::Pattern(&matched);
+        assert_eq!(hit.held_by(), blocklist::telemetry::OWN_PATTERNS);
+        assert_eq!(hit.held_by(), "(regex)");
+        assert_eq!(hit.list(), None, "a pattern named a list");
+        assert_eq!(
+            report_of(&hit),
+            r"blocked by ariadne: list (regex), rule ^ads\."
+        );
+
+        // And off the wire, which is what a device reads.
+        let kids = group("kids");
+        let service = grouped(&[], &[], |_| {
+            vec![Group {
+                name: kids.clone(),
+                patterns: patterns_of(std::slice::from_ref(&matched), &kids),
+                ..Group::default()
+            }]
+        });
+        let txt = answer_as(
+            &service,
+            &query_for(b"\x03ads\x07example\x03com\x00", RecordType::TXT),
+            "192.0.2.10",
+        )
+        .await;
+        let RData::Txt(report) = &txt.answers[0].rdata else {
+            panic!("TXT rdata that is not TXT");
+        };
+        assert_eq!(
+            report.strings().next().expect("one string"),
+            br"blocked by ariadne: list (regex), rule ^ads\."
+        );
+    }
+
+    /// A reload can add a pattern, move it to another group and take it away, and each query
+    /// after it reads the revision that is running.
+    ///
+    /// The sets travel inside the group, so moving one is moving a field of a group. A test for
+    /// it is a test that nothing outside the group list caches them (`07-regex-rules.md`).
+    #[tokio::test]
+    async fn a_reload_adds_moves_and_removes_a_pattern() {
+        let kids = group("kids");
+        let guests = group("guests");
+        // Two groups and no rules at all, so the first pair of answers is the unblocked one.
+        let service = grouped(&[], &[], |_| {
+            vec![
+                Group {
+                    name: kids.clone(),
+                    ..Group::default()
+                },
+                Group {
+                    name: guests.clone(),
+                    ..Group::default()
+                },
+            ]
+        });
+        let query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
+        let blocked = |message: &Message<'_>| {
+            message
+                .answers
+                .first()
+                .is_some_and(|answer| answer.rdata == RData::A(std::net::Ipv4Addr::UNSPECIFIED))
+        };
+
+        // A pattern for one group at a time, in three revisions: nobody, then `kids`, then
+        // `guests`, then nobody again.
+        let revisions = [
+            (1, None),
+            (2, Some(&kids)),
+            (3, Some(&guests)),
+            (4, None::<&ariadne_core::GroupName>),
+        ];
+        for (revision, holder) in revisions {
+            let running = settings_of(&service);
+            let rest = [&kids, &guests]
+                .map(|name| Group {
+                    name: name.clone(),
+                    patterns: match holder == Some(name) {
+                        true => patterns_of(&[rule(r"^ads\.", blocklist::Action::Block)], name),
+                        false => blocklist::GroupPatterns::default(),
+                    },
+                    ..Group::default()
+                })
+                .to_vec();
+            service.reload(
+                revision,
+                Settings {
+                    groups: Arc::new(Groups::new(Group::default(), rest)),
+                    ..running
+                },
+            );
+
+            let for_kids = answer_as(&service, &query, "192.0.2.10").await;
+            let for_guests = answer_as(&service, &query, "192.0.2.11").await;
+            assert_eq!(
+                blocked(&for_kids),
+                holder == Some(&kids),
+                "revision {revision} answered kids wrongly"
+            );
+            assert_eq!(
+                blocked(&for_guests),
+                holder == Some(&guests),
+                "revision {revision} answered guests wrongly"
+            );
+        }
+    }
+
+    /// A bypassed client and a group with blocking off reach no pattern, the same as they reach
+    /// no list.
+    #[tokio::test]
+    async fn a_pattern_is_not_tested_for_a_bypass_or_a_group_that_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let kids = group("kids");
+        let service = grouped(&[], &[], |_| {
+            vec![Group {
+                name: kids.clone(),
+                blocking: false,
+                patterns: patterns_of(&[rule(r"^example\.test$", blocklist::Action::Block)], &kids),
+                ..Group::default()
+            }]
+        })
+        .with_query_log(telemetry.log.clone());
+        // The name this server answers itself, so a query the pattern never reached has an
+        // answer to read.
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+
+        let off = answer_as(&service, &query, "192.0.2.10").await;
+        assert_eq!(
+            off.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            "a group that tests nothing tested a pattern"
+        );
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].policy, state::telemetry::Policy::GroupOff);
+
+        // The same group with blocking on, and the client in `bypass` instead.
+        let running = settings_of(&service);
+        let groups = Groups::new(
+            Group::default(),
+            vec![Group {
+                blocking: true,
+                ..running
+                    .groups
+                    .at(ariadne_core::GroupId::at(1).unwrap())
+                    .clone()
+            }],
+        );
+        service.reload(
+            2,
+            Settings {
+                blocking: Blocking {
+                    bypass: vec![ariadne_core::IpNet::parse("192.0.2.10/32").expect("a subnet")],
+                    ..running.blocking.clone()
+                },
+                groups: Arc::new(groups),
+                ..running
+            },
+        );
+
+        let bypassed = answer_as(&service, &query, "192.0.2.10").await;
+        assert_eq!(
+            bypassed.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            "a bypassed client was blocked by a pattern"
+        );
+        let rows = wait_for_rows(&telemetry.store, 2);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.policy == state::telemetry::Policy::Bypassed)
+                .count(),
+            1
         );
     }
 

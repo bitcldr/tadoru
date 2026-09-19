@@ -23,24 +23,11 @@ use std::sync::Arc;
 
 use ariadne_core::GroupName;
 use blocklist::pattern::MAX_INVERTED;
-use blocklist::{Action, RegexRule};
+use blocklist::{Action, GroupPatterns, RegexRule};
 
 use crate::blocking::Blocking;
 use crate::clients::Checked;
 use crate::error::ConfigError;
-
-/// The two compiled sets of one group.
-///
-/// Two fields rather than a map from action, because there are two actions and a query reads
-/// both of them in a fixed order. The allow stage runs first, and a `Groups` built out of this
-/// cannot be missing one half.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GroupPatterns {
-    /// The rules that let a name through.
-    pub allow: Arc<blocklist::Patterns>,
-    /// The rules that block a name.
-    pub block: Arc<blocklist::Patterns>,
-}
 
 /// Compile the pattern rules of one revision, one pair of sets per group.
 ///
@@ -122,6 +109,40 @@ pub fn compile(
     }
 
     Ok(per_group)
+}
+
+/// The compiled sets of one group, and two empty sets where this revision has none.
+///
+/// [`compile`] writes one entry per group of the same revision, so an absent name is a wiring
+/// error inside this server rather than a configuration somebody wrote. Two empty sets is the
+/// answer that runs no pattern an operator wrote. That can block more as well as less, because
+/// the allow patterns go with the block ones and a name they cancelled stays blocked by a list.
+/// Review found this doc comment calling it the safer answer. There is no safe answer to a
+/// missing entry, so the log line names the group and the revision at error level.
+///
+/// The alternative, refusing the query, turns one wiring error into an outage for every name of
+/// that group. A name stays resolvable and the operator reads which group stopped testing its
+/// patterns. A silent fallback made a missing entry look like a group with no rules, which
+/// review named a defect.
+///
+/// One function rather than a lookup at each reader, so the log line and the fallback cannot
+/// differ between them.
+pub fn of(
+    patterns: &BTreeMap<GroupName, GroupPatterns>,
+    group: &GroupName,
+    revision: u64,
+) -> GroupPatterns {
+    match patterns.get(group) {
+        Some(held) => held.clone(),
+        None => {
+            tracing::error!(
+                revision,
+                group = group.as_str(),
+                "this revision compiled no pattern rules for this group, so it tests none"
+            );
+            GroupPatterns::default()
+        }
+    }
 }
 
 /// What makes two compiles give the same sets.
@@ -225,6 +246,24 @@ mod tests {
             let expected = usize::from(group.name.as_str() == "guests");
             assert_eq!(held.block.len(), expected, "group {}", group.name);
         }
+    }
+
+    /// A name the map holds gives that group's sets, and a name it does not gives two empty ones.
+    ///
+    /// The second case is a wiring error inside this server. It answers with the sets that block
+    /// nothing rather than with the sets of another group, and the log line is what makes it
+    /// visible. Review asked for both.
+    #[test]
+    fn a_group_the_map_does_not_hold_gets_empty_sets() {
+        let rules = blocking("[[regex]]\npattern = \"^ads\\\\.\"\n");
+        let compiled = compile(root(), &rules, &Checked::default()).expect("one rule");
+
+        let held = of(&compiled, &default_group(), 7);
+        assert_eq!(held.block.len(), 1);
+
+        let absent = GroupName::new("kids").expect("a group name");
+        let nothing = of(&compiled, &absent, 7);
+        assert!(nothing.is_empty(), "a missing group read another group");
     }
 
     /// Two groups that take the same rules share one compiled set rather than two.

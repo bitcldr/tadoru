@@ -136,14 +136,16 @@ Five steps, in this order. The first step that answers ends the test.
 3. The client's group. A group with `blocking = false` answers normally.
 4. Allow, narrowest first: the group's own `allow` names, then the `[[allow]]` entries at the top
    of `blocking.toml`, then the allow rules inside the group's sources that carry
-   `exceptions = "global"`.
+   `exceptions = "global"`, then the `[[regex]]` rules with `action = "allow"`.
 5. Block: the group's own `block` names, then the `[[block]]` entries at the top of
-   `blocking.toml`, then the group's sources in the order the group names them.
+   `blocking.toml`, then the group's sources in the order the group names them, then the
+   `[[regex]]` rules that block.
 
 So a group's `allow` name beats a `block` entry in `blocking.toml`. That entry is what applies
 where nothing more specific does, and the group name is more specific: this name, for these
 machines. The order inside step 5 changes no answer, because a block is a block. It decides which
-rule the log row names, and your own entry comes before a list.
+rule the log row names, and your own entry comes before a list. A pattern rule is last in that
+order, so a row names a pattern only where no name blocked first.
 
 A blocked row names the group whose policy applied, and `default` where no `[[group]]` claimed
 the client. [query-log.md](query-log.md) has that column and the three beside it.

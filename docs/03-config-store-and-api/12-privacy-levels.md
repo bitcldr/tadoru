@@ -84,8 +84,8 @@ the same reason. So `state::telemetry::Column` has two variants and not one per 
 count of what is still stored asks about every column the redaction clears.
 
 `block_origin` is the column neither switch covers
-(`04-blocking-and-first-deploy/06-client-groups.md`). It holds `source`, `baseline` or `group`,
-which name a kind of rule rather than a machine or a name. A blocked row with `store_names` off
+(`04-blocking-and-first-deploy/06-client-groups.md`). It holds `source`, `baseline`, `group` or
+`regex`, which name a kind of rule rather than a machine or a name. A blocked row with `store_names` off
 carries no rule and still says what kind of rule matched. That is the same reason `block_list`
 stays: the id of a published list is a fact about the list, and the fact that a query was
 blocked is already in the row.

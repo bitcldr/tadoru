@@ -43,8 +43,8 @@ pub use compile::{
     READER_VERSION, Rules, SourceId, SourceKey, Sources,
 };
 pub use line::{Format, Invalid, Line, MAX_LINE, Reading, read_each, read_line};
-pub use name::{Key, Labels, Name, NameProblem, labels, text_of};
-pub use pattern::{Action, PatternProblem, Patterns, RegexRule};
+pub use name::{EscapedText, Key, Labels, Name, NameProblem, escaped_text_of, labels, text_of};
+pub use pattern::{Action, GroupPatterns, PatternProblem, Patterns, RegexRule};
 pub use set::Names;
 
 /// The type of a question, which a pattern rule can restrict itself to.
@@ -148,10 +148,13 @@ impl BlocklistError {
 /// (`06-client-groups.md`), and it is why the caller states the origin rather than this
 /// function counting positions.
 ///
-/// The patterns of `07-regex-rules.md` cannot stay outside. An allow pattern has to be read
-/// before every block, so that feature adds a pattern tier to this function rather than
-/// reading this answer again afterwards. Found by review, which called the static order a
-/// thing to say out loud before the next feature meets it.
+/// The patterns of `07-regex-rules.md` stay outside, in `pipeline::DnsService::blocked`. This
+/// comment predicted a pattern tier in here, on the ground that an allow pattern is read before
+/// every block. What that feature found is that the order comes out the same either way: an
+/// allow beats a block wherever the two are found, so the caller asks its allow patterns after
+/// a `Blocked` and answers with the block only if none matched. This function takes a `Key` and
+/// knows nothing of the text a pattern reads or of the query type, and giving it both to keep
+/// the tier here bought nothing.
 pub fn decide<'a>(
     entries: &[(Origin<'a>, &'a Rules)],
     sources: impl IntoIterator<Item = &'a Compiled>,

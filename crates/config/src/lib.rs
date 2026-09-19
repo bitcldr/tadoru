@@ -40,7 +40,6 @@ pub use error::ConfigError;
 pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope, Staged};
 pub use live::{Live, Snapshot};
 pub use node::{Node, Workers};
-pub use patterns::GroupPatterns;
 pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
 // The state root's owner, re-exported so a caller that claims it does not need
 // `state` for one type (`06-config-cli.md`).
@@ -300,7 +299,7 @@ pub struct Config {
     /// Part of the checked configuration rather than something a later step builds, because a
     /// compile can fail and the commit path cannot. Validating is building what the server will
     /// run (`command::validate`), so the sets a query reads are built here or nowhere.
-    pub patterns: std::collections::BTreeMap<ariadne_core::GroupName, GroupPatterns>,
+    pub patterns: std::collections::BTreeMap<ariadne_core::GroupName, blocklist::GroupPatterns>,
 }
 
 /// What `prepare` did.
