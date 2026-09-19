@@ -44,7 +44,7 @@ pub use compile::{
 };
 pub use line::{Format, Invalid, Line, MAX_LINE, Reading, read_each, read_line};
 pub use name::{EscapedText, Key, Labels, Name, NameProblem, escaped_text_of, labels, text_of};
-pub use pattern::{Action, GroupPatterns, PatternProblem, Patterns, RegexRule};
+pub use pattern::{Action, GroupPatterns, PatternProblem, Patterns, Programs, RegexRule, Search};
 pub use set::Names;
 
 /// The type of a question, which a pattern rule can restrict itself to.
@@ -89,9 +89,9 @@ pub enum BlocklistError {
         problem: pattern::PatternProblem,
     },
 
-    /// A set of pattern rules builds a program the engine refuses as too large.
+    /// The patterns of a revision build a program the engine refuses as too large.
     ///
-    /// The set rather than a pattern in it, because every pattern of this set compiles on its
+    /// The whole set rather than a pattern in it, because every pattern of it compiles on its
     /// own. The engine reports the limit it stopped at and no size, so this carries the limit
     /// and how many patterns were in the set (`07-regex-rules.md`). One pattern that is too
     /// large alone is [`Self::Pattern`] with [`PatternProblem::TooLarge`] instead.
