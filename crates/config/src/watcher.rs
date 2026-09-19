@@ -132,6 +132,9 @@ impl Reconciler {
     /// the two edits arrive at whatever moment the editor finished, so a batch
     /// boundary would be an accident of timing, and a failure in one file would
     /// reject the other.
+    ///
+    /// A zone is the exception, because a zone is two files and half of one is
+    /// refused. [`grouped`] says why.
     pub fn reconcile(&self, now: i64) -> Result<Reconciled, CommandError> {
         let root = self.manager.roots().config.path.clone();
         let manager = Arc::clone(&self.manager);
@@ -186,8 +189,8 @@ impl Reconciler {
                     );
                     // Only a refused **deletion** leaves the config root
                     // without a file. A refused edit keeps the person's text.
-                    if let Some(path) = deleted.get(&id) {
-                        refused_deletions.push(path.clone());
+                    if let Some(paths) = deleted.get(&id) {
+                        refused_deletions.extend(paths.iter().cloned());
                     }
                     reconciled.refused.push((id, reason));
                 }
@@ -226,8 +229,9 @@ struct Pass {
     /// Files this server wrote and did not finish writing.
     stale: Vec<PathBuf>,
     /// Which commands are deletions, so a refused deletion can be told from a
-    /// refused edit without guessing.
-    deleted: std::collections::HashMap<CommandId, PathBuf>,
+    /// refused edit without guessing. A list per command, because one command
+    /// can delete a zone's two files together.
+    deleted: std::collections::HashMap<CommandId, Vec<PathBuf>>,
     /// Why nothing was judged, when nothing was.
     unjudged: Option<Unjudged>,
 }
@@ -258,14 +262,17 @@ fn decide(
     };
 
     let changes = changes(&running, &on_disk, &record);
-    let mut commands = Vec::with_capacity(changes.changes.len());
+    let mut commands = Vec::new();
     let mut deleted = std::collections::HashMap::new();
-    for change in changes.changes {
-        let removed = matches!(change, Change::Removed(_));
-        let path = change.path().to_path_buf();
-        let command = change.into_command(revision);
-        if removed {
-            deleted.insert(command.id.clone(), path);
+    for group in grouped(changes.changes) {
+        let removed: Vec<PathBuf> = group
+            .iter()
+            .filter(|change| matches!(change, Change::Removed(_)))
+            .map(|change| change.path().to_path_buf())
+            .collect();
+        let command = command_of(group, revision);
+        if !removed.is_empty() {
+            deleted.insert(command.id.clone(), removed);
         }
         commands.push(command);
     }
@@ -418,20 +425,84 @@ impl Change {
         }
     }
 
-    fn into_command(self, revision: u64) -> Command {
-        let (_path, payload) = match self {
-            Self::Edited(path, content) => (path.clone(), Payload::ReplaceFile { path, content }),
-            Self::Added(path, content) => (path.clone(), Payload::CreateFile { path, content }),
-            Self::Removed(path) => (path.clone(), Payload::DeleteFile { path }),
-        };
-        Command {
-            id: crate::command::command_id("fs", &payload, revision),
-            origin: ChangeOrigin::Filesystem,
-            // Whatever is current. The person edited a file, not a revision,
-            // and there is nothing for them to have been looking at.
-            revision: None,
-            payload,
+    fn into_payload(self) -> Payload {
+        match self {
+            Self::Edited(path, content) => Payload::ReplaceFile { path, content },
+            Self::Added(path, content) => Payload::CreateFile { path, content },
+            Self::Removed(path) => Payload::DeleteFile { path },
         }
+    }
+}
+
+/// One command per file, except that every zone change of one pass makes one command.
+///
+/// A zone is `zone.toml` with `records.zone`, and half a zone is a refused revision
+/// (`04-blocking-and-first-deploy/10-local-zone-lite.md`). A person who adds a zone by hand
+/// creates both files, so one pass sees both changes. As two commands they refuse each other:
+/// the first carries a name with no records and the second records with no name, and neither
+/// ever applies. As one `Batch` the zone arrives whole, which is what that payload says it is
+/// for. Deleting a zone is the same story backwards. Review found this.
+///
+/// A pass compares the whole config root against what is running, so "of the pass" is every zone
+/// difference that is not applied yet rather than the last save. A broken zone stays a difference,
+/// so it joins this group every time and holds up a zone change saved after it. The operator fixes
+/// that zone or moves it out of `zones/`. Review asked for this to be said here rather than left
+/// to the reader, and `a_broken_zone_holds_up_a_zone_change_saved_later` pins it.
+///
+/// The group is every zone of the pass rather than each zone on its own, because the zones
+/// validate against each other: two of them cannot hold one apex name. Renaming a zone
+/// directory is one removal and one addition, and as two commands the order decides the
+/// outcome. Adding first is refused for the duplicate apex, removing first then takes the zone
+/// away, so a rename lost the zone. Two zones trading names cannot pass at all. One command
+/// carries the whole rename, and review found the hole.
+///
+/// Everything else keeps one command per file, for the reason [`Reconciler::reconcile`] gives:
+/// two files edited together were edited at whatever moment the editor finished, so a batch
+/// boundary drawn around them would be an accident of timing. A zone directory is not timing.
+fn grouped(changes: Vec<Change>) -> Vec<Vec<Change>> {
+    let mut groups: Vec<Vec<Change>> = Vec::new();
+    let mut zones: Option<usize> = None;
+    for change in changes {
+        if !in_a_zone(change.path()) {
+            groups.push(vec![change]);
+            continue;
+        }
+        match zones {
+            Some(at) => groups[at].push(change),
+            None => {
+                zones = Some(groups.len());
+                groups.push(vec![change]);
+            }
+        }
+    }
+    groups
+}
+
+/// Whether a path is one of the two files of a zone.
+///
+/// A path under `zones/` that is not a zone's file is not one: the write path refuses it, and
+/// grouping it with the zones would make their edit fail with it.
+fn in_a_zone(path: &Path) -> bool {
+    matches!(
+        crate::zones::placement_of(path),
+        Ok(crate::zones::Placement::Part(..))
+    )
+}
+
+/// One group's command.
+fn command_of(mut group: Vec<Change>, revision: u64) -> Command {
+    let payload = if group.len() == 1 {
+        group.remove(0).into_payload()
+    } else {
+        Payload::Batch(group.into_iter().map(Change::into_payload).collect())
+    };
+    Command {
+        id: crate::command::command_id("fs", &payload, revision),
+        origin: ChangeOrigin::Filesystem,
+        // Whatever is current. The person edited a file, not a revision,
+        // and there is nothing for them to have been looking at.
+        revision: None,
+        payload,
     }
 }
 
@@ -449,10 +520,19 @@ pub(crate) fn ignored(path: &Path) -> bool {
     if path == Path::new(crate::Bootstrap::FILE) {
         return true;
     }
-    path.components().any(|component| {
-        let name = component.as_os_str().to_string_lossy();
-        name.starts_with('.') || name.ends_with('~') || name.ends_with(".tmp")
-    })
+    path.components()
+        .any(|component| ignored_name(component.as_os_str()))
+}
+
+/// Whether one name is something an editor left behind.
+///
+/// [`ignored`] takes a path from the config root, and this takes one name. A caller walking a
+/// directory has the name and not the path, and the whole path is what the `bootstrap.toml` rule
+/// above needs: that rule is about one file at the top of the config root, so a zone directory
+/// holding a file of that name must not skip it. Review found the two disagreeing.
+pub(crate) fn ignored_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.starts_with('.') || name.ends_with('~') || name.ends_with(".tmp")
 }
 
 /// Watches the config directory and reconciles when something happens.
@@ -795,9 +875,9 @@ mod tests {
         let (dir, manager, reconciler) = setup();
         first_revision(&manager);
 
-        let zone = config(&dir).join("zones/example.test");
-        std::fs::create_dir_all(&zone).unwrap();
-        std::fs::write(zone.join("zone.toml"), "# a zone somebody added\n").unwrap();
+        let notes = config(&dir).join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("example.md"), "# a note somebody added\n").unwrap();
 
         let done = reconciler.reconcile(200).unwrap();
         assert_eq!(done.applied.len(), 1, "{done:?}");
@@ -807,11 +887,233 @@ mod tests {
                 manager
                     .generations()
                     .directory(revision)
-                    .join("zones/example.test/zone.toml")
+                    .join("notes/example.md")
             )
             .unwrap(),
-            "# a zone somebody added\n"
+            "# a note somebody added\n"
         );
+    }
+
+    /// A zone somebody adds by hand becomes one revision, and deleting it becomes one more.
+    ///
+    /// Two commands cannot do it. A zone is `zone.toml` with `records.zone`, so the first
+    /// command would carry a name with no records and the second records with no name, and the
+    /// write path refuses both. The pass makes one `Batch` for the zone directory instead.
+    /// Review found the two-command version, which made a zone impossible to add by hand.
+    #[test]
+    fn a_zone_added_by_hand_becomes_one_revision() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+
+        let zone = config(&dir).join("zones").join("home-arpa");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join("zone.toml"), "name = \"home.arpa\"\n").unwrap();
+        std::fs::write(
+            zone.join("records.zone"),
+            "$TTL 300\n\
+             @  IN SOA ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )\n\
+             @  IN NS  ns.home.arpa.\n\
+             ns IN A   192.168.1.2\n",
+        )
+        .unwrap();
+
+        let done = reconciler.reconcile(200).unwrap();
+        assert_eq!(done.applied.len(), 1, "{done:?}");
+        assert!(done.refused.is_empty(), "{done:?}");
+        let revision = manager.generations().current().unwrap().unwrap();
+        let generation = manager.generations().directory(revision);
+        assert!(generation.join("zones/home-arpa/zone.toml").is_file());
+        assert!(generation.join("zones/home-arpa/records.zone").is_file());
+
+        // And the zone deleted, which is the same story backwards: one file at a time leaves
+        // half a zone, and half a zone is refused.
+        std::fs::remove_dir_all(&zone).unwrap();
+        let done = reconciler.reconcile(300).unwrap();
+        assert_eq!(done.applied.len(), 1, "{done:?}");
+        assert!(done.refused.is_empty(), "{done:?}");
+        let revision = manager.generations().current().unwrap().unwrap();
+        assert!(
+            !manager
+                .generations()
+                .directory(revision)
+                .join("zones/home-arpa/zone.toml")
+                .exists()
+        );
+    }
+
+    /// A zone directory renamed by hand keeps the zone, in one revision.
+    ///
+    /// The rename is one removal and one addition. As one command per zone the order decided the
+    /// outcome: the addition is refused, because the old directory still holds the same apex
+    /// name, and the removal then takes the zone away. So a rename deleted the zone. Grouping
+    /// every zone of the pass into one command carries the whole rename. Review found it.
+    #[test]
+    fn a_zone_renamed_by_hand_keeps_it() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+
+        let records = "$TTL 300\n\
+                       @  IN SOA ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )\n\
+                       @  IN NS  ns.home.arpa.\n\
+                       ns IN A   192.168.1.2\n";
+        let before = config(&dir).join("zones").join("home-arpa");
+        std::fs::create_dir_all(&before).unwrap();
+        std::fs::write(before.join("zone.toml"), "name = \"home.arpa\"\n").unwrap();
+        std::fs::write(before.join("records.zone"), records).unwrap();
+        let done = reconciler.reconcile(200).unwrap();
+        assert_eq!(done.applied.len(), 1, "{done:?}");
+
+        // The same zone under a new identity, which is what ADR-022 says a rename is. The new
+        // name sorts before the old one on purpose: a pass that judged each zone on its own
+        // would judge the arrival first, see `home.arpa` twice and refuse it, and then apply
+        // the departure and lose the zone.
+        let after = config(&dir).join("zones").join("attic-arpa");
+        std::fs::rename(&before, &after).unwrap();
+
+        let done = reconciler.reconcile(300).unwrap();
+        assert_eq!(
+            done.applied.len(),
+            1,
+            "one command carries a rename: {done:?}"
+        );
+        assert!(done.refused.is_empty(), "{done:?}");
+        let revision = manager.generations().current().unwrap().unwrap();
+        let generation = manager.generations().directory(revision);
+        assert!(
+            generation.join("zones/attic-arpa/records.zone").is_file(),
+            "the renamed zone is in the generation"
+        );
+        assert!(
+            !generation.join("zones/home-arpa/zone.toml").exists(),
+            "the old identity is gone"
+        );
+    }
+
+    /// One broken zone refuses the other zone changes of the same save, and puts back what
+    /// the save deleted.
+    ///
+    /// This is the cost of one command for every zone of the pass, and it is the cost this
+    /// design accepts. A zone that does not read takes the whole group down with it, so a
+    /// deletion saved beside it does not apply. The config root keeps the broken text, so the
+    /// person can fix it, and the deleted zone comes back rather than staying half gone. The
+    /// other order costs a zone: a command per zone loses a renamed zone outright, which
+    /// `a_zone_renamed_by_hand_keeps_it` shows.
+    #[test]
+    fn a_broken_zone_refuses_the_zone_deleted_with_it() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+
+        let records = |apex: &str| {
+            format!(
+                "$TTL 300\n\
+                 @  IN SOA ns.{apex}. admin.{apex}. ( 1 3600 600 604800 300 )\n\
+                 @  IN NS  ns.{apex}.\n\
+                 ns IN A   192.168.1.2\n"
+            )
+        };
+        let home = config(&dir).join("zones").join("home-arpa");
+        let lab = config(&dir).join("zones").join("lab-arpa");
+        for (zone, apex) in [(&home, "home.arpa"), (&lab, "lab.arpa")] {
+            std::fs::create_dir_all(zone).unwrap();
+            std::fs::write(zone.join("zone.toml"), format!("name = \"{apex}\"\n")).unwrap();
+            std::fs::write(zone.join("records.zone"), records(apex)).unwrap();
+        }
+        let done = reconciler.reconcile(200).unwrap();
+        assert!(done.refused.is_empty(), "{done:?}");
+        let running = manager.generations().current().unwrap().unwrap();
+
+        // One save: one zone broken, one zone deleted.
+        std::fs::write(home.join("records.zone"), "@ IN SOA not a record at all\n").unwrap();
+        std::fs::remove_dir_all(&lab).unwrap();
+
+        let done = reconciler.reconcile(300).unwrap();
+        assert!(done.applied.is_empty(), "{done:?}");
+        assert_eq!(done.refused.len(), 1, "one group, one refusal: {done:?}");
+        assert_eq!(
+            manager.generations().current().unwrap(),
+            Some(running),
+            "what was running keeps running"
+        );
+
+        // The broken text stays, because the person has to fix it.
+        assert_eq!(
+            std::fs::read_to_string(home.join("records.zone")).unwrap(),
+            "@ IN SOA not a record at all\n"
+        );
+        // The zone they deleted is back, because a file that is gone has no text to keep.
+        assert!(lab.join("zone.toml").is_file(), "{done:?}");
+        assert!(lab.join("records.zone").is_file(), "{done:?}");
+
+        // And with the broken file fixed, the edit applies. The text differs from what was
+        // running, so this asserts a command rather than the absence of one: writing the original
+        // bytes back would leave nothing to apply and pass either way. Review found that.
+        let fixed = records("home.arpa").replace("( 1 3600", "( 2 3600");
+        std::fs::write(home.join("records.zone"), &fixed).unwrap();
+        let done = reconciler.reconcile(400).unwrap();
+        assert!(done.refused.is_empty(), "{done:?}");
+        assert_eq!(done.applied.len(), 1, "{done:?}");
+        let revision = manager.generations().current().unwrap().unwrap();
+        let generation = manager.generations().directory(revision);
+        assert_eq!(
+            std::fs::read_to_string(generation.join("zones/home-arpa/records.zone")).unwrap(),
+            fixed
+        );
+        assert!(
+            generation.join("zones/lab-arpa/zone.toml").is_file(),
+            "the zone came back, so it is still running"
+        );
+    }
+
+    /// A broken zone holds up a zone change saved after it, until somebody fixes the broken one.
+    ///
+    /// A pass compares the whole config root against what is running, so it sees every zone
+    /// difference that is not applied yet rather than the last save. The broken zone stays a
+    /// difference, so it joins the group every time. This is the cost of one command for every
+    /// zone of the pass, and review asked for it in a test rather than in a sentence.
+    #[test]
+    fn a_broken_zone_holds_up_a_zone_change_saved_later() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+
+        let records = |apex: &str| {
+            format!(
+                "$TTL 300\n\
+                 @  IN SOA ns.{apex}. admin.{apex}. ( 1 3600 600 604800 300 )\n\
+                 @  IN NS  ns.{apex}.\n\
+                 ns IN A   192.168.1.2\n"
+            )
+        };
+        let write_zone = |id: &str, apex: &str| {
+            let zone = config(&dir).join("zones").join(id);
+            std::fs::create_dir_all(&zone).unwrap();
+            std::fs::write(zone.join("zone.toml"), format!("name = \"{apex}\"\n")).unwrap();
+            std::fs::write(zone.join("records.zone"), records(apex)).unwrap();
+            zone
+        };
+        let home = write_zone("home-arpa", "home.arpa");
+        reconciler.reconcile(200).unwrap();
+
+        // One zone broken, and refused on its own.
+        std::fs::write(home.join("records.zone"), "@ IN SOA not a record at all\n").unwrap();
+        let done = reconciler.reconcile(300).unwrap();
+        assert_eq!(done.refused.len(), 1, "{done:?}");
+
+        // A zone added later, which is valid on its own and refused with the broken one.
+        write_zone("lab-arpa", "lab.arpa");
+        let done = reconciler.reconcile(400).unwrap();
+        assert!(done.applied.is_empty(), "the new zone waits: {done:?}");
+        assert_eq!(done.refused.len(), 1, "one group, one refusal: {done:?}");
+
+        // The broken zone taken out of `zones/` lets the new one through, which is the way out
+        // an operator has besides fixing the file.
+        std::fs::remove_dir_all(&home).unwrap();
+        let done = reconciler.reconcile(500).unwrap();
+        assert!(done.refused.is_empty(), "{done:?}");
+        assert_eq!(done.applied.len(), 1, "{done:?}");
+        let revision = manager.generations().current().unwrap().unwrap();
+        let generation = manager.generations().directory(revision);
+        assert!(generation.join("zones/lab-arpa/records.zone").is_file());
+        assert!(!generation.join("zones/home-arpa/zone.toml").exists());
     }
 
     /// A file somebody deletes becomes a revision without it.
@@ -820,12 +1122,12 @@ mod tests {
         let (dir, manager, reconciler) = setup();
         first_revision(&manager);
 
-        let zone = config(&dir).join("zones/example.test");
-        std::fs::create_dir_all(&zone).unwrap();
-        std::fs::write(zone.join("zone.toml"), "# a zone\n").unwrap();
+        let notes = config(&dir).join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("example.md"), "# a note\n").unwrap();
         reconciler.reconcile(200).unwrap();
 
-        std::fs::remove_file(zone.join("zone.toml")).unwrap();
+        std::fs::remove_file(notes.join("example.md")).unwrap();
         let done = reconciler.reconcile(300).unwrap();
 
         assert_eq!(done.applied.len(), 1, "{done:?}");
@@ -834,7 +1136,7 @@ mod tests {
             !manager
                 .generations()
                 .directory(revision)
-                .join("zones/example.test/zone.toml")
+                .join("notes/example.md")
                 .exists()
         );
     }
@@ -1095,14 +1397,14 @@ mod tests {
     fn only_the_paths_whose_deletion_was_refused_come_back() {
         let (dir, manager, _) = setup();
 
-        let zone = config(&dir).join("zones/example.test");
-        std::fs::create_dir_all(&zone).unwrap();
-        std::fs::write(zone.join("zone.toml"), "# a zone\n").unwrap();
+        let notes = config(&dir).join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("example.md"), "# a note\n").unwrap();
         manager.adopt(100).unwrap();
 
         // Both are gone from the config root and both are still running.
         std::fs::remove_file(config(&dir).join("server.toml")).unwrap();
-        std::fs::remove_file(zone.join("zone.toml")).unwrap();
+        std::fs::remove_file(notes.join("example.md")).unwrap();
 
         // Only one of them was refused, so only that one comes back.
         let restored = manager
@@ -1112,7 +1414,7 @@ mod tests {
         assert_eq!(restored, vec![PathBuf::from("server.toml")]);
         assert!(config(&dir).join("server.toml").is_file());
         assert!(
-            !zone.join("zone.toml").exists(),
+            !notes.join("example.md").exists(),
             "a deletion nobody judged was undone"
         );
 
@@ -1202,13 +1504,13 @@ mod tests {
     fn a_deletion_is_not_judged_while_the_record_is_lost() {
         let (dir, manager, reconciler) = setup();
 
-        let zone = config(&dir).join("zones/example.test");
-        std::fs::create_dir_all(&zone).unwrap();
-        std::fs::write(zone.join("zone.toml"), "# a zone\n").unwrap();
+        let notes = config(&dir).join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("example.md"), "# a note\n").unwrap();
         manager.adopt(100).unwrap();
         lose_the_record(&manager);
 
-        std::fs::remove_file(zone.join("zone.toml")).unwrap();
+        std::fs::remove_file(notes.join("example.md")).unwrap();
         let done = reconciler.reconcile(200).unwrap();
 
         assert_eq!(done.unjudged, Some(Unjudged::NoRecord), "{done:?}");
@@ -1217,11 +1519,11 @@ mod tests {
             manager
                 .files_of(revision)
                 .unwrap()
-                .contains_key(&PathBuf::from("zones/example.test/zone.toml")),
+                .contains_key(&PathBuf::from("notes/example.md")),
             "the deletion was applied on a guess"
         );
         assert!(
-            !zone.join("zone.toml").exists(),
+            !notes.join("example.md").exists(),
             "the file was put back on a guess"
         );
     }
@@ -1512,7 +1814,7 @@ mod tests {
         ] {
             assert!(ignored(Path::new(name)), "{name} should be ignored");
         }
-        for name in ["server.toml", "node.toml", "zones/example.test/zone.toml"] {
+        for name in ["server.toml", "node.toml", "zones/home-arpa/zone.toml"] {
             assert!(!ignored(Path::new(name)), "{name} should not be ignored");
         }
     }

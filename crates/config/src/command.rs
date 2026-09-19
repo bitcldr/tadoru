@@ -1055,20 +1055,95 @@ const MAX_FILES: usize = 10_000;
 /// How large it may be in total. A generation is read into memory whole, so
 /// this is a bound on memory. Far past any real installation and far below
 /// anything that hurts.
-const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+///
+/// Public because a restore reads a staged generation into memory as well, and it must hold the
+/// same bound (`ariadne::cli::usable`).
+pub const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
 /// How large one file in it may be, from the crate root so every reader uses one number.
 use crate::MAX_FILE_BYTES;
+
+/// The four bounds of a config root, applied to a set somebody else read.
+///
+/// [`collect_into`] applies them while it walks a directory, because a walk must stop before it
+/// reads too much. A command applies them to the set it is about to write, and a restore applies
+/// them to a generation it is about to serve (`ariadne::cli::usable`). All three refuse the same
+/// sets, or one of them installs a config root that the next pass cannot read. A restore that
+/// checked only the bytes accepted an archive of twenty thousand files, and then every change an
+/// operator made was refused. Review found it.
+///
+/// `size` is the file's length rather than its content, so a caller can answer from a directory
+/// entry and refuse before it reads anything.
+pub fn set_within_bounds<'a>(
+    root: &std::path::Path,
+    files: impl IntoIterator<Item = (&'a std::path::Path, u64)>,
+) -> Result<(), ConfigError> {
+    let mut total = 0u64;
+    let mut count = 0usize;
+    for (path, size) in files {
+        count += 1;
+        if count > MAX_FILES {
+            return Err(ConfigError::invalid(
+                root,
+                "configuration",
+                format!("would hold more than {MAX_FILES} files"),
+            ));
+        }
+        if path.components().count() > MAX_DEPTH {
+            return Err(ConfigError::invalid(
+                &root.join(path),
+                "configuration",
+                format!("would be more than {MAX_DEPTH} directories deep"),
+            ));
+        }
+        // One file's own size, as well as the total. Phase 03 left this for the first file
+        // that can hold thousands of entries, which is `blocking.toml`
+        // (`03-config-store-and-api/02-config-files.md`). Without it one file could be the
+        // whole 64 megabytes on its own, and every generation check would read it.
+        if size > MAX_FILE_BYTES {
+            return Err(ConfigError::invalid(
+                &root.join(path),
+                "configuration",
+                format!("would be {size} bytes, and one configuration file holds {MAX_FILE_BYTES}"),
+            ));
+        }
+        total = total.saturating_add(size);
+        if total > MAX_TOTAL_BYTES {
+            return Err(ConfigError::invalid(
+                root,
+                "configuration",
+                format!("would be larger than {MAX_TOTAL_BYTES} bytes in total"),
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// Read a directory tree into a file set.
 ///
 /// Bounded in depth, count and bytes, because this reads a directory a person
 /// writes into. Found by review: the first version walked without a limit, and
 /// its comment claimed a depth it did not enforce.
-pub(crate) fn read_set(directory: &std::path::Path) -> Result<FileSet, ConfigError> {
+///
+/// Public because a restore checks a staged generation with it (`ariadne::cli::usable`). The
+/// files on disk rather than the archive's own list of them: the two can disagree, and what the
+/// server reads after the restore is the disk.
+pub fn read_set(directory: &std::path::Path) -> Result<FileSet, ConfigError> {
     let mut files = FileSet::new();
     let mut total = 0u64;
     collect_into(directory, directory, 0, &mut total, &mut files)?;
+    // The bounds again, over the set that came back, because the walk answers from a directory
+    // entry and this answers from the bytes it read. A file that grows between the two is the
+    // race that makes the walk's own numbers a guess, and the walk counted the entry's length
+    // while the set holds the read length. Review found the two disagreeing. The walk keeps its
+    // copy of the rules because it must stop before it reads too much, and this is the answer
+    // the caller gets.
+    set_within_bounds(
+        directory,
+        files
+            .iter()
+            .map(|(path, (contents, _))| (path.as_path(), contents.len() as u64)),
+    )?;
     Ok(files)
 }
 
@@ -1122,6 +1197,13 @@ fn collect_into(
             ));
         }
         if kind.is_dir() {
+            // Where a directory can be, which only the walk can judge: an empty one carries no
+            // file, so the rule over a file set never saw it. Without this an empty
+            // `zones/home-arpa/junk/` committed and the next start refused to read the config
+            // root. Found by review.
+            if let Ok(relative) = path.strip_prefix(root) {
+                crate::zones::directory_allowed(relative)?;
+            }
             collect_into(root, &path, depth + 1, total, files)?;
             continue;
         }
@@ -1178,7 +1260,7 @@ fn collect_into(
 ///
 /// One byte more than the limit is read, so a file exactly at the limit is accepted and one
 /// over it is refused with the difference known.
-fn read_bounded(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, ConfigError> {
+pub(crate) fn read_bounded(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, ConfigError> {
     use std::io::Read as _;
 
     let file = std::fs::File::open(path).map_err(|error| ConfigError::unreadable(path, &error))?;
@@ -1245,46 +1327,13 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     // produce. Checking only on the way in let a command write a generation
     // that the next command could not read back, including the command that
     // would have removed it. Found by review.
-    let mut total = 0u64;
-    if files.len() > MAX_FILES {
-        return Err(CommandError::Invalid(ConfigError::invalid(
-            &roots.config.path,
-            "configuration",
-            format!("would hold more than {MAX_FILES} files"),
-        )));
-    }
-    for (path, (contents, _)) in files {
-        let depth = path.components().count();
-        if depth > MAX_DEPTH {
-            return Err(CommandError::Invalid(ConfigError::invalid(
-                &roots.config.path.join(path),
-                "configuration",
-                format!("would be more than {MAX_DEPTH} directories deep"),
-            )));
-        }
-        // One file's own size, as well as the total. Phase 03 left this for the first file
-        // that can hold thousands of entries, which is `blocking.toml`
-        // (`03-config-store-and-api/02-config-files.md`). Without it one file could be the
-        // whole 64 megabytes on its own, and every generation check would read it.
-        if contents.len() as u64 > MAX_FILE_BYTES {
-            return Err(CommandError::Invalid(ConfigError::invalid(
-                &roots.config.path.join(path),
-                "configuration",
-                format!(
-                    "would be {} bytes, and one configuration file holds {MAX_FILE_BYTES}",
-                    contents.len()
-                ),
-            )));
-        }
-        total = total.saturating_add(contents.len() as u64);
-        if total > MAX_TOTAL_BYTES {
-            return Err(CommandError::Invalid(ConfigError::invalid(
-                &roots.config.path,
-                "configuration",
-                format!("would be larger than {MAX_TOTAL_BYTES} bytes in total"),
-            )));
-        }
-    }
+    set_within_bounds(
+        &roots.config.path,
+        files
+            .iter()
+            .map(|(path, (contents, _))| (path.as_path(), contents.len() as u64)),
+    )
+    .map_err(CommandError::Invalid)?;
 
     // Both are in the set: the loop above refuses a set without them. They are
     // options here only until the loop below fills them, and the check after it
@@ -1299,18 +1348,30 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     // client means every query is the default client
     // (`04-blocking-and-first-deploy/05-client-identity.md`).
     let mut clients = crate::clients::Checked::default();
+    // The two files of each zone, gathered as the loop meets them and built after it. A zone is
+    // the pair, so neither half can be checked where it is found
+    // (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
+    let mut zone_parts = std::collections::BTreeMap::new();
 
     for (path, (contents, _)) in files {
+        // Where this path sits, before the bytes are looked at and before the path is read as
+        // text. A path under `zones/` that is not one of a zone's two files is refused whatever
+        // is in it, and a zone file that is not text is refused below with the files that must
+        // parse. This came before the line under it because a path that is not text used to skip
+        // the whole rule, which review found.
+        let placed = crate::zones::placement_of(path)?;
+        let is_zone_file = matches!(placed, crate::zones::Placement::Part(..));
         let Some(name) = path.to_str() else { continue };
         let text = match std::str::from_utf8(contents) {
             Ok(text) => text,
-            // Not text, so not TOML. Only the files that must parse are
+            // Not text, so not a file anybody reads. Only the files that must be read are
             // refused for it; anything else is not this crate's to judge.
             Err(_)
                 if name == crate::node::FILE
                     || name == crate::server::FILE
                     || name == crate::blocking::FILE
-                    || name == crate::clients::FILE =>
+                    || name == crate::clients::FILE
+                    || is_zone_file =>
             {
                 return Err(CommandError::Invalid(ConfigError::invalid(
                     &roots.config.path.join(path),
@@ -1338,6 +1399,8 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
             let raw: crate::raw::Clients = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
             clients = crate::clients::validate(raw, &full)?;
+        } else {
+            crate::zones::put(&placed, text, &mut zone_parts);
         }
     }
 
@@ -1358,6 +1421,10 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
         blocking,
         clients,
         patterns: std::collections::BTreeMap::new(),
+        // The zones of this set, built here because building them can fail and the commit
+        // path cannot. Two zones with one name, a master file that does not read, and each of
+        // the three limits refuse the revision rather than the start after it.
+        zones: std::sync::Arc::new(crate::zones::assemble(&roots.config.path, zone_parts)?),
     };
 
     // The files against each other, last, because each one has to be a file before it can
@@ -1839,6 +1906,17 @@ fn field(bytes: &[u8], hasher: &mut sha2::Sha256) {
     hasher.update(bytes);
 }
 
+/// How many members of a batch the audit row names before the count takes over.
+const SUMMARY_SHOWN: usize = 10;
+
+/// How many bytes of member names the audit row holds before the count takes over.
+///
+/// A count of members is not a bound on length: a path holds 255 bytes per component, so ten of
+/// them pass `state::control::MAX_TEXT` on their own and the row is cut mid-path again. Review
+/// found the count alone. Well under that limit, because the row also carries the words around
+/// the list.
+const SUMMARY_BYTES: usize = 1024;
+
 /// What the audit log shows for a payload.
 fn summarize(payload: &Payload) -> String {
     match payload {
@@ -1851,8 +1929,30 @@ fn summarize(payload: &Payload) -> String {
         Payload::CreateFile { path, .. } => format!("create {}", path.display()),
         Payload::DeleteFile { path } => format!("delete {}", path.display()),
         Payload::Batch(members) => {
-            let inner: Vec<String> = members.iter().map(summarize).collect();
-            format!("batch of {}: {}", members.len(), inner.join(", "))
+            // The first few, by count and by length, and then a count of the rest. The first
+            // member is always named, because a row that names nothing says less than a row that
+            // is long. A whole list is cut at `state::control::MAX_TEXT`
+            // on the way into the audit row, and the cut lands wherever it lands: one save that
+            // changes fifty zones left a row ending in half a path. Review found it. What the
+            // revision changed is in the generation either way, so the row is a pointer rather
+            // than the record.
+            let mut inner: Vec<String> = Vec::new();
+            let mut bytes = 0usize;
+            for member in members.iter().take(SUMMARY_SHOWN) {
+                let text = summarize(member);
+                bytes += text.len();
+                if bytes > SUMMARY_BYTES && !inner.is_empty() {
+                    break;
+                }
+                inner.push(text);
+            }
+            let rest = members.len().saturating_sub(inner.len());
+            let shown = inner.join(", ");
+            if rest == 0 {
+                format!("batch of {}: {shown}", members.len())
+            } else {
+                format!("batch of {}: {shown} and {rest} more", members.len())
+            }
         }
         Payload::Rollback { to } => format!("roll back to revision {to}"),
         Payload::Adopt => "adopt the configuration files as they are".to_string(),
@@ -2330,6 +2430,14 @@ mod tests {
 
     use super::*;
     use crate::roots::{Decided, Source};
+
+    /// A zone that reads, as the two files of it. The write path builds a zone out of the
+    /// pair, so a test about a zone needs both halves to be real.
+    const ZONE_META: &str = "name = \"example.test\"\nkind = \"primary\"\n";
+    const ZONE_RECORDS: &str = "$TTL 300\n\
+         @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+         @  IN NS  ns.example.test.\n\
+         ns IN A   192.0.2.1\n";
 
     fn manager() -> (tempfile::TempDir, ConfigManager) {
         let dir = tempfile::tempdir().unwrap();
@@ -3135,24 +3243,21 @@ mod tests {
                 command(
                     "add",
                     Payload::CreateFile {
-                        path: PathBuf::from("zones/example.test/zone.toml"),
-                        content: "# a zone\n".into(),
+                        path: PathBuf::from("notes/example.md"),
+                        content: "# a note\n".into(),
                     },
                 ),
                 100,
             )
             .unwrap();
-        assert_eq!(
-            running(&manager, "zones/example.test/zone.toml"),
-            "# a zone\n"
-        );
+        assert_eq!(running(&manager, "notes/example.md"), "# a note\n");
 
         let applied = manager
             .submit(
                 command(
                     "remove",
                     Payload::DeleteFile {
-                        path: PathBuf::from("zones/example.test/zone.toml"),
+                        path: PathBuf::from("notes/example.md"),
                     },
                 ),
                 200,
@@ -3160,19 +3265,23 @@ mod tests {
             .unwrap();
 
         let directory = manager.generations.directory(applied.revision);
-        assert!(!directory.join("zones/example.test/zone.toml").exists());
+        assert!(!directory.join("notes/example.md").exists());
         // The deletion is recorded, because an absent file is otherwise the
         // same as one that failed to copy.
         let staged = manager.control.get(&id("remove")).unwrap().unwrap();
         let generation = ConfigGeneration::from_bytes(&staged.generation.unwrap()).unwrap();
         assert_eq!(
             generation.deletions,
-            vec![PathBuf::from("zones/example.test/zone.toml")]
+            vec![PathBuf::from("notes/example.md")]
         );
     }
 
     /// A batch is all or nothing: a zone.toml and a records.zone appear
     /// together or not at all.
+    ///
+    /// A zone is the one change that has to be a batch. Either file alone is refused,
+    /// because the records are read against the name the other one declares
+    /// (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
     #[test]
     fn a_batch_is_one_revision() {
         let (_dir, manager) = manager();
@@ -3182,12 +3291,12 @@ mod tests {
                     "add-zone",
                     Payload::Batch(vec![
                         Payload::CreateFile {
-                            path: PathBuf::from("zones/example.test/zone.toml"),
-                            content: "# a zone\n".into(),
+                            path: PathBuf::from("zones/example-test/zone.toml"),
+                            content: ZONE_META.into(),
                         },
                         Payload::CreateFile {
-                            path: PathBuf::from("zones/example.test/records.zone"),
-                            content: "; records\n".into(),
+                            path: PathBuf::from("zones/example-test/records.zone"),
+                            content: ZONE_RECORDS.into(),
                         },
                     ]),
                 ),
@@ -3196,8 +3305,140 @@ mod tests {
             .unwrap();
 
         assert_eq!(manager.generations.current().unwrap(), Some(1));
-        assert!(!running(&manager, "zones/example.test/zone.toml").is_empty());
-        assert!(!running(&manager, "zones/example.test/records.zone").is_empty());
+        assert!(!running(&manager, "zones/example-test/zone.toml").is_empty());
+        assert!(!running(&manager, "zones/example-test/records.zone").is_empty());
+    }
+
+    /// A long batch names the first few and then counts the rest, so the audit
+    /// row cannot end in half a path when `state::control::MAX_TEXT` cuts it.
+    #[test]
+    fn a_long_batch_names_a_few_members_and_counts_the_rest() {
+        let (_dir, manager) = manager();
+        let members: Vec<Payload> = (0..SUMMARY_SHOWN + 5)
+            .map(|at| Payload::CreateFile {
+                path: PathBuf::from(format!("notes/note-{at:02}.md")),
+                content: String::from("# a note\n"),
+            })
+            .collect();
+        manager
+            .submit(command("many-notes", Payload::Batch(members)), 100)
+            .unwrap();
+
+        let audit = manager.control.audit(0, 10).unwrap();
+        let summary = &audit[0].summary;
+        assert!(
+            summary.starts_with(&format!("batch of {}: ", SUMMARY_SHOWN + 5)),
+            "{summary}"
+        );
+        assert!(summary.contains("create notes/note-09.md"), "{summary}");
+        assert!(!summary.contains("note-10.md"), "{summary}");
+        assert!(summary.ends_with("and 5 more"), "{summary}");
+        assert!(
+            summary.len() < state::control::MAX_TEXT,
+            "a summary that the audit row cuts: {} bytes",
+            summary.len()
+        );
+    }
+
+    /// Long paths cut the list short, because ten of them pass the audit row's own limit.
+    ///
+    /// A count of members bounds nothing: one path holds 255 bytes per component. Review found
+    /// the count alone, and the numbers here are what a real config root can hold.
+    #[test]
+    fn a_batch_of_long_paths_is_cut_by_length_rather_than_by_count() {
+        let (_dir, manager) = manager();
+        let long = "n".repeat(200);
+        let members: Vec<Payload> = (0..SUMMARY_SHOWN)
+            .map(|at| Payload::CreateFile {
+                path: PathBuf::from(format!("notes/{long}/{long}/note-{at:02}.md")),
+                content: String::from("# a note\n"),
+            })
+            .collect();
+        manager
+            .submit(command("long-notes", Payload::Batch(members)), 100)
+            .unwrap();
+
+        let audit = manager.control.audit(0, 10).unwrap();
+        let summary = &audit[0].summary;
+        assert!(
+            summary.len() < state::control::MAX_TEXT,
+            "a summary the audit row cuts: {} bytes",
+            summary.len()
+        );
+        assert!(summary.ends_with("more"), "{summary}");
+        // The first member is always named, because a row naming nothing says less than a long
+        // one, and one member cannot reach the limit on its own.
+        assert!(summary.contains("note-00.md"), "the first member is named");
+    }
+
+    /// Half a zone is refused, so no revision holds a zone that cannot answer.
+    #[test]
+    fn one_file_of_a_zone_is_not_a_revision() {
+        let (_dir, manager) = manager();
+        let error = manager
+            .submit(
+                command(
+                    "half-a-zone",
+                    Payload::CreateFile {
+                        path: PathBuf::from("zones/example-test/zone.toml"),
+                        content: ZONE_META.into(),
+                    },
+                ),
+                100,
+            )
+            .expect_err("a zone with no records");
+        assert!(error.to_string().contains("records.zone"), "{error}");
+        assert_eq!(manager.generations.current().unwrap(), None);
+    }
+
+    /// A master file that does not read is refused, with the line that stopped it.
+    #[test]
+    fn a_zone_whose_records_do_not_read_is_refused() {
+        let (_dir, manager) = manager();
+        let error = manager
+            .submit(
+                command(
+                    "bad-records",
+                    Payload::Batch(vec![
+                        Payload::CreateFile {
+                            path: PathBuf::from("zones/example-test/zone.toml"),
+                            content: ZONE_META.into(),
+                        },
+                        Payload::CreateFile {
+                            path: PathBuf::from("zones/example-test/records.zone"),
+                            content: format!("{ZONE_RECORDS}www IN A not-an-address\n"),
+                        },
+                    ]),
+                ),
+                100,
+            )
+            .expect_err("an address that is not one");
+        assert!(error.to_string().contains("line 5"), "{error}");
+        assert_eq!(manager.generations.current().unwrap(), None);
+    }
+
+    /// A file under `zones/` that is neither of a zone's two files is refused.
+    ///
+    /// Stricter than the top level of the config root, where a note beside `server.toml`
+    /// costs nobody an answer. A file under `zones/` looks like a zone this server answers
+    /// for, and it is not one.
+    #[test]
+    fn a_file_under_zones_that_is_not_a_zone_file_is_refused() {
+        let (_dir, manager) = manager();
+        let error = manager
+            .submit(
+                command(
+                    "a-note",
+                    Payload::CreateFile {
+                        path: PathBuf::from("zones/example-test/notes.md"),
+                        content: "# not a zone\n".into(),
+                    },
+                ),
+                100,
+            )
+            .expect_err("a file no zone reads");
+        assert!(error.to_string().contains("notes.md"), "{error}");
+        assert_eq!(manager.generations.current().unwrap(), None);
     }
 
     /// One member failing leaves nothing changed and no revision made.
@@ -3218,8 +3459,8 @@ mod tests {
                     Payload::Batch(vec![
                         replace("server.toml", "# changed\n"),
                         Payload::CreateFile {
-                            path: PathBuf::from("zones/example.test/zone.toml"),
-                            content: "# a zone\n".into(),
+                            path: PathBuf::from("notes/example.md"),
+                            content: "# a note\n".into(),
                         },
                         Payload::DeleteFile {
                             path: PathBuf::from("nothing.toml"),
@@ -3241,7 +3482,7 @@ mod tests {
         // The config root, which is what the next command reads, still holds
         // what it did: neither the change nor the new file.
         let files = manager.current_files(None).unwrap();
-        assert!(!files.contains_key(&PathBuf::from("zones/example.test/zone.toml")));
+        assert!(!files.contains_key(&PathBuf::from("notes/example.md")));
         let (server, _) = &files[&PathBuf::from("server.toml")];
         assert_ne!(server, b"# changed\n", "a member of a failed batch stuck");
     }
@@ -3608,7 +3849,7 @@ mod tests {
                             command(
                                 &name,
                                 Payload::CreateFile {
-                                    path: PathBuf::from(format!("zones/z{n}/zone.toml")),
+                                    path: PathBuf::from(format!("notes/z{n}.md")),
                                     content: format!("# {n}\n"),
                                 },
                             ),
@@ -3627,7 +3868,7 @@ mod tests {
         let revision = manager.generations.current().unwrap().unwrap();
         let directory = manager.generations.directory(revision);
         for n in 0..writers {
-            let path = directory.join(format!("zones/z{n}/zone.toml"));
+            let path = directory.join(format!("notes/z{n}.md"));
             assert!(path.is_file(), "thread {n}'s file is not in the generation");
         }
         assert_eq!(
@@ -3813,27 +4054,27 @@ mod tests {
                 command(
                     "add",
                     Payload::CreateFile {
-                        path: PathBuf::from("zones/example.test/zone.toml"),
-                        content: "# a zone\n".into(),
+                        path: PathBuf::from("notes/example.md"),
+                        content: "# a note\n".into(),
                     },
                 ),
                 100,
             )
             .unwrap();
-        assert!(root.join("zones/example.test/zone.toml").is_file());
+        assert!(root.join("notes/example.md").is_file());
 
         manager
             .submit(
                 command(
                     "remove",
                     Payload::DeleteFile {
-                        path: PathBuf::from("zones/example.test/zone.toml"),
+                        path: PathBuf::from("notes/example.md"),
                     },
                 ),
                 200,
             )
             .unwrap();
-        assert!(!root.join("zones/example.test/zone.toml").exists());
+        assert!(!root.join("notes/example.md").exists());
     }
 
     /// Only what differs is written. A projection that touched every file on
@@ -4140,8 +4381,8 @@ mod tests {
                 command(
                     "add",
                     Payload::CreateFile {
-                        path: PathBuf::from("zones/example.test/zone.toml"),
-                        content: "# a zone\n".into(),
+                        path: PathBuf::from("notes/example.md"),
+                        content: "# a note\n".into(),
                     },
                 ),
                 100,
@@ -4149,18 +4390,14 @@ mod tests {
             .unwrap();
 
         // Somebody edits the zone while a delete is on its way.
-        std::fs::write(
-            root.join("zones/example.test/zone.toml"),
-            "# edited before it went\n",
-        )
-        .unwrap();
+        std::fs::write(root.join("notes/example.md"), "# edited before it went\n").unwrap();
 
         manager
             .submit(
                 command(
                     "remove",
                     Payload::DeleteFile {
-                        path: PathBuf::from("zones/example.test/zone.toml"),
+                        path: PathBuf::from("notes/example.md"),
                     },
                 ),
                 200,
@@ -4177,7 +4414,7 @@ mod tests {
             std::fs::read_to_string(&kept[0]).unwrap(),
             "# edited before it went\n"
         );
-        assert!(!root.join("zones/example.test/zone.toml").exists());
+        assert!(!root.join("notes/example.md").exists());
     }
 
     /// Two projections that fail in a row leave the config root further back
@@ -4331,19 +4568,19 @@ mod tests {
                 command(
                     "add",
                     Payload::CreateFile {
-                        path: PathBuf::from("zones/example.test/zone.toml"),
-                        content: "# a zone\n".into(),
+                        path: PathBuf::from("notes/example.md"),
+                        content: "# a note\n".into(),
                     },
                 ),
                 100,
             )
             .unwrap();
 
-        std::fs::remove_file(root.join("zones/example.test/zone.toml")).unwrap();
+        std::fs::remove_file(root.join("notes/example.md")).unwrap();
 
         manager.recover(200).unwrap();
         assert!(
-            !root.join("zones/example.test/zone.toml").exists(),
+            !root.join("notes/example.md").exists(),
             "startup put back a file somebody deleted"
         );
     }
@@ -5432,7 +5669,7 @@ impl ConfigManager {
         std::fs::create_dir_all(&directory)
             .map_err(|error| ConfigError::unwritable(&directory, &error))?;
 
-        // The path flattened, so `zones/example.test/zone.toml` does not need a
+        // The path flattened, so `zones/home-arpa/records.zone` does not need a
         // tree of its own, plus a counter so two rescues of one file do not
         // become one.
         let flat = path.to_string_lossy().replace(['/', '\\'], "_");

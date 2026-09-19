@@ -663,30 +663,88 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
     // either way, because both steps run before anything is replaced. What differs is
     // which message an operator reads first when an archive fails both steps. Review
     // asked for this to be written down rather than left to the reader.
+    let refuse = |error: String| {
+        format!(
+            "this archive holds a configuration this server cannot use, so nothing was \
+             replaced: {error}"
+        )
+    };
+
+    // Every generation in the archive, read the way the write path reads a config root. That
+    // applies the four bounds a config root carries in one place: the count, the depth, one
+    // file's size and the total. A version of this bounded the bytes and nothing else, so an
+    // archive of twenty thousand files replaced a working installation with one that refused
+    // every change. Review found it.
+    //
+    // The files on disk rather than the archive's own list of them. The list is what the archive
+    // says it holds, and the disk is what the server reads after the restore.
     let mut sets: std::collections::BTreeMap<PathBuf, Vec<(String, String)>> =
         std::collections::BTreeMap::new();
-    for entry in &staged.manifest.entries {
-        let Some(name) = entry.path.file_name() else {
-            continue;
-        };
-        if !entry.path.starts_with("generations")
-            || entry.path.extension().is_none_or(|kind| kind != "toml")
-        {
-            continue;
-        }
-        let path = staged.directory.path().join("state").join(&entry.path);
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| format!("{}: {error}", entry.path.display()))?;
-        config::check_file(Path::new(name), &text).map_err(|error| {
-            format!(
-                "this archive holds a configuration this server cannot use, so nothing \
-                 was replaced: {error}"
-            )
-        })?;
-        if let Some(directory) = entry.path.parent() {
-            sets.entry(directory.to_path_buf())
+    for generation in generations_in(&staged.directory.path().join("state"))? {
+        let files = config::command::read_set(&generation.path)
+            .map_err(|error| refuse(error.to_string()))?;
+        // Before the loop, so a generation whose every file is skipped below still reaches the
+        // check for the two files every configuration has. Without this an archive of one
+        // picture passed as a configuration. Found by review.
+        sets.entry(generation.name.clone()).or_default();
+        for (inside, (bytes, _)) in files.iter() {
+            // Where the path sits, first, and for every file whatever is in it. This is the
+            // rule the write path applies before it reads any bytes
+            // (`config::command::validate`). Running it after the text check below let a
+            // crafted archive carry `zones/home-arpa/junk` as bytes: not text, so skipped, so
+            // never judged, and the write path refuses that path. Found by review.
+            config::zones::placement_of(inside).map_err(|error| refuse(error.to_string()))?;
+            let Some(key) = inside.to_str() else {
+                continue;
+            };
+            // A file that is not text is not a file this build reads, so it is left out rather
+            // than refused: a config root can hold a note or a picture beside the settings, and
+            // the write path carries it without reading it. A file this build parses is the
+            // exception. Leaving one out makes a later check answer about a file that is not
+            // there, which reads as a missing file rather than a damaged one: a zone says "half
+            // a zone", and `blocking.toml` says nothing at all and takes its defaults. Review
+            // found the second one.
+            let text = match std::str::from_utf8(bytes) {
+                Ok(text) => text,
+                Err(_) if parsed_here(inside) => {
+                    return Err(refuse(format!(
+                        "{}/{key} is not text, and this server reads that file",
+                        generation.name.display()
+                    )));
+                }
+                Err(_) => continue,
+            };
+            // Only the files the write path itself parses by name, because `check_file` reads
+            // the name and a name repeats. `notes/server.toml` is somebody's notes, and parsing
+            // it as the server's settings refuses an archive the write path accepts. A path of
+            // one component is not the rule either: `check_file` parses any name of `zone.toml`,
+            // and the write path reads a top-level `zone.toml` as an ordinary note. The files
+            // inside a zone are checked by the set, which knows where they sit. Review found
+            // both.
+            if config::ConfigFile::ALL
+                .iter()
+                .any(|file| file.name() == key)
+            {
+                config::check_file(inside, text).map_err(|error| refuse(error.to_string()))?;
+            }
+            sets.entry(generation.name.clone())
                 .or_default()
-                .push((name.to_string_lossy().into_owned(), text));
+                .push((String::from(key), String::from(text)));
+        }
+    }
+    // A generation the write path would never have committed. `check_set` reads what is there
+    // and says nothing about what is absent, so an archive whose generation lost `server.toml`
+    // passes every check above, starts on the defaults, and then refuses every change an
+    // operator makes, because the write path wants both files in the set. Found by review.
+    for (directory, files) in &sets {
+        for wanted in [config::ConfigFile::Node, config::ConfigFile::Server] {
+            let name = wanted.name();
+            if !files.iter().any(|(key, _)| key == name) {
+                return Err(refuse(format!(
+                    "{} has no {name}, and every configuration has one",
+                    directory.display()
+                )));
+            }
         }
     }
     for (directory, files) in &sets {
@@ -694,12 +752,7 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
             .iter()
             .map(|(name, text)| (name.as_str(), text.as_str()))
             .collect();
-        config::check_set(directory, &pairs).map_err(|error| {
-            format!(
-                "this archive holds a configuration this server cannot use, so nothing \
-                 was replaced: {error}"
-            )
-        })?;
+        config::check_set(directory, &pairs).map_err(|error| refuse(error.to_string()))?;
     }
 
     let state_root = staged.directory.path().join("state");
@@ -751,8 +804,90 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether this build parses the file at this path inside a generation.
+///
+/// For a file in an archive that is not text. One this build parses cannot be skipped, because
+/// skipping it turns a damaged file into an absent one, and absent is either a default or a
+/// missing half. One this build does not parse is carried as bytes and never read, so it is
+/// skipped: a config root can hold a note or a picture beside the settings.
+fn parsed_here(inside: &Path) -> bool {
+    if matches!(
+        config::zones::placement_of(inside),
+        Ok(config::zones::Placement::Part(..))
+    ) {
+        return true;
+    }
+    let Some(name) = inside.to_str() else {
+        return false;
+    };
+    config::ConfigFile::ALL
+        .iter()
+        .any(|file| file.name() == name)
+}
+
 /// How many replaced files are listed before the count takes over.
 const REPLACING_SHOWN: usize = 10;
+
+/// One generation directory in a staged archive.
+struct StagedGeneration {
+    /// What a refusal calls it, which is `generations/<revision>`.
+    name: PathBuf,
+    /// Where it is on disk, inside the staging directory.
+    path: PathBuf,
+}
+
+/// Every generation directory a staged archive holds.
+///
+/// A generation is `generations/<revision>/`, and each one is a whole config root: a zone is
+/// `zones/<zone-id>/zone.toml` inside it. So each is checked as one set rather than one set per
+/// directory. A version of this keyed a set by a file's name and grouped by its parent, which
+/// made a zone's two files two sets of one file. Neither set was a zone, so nothing read the
+/// records and an archive holding a master file this build cannot read replaced a working
+/// installation. Review found it.
+///
+/// A name that is not a revision number is left out. The pointer beside them is a file, so it is
+/// left out as well.
+fn generations_in(state_root: &Path) -> Result<Vec<StagedGeneration>, String> {
+    let directory = state_root.join("generations");
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        // An archive with no generations at all is refused above, by the check for the pointer.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("{}: {error}", directory.display())),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("{}: {error}", directory.display()))?;
+        let name = entry.file_name();
+        let Some(revision) = name.to_str() else {
+            continue;
+        };
+        // The name the generation store would write, and no other spelling of the number.
+        // `01` parses as 1, and the store ignores a directory it cannot name from the number
+        // (`config::Generations::revisions`). So reading one here refused an archive over a
+        // directory that no start and no rollback would ever open. Found by review.
+        let Ok(number) = revision.parse::<u64>() else {
+            continue;
+        };
+        if number.to_string() != revision {
+            continue;
+        }
+        if !entry
+            .path()
+            .symlink_metadata()
+            .map_err(|error| format!("{}: {error}", entry.path().display()))?
+            .is_dir()
+        {
+            continue;
+        }
+        found.push(StagedGeneration {
+            name: Path::new("generations").join(revision),
+            path: entry.path(),
+        });
+    }
+    found.sort_by(|one, other| one.name.cmp(&other.name));
+    Ok(found)
+}
 
 /// Whether the generation a staged archive points at matches its own record.
 ///
@@ -2990,23 +3125,49 @@ fn read_submission(from: &str, as_file: Option<&str>) -> Result<(String, String)
 
 /// Which file a name or a path means.
 ///
-/// A path is a path. A bare name that is not in the current directory is the config file
-/// of that name, which is what `edit` and `show` already mean by one. Typing
+/// An absolute path is a path. A relative one that is not in the current directory is read
+/// from the config root, which is what `edit` and `show` already mean by a name. Typing
 /// `ariadne config validate server.toml` outside the config root used to answer "No such
 /// file or directory" while `ariadne config edit server.toml` worked. Found by the
 /// maintainer.
 fn found(file: &Path, roots: &Roots) -> Result<PathBuf, String> {
-    if file.exists() {
-        return Ok(file.to_path_buf());
+    match std::fs::symlink_metadata(file) {
+        Ok(_) => return Ok(file.to_path_buf()),
+        // Not there is the one error that means "try the config root". A file that is there and
+        // cannot be read has to say so: `exists()` answers false for a permission error too, so
+        // the message sent an operator looking for a file they have. Review found that.
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("{}: {error}", file.display()));
+        }
+        Err(_) => {}
     }
-    // A name, not a path: one component and no directory in front of it.
-    let bare = file
-        .parent()
-        .is_none_or(|parent| parent.as_os_str().is_empty());
-    if bare {
+    // A relative path is tried in the config root as well. `server.toml` works from
+    // anywhere, and a zone is `zones/home-arpa`, so the rule holds for a path with a
+    // directory in front of it or the two files of a zone are the exception nobody expects.
+    if file.is_relative() {
+        // A path that climbs is refused rather than joined. `../../etc/x` under the config root
+        // reads a file outside it while the message says the config root, and the name a file is
+        // read by decides how it is read. Review found it.
+        if file
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err(format!(
+                "{} climbs out of the config root at {}. Pass the whole path instead",
+                file.display(),
+                roots.config.path.display()
+            ));
+        }
         let in_root = roots.config.path.join(file);
-        if in_root.exists() {
-            return Ok(in_root);
+        // The same three answers as above, for the same reason: a file in the config root that
+        // cannot be read is not a file that is absent, and saying it is absent sends an operator
+        // looking for what they have.
+        match std::fs::symlink_metadata(&in_root) {
+            Ok(_) => return Ok(in_root),
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {error}", in_root.display()));
+            }
+            Err(_) => {}
         }
         return Err(format!(
             "{} is neither here nor in the config root at {}",
@@ -3016,10 +3177,11 @@ fn found(file: &Path, roots: &Roots) -> Result<PathBuf, String> {
     }
     // The operating system's own words for it, which is what somebody typing a path
     // expects to read.
-    match std::fs::metadata(file) {
-        Err(error) => Err(format!("{}: {error}", file.display())),
-        Ok(_) => Ok(file.to_path_buf()),
-    }
+    Err(format!(
+        "{}: {}",
+        file.display(),
+        std::io::Error::from(std::io::ErrorKind::NotFound)
+    ))
 }
 
 /// Check one file, and change nothing.
@@ -3031,11 +3193,33 @@ fn validate(file: &Path, roots: &Roots, json: bool) -> Outcome {
         Ok(file) => file,
         Err(problem) => return Outcome::Failed(problem),
     };
+    let name = file.display().to_string();
+
+    // A zone is two files, and neither says anything on its own: the records are read
+    // against the apex that `zone.toml` names, and the directory holding them is the zone's
+    // identity. So the argument is the zone's directory, and either file alone says which
+    // directory to pass instead. `zone.toml` on its own answered "valid" at first, which
+    // reported nothing about the records, the pair or the id. Review found that.
+    if file.is_dir() {
+        return report(&name, json, config::zones::check_one(&file));
+    }
+    if file
+        .file_name()
+        .is_some_and(|held| held == config::zones::RECORDS || held == config::zones::META)
+    {
+        let directory = match file.parent() {
+            Some(directory) if !directory.as_os_str().is_empty() => directory.display().to_string(),
+            // The file is a bare name, so the directory holding it is the one the operator is in.
+            _ => String::from("."),
+        };
+        let problem = format!("is half a zone. Pass the zone's directory instead: {directory}");
+        return refused(&name, json, &problem);
+    }
+
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
         Err(error) => return Outcome::Failed(format!("{}: {error}", file.display())),
     };
-    let name = file.display().to_string();
 
     // A name this build does not check reads as valid otherwise, because nothing looked
     // at it. That is a false pass in a deployment pipeline, which is the place this
@@ -3054,28 +3238,46 @@ fn validate(file: &Path, roots: &Roots, json: bool) -> Outcome {
         return Outcome::Failed(format!("{name}: {problem}"));
     }
 
-    match config::check_file(&file, &text) {
+    report(&name, json, config::check_file(&file, &text))
+}
+
+/// Say whether one file or one zone validated, where the caller reads it.
+///
+/// As JSON on standard output for a script, and as a sentence on standard error for a
+/// person. Not both, and not `exit` from inside a helper, which review found here.
+fn report(name: &str, json: bool, checked: Result<(), config::ConfigError>) -> Outcome {
+    match checked {
         Ok(()) => {
             if json {
-                println!("{{{},\"valid\":true}}", json_field("file", &name));
+                println!("{{{},\"valid\":true}}", json_field("file", name));
             } else {
                 println!("{name}: valid");
             }
             Outcome::Done
         }
-        // The message goes where the caller reads it: as JSON on standard output
-        // for a script, and as a sentence on standard error for a person. Not
-        // both, and not `exit` from inside a helper, which review found here.
         Err(problem) if json => {
             println!(
                 "{{{},\"valid\":false,{}}}",
-                json_field("file", &name),
+                json_field("file", name),
                 json_field("problem", &problem.to_string())
             );
             Outcome::FailedQuietly
         }
         Err(problem) => Outcome::Failed(problem.to_string()),
     }
+}
+
+/// Say that the argument itself was wrong, in the shape [`report`] uses.
+fn refused(name: &str, json: bool, problem: &str) -> Outcome {
+    if json {
+        println!(
+            "{{{},\"valid\":false,{}}}",
+            json_field("file", name),
+            json_field("problem", problem)
+        );
+        return Outcome::FailedQuietly;
+    }
+    Outcome::Failed(format!("{name}: {problem}"))
 }
 
 /// What a subcommand ended as.
@@ -4720,6 +4922,230 @@ mod tests {
         assert!(refused.contains("nothing was replaced"), "{refused}");
     }
 
+    /// An archive whose master file does not read is refused before anything is replaced.
+    ///
+    /// A zone is two files, and a generation carries them under `zones/<zone-id>/`. The first
+    /// version of this check looked at `*.toml` only and keyed each set by the file's name, so
+    /// `records.zone` was never read and `zone.toml` arrived as a set of one file. An archive
+    /// holding a master file this build cannot read replaced a working installation, and the
+    /// server it left could not start. Review found it.
+    #[test]
+    fn an_archive_whose_zone_does_not_read_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let decided = |name: &str| Decided {
+            path: dir.path().join(name),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).unwrap();
+        // A good zone, adopted with the rest of the config root, so the generation carries both
+        // of its files and the archive carries the generation.
+        let zone = roots.config.path.join("zones").join("home-arpa");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join("zone.toml"), "name = \"home.arpa\"\n").unwrap();
+        std::fs::write(
+            zone.join("records.zone"),
+            "$TTL 300\n\
+             @  IN SOA ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )\n\
+             @  IN NS  ns.home.arpa.\n\
+             ns IN A   192.168.1.2\n",
+        )
+        .unwrap();
+        let manager = ConfigManager::open(&roots).unwrap();
+        manager.adopt(100).unwrap();
+
+        let archive = dir.path().join("backup.tar.gz");
+        let what = state::backup::What {
+            carry: state::backup::Carry::Everything,
+            state_root: roots.state.path.clone(),
+            telemetry: false,
+            passphrase: None,
+            revision: 1,
+            version: String::from("0.1.0"),
+        };
+        state::backup::write(&what, &archive).unwrap();
+
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        let records = staged
+            .directory
+            .path()
+            .join("state")
+            .join("generations")
+            .join("1")
+            .join("zones")
+            .join("home-arpa")
+            .join("records.zone");
+        assert!(records.is_file(), "the archive carries the master file");
+        std::fs::write(
+            &records,
+            "$TTL 300\n\
+             @  IN SOA ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )\n\
+             @  IN NS  ns.home.arpa.\n\
+             ns IN A   not-an-address\n",
+        )
+        .unwrap();
+
+        let refused = usable(&staged).expect_err("that archive cannot be served");
+        assert!(refused.contains("not-an-address"), "{refused}");
+        assert!(refused.contains("nothing was replaced"), "{refused}");
+    }
+
+    /// An archive holding a generation the write path would refuse, in the two ways that are not
+    /// about one file's content: a tree too deep, and a file this build parses that is not text.
+    ///
+    /// Both reach the same end without this. The restore replaces the state root, the server
+    /// starts on defaults or refuses to start, and the mark the restore wrote stays behind.
+    #[test]
+    fn an_archive_whose_generation_breaks_a_set_rule_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let decided = |name: &str| Decided {
+            path: dir.path().join(name),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).unwrap();
+        let manager = ConfigManager::open(&roots).unwrap();
+        manager.adopt(100).unwrap();
+
+        let archive = dir.path().join("backup.tar.gz");
+        let what = state::backup::What {
+            carry: state::backup::Carry::Everything,
+            state_root: roots.state.path.clone(),
+            telemetry: false,
+            passphrase: None,
+            revision: 1,
+            version: String::from("0.1.0"),
+        };
+        state::backup::write(&what, &archive).unwrap();
+
+        // Not text, and a file this build parses. A version of this skipped it, and `check_set`
+        // then read the defaults for a file that is in the archive and damaged.
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        let generation = staged
+            .directory
+            .path()
+            .join("state")
+            .join("generations")
+            .join("1");
+        std::fs::write(generation.join("blocking.toml"), [0x80, 0x00, 0xff]).unwrap();
+        let refused = usable(&staged).expect_err("a damaged blocking.toml");
+        assert!(refused.contains("blocking.toml"), "{refused}");
+        assert!(refused.contains("is not text"), "{refused}");
+
+        // Deeper than a config root goes. The walk over a config root stops at four, so this
+        // generation commits nothing after the restore.
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        let generation = staged
+            .directory
+            .path()
+            .join("state")
+            .join("generations")
+            .join("1");
+        let deep = generation.join("a").join("b").join("c").join("d");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("notes.txt"), "too deep\n").unwrap();
+        let refused = usable(&staged).expect_err("a tree too deep");
+        assert!(refused.contains("directories deep"), "{refused}");
+        assert!(refused.contains("nothing was replaced"), "{refused}");
+
+        // A stray file under `zones/` that is not text. The write path refuses the path before it
+        // reads anything, and this read the bytes first: not text, so skipped, so never judged.
+        // Review found it.
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        let zone = staged
+            .directory
+            .path()
+            .join("state")
+            .join("generations")
+            .join("1")
+            .join("zones")
+            .join("home-arpa");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join("junk"), [0x80, 0x00, 0xff]).unwrap();
+        let refused = usable(&staged).expect_err("a stray file in a zone");
+        assert!(refused.contains("junk"), "{refused}");
+        assert!(refused.contains("nothing was replaced"), "{refused}");
+
+        // A generation holding nothing this build reads. Every file was skipped, so the
+        // generation never reached the check for the two files every configuration has, and an
+        // archive of one picture passed. Review found it.
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        let generation = staged
+            .directory
+            .path()
+            .join("state")
+            .join("generations")
+            .join("1");
+        std::fs::remove_dir_all(&generation).unwrap();
+        std::fs::create_dir_all(&generation).unwrap();
+        std::fs::write(generation.join("picture.png"), [0x89, 0x50, 0x4e, 0x47]).unwrap();
+        let refused = usable(&staged).expect_err("a generation of one picture");
+        assert!(
+            refused.contains(config::ConfigFile::Node.name()),
+            "{refused}"
+        );
+        assert!(refused.contains("nothing was replaced"), "{refused}");
+    }
+
+    /// A file called `zone.toml` outside `zones/` is a note, on the restore path as well.
+    ///
+    /// `config::check_file` reads the name, so it parsed any `zone.toml` as a zone's metadata,
+    /// while the write path reads a top-level `zone.toml` as an ordinary file and carries it. So
+    /// a backup the server itself wrote could not be restored. Review found it.
+    #[test]
+    fn an_archive_holding_a_note_called_zone_toml_is_restorable() {
+        let dir = tempfile::tempdir().unwrap();
+        let decided = |name: &str| Decided {
+            path: dir.path().join(name),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).unwrap();
+        // In the config root before the first generation, so the generation carries it and its
+        // record matches. Not zone metadata at all, and not TOML either.
+        std::fs::write(
+            roots.config.path.join("zone.toml"),
+            "notes about the zone\n",
+        )
+        .unwrap();
+        let manager = ConfigManager::open(&roots).unwrap();
+        manager.adopt(100).unwrap();
+
+        let archive = dir.path().join("backup.tar.gz");
+        let what = state::backup::What {
+            carry: state::backup::Carry::Everything,
+            state_root: roots.state.path.clone(),
+            telemetry: false,
+            passphrase: None,
+            revision: 1,
+            version: String::from("0.1.0"),
+        };
+        state::backup::write(&what, &archive).unwrap();
+
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        assert!(
+            staged
+                .directory
+                .path()
+                .join("state/generations/1/zone.toml")
+                .is_file(),
+            "the note is in the generation this checks"
+        );
+        usable(&staged).expect("a note called zone.toml");
+    }
+
     /// A script that stands in for `$EDITOR`, writing `text` into whatever file
     /// it is given.
     fn editor_writing(dir: &Path, text: &str) -> PathBuf {
@@ -4845,6 +5271,86 @@ mod tests {
         std::fs::write(&here, "max_retries = 99\n").unwrap();
         let problem = validate(&here, &roots, false).problem().unwrap_or_default();
         assert!(problem.contains("max_retries"), "{problem}");
+    }
+
+    /// A zone validates as a directory, and either file alone says so.
+    ///
+    /// A zone is the pair: the records are read against the apex `zone.toml` names, and the
+    /// directory holding them is the zone's identity. `zone.toml` on its own answered
+    /// "valid" at first, which reported nothing about the records, the pair or the id. That
+    /// is a false pass in the deployment pipeline this command is for. Review found it.
+    #[test]
+    fn validate_refuses_half_a_zone_and_names_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let zone = dir.path().join("zones").join("home-arpa");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join("zone.toml"), "name = \"home.arpa\"\n").unwrap();
+        std::fs::write(
+            zone.join("records.zone"),
+            "$TTL 300\n\
+             @  IN SOA ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )\n\
+             @  IN NS  ns.home.arpa.\n\
+             ns IN A   192.168.1.2\n",
+        )
+        .unwrap();
+        let roots = Roots::platform_defaults();
+
+        // The directory is what validates, and it reads both files.
+        assert!(
+            validate(&zone, &roots, false).problem().is_none(),
+            "the zone directory is what this command takes"
+        );
+
+        // Either file alone is refused, with the directory to pass instead.
+        for name in [config::zones::META, config::zones::RECORDS] {
+            let problem = validate(&zone.join(name), &roots, false)
+                .problem()
+                .unwrap_or_default();
+            assert!(problem.contains("half a zone"), "{name}: {problem}");
+            assert!(
+                problem.contains(&zone.display().to_string()),
+                "{name}: the refusal has to name the directory: {problem}"
+            );
+        }
+
+        // A directory whose records do not read is refused on the records, not on the pair.
+        std::fs::write(
+            zone.join("records.zone"),
+            "$TTL 300\n\
+             @  IN SOA ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )\n\
+             @  IN NS  ns.home.arpa.\n\
+             ns IN A   not-an-address\n",
+        )
+        .unwrap();
+        let problem = validate(&zone, &roots, false).problem().unwrap_or_default();
+        assert!(problem.contains("not-an-address"), "{problem}");
+    }
+
+    /// A relative path that climbs is refused rather than joined to the config root.
+    ///
+    /// `found` tries a relative path in the config root, so `../../etc/passwd` reached a
+    /// file outside it while the message said the config root. The name a file is read by
+    /// decides how it is read, so the two have to agree. Review found it.
+    #[test]
+    fn validate_refuses_a_relative_path_that_climbs() {
+        let (dir, roots) = adopted();
+
+        // A real file outside the config root, reachable by climbing out of it.
+        let outside = dir.path().join("server.toml");
+        std::fs::write(&outside, "max_retries = 900\n").unwrap();
+
+        let climbing = Path::new("..").join("server.toml");
+        let problem = validate(&climbing, &roots, false)
+            .problem()
+            .unwrap_or_default();
+        assert!(
+            problem.contains("climbs out of the config root"),
+            "{problem}"
+        );
+        assert!(
+            !problem.contains("max_retries"),
+            "it read the file outside the config root: {problem}"
+        );
     }
 
     /// A setting nobody wrote still prints the value the server is using, because

@@ -249,8 +249,15 @@ pub enum ZoneError {
     ChainLoops { id: ZoneId, name: Name<'static> },
 
     /// One name answered by two zones is a question with two answers.
-    #[error("two zones are called {name}, and one name has one answer")]
-    TwoZones { name: Name<'static> },
+    ///
+    /// Both ids, because the name is in both files and the directories are what an operator
+    /// renames or deletes. A message with the name alone leaves them looking for the other one.
+    #[error("zones {id} and {twin} are both called {name}, and one name has one answer")]
+    TwoZones {
+        id: ZoneId,
+        twin: ZoneId,
+        name: Name<'static>,
+    },
 
     /// More zones than this build holds.
     #[error("{zones} zones, and this build holds {limit}")]
@@ -313,7 +320,7 @@ fn key_of(name: &Name<'_>) -> Vec<u8> {
 /// Sorted so that the records of one type are one run of the slice, which is what lets the
 /// lookup hand out a slice rather than build a vector per query. A stable sort, so the order
 /// inside a type is the order of the file.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Held {
     /// The owner. The map is keyed by bytes, so a refusal that names the owner, and a caller
     /// walking the zone, both read it from here.
@@ -340,7 +347,10 @@ impl Held {
 }
 
 /// One zone, compiled from its master file, ready to answer.
-#[derive(Debug)]
+///
+/// Equality is every record of it, because a caller holding two revisions asks whether the zones
+/// changed. `config` is that caller: a snapshot compares equal to another one or it does not.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Zone {
     id: ZoneId,
     apex: Name<'static>,
@@ -681,7 +691,7 @@ impl Zone {
 }
 
 /// The zones of one revision, matched longest suffix first.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Zones(Vec<Zone>);
 
 impl Zones {
@@ -704,6 +714,8 @@ impl Zones {
                 .find(|other| other.apex == zone.apex)
             {
                 return Err(ZoneError::TwoZones {
+                    id: zone.id.clone(),
+                    twin: twin.id.clone(),
                     name: twin.apex.clone(),
                 });
             }
@@ -1289,8 +1301,19 @@ files   IN CNAME nas
 
     #[test]
     fn two_zones_with_one_name_are_refused() {
-        let refused = Zones::new(vec![home(), home()]).expect_err("one name, two answers");
-        assert!(matches!(refused, ZoneError::TwoZones { .. }), "{refused}");
+        // Two directories, because that is the shape the operator has: one name in two files.
+        // The message names both, or they read it and go looking for the other one.
+        let second =
+            Zone::read(id("home-arpa-copy"), name("home.arpa"), HOME).expect("a second copy");
+        let refused = Zones::new(vec![home(), second]).expect_err("one name, two answers");
+        let ZoneError::TwoZones {
+            id: first, twin, ..
+        } = &refused
+        else {
+            panic!("{refused}");
+        };
+        assert_eq!(first.as_str(), "home-arpa");
+        assert_eq!(twin.as_str(), "home-arpa-copy");
     }
 
     #[test]
