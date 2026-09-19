@@ -190,7 +190,16 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
         blocking::FILE => {
             let raw: raw::Blocking = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
-            Blocking::validate(raw, path)?;
+            let blocking = Blocking::validate(raw, path)?;
+            // And the one program the pattern rules of this file build. Every pattern of the
+            // revision is in it, so its size is the limit this file can pass on its own, and the
+            // groups of `clients.toml` change nothing about it. Without this, the command accepted
+            // a file the write path then refused. Review found that.
+            //
+            // The write path builds the program after the cross-file checks, and this has no
+            // cross-file check to run. So a file with a group nothing defines and a program over
+            // the limit is refused here for the program and there for the group. Both refuse it.
+            patterns::program(path, &blocking)?;
         }
         clients::FILE => {
             let raw: raw::Clients = toml::from_str(text)
@@ -294,11 +303,12 @@ pub struct Config {
     pub server: Server,
     pub blocking: Blocking,
     pub clients: clients::Checked,
-    /// The pattern rules of `blocking.toml`, compiled once per group, under the group's name.
+    /// The pattern rules of `blocking.toml`: one program for the revision, and the two rule lists
+    /// of each group under the group's name.
     ///
     /// Part of the checked configuration rather than something a later step builds, because a
     /// compile can fail and the commit path cannot. Validating is building what the server will
-    /// run (`command::validate`), so the sets a query reads are built here or nowhere.
+    /// run (`command::validate`), so what a query reads is built here or nowhere.
     pub patterns: std::collections::BTreeMap<ariadne_core::GroupName, blocklist::GroupPatterns>,
 }
 
@@ -761,6 +771,41 @@ mod tests {
             let parsed: toml::Table = toml::from_str(&text).unwrap();
             assert!(parsed.is_empty(), "{} sets something", file.name());
         }
+    }
+
+    /// One file's check builds the program its pattern rules build, so it refuses what a commit
+    /// refuses.
+    ///
+    /// The patterns of a revision all live in `blocking.toml`, so nothing about this answer needs
+    /// `clients.toml`. Without it, `ariadne config validate blocking.toml` accepted a file the
+    /// write path then refused, and the manual promises the same answer from both. Review found
+    /// that.
+    #[test]
+    fn one_file_refuses_a_program_the_write_path_would_refuse() {
+        let mut text = String::new();
+        for at in 0..200 {
+            text.push_str(&format!(
+                "[[regex]]\npattern = \"^a{{4000}}b{at}$\"\naction = \"block\"\n"
+            ));
+        }
+        let error = check_file(Path::new(blocking::FILE), &text)
+            .expect_err("the program these rules build is over the limit");
+        assert_eq!(error.setting.as_deref(), Some("regex"));
+        assert_eq!(error.file, PathBuf::from(blocking::FILE));
+
+        // The same answer as the step the write path runs, word for word. The two call one
+        // function, and this is what says so. Review asked for the comparison rather than a claim.
+        let path = Path::new(blocking::FILE);
+        let blocking = Blocking::from_text(&text, path).expect("the file itself is fine");
+        // An empty root, because this step takes the directory and names the file itself.
+        let write_path = patterns::compile(Path::new(""), &blocking, &clients::Checked::default())
+            .expect_err("the write path refuses it too");
+        assert_eq!(error.to_string(), write_path.to_string());
+
+        // And one rule of the same shape passes, so the refusal is the program's size rather than
+        // the pattern's.
+        let one = "[[regex]]\npattern = \"^a{4000}b0$\"\naction = \"block\"\n";
+        check_file(Path::new(blocking::FILE), one).expect("one pattern of that size compiles");
     }
 
     #[test]

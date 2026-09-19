@@ -1,19 +1,18 @@
-//! The compiled pattern rules of a revision, one pair of sets per group.
+//! The compiled pattern rules of a revision: one program, and one pair of rule lists per group.
 //!
-//! This is where `[[regex]]` text becomes the sets a query reads. It needs two files in front
+//! This is where `[[regex]]` text becomes what a query reads. It needs two files in front
 //! of it, because `blocking.toml` holds the rules and `clients.toml` declares the groups a
 //! rule names. It runs after `cross_file`, so a rule with a typo in `groups` hears about the
 //! typo rather than about a group nobody declared.
 //!
 //! It runs where a revision is validated, and nowhere else. A compile can fail, and the commit
 //! path cannot (`command::Committed` returns nothing), so a revision that reaches the query
-//! path carries sets that are built already. That is also why the result is a value rather
+//! path carries a program that is built already. That is also why the result is a value rather
 //! than a check: validating is building what the server will run (`command::validate`).
 //!
-//! Two of the five limits of `07-regex-rules.md` land here. The size of one compiled set is
-//! one, because a set is what the engine refuses. The inverted rules of one group is the
-//! other, because a group's number is the allow half plus the block half and no one rule
-//! knows it.
+//! One of the limits of `07-regex-rules.md` lands here: the size of the revision's compiled
+//! program. Every pattern of the revision goes into one program, and the engine refuses to build
+//! past a size, so this is the only place that number can be held (ADR-034).
 //!
 //! See `docs/04-blocking-and-first-deploy/07-regex-rules.md`.
 
@@ -22,32 +21,29 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ariadne_core::GroupName;
-use blocklist::pattern::MAX_INVERTED;
 use blocklist::{Action, GroupPatterns, RegexRule};
 
 use crate::blocking::Blocking;
 use crate::clients::Checked;
 use crate::error::ConfigError;
 
-/// Compile the pattern rules of one revision, one pair of sets per group.
+/// Compile the pattern rules of one revision, one pair of rule lists per group.
 ///
 /// The config root is the argument rather than one file, so a refusal names the file to edit.
-/// Every refusal here names `blocking.toml`, because that is where a rule is written, and it
-/// names the group as well, because the group is what the rule and the other file make
-/// together.
+/// Every refusal here names `blocking.toml`, because that is where a rule is written.
 ///
-/// A group's inverted rules are counted before that group compiles. An inverted rule holds a
-/// compiled expression of its own, so counting after the compile pays for the rules it is about
-/// to refuse.
+/// The program comes first, out of every rule of the file, and the groups then read positions out
+/// of it. One program per revision rather than one per group and action: the engine bounds the
+/// program it builds, so a program per group left the revision unbounded (ADR-034). It also means
+/// a pattern of the file is compiled once, whatever the number of groups that take it.
 ///
 /// One entry per group, keyed by the group's name. The name rather than the group's position in
 /// the list, because a position is right only while both lists are read together, and a caller
 /// that holds this beside a group list of another revision would read one group's rules as
 /// another's. Review asked for a key that cannot slip.
 ///
-/// An `Arc` per set, so two groups that take the same rules hold the same sets. A revision whose
-/// rules name no group gives every group the same pair, and sixty-four groups then compile two
-/// sets rather than a hundred and twenty-eight.
+/// An `Arc` per list, so two groups that take the same rules hold the same list, and every group
+/// holds the same program.
 pub fn compile(
     root: &Path,
     blocking: &Blocking,
@@ -55,66 +51,79 @@ pub fn compile(
 ) -> Result<BTreeMap<GroupName, GroupPatterns>, ConfigError> {
     let file = root.join(crate::blocking::FILE);
     let rules = blocking.patterns();
+    let programs = program(&file, blocking)?;
     let mut shared: HashMap<Key, Arc<blocklist::Patterns>> = HashMap::new();
     let mut per_group = BTreeMap::new();
 
     for group in clients.groups() {
-        // Before the compile, and across both halves, because the limit is per group. A count
-        // per half would let a group hold twice the number a query pays for.
-        let inverted = rules
-            .iter()
-            .filter(|rule| rule.invert && rule.in_group(&group.name))
-            .count();
-        if inverted > MAX_INVERTED {
-            return Err(ConfigError::invalid(
-                &file,
-                "regex",
-                format!(
-                    "gives the group {} {inverted} inverted rules, and this server carries {} \
-                     per group",
-                    group.name, MAX_INVERTED
-                ),
-            ));
-        }
-
         let mut half = |action: Action| -> Result<Arc<blocklist::Patterns>, ConfigError> {
             let key = Key::of(rules, action, &group.name);
             if let Some(held) = shared.get(&key) {
                 return Ok(Arc::clone(held));
             }
-            let compiled = blocklist::Patterns::compile(rules.iter().cloned(), action, &group.name)
-                .map_err(|error| {
-                    ConfigError::invalid(
-                        &file,
-                        "regex",
-                        format!(
-                            "{error}. That is the {} half of the group {}",
-                            action.word(),
-                            group.name
-                        ),
-                    )
-                })?;
-            let held = Arc::new(compiled);
+            let taken =
+                blocklist::Patterns::of(rules.iter().cloned(), action, &group.name, &programs)
+                    .map_err(|error| {
+                        ConfigError::invalid(
+                            &file,
+                            "regex",
+                            format!(
+                                "{error}. That is the {} half of the group {}",
+                                action.word(),
+                                group.name
+                            ),
+                        )
+                    })?;
+            let held = Arc::new(taken);
             shared.insert(key, Arc::clone(&held));
             Ok(held)
         };
 
-        per_group.insert(
-            group.name.clone(),
-            GroupPatterns {
-                allow: half(Action::Allow)?,
-                block: half(Action::Block)?,
-            },
-        );
+        let held = GroupPatterns::new(
+            Arc::clone(&programs),
+            half(Action::Allow)?,
+            half(Action::Block)?,
+        )
+        // The rules and the program come from the same file here, so this refusal is a defect in
+        // this function rather than something an operator wrote. It still reads as a refusal of
+        // the file, because that is the only channel a validate has.
+        .map_err(|error| {
+            ConfigError::invalid(
+                &file,
+                "regex",
+                format!("{error}. That is the group {}", group.name),
+            )
+        })?;
+        per_group.insert(group.name.clone(), held);
     }
 
     Ok(per_group)
 }
 
-/// The compiled sets of one group, and two empty sets where this revision has none.
+/// The one program of a revision, out of every pattern rule of `blocking.toml`.
+///
+/// Every rule of the file, rather than the rules of the groups. A rule that names a group
+/// `clients.toml` declares is the only kind that reaches [`compile`], because `cross_file` refuses
+/// the others, so the two are the same list. Building from the file keeps the program one program
+/// even where a group list is empty.
+///
+/// Separate from [`compile`], because one file is enough to build it and `check_file` holds one
+/// file. That is what lets `ariadne config validate blocking.toml` give the answer the write path
+/// gives. The earlier version built the program only where both files were in hand, so the
+/// command accepted a revision the commit then refused. Review found that.
+///
+/// `file` is the path a refusal names, which is the `blocking.toml` the rules were read from.
+pub fn program(file: &Path, blocking: &Blocking) -> Result<Arc<blocklist::Programs>, ConfigError> {
+    let rules = blocking.patterns();
+    let programs = blocklist::Programs::compile(rules.iter().map(|rule| rule.pattern.as_str()))
+        .map_err(|error| ConfigError::invalid(file, "regex", format!("{error}")))?;
+    Ok(Arc::new(programs))
+}
+
+/// The pattern rules of one group, and empty ones where this revision has none.
 ///
 /// [`compile`] writes one entry per group of the same revision, so an absent name is a wiring
-/// error inside this server rather than a configuration somebody wrote. Two empty sets is the
+/// error inside this server rather than a configuration somebody wrote. An empty pair is the
 /// answer that runs no pattern an operator wrote. That can block more as well as less, because
 /// the allow patterns go with the block ones and a name they cancelled stays blocked by a list.
 /// Review found this doc comment calling it the safer answer. There is no safe answer to a
@@ -145,11 +154,11 @@ pub fn of(
     }
 }
 
-/// What makes two compiles give the same sets.
+/// What makes two groups hold the same rule list.
 ///
-/// The action and the rules the filter takes, by their `order` values. `Patterns::compile` reads
+/// The action and the rules the filter takes, by their `order` values. `Patterns::of` reads
 /// the group name only to filter, so two groups whose taken rules are the same list produce the
-/// same sets. A revision whose rules name no group hits this for every group after the first.
+/// same list. A revision whose rules name no group hits this for every group after the first.
 ///
 /// The `order` values rather than the patterns, because an `order` is a `u32` and a pattern is
 /// up to a kilobyte of text. Two rules cannot share an `order` inside one file, because the
@@ -225,8 +234,8 @@ mod tests {
         let compiled = compile(root(), &blocking(""), &Checked::default()).expect("no rules");
         assert_eq!(compiled.len(), 1);
         let held = &compiled[&default_group()];
-        assert!(held.block.is_empty());
-        assert!(held.allow.is_empty());
+        assert!(held.block().is_empty());
+        assert!(held.allow().is_empty());
     }
 
     /// One entry per group, under the group's own name, and the rule lands in the group it names.
@@ -244,7 +253,7 @@ mod tests {
                 .get(&group.name)
                 .unwrap_or_else(|| panic!("the group {} has no entry", group.name));
             let expected = usize::from(group.name.as_str() == "guests");
-            assert_eq!(held.block.len(), expected, "group {}", group.name);
+            assert_eq!(held.block().len(), expected, "group {}", group.name);
         }
     }
 
@@ -259,7 +268,7 @@ mod tests {
         let compiled = compile(root(), &rules, &Checked::default()).expect("one rule");
 
         let held = of(&compiled, &default_group(), 7);
-        assert_eq!(held.block.len(), 1);
+        assert_eq!(held.block().len(), 1);
 
         let absent = GroupName::new("kids").expect("a group name");
         let nothing = of(&compiled, &absent, 7);
@@ -284,8 +293,8 @@ mod tests {
             .next()
             .expect("there is at least one group");
         for held in compiled.values() {
-            assert!(Arc::ptr_eq(&first.block, &held.block));
-            assert!(Arc::ptr_eq(&first.allow, &held.allow));
+            assert!(Arc::ptr_eq(first.block(), held.block()));
+            assert!(Arc::ptr_eq(first.allow(), held.allow()));
         }
     }
 
@@ -297,17 +306,20 @@ mod tests {
         let compiled = compile(root(), &rules, &clients).expect("one rule for one group");
         let kids = &compiled[&clients.groups()[0].name];
         let other = &compiled[&clients.groups()[1].name];
-        assert!(!Arc::ptr_eq(&kids.block, &other.block));
+        assert!(!Arc::ptr_eq(kids.block(), other.block()));
         assert_eq!(
             compiled
                 .values()
-                .filter(|held| held.block.len() == 1)
+                .filter(|held| held.block().len() == 1)
                 .count(),
             1
         );
     }
 
-    /// The two halves of a group are separate sets, so the block stage cannot read an allow rule.
+    /// The two halves of a group hold their own rules, so the block stage cannot read an allow rule.
+    ///
+    /// The pattern of the rule in each half, rather than the count in it. Two halves of one rule
+    /// each have the same lengths after a swap, which review found this test passing.
     #[test]
     fn the_two_halves_hold_their_own_rules() {
         let rules = blocking(
@@ -316,99 +328,95 @@ mod tests {
         );
         let compiled = compile(root(), &rules, &Checked::default()).expect("two rules");
         let held = &compiled[&default_group()];
-        assert_eq!(held.block.len(), 1);
-        assert_eq!(held.allow.len(), 1);
+        let text = |name: &str| {
+            let held = blocklist::Name::new(name.as_bytes()).expect("a name");
+            blocklist::escaped_text_of(held.encoded())
+        };
+
+        let blocked = held.search(&text("ads.example.com"));
+        let matched = blocked
+            .block(blocklist::RecordType::A)
+            .expect("the block rule");
+        assert_eq!(matched.pattern, r"^ads\.");
+        assert!(blocked.allow(blocklist::RecordType::A).is_none());
+
+        let allowed = held.search(&text("news.example.com"));
+        let matched = allowed
+            .allow(blocklist::RecordType::A)
+            .expect("the allow rule");
+        assert_eq!(matched.pattern, r"^news\.");
+        assert!(allowed.block(blocklist::RecordType::A).is_none());
     }
 
-    /// The inverted rules of one group, up to the limit, are accepted.
-    #[test]
-    fn a_group_at_the_inverted_limit_is_accepted() {
-        let each: Vec<(&str, bool, Option<&str>)> =
-            (0..MAX_INVERTED).map(|_| ("block", true, None)).collect();
-        assert!(compile(root(), &rules(&each), &Checked::default()).is_ok());
-    }
-
-    /// One inverted rule past the limit is refused, with the count and the limit in the message.
-    #[test]
-    fn a_group_past_the_inverted_limit_is_refused() {
-        let each: Vec<(&str, bool, Option<&str>)> = (0..MAX_INVERTED + 1)
-            .map(|_| ("block", true, None))
-            .collect();
-        let error = compile(root(), &rules(&each), &Checked::default())
-            .expect_err("one rule past the limit");
-        assert_eq!(error.setting.as_deref(), Some("regex"));
-        assert_eq!(error.file, root().join(crate::blocking::FILE));
-        let said = error.to_string();
-        assert!(said.contains(&(MAX_INVERTED + 1).to_string()), "{said}");
-        assert!(said.contains(&MAX_INVERTED.to_string()), "{said}");
-        assert!(said.contains("default"), "{said}");
-    }
-
-    /// The two halves of a group count together, because a query reads both.
+    /// A group holds as many inverted rules as it holds rules, with no limit of its own.
     ///
-    /// Five allow rules and four block rules are nine for the group, and neither half is over the
-    /// limit on its own. A check per set would pass this.
+    /// An inverted rule reads one boolean of the search, the same as any other rule, so
+    /// there is nothing about it to bound separately (ADR-034). The earlier design matched each
+    /// inverted rule with a program of its own and allowed eight per group.
     #[test]
-    fn the_inverted_rules_of_both_halves_count_together() {
+    fn a_group_holds_as_many_inverted_rules_as_it_holds_rules() {
         let mut each: Vec<(&str, bool, Option<&str>)> =
-            (0..5).map(|_| ("allow", true, None)).collect();
-        each.extend((0..4).map(|_| ("block", true, None)));
-        let error =
-            compile(root(), &rules(&each), &Checked::default()).expect_err("nine for the group");
-        let said = error.to_string();
-        assert!(said.contains('9'), "{said}");
+            (0..40).map(|_| ("allow", true, None)).collect();
+        each.extend((0..40).map(|_| ("block", true, None)));
+        let compiled = compile(root(), &rules(&each), &Checked::default()).expect("eighty rules");
+        let held = &compiled[&default_group()];
+        assert_eq!(held.allow().len(), 40);
+        assert_eq!(held.block().len(), 40);
     }
 
-    /// The count is per group, so a rule another group names does not count against this one.
+    /// Every group of a revision reads the same program, and that program holds every pattern.
+    ///
+    /// The point of ADR-034. The engine bounds one program, so one program per revision is what
+    /// makes the bound a bound on the revision.
     #[test]
-    fn inverted_rules_are_counted_per_group() {
+    fn every_group_reads_the_one_program() {
         let clients = clients("[[group]]\nname = \"kids\"\nsources = \"all\"\n");
-        let mut each: Vec<(&str, bool, Option<&str>)> = (0..MAX_INVERTED)
-            .map(|_| ("block", true, Some("kids")))
-            .collect();
-        each.extend((0..MAX_INVERTED).map(|_| ("block", true, Some("default"))));
-        // Sixteen inverted rules in the file, eight for each group, which is the limit for each.
-        assert!(compile(root(), &rules(&each), &clients).is_ok());
+        let rules = blocking(
+            "[[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"kids\"]\n\n\
+             [[regex]]\npattern = \"^news\\\\.\"\ngroups = [\"default\"]\n",
+        );
+        let compiled = compile(root(), &rules, &clients).expect("one rule for each group");
+        let first = compiled.values().next().expect("at least one group");
+        assert_eq!(first.programs().len(), 2, "the program holds both patterns");
+        for held in compiled.values() {
+            assert!(
+                Arc::ptr_eq(first.programs(), held.programs()),
+                "a group built a program of its own"
+            );
+        }
     }
 
-    /// A rule that is not inverted costs one entry in a set rather than a match of its own, so the
-    /// inverted limit says nothing about it.
-    #[test]
-    fn rules_that_are_not_inverted_are_not_counted() {
-        let each: Vec<(&str, bool, Option<&str>)> = (0..MAX_INVERTED * 3)
-            .map(|_| ("block", false, None))
-            .collect();
-        assert!(compile(root(), &rules(&each), &Checked::default()).is_ok());
-    }
-
-    /// A group whose patterns together build a program the engine calls too large is refused.
+    /// A revision whose patterns together build a program the engine calls too large is refused.
     ///
-    /// Each pattern here is legal on its own, and the limit is on the set. So this refusal is one
-    /// no single-rule check can reach, which is why it lives with the compile.
+    /// Each pattern here is legal on its own, and the limit is on the program. So this refusal is
+    /// one no single-rule check can reach, which is why it lives with the compile.
     ///
-    /// The message is the proof. `BlocklistError::PatternSet` is returned only after the set
-    /// builder has taken each of these patterns alone and accepted it, so its text is what says
-    /// the size of the set stopped this rather than one pattern in it. Asking a `Regex` here
-    /// instead would read a program that is not the set's. Review found that.
+    /// The message is the proof. `BlocklistError::PatternSet` is returned only after the builder
+    /// has taken each of these patterns alone and accepted it, so its text is what says the size
+    /// of the program stopped this rather than one pattern in it. Asking a `Regex` here instead
+    /// would read a program that is not the set's. Review found that.
+    ///
+    /// Two hundred patterns is `blocklist::pattern::MAX_PATTERNS`, and four thousand `a`
+    /// characters each takes the program past `blocklist::pattern::REVISION_BYTES`. A thousand fit,
+    /// the revision-wide limit is larger than the per-set limit it replaced (ADR-034).
     #[test]
-    fn a_group_whose_set_is_too_large_is_refused() {
+    fn a_revision_whose_program_is_too_large_is_refused() {
         let mut text = String::new();
         for at in 0..200 {
             text.push_str(&format!(
-                "[[regex]]\npattern = \"^a{{1000}}b{at}$\"\naction = \"block\"\n"
+                "[[regex]]\npattern = \"^a{{4000}}b{at}$\"\naction = \"block\"\n"
             ));
         }
         let rules = blocking(&text);
         let count = rules.patterns().len();
         let error =
-            compile(root(), &rules, &Checked::default()).expect_err("the set is over the limit");
+            compile(root(), &rules, &Checked::default()).expect_err("over the revision limit");
         assert_eq!(error.setting.as_deref(), Some("regex"));
+        assert_eq!(error.file, root().join(crate::blocking::FILE));
         let said = error.to_string();
         assert!(
             said.contains(&format!("these {count} patterns build a program over the")),
             "{said}"
         );
-        assert!(said.contains("block half"), "{said}");
-        assert!(said.contains("default"), "{said}");
     }
 }
