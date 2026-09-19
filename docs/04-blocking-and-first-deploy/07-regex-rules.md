@@ -80,16 +80,28 @@ already, so this only matters for a pattern somebody wrote with a capital letter
 
 ### The fields
 
-| Field     | Holds                                                                        |
-| --------- | ---------------------------------------------------------------------------- |
-| `pattern` | The expression, matched against the name in lower case with no trailing dot  |
-| `action`  | `block` or `allow`                                                           |
-| `qtype`   | Query types this rule applies to, or every type where it is absent           |
-| `invert`  | The rule matches the names the pattern does **not** match                    |
-| `mode`    | `zero`, `nodata`, `nxdomain` or `address` for this rule, or the group's mode |
-| `address` | The address for `mode = "address"`, of either family or both                 |
-| `groups`  | The groups this rule applies to, or every group where it is absent           |
-| `note`    | For whoever reads the file in a year                                         |
+| Field      | Holds                                                                        |
+| ---------- | ---------------------------------------------------------------------------- |
+| `pattern`  | The expression, matched against the name in lower case with no trailing dot  |
+| `action`   | `block` or `allow`, and `block` where the key is absent                      |
+| `qtype`    | Query types this rule applies to, or every type where it is absent           |
+| `invert`   | The rule matches the names the pattern does **not** match                    |
+| `mode`     | `zero`, `nodata`, `nxdomain` or `address` for this rule, or the group's mode |
+| `block_v4` | The IPv4 address for `mode = "address"`                                      |
+| `block_v6` | The IPv6 address for `mode = "address"`                                      |
+| `groups`   | The groups this rule applies to, or every group where it is absent           |
+| `note`     | For whoever reads the file in a year                                         |
+
+The address is two keys rather than one. `blocking.toml` and a `[[group]]` already write
+`block_v4` and `block_v6`, and one function reads all three. This file first called the field
+`address`, which was a third spelling of one setting for an operator to learn.
+
+`action` defaults to `block`. Every published regex list is a list of things to block, so an allow
+rule is the exception somebody writes on purpose.
+
+A `mode` on an allow rule is refused. An allow rule answers nothing, so the three answer keys mean
+nothing on one. A file that carries a setting nothing reads is a file an operator trusts wrongly.
+Review found this.
 
 A pattern is matched unanchored, so `ads\.` matches `ads.example.com` and
 `img.ads.example.com`. `^` and `$` work, and a pattern that means "this exact name" is a name
@@ -328,6 +340,14 @@ gave it even after the rules are split across four sets.
 stages are separate steps in `06-client-groups.md`, and a set holding both actions cannot serve
 them.
 
+The per-group compile happens while a revision is validated, not while it is committed. Building a
+set can fail at the size limit even where every rule of it compiled alone. The commit hook returns
+nothing, because what can fail ran before it (`03-generations.md`). A compile inside it has no way
+to refuse. Validation is also where `blocking.toml` and `clients.toml` are both in front of one
+function, which is what a per-group compile needs. So the sets are built in
+`config::cross_file`, and the binary copies them into `pipeline::Group`. Review found this, after a
+first plan that built them in the binary.
+
 The name is matched as a `&str`. The query path holds the name as wire bytes. So this is one
 conversion per request that reaches the pattern step, and that step runs only where a set lookup
 found nothing. The text has the shape `blocklist::text_of` writes: outermost label first, dots
@@ -356,7 +376,7 @@ compiled sets are a function of them.
 ## Tasks
 
 - [x] `RegexRule` in `blocklist`, with every field of the table above.
-- [ ] `[[regex]]` in `blocking.toml` with every field, each with its row in
+- [x] `[[regex]]` in `blocking.toml` with every field, each with its row in
       `manual/configuration.md`.
 - [x] The `regex` crate as a workspace dependency, with the reason in the manifest comment, and
       patterns compiled case-insensitively.
@@ -365,12 +385,19 @@ compiled sets are a function of them.
 - [x] Inverted rules evaluated one at a time, each with its own compiled pattern.
 - [ ] The count of inverted rules held to its limit, which happens where the other three limits
       are checked.
-- [ ] `nodata` as a mode in `04-blocking-responses.md`, and `address` with its address field. One
+- [x] `nodata` as a mode in `04-blocking-responses.md`, and `address` with its address field. One
       field carries both: `mode` is an `Option<Blocked>`, and the address rides inside the
       `Blocked` value rather than in a field of its own.
-- [ ] The five limits, checked during validation, with the numbers in the refusal.
+- [ ] The five limits, checked during validation, with the numbers in the refusal. Three are in
+      `config::blocking`: the rules of a revision, the length of a pattern, and the query types of
+      a rule. The size of a set and the inverted count both wait for the per-group compile, because
+      neither is a fact about one rule. Review found that this line claimed the set limit was done.
+- [x] Every group a `[[regex]]` rule names is a group `clients.toml` declares, checked in
+      `config::cross_file`. A typo in `groups` is otherwise a rule that applies nowhere, which
+      nothing else can report.
 - [ ] The regex step in the pipeline, in both the allow and the block stage, after the sorted
-      sets.
+      sets. `manual/configuration.md` says that this build does not match a query against these
+      rules, and that sentence comes out with this task.
 - [ ] The text the step matches against escapes every byte that can read as something other than
       itself (RFC 1035 section 5.1). A dot inside a label is the plain case: the two
       labels `ads.example` and `com` read as three labels, so one pattern answers for two

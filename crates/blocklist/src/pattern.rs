@@ -182,6 +182,63 @@ impl RegexRule {
             Some(groups) => groups.iter().any(|named| named == group),
         }
     }
+
+    /// This rule, as far as one rule can be checked on its own.
+    ///
+    /// Everything that makes a rule one this server cannot use: an empty pattern, a pattern past
+    /// the length limit, an empty list of groups, an empty or oversized list of query types, an
+    /// answer on an allow rule, and a pattern the engine refuses. The pattern is checked by
+    /// compiling it, which is the only check of a pattern that means anything.
+    ///
+    /// Two callers. The configuration reader holds every `[[regex]]` entry to this as it reads
+    /// the entry, so a refusal names the file and the entry rather than a group the entry does
+    /// not mention. And [`Patterns::compile`] holds every rule that arrives to it, before it
+    /// drops the ones its stage does not take.
+    ///
+    /// Every check is here rather than half here and half in the reader. A rule the reader never
+    /// saw reaches [`Patterns::compile`] from a test and from a later caller, and a check the
+    /// reader owned alone let that rule through. Review found two of them. The reader still
+    /// refuses an empty pattern and an answer on an allow rule before it builds the rule, because
+    /// it can name the key and this cannot.
+    ///
+    /// The cost is one compile per rule per call, on top of the set. A revision holds tens of
+    /// patterns and a few groups, and this runs while a revision is checked rather than per
+    /// query.
+    pub fn check(&self) -> Result<(), BlocklistError> {
+        let refuse = |problem| {
+            Err(BlocklistError::Pattern {
+                pattern: self.pattern.clone(),
+                problem,
+            })
+        };
+        if self.pattern.is_empty() {
+            return refuse(PatternProblem::Empty);
+        }
+        if self.action == Action::Allow && self.mode.is_some() {
+            return refuse(PatternProblem::AnswerOnAllow);
+        }
+        if self.pattern.len() > MAX_PATTERN_BYTES {
+            return refuse(PatternProblem::TooLong {
+                bytes: self.pattern.len(),
+                limit: MAX_PATTERN_BYTES,
+            });
+        }
+        if self.groups.as_ref().is_some_and(Vec::is_empty) {
+            return refuse(PatternProblem::NoGroups);
+        }
+        match self.buckets() {
+            None => {}
+            Some(types) if types.is_empty() => return refuse(PatternProblem::NoTypes),
+            Some(types) if types.len() > MAX_TYPES => {
+                return refuse(PatternProblem::TooManyTypes {
+                    types: types.len(),
+                    limit: MAX_TYPES,
+                });
+            }
+            Some(_) => {}
+        }
+        expression(&self.pattern, SET_BYTES).map(|_| ())
+    }
 }
 
 /// What can go wrong turning one pattern into something that matches.
@@ -221,6 +278,20 @@ pub enum PatternProblem {
     /// pattern of a rule somebody wrote from reaching a revision unread. Review found that.
     #[error("its list of groups is empty, and a rule for every group names none")]
     NoGroups,
+
+    /// The pattern is empty, which the engine accepts and every name matches.
+    ///
+    /// A rule nobody meant, because it blocks or allows everything. The engine compiles it, so
+    /// this is the only thing that stops it. Review found that the type accepted one.
+    #[error("it is empty, and an empty pattern matches every name")]
+    Empty,
+
+    /// An allow rule carried an answer, and an allow rule answers nothing.
+    ///
+    /// Refused rather than ignored: a rule that carries a setting nothing reads is a rule an
+    /// operator trusts wrongly. Review found that the type accepted one.
+    #[error("it is an allow rule with an answer, and an allow rule answers nothing")]
+    AnswerOnAllow,
 }
 
 /// One `RegexSet` and the rules its indexes mean.
@@ -346,14 +417,21 @@ impl Patterns {
     /// wrote. The two stages are separate steps in `06-client-groups.md`, and a set holding
     /// both actions cannot serve either.
     ///
-    /// Five things are an error here, so a revision carries only what it can match: a pattern
-    /// past [`MAX_PATTERN_BYTES`], a pattern the engine refuses, an empty list of query types,
-    /// more than [`MAX_TYPES`] of them, and an empty list of groups. A set of patterns the
-    /// engine calls too large is [`BlocklistError::PatternSet`] instead.
+    /// A rule this server cannot use is an error here, so a revision carries only what it can
+    /// match. [`RegexRule::check`] is the list of them. A set of patterns the engine calls too
+    /// large is [`BlocklistError::PatternSet`] instead, because that failure belongs to no one
+    /// rule.
     ///
-    /// The first four are checked for every rule that arrives, rather than for the ones this
-    /// stage takes. A rule the filter drops is a rule this call does not hold, and a rule that
-    /// names no group is dropped by every call, so checking after the filter left it unread.
+    /// Every rule that arrives is checked, rather than the ones this stage takes. A rule the
+    /// filter drops is a rule this call does not hold, and a rule that names no group is dropped
+    /// by every call, so checking after the filter left it unread.
+    ///
+    /// That costs one compile per rule per call, and a revision calls this twice per group. At
+    /// the limits, sixty-four groups and two hundred rules, it is twenty-five thousand compiles
+    /// on top of the sets. The configuration reader also compiles each rule once per revision,
+    /// so the work here is a duplicate of a check that already ran. It stays until the pipeline
+    /// step lands and can measure it, because the reader is the newer of the two and removing
+    /// the older one without a caller in front of it is a guess (`07-regex-rules.md`).
     pub fn compile(
         rules: impl IntoIterator<Item = Arc<RegexRule>>,
         action: Action,
@@ -378,7 +456,7 @@ impl Patterns {
             // Before the filter, so that a rule this stage does not take is still read. A rule
             // with an empty list of groups belongs to no stage, and a filter first left its
             // pattern unchecked by every one of them. Review found that.
-            check(&rule)?;
+            rule.check()?;
             if rule.action != action || !rule.in_group(group) {
                 continue;
             }
@@ -482,41 +560,6 @@ impl Patterns {
     #[must_use]
     pub fn inverted_rules(&self) -> usize {
         self.inverted.len()
-    }
-}
-
-/// What one rule has to be before anything compiles it.
-///
-/// The length, the query types and the groups. The pattern itself is checked by compiling it,
-/// which is the only check that means anything.
-///
-/// Every rule of the revision goes through this, rather than the ones one stage takes. A rule
-/// that applies to no group is compiled by no stage, so a filter first is a rule nothing reads
-/// at all (`07-regex-rules.md`). Review found that.
-fn check(rule: &RegexRule) -> Result<(), BlocklistError> {
-    let refuse = |problem| {
-        Err(BlocklistError::Pattern {
-            pattern: rule.pattern.clone(),
-            problem,
-        })
-    };
-    if rule.pattern.len() > MAX_PATTERN_BYTES {
-        return refuse(PatternProblem::TooLong {
-            bytes: rule.pattern.len(),
-            limit: MAX_PATTERN_BYTES,
-        });
-    }
-    if rule.groups.as_ref().is_some_and(Vec::is_empty) {
-        return refuse(PatternProblem::NoGroups);
-    }
-    match rule.buckets() {
-        None => Ok(()),
-        Some(types) if types.is_empty() => refuse(PatternProblem::NoTypes),
-        Some(types) if types.len() > MAX_TYPES => refuse(PatternProblem::TooManyTypes {
-            types: types.len(),
-            limit: MAX_TYPES,
-        }),
-        Some(_) => Ok(()),
     }
 }
 
@@ -970,6 +1013,38 @@ mod tests {
         let error = compile([Arc::new(nobody)]).expect_err("a rule for nobody");
         let text = error.to_string();
         assert!(text.contains("groups is empty"), "{text}");
+    }
+
+    /// An empty pattern is refused, although the engine compiles one.
+    ///
+    /// An empty expression matches every name, so such a rule blocks or allows everything. The
+    /// configuration reader refuses it first with the key in the message. This is the check for
+    /// every other caller, because a rule the reader never saw still reaches here. Review found
+    /// that the type accepted one.
+    #[test]
+    fn an_empty_pattern_is_refused() {
+        let error = compile([rule(0, "", Action::Block)]).expect_err("an empty pattern");
+        let text = error.to_string();
+        assert!(text.contains("matches every name"), "{text}");
+    }
+
+    /// An allow rule that carries an answer is refused.
+    ///
+    /// An allow rule answers nothing, so a mode on one is a setting nothing reads. The allow
+    /// stage is what compiles it, so that is the stage this asks. Review found that the type
+    /// accepted one.
+    #[test]
+    fn an_allow_rule_that_answers_is_refused() {
+        let mut answering = RegexRule::new(0, String::from(r"^ads\."), Action::Allow);
+        answering.mode = Some(ariadne_core::Blocked::NxDomain);
+        let error = Patterns::compile(
+            [Arc::new(answering)],
+            Action::Allow,
+            &GroupName::default_group(),
+        )
+        .expect_err("an allow rule with an answer");
+        let text = error.to_string();
+        assert!(text.contains("answers nothing"), "{text}");
     }
 
     /// A rule this stage does not take is still checked.
