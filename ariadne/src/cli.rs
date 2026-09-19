@@ -75,11 +75,14 @@ pub enum ConfigCommand {
 /// not a migration. These two commands are the file and the configuration, in both directions.
 #[derive(Debug, Clone, Subcommand)]
 pub enum BlocklistCommand {
-    /// Read a plain list of names into the manual entries, as one revision.
+    /// Read a file of names or of Pi-hole patterns in, as one revision.
+    ///
+    /// `allow` and `block` read a plain list of names into the manual entries. `regex` reads a
+    /// Pi-hole regex list into the `[[regex]]` rules.
     Import {
-        /// Which list the names go into.
+        /// Where the lines go: one of the two name lists, or the pattern rules.
         #[arg(value_enum)]
-        which: Which,
+        which: Place,
         /// The file to read, or `-` for standard input.
         file: String,
     },
@@ -124,6 +127,32 @@ impl Which {
         match self {
             Self::Allow => "allow",
             Self::Block => "block",
+        }
+    }
+}
+
+/// Where `import` puts what it reads.
+///
+/// Wider than `Which`, because a Pi-hole regex list is a third kind of file and it lands in
+/// the `[[regex]]` rules rather than in either name list. `export` keeps `Which`, so no
+/// command takes a word it then refuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Place {
+    /// Names, into the entries this operator allows.
+    Allow,
+    /// Names, into the entries this operator blocks.
+    Block,
+    /// Pi-hole regex lines, into the `[[regex]]` rules.
+    Regex,
+}
+
+impl Place {
+    /// Where these lines land, as the report names it.
+    fn named(self) -> &'static str {
+        match self {
+            Self::Allow => "allow list",
+            Self::Block => "block list",
+            Self::Regex => "pattern rules",
         }
     }
 }
@@ -1503,16 +1532,22 @@ const IMPORT_WAY_OUT: &str = "Stop the server, run this again, and start it afte
 /// no end, or a file somebody points at by mistake. Found by review.
 const MAX_IMPORT_BYTES: u64 = config::MAX_FILE_BYTES;
 
-/// Read a file of names into the manual entries, as one revision.
+/// Read a file into one of the blocking lists, as one revision.
 ///
-/// All or nothing. One line that is not a name refuses the whole file, because half an allow
+/// All or nothing. One line the reader cannot take refuses the whole file, because half an allow
 /// list is worse than none: the operator believes the file landed
 /// (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
 ///
-/// The names are added to what is there rather than replacing it. An import that emptied the
+/// What it reads is added to what is there rather than replacing it. An import that emptied the
 /// list would take away entries somebody typed, and adding is what makes a second run of the
 /// same file change nothing.
-fn import(roots: &Roots, which: Which, from: &str) -> Result<(), String> {
+///
+/// Three kinds of file, one path. A name list and a Pi-hole regex list differ in the reader and
+/// in the part of `blocking.toml` they land in. Everything around that is the same work: the
+/// bound on the body, the lock, the agreement between the checkout and the running generation,
+/// and the one revision at the end. Two copies of that would drift
+/// (`04-blocking-and-first-deploy/07-regex-rules.md`).
+fn import(roots: &Roots, which: Place, from: &str) -> Result<(), String> {
     // A file is read before the lock is taken, and standard input after it. Two different
     // reasons. A pipe cannot be rewound, so a refusal after reading one consumes somebody's
     // only copy of the list, which is why `apply` claims first. A file can be read again, and
@@ -1531,7 +1566,14 @@ fn import(roots: &Roots, which: Which, from: &str) -> Result<(), String> {
             (body, claim(roots, IMPORT_WAY_OUT)?)
         }
     };
-    let names = names_in(&body, from)?;
+    // Read before the lock is consulted for anything else, so a file this build cannot take
+    // costs nothing but the read. The count is what the report says, and it is the count of
+    // what the file held rather than of what landed.
+    let read = match which {
+        Place::Allow => Lines::Names(Which::Allow, names_in(&body, from)?),
+        Place::Block => Lines::Names(Which::Block, names_in(&body, from)?),
+        Place::Regex => Lines::Rules(rules_in(&body, from)?),
+    };
 
     // The base is the file in the config root, and the check below makes sure that this is
     // also what the configuration holds. So which of the two it reads decides nothing. A file
@@ -1565,16 +1607,20 @@ fn import(roots: &Roots, which: Which, from: &str) -> Result<(), String> {
         ));
     }
 
-    let (content, added, already) = with_names(&current, which, &names)?;
-    if added == 0 {
+    let place = which.named();
+    let written = match &read {
+        Lines::Names(which, names) => with_names(&current, *which, names)?,
+        Lines::Rules(rules) => with_rules(&current, rules)?,
+    };
+    if written.added == 0 {
         say(format_args!(
-            "every one of the {} {} already in the {} list, so nothing changed",
-            names.len(),
-            was_word(names.len()),
-            which.key()
+            "every one of the {} {} already in the {place}, so nothing changed",
+            read.count(),
+            was_word(read.count())
         ));
         return Ok(());
     }
+    let content = written.content;
 
     // Checked here as well as by the write path, so a refusal arrives before a revision
     // number is spent on it. The full path, because a `path` source inside it is checked
@@ -1600,20 +1646,71 @@ fn import(roots: &Roots, which: Which, from: &str) -> Result<(), String> {
     let applied = submit_payload(&manager, payload, None)?;
     drop(claim);
 
-    let list = which.key();
-    match already {
+    let added = written.added;
+    let noun = read.noun(added);
+    match written.already {
         0 => say(format_args!(
-            "revision {applied}: {added} {} added to the {list} list",
-            names_word(added)
+            "revision {applied}: {added} {noun} added to the {place}"
         )),
         already => say(format_args!(
-            "revision {applied}: {added} {} added to the {list} list, and {already} {} already \
+            "revision {applied}: {added} {noun} added to the {place}, and {already} {} already \
              there",
-            names_word(added),
             was_word(already)
         )),
     }
+
+    // Said after the revision, because it is what the rules now answer rather than a reason to
+    // refuse. A Pi-hole `;reply=IP` line names no address, so the address is the one this file
+    // already answers with (`04-blocking-and-first-deploy/07-regex-rules.md`).
+    if let Some(address) = written.address {
+        say(format_args!(
+            "the {} that asked for an address answer with {address}, which is what {} holds",
+            noun,
+            config::blocking::FILE
+        ));
+    }
     Ok(())
+}
+
+/// What an import read, which decides the reader and the words of the report.
+enum Lines {
+    /// Names, and the list they go into.
+    Names(Which, Vec<blocklist::Name>),
+    /// Pattern rules, which have one place to go.
+    Rules(Vec<Pattern>),
+}
+
+impl Lines {
+    /// How many the file held, which is what "every one of the N" counts.
+    fn count(&self) -> usize {
+        match self {
+            Self::Names(_, names) => names.len(),
+            Self::Rules(rules) => rules.len(),
+        }
+    }
+
+    /// The word for one of these, so a count of one reads as a sentence.
+    fn noun(&self, count: usize) -> &'static str {
+        match (self, count) {
+            (Self::Names(..), 1) => "name",
+            (Self::Names(..), _) => "names",
+            (Self::Rules(_), 1) => "rule",
+            (Self::Rules(_), _) => "rules",
+        }
+    }
+}
+
+/// What an import will write, and the counts the report needs.
+#[derive(Debug)]
+struct Written {
+    /// The whole file, as the revision will hold it.
+    content: String,
+    /// How many entries this adds.
+    added: usize,
+    /// How many of what was read are there already.
+    already: usize,
+    /// The address the added rules answer with, where any of them asked for one.
+    address: Option<String>,
 }
 
 /// Say what happened, without a broken pipe deciding the outcome.
@@ -1663,15 +1760,7 @@ fn checkout_text(file: &Path) -> Result<String, String> {
     std::fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))
 }
 
-/// `name` or `names`, so a count of one reads as a sentence.
-fn names_word(count: usize) -> &'static str {
-    match count {
-        1 => "name",
-        _ => "names",
-    }
-}
-
-/// `was` or `were`, for the same reason.
+/// `was` or `were`, so a count of one reads as a sentence.
 fn was_word(count: usize) -> &'static str {
     match count {
         1 => "was",
@@ -1811,14 +1900,8 @@ fn names_in(body: &[u8], from: &str) -> Result<Vec<blocklist::Name>, String> {
 /// Both ways a file can write the list are read and kept: `[[allow]]` tables, and an
 /// `allow = [{ name = "..." }]` array. Writing an array of tables over an inline array threw
 /// the inline entries away. Found by review.
-fn with_names(
-    text: &str,
-    which: Which,
-    names: &[blocklist::Name],
-) -> Result<(String, usize, usize), String> {
-    let mut document: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|error: toml_edit::TomlError| format!("{}: {error}", config::blocking::FILE))?;
+fn with_names(text: &str, which: Which, names: &[blocklist::Name]) -> Result<Written, String> {
+    let mut document = parsed(text)?;
 
     let key = which.key();
     let held: std::collections::BTreeSet<String> = match document.get(key) {
@@ -1891,7 +1974,18 @@ fn with_names(
         }
     }
 
-    Ok((document.to_string(), adding.len(), already))
+    Ok(Written {
+        content: document.to_string(),
+        added: adding.len(),
+        already,
+        address: None,
+    })
+}
+
+/// `blocking.toml` as a document to edit, or what is wrong with it.
+fn parsed(text: &str) -> Result<toml_edit::DocumentMut, String> {
+    text.parse()
+        .map_err(|error: toml_edit::TomlError| format!("{}: {error}", config::blocking::FILE))
 }
 
 /// One name as the reader gives it back: lower case, and no trailing dot.
@@ -1903,6 +1997,484 @@ fn normalized(text: &str) -> String {
         Ok(name) => blocklist::text_of(name.encoded()),
         Err(_) => text.to_string(),
     }
+}
+
+/// One line of a Pi-hole regex list, as one `[[regex]]` entry.
+struct Pattern {
+    /// Which line of the file this came from, counting from one.
+    ///
+    /// Kept past the reader, because the refusal for a `reply=IP` rule with no address in
+    /// `blocking.toml` happens after the whole file is read. Without this the one refusal that
+    /// leaves the reader names no line, and every other one does.
+    at: usize,
+    /// The rule, checked as far as one rule can be checked on its own.
+    rule: blocklist::RegexRule,
+    /// Whether the line asked for an address answer.
+    ///
+    /// Pi-hole's `;reply=IP` means the address that server answers with, and a rule here names
+    /// its own address. So the line says it wants one and the file says which
+    /// (`04-blocking-and-first-deploy/07-regex-rules.md`).
+    address: bool,
+}
+
+/// The rules a Pi-hole regex list holds, or the first line this cannot take.
+///
+/// One line is one rule: the pattern, then the `;querytype=`, `;reply=` and `;invert`
+/// modifiers. A blank line and a `#` comment are skipped. Anything else refuses the whole
+/// file and names the line, because a rule that means less than it did on the old server is
+/// worse than an import that did not happen.
+///
+/// A line the file already held is skipped as well, and the count of rules is bounded here. Both
+/// keep the work down: the reader compiles one pattern per rule, and the bound on the body is two
+/// million lines.
+///
+/// Bytes rather than text, for the reason `names_in` reads bytes: a line that is not UTF-8
+/// names itself here, where reading the file as text refuses the file with no line number.
+fn rules_in(body: &[u8], from: &str) -> Result<Vec<Pattern>, String> {
+    let mut rules = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let body = body.strip_suffix(b"\n").unwrap_or(body);
+    for (at, line) in body.split(|byte| *byte == b'\n').enumerate() {
+        let at = at + 1;
+        let refuse = |why: String| format!("{from} line {at} {why}, so nothing was imported");
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let line = std::str::from_utf8(line)
+            .map_err(|_| refuse(String::from("is not text, and a pattern is text")))?;
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+
+        // Split on `;`, which is what Pi-hole itself does. So a rule whose pattern needs a
+        // literal semicolon cannot be written in this format at all, and reading it any other
+        // way would take a line the old server read as two things and read it as one.
+        let mut pieces = line.split(';');
+        let pattern = pieces.next().unwrap_or_default().trim();
+
+        // Zero for every rule. An order decides which of two matching rules is reported, and
+        // the configuration reader gives each entry the position the file wrote it at when it
+        // reads this file back. Nothing between here and there reads it.
+        let mut rule = blocklist::RegexRule::new(0, pattern.to_owned(), blocklist::Action::Block);
+        let mut address = false;
+        let mut said_type = false;
+        let mut said_reply = false;
+        for piece in pieces {
+            let piece = piece.trim();
+            // A trailing `;` writes an empty modifier. Skipping it approximates nothing,
+            // because there is no construct there to approximate.
+            if piece.is_empty() {
+                continue;
+            }
+            match piece.split_once('=') {
+                None if piece == "invert" => rule.invert = true,
+                Some(("querytype", value)) => {
+                    if said_type {
+                        return Err(refuse(String::from(
+                            "names `querytype` twice, and this cannot tell which one you mean",
+                        )));
+                    }
+                    said_type = true;
+                    rule.qtype = Some(types_in(value, &refuse)?);
+                }
+                Some(("reply", value)) => {
+                    if said_reply {
+                        return Err(refuse(String::from(
+                            "names `reply` twice, and this cannot tell which one you mean",
+                        )));
+                    }
+                    said_reply = true;
+                    // The three Pi-hole answers this server has a mode for. `NODATA` is not
+                    // `zero`: `zero` answers the null address for A and AAAA, and NODATA
+                    // answers no records at all (`04-blocking-responses.md`).
+                    if value.eq_ignore_ascii_case("NXDOMAIN") {
+                        rule.mode = Some(ariadne_core::Blocked::NxDomain);
+                    } else if value.eq_ignore_ascii_case("NODATA") {
+                        rule.mode = Some(ariadne_core::Blocked::NoData);
+                    } else if value.eq_ignore_ascii_case("IP") {
+                        address = true;
+                    } else {
+                        return Err(refuse(format!(
+                            "asks for `reply={value}`, and this reads `NXDOMAIN`, `NODATA` and \
+                             `IP`. Write the rule yourself to answer anything else"
+                        )));
+                    }
+                }
+                _ => {
+                    return Err(refuse(format!(
+                        "carries `{piece}`, which is not a modifier this reads. It reads \
+                         `querytype=`, `reply=` and `invert`"
+                    )));
+                }
+            }
+        }
+
+        // A line this file already held is this rule again, so it is skipped before anything
+        // compiles it. That keeps the work of a file of repeats down to the rules it names.
+        if !seen.insert(line.to_owned()) {
+            continue;
+        }
+
+        // Refused on the count of rules read, before the pattern compiles. The bound on the body
+        // is 4 mebibytes, which is two million lines of `a`, and compiling two million patterns
+        // under the state root's lock is a long wait for a refusal that was certain from the
+        // first bound. The count is of rules the file names, so repeats do not reach it.
+        if rules.len() == blocklist::pattern::MAX_PATTERNS {
+            return Err(refuse(format!(
+                "is rule {} of the file, and one revision carries {}",
+                blocklist::pattern::MAX_PATTERNS + 1,
+                blocklist::pattern::MAX_PATTERNS
+            )));
+        }
+
+        // Every check `blocklist` can make on one rule, which includes compiling the pattern.
+        // So a Pi-hole pattern using a construct this engine has none of, such as a
+        // backreference, names its own line here rather than failing the whole file later
+        // with no line number (`07-regex-rules.md`).
+        rule.check()
+            .map_err(|error| refuse(format!("is not a rule this server can use: {error}")))?;
+        rules.push(Pattern { at, rule, address });
+    }
+    if rules.is_empty() {
+        return Err(format!("{from} holds no rules"));
+    }
+    Ok(rules)
+}
+
+/// The query types one `;querytype=` names, which is a comma separated list.
+///
+/// A negated type, which Pi-hole writes as `!A`, is refused rather than approximated. There is
+/// no field here for "every type but this one", and reading it as "this one" inverts what the
+/// rule did (`07-regex-rules.md`).
+fn types_in(
+    value: &str,
+    refuse: &impl Fn(String) -> String,
+) -> Result<Vec<blocklist::RecordType>, String> {
+    if value.trim().is_empty() {
+        return Err(refuse(String::from(
+            "names `querytype` with no type after it",
+        )));
+    }
+    let mut types = Vec::new();
+    for word in value.split(',') {
+        let word = word.trim();
+        if let Some(negated) = word.strip_prefix('!') {
+            return Err(refuse(format!(
+                "asks for every query type except {negated}, and no rule here writes that. Name \
+                 the types the rule is for instead"
+            )));
+        }
+        match blocklist::RecordType::parse(word) {
+            Some(qtype) => types.push(qtype),
+            // Two different words land here. `HTTPS` is a query type this build does not name,
+            // and the number form takes it. `OTHER` is a Pi-hole class rather than a type, and
+            // nothing here writes it. The message covers both, because the line cannot say which.
+            None => {
+                return Err(refuse(format!(
+                    "names {word} as a query type, and this build does not read that word. Write \
+                     a type it names, or the number form such as `TYPE65`. Pi-hole's `OTHER` is \
+                     not a query type, so nothing here writes it"
+                )));
+            }
+        }
+    }
+    Ok(types)
+}
+
+/// `blocking.toml` with these rules added to its `[[regex]]` entries.
+///
+/// Through `toml_edit` and in the shape the file already uses, for the reasons `with_names`
+/// gives. A rule the file already holds is counted rather than added, so a second run of the
+/// same list changes nothing.
+fn with_rules(text: &str, rules: &[Pattern]) -> Result<Written, String> {
+    let mut document = parsed(text)?;
+
+    // The address a `;reply=IP` rule answers with is the one this file already answers with.
+    // A rule with `mode = "address"` and no address of its own is refused by the configuration
+    // check, so the import cannot write the mode and leave the address to the group.
+    let file_address = |key: &str| {
+        document
+            .get(key)
+            .and_then(toml_edit::Item::as_str)
+            .map(str::to_owned)
+    };
+    let four = file_address("block_v4");
+    let six = file_address("block_v6");
+    let asking = rules.iter().find(|wanted| wanted.address);
+    if let (Some(wanted), None, None) = (asking, &four, &six) {
+        return Err(format!(
+            "line {} asks for `reply=IP`, and {} names no address for a blocked answer. Write \
+             `block_v4` or `block_v6` in it and run this again. Nothing was imported",
+            wanted.at,
+            config::blocking::FILE
+        ));
+    }
+
+    let key = "regex";
+    // A list rather than a set, because the bound below counts the entries the file writes. Two
+    // entries saying the same thing are one rule to this import and two rules to the bound.
+    let written: Vec<Same> = match document.get(key) {
+        // `[[regex]]`, one table per rule.
+        Some(toml_edit::Item::ArrayOfTables(tables)) => tables
+            .iter()
+            .map(|table| Same::of(|key| table.get(key).and_then(toml_edit::Item::as_value)))
+            .collect(),
+        // `regex = [{ pattern = "..." }]`, which is the same thing written inline.
+        Some(item) if item.as_array().is_some() => item
+            .as_array()
+            .map(|array| {
+                array
+                    .iter()
+                    .filter_map(toml_edit::Value::as_inline_table)
+                    .map(|inline| Same::of(|key| inline.get(key)))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        // Anything else under this key is a file the configuration refuses. Writing over it takes
+        // away what somebody typed and then passes the check, so this refuses and names the key.
+        Some(_) => {
+            return Err(format!(
+                "{} writes `{key}` as something other than a list of rules, so this cannot add to \
+                 it. Nothing was imported",
+                config::blocking::FILE
+            ));
+        }
+        None => Vec::new(),
+    };
+    let there = written.len();
+    let held: std::collections::BTreeSet<Same> = written.into_iter().collect();
+
+    let mut adding: Vec<&Pattern> = Vec::new();
+    let mut already = 0;
+    let mut seen = std::collections::BTreeSet::new();
+    for wanted in rules {
+        let same = Same::of_rule(wanted, four.as_deref(), six.as_deref());
+        if held.contains(&same) || !seen.insert(same) {
+            already += 1;
+            continue;
+        }
+        adding.push(wanted);
+    }
+    let total = there + adding.len();
+    if total > blocklist::pattern::MAX_PATTERNS {
+        return Err(format!(
+            "this would make {total} pattern rules, and one revision carries {}. Nothing was \
+             imported",
+            blocklist::pattern::MAX_PATTERNS
+        ));
+    }
+
+    // Added in the shape the file already uses, so an import does not rewrite how somebody
+    // chose to write their own file.
+    match document.get_mut(key) {
+        Some(toml_edit::Item::Value(value)) if value.as_array().is_some() => {
+            let array = value.as_array_mut().ok_or("an array")?;
+            for wanted in &adding {
+                let mut entry = toml_edit::InlineTable::new();
+                for (field, value) in fields(wanted, four.as_deref(), six.as_deref()) {
+                    entry.insert(field, value);
+                }
+                array.push(toml_edit::Value::InlineTable(entry));
+            }
+        }
+        _ => {
+            let mut tables = document
+                .get(key)
+                .and_then(toml_edit::Item::as_array_of_tables)
+                .cloned()
+                .unwrap_or_default();
+            for wanted in &adding {
+                let mut table = toml_edit::Table::new();
+                for (field, value) in fields(wanted, four.as_deref(), six.as_deref()) {
+                    table.insert(field, toml_edit::Item::Value(value));
+                }
+                tables.push(table);
+            }
+            document.insert(key, toml_edit::Item::ArrayOfTables(tables));
+        }
+    }
+
+    // What the added rules answer with, for the report. The added ones rather than every one read,
+    // because a sentence about an address is wrong where the rules that wanted one were there
+    // already and nothing this run wrote answers with it.
+    let asked = adding.iter().any(|wanted| wanted.address);
+    let address = match (asked, &four, &six) {
+        (false, _, _) => None,
+        (true, Some(four), Some(six)) => Some(format!("{four} and {six}")),
+        (true, Some(one), None) | (true, None, Some(one)) => Some(one.clone()),
+        (true, None, None) => None,
+    };
+    Ok(Written {
+        content: document.to_string(),
+        added: adding.len(),
+        already,
+        address,
+    })
+}
+
+/// The keys one `[[regex]]` entry is written with, in the order they are written.
+///
+/// A default is left out. `action = "block"` is the one exception, because an imported rule
+/// blocks and a reader of this file has no other way to see which of the two it is.
+fn fields(
+    wanted: &Pattern,
+    four: Option<&str>,
+    six: Option<&str>,
+) -> Vec<(&'static str, toml_edit::Value)> {
+    let rule = &wanted.rule;
+    let mut out: Vec<(&'static str, toml_edit::Value)> = vec![
+        ("pattern", rule.pattern.as_str().into()),
+        ("action", "block".into()),
+    ];
+    if let Some(types) = &rule.qtype {
+        let mut array = toml_edit::Array::new();
+        for qtype in types {
+            array.push(qtype.to_string());
+        }
+        out.push(("qtype", toml_edit::Value::Array(array)));
+    }
+    if rule.invert {
+        out.push(("invert", true.into()));
+    }
+    if let Some(mode) = &rule.mode {
+        out.push(("mode", mode.mode().into()));
+    } else if wanted.address {
+        out.push(("mode", "address".into()));
+        if let Some(four) = four {
+            out.push(("block_v4", four.into()));
+        }
+        if let Some(six) = six {
+            out.push(("block_v6", six.into()));
+        }
+    }
+    out
+}
+
+/// The fields of a `[[regex]]` entry that decide whether two entries are the same rule.
+///
+/// Every field a rule does anything with, so an import that changes one of them adds a rule
+/// rather than counting the old one as this one. `note` is not here: it is for the person
+/// reading the file, and nothing reads it.
+///
+/// `groups` is here, and it is the one that costs something to leave out. An imported rule applies
+/// to every group, so a file already holding the same pattern for one group is a different rule.
+/// Without this field the import counts that rule as this one, and the household keeps a rule that
+/// covers one group.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Same {
+    pattern: String,
+    action: String,
+    qtype: Vec<String>,
+    groups: Vec<String>,
+    invert: bool,
+    mode: String,
+    v4: String,
+    v6: String,
+}
+
+impl Same {
+    /// The key of an entry the file already holds.
+    ///
+    /// A missing key reads as its default, because a file that writes `action = "block"` and a
+    /// file that leaves `action` out say the same thing. Comparing the text of the entry would
+    /// add a second rule for one the configuration already holds.
+    fn of<'a>(get: impl Fn(&str) -> Option<&'a toml_edit::Value>) -> Self {
+        let text = |key: &str| {
+            get(key)
+                .and_then(toml_edit::Value::as_str)
+                .map(str::to_owned)
+        };
+        let words = |key: &str, how: fn(&str) -> String| {
+            get(key)
+                .and_then(toml_edit::Value::as_array)
+                .map(|array| {
+                    array
+                        .iter()
+                        .filter_map(toml_edit::Value::as_str)
+                        .map(how)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Self {
+            pattern: text("pattern").unwrap_or_default(),
+            action: text("action").unwrap_or_else(|| String::from("block")),
+            qtype: sorted(words("qtype", type_text)),
+            groups: sorted(words("groups", str::to_owned)),
+            invert: get("invert")
+                .and_then(toml_edit::Value::as_bool)
+                .unwrap_or(false),
+            mode: text("mode").unwrap_or_default(),
+            v4: text("block_v4")
+                .as_deref()
+                .map(address_text)
+                .unwrap_or_default(),
+            v6: text("block_v6")
+                .as_deref()
+                .map(address_text)
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The key of a rule this import will write, with the addresses it will write.
+    fn of_rule(wanted: &Pattern, four: Option<&str>, six: Option<&str>) -> Self {
+        let mut same = Self {
+            pattern: wanted.rule.pattern.clone(),
+            action: String::from("block"),
+            qtype: sorted(
+                wanted
+                    .rule
+                    .qtype
+                    .iter()
+                    .flatten()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
+            // Empty, because an imported rule names no group and so applies to all of them.
+            groups: Vec::new(),
+            invert: wanted.rule.invert,
+            mode: String::new(),
+            v4: String::new(),
+            v6: String::new(),
+        };
+        match (&wanted.rule.mode, wanted.address) {
+            (Some(mode), _) => same.mode = mode.mode().to_owned(),
+            (None, true) => {
+                same.mode = String::from("address");
+                same.v4 = four.map(address_text).unwrap_or_default();
+                same.v6 = six.map(address_text).unwrap_or_default();
+            }
+            (None, false) => {}
+        }
+        same
+    }
+}
+
+/// One query type as this server writes it, so `aaaa` and `AAAA` are one type.
+///
+/// A word this server cannot read keeps its own text, because the configuration check refuses
+/// that file anyway and this is only deciding whether a rule is already there.
+fn type_text(text: &str) -> String {
+    match blocklist::RecordType::parse(text) {
+        Some(qtype) => qtype.to_string(),
+        None => text.to_owned(),
+    }
+}
+
+/// One address as the standard library writes it, so `::1` and `0:0:0:0:0:0:0:1` are one address.
+///
+/// A text this cannot parse keeps itself, for the reason `type_text` gives.
+fn address_text(text: &str) -> String {
+    match text.parse::<std::net::IpAddr>() {
+        Ok(address) => address.to_string(),
+        Err(_) => text.to_owned(),
+    }
+}
+
+/// The same list, sorted and without repeats, because a type named twice is one type.
+fn sorted(mut types: Vec<String>) -> Vec<String> {
+    types.sort();
+    types.dedup();
+    types
 }
 
 /// The server on this runtime directory, when one is answering.
@@ -2865,7 +3437,7 @@ mod tests {
         )
         .unwrap();
 
-        import(&roots, Which::Allow, list.to_str().unwrap()).unwrap();
+        import(&roots, Place::Allow, list.to_str().unwrap()).unwrap();
 
         let after = std::fs::read_to_string(&file).unwrap();
         assert!(after.contains("# the lists this house uses"), "{after}");
@@ -2893,7 +3465,7 @@ mod tests {
         // Twice is once. A second run of the same file has nothing to add, so it makes no
         // revision, which is what lets a script run it on every deploy.
         let before = std::fs::read_to_string(&file).unwrap();
-        import(&roots, Which::Allow, list.to_str().unwrap()).unwrap();
+        import(&roots, Place::Allow, list.to_str().unwrap()).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
     }
 
@@ -2910,7 +3482,7 @@ mod tests {
 
         let list = dir.path().join("names.txt");
         std::fs::write(&list, "added.example.net\nKEPT.Example.com.\n").unwrap();
-        import(&roots, Which::Allow, list.to_str().unwrap()).unwrap();
+        import(&roots, Place::Allow, list.to_str().unwrap()).unwrap();
 
         let blocking = config::blocking::Blocking::read(&file).unwrap();
         let mut names: Vec<String> = blocking
@@ -2947,7 +3519,7 @@ mod tests {
              fourth.example.com\n",
         )
         .unwrap();
-        import(&roots, Which::Block, list.to_str().unwrap()).unwrap();
+        import(&roots, Place::Block, list.to_str().unwrap()).unwrap();
 
         let blocking = config::blocking::Blocking::read(&file).unwrap();
         assert_eq!(
@@ -2969,7 +3541,7 @@ mod tests {
         body.extend_from_slice(&[0xff, 0xfe, b'\n']);
         std::fs::write(&list, &body).unwrap();
 
-        let said = import(&roots, Which::Block, list.to_str().unwrap()).expect_err("not text");
+        let said = import(&roots, Place::Block, list.to_str().unwrap()).expect_err("not text");
         assert!(said.contains("line 2"), "{said}");
         assert!(said.contains("nothing was imported"), "{said}");
     }
@@ -2992,14 +3564,14 @@ mod tests {
         let list = dir.path().join("names.txt");
         std::fs::write(&list, "third.example.net\n").unwrap();
         let said =
-            import(&roots, Which::Block, list.to_str().unwrap()).expect_err("the two disagree");
+            import(&roots, Place::Block, list.to_str().unwrap()).expect_err("the two disagree");
         assert!(said.contains("is not what revision"), "{said}");
         assert!(said.contains("config apply"), "{said}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 
         // Applying the edit makes them agree, and then the import lands.
         applied(&roots, &before);
-        import(&roots, Which::Block, list.to_str().unwrap()).unwrap();
+        import(&roots, Place::Block, list.to_str().unwrap()).unwrap();
         assert_eq!(
             config::blocking::Blocking::read(&file)
                 .unwrap()
@@ -3019,7 +3591,7 @@ mod tests {
         assert!(over.len() as u64 > config::MAX_FILE_BYTES);
         std::fs::write(&list, &over).unwrap();
 
-        let said = import(&roots, Which::Block, list.to_str().unwrap()).expect_err("too much");
+        let said = import(&roots, Place::Block, list.to_str().unwrap()).expect_err("too much");
         assert!(said.contains(&config::MAX_FILE_BYTES.to_string()), "{said}");
         assert!(said.contains("Nothing was imported"), "{said}");
     }
@@ -3041,7 +3613,7 @@ mod tests {
             "good.example.com\nthis is not a name\nalso.good.example\n",
         )
         .unwrap();
-        let said = import(&roots, Which::Block, list.to_str().unwrap()).expect_err("one bad line");
+        let said = import(&roots, Place::Block, list.to_str().unwrap()).expect_err("one bad line");
         assert!(said.contains("line 2"), "{said}");
         assert!(said.contains("nothing was imported"), "{said}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
@@ -3050,7 +3622,7 @@ mod tests {
         // line rather than counting it as one this build accepted. An element rule is one of those:
         // `03-abp-syntax.md` reads `||name^` and nothing about a page.
         std::fs::write(&list, "good.example.com\nexample.com##.ad-banner\n").unwrap();
-        let said = import(&roots, Which::Block, list.to_str().unwrap()).expect_err("an ABP rule");
+        let said = import(&roots, Place::Block, list.to_str().unwrap()).expect_err("an ABP rule");
         assert!(said.contains("line 2"), "{said}");
         assert!(said.contains("does not read"), "{said}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
@@ -3059,14 +3631,14 @@ mod tests {
         // cancel in.
         std::fs::write(&list, "good.example.com\n||ads.example.com^$badfilter\n").unwrap();
         let said =
-            import(&roots, Which::Block, list.to_str().unwrap()).expect_err("a cancellation");
+            import(&roots, Place::Block, list.to_str().unwrap()).expect_err("a cancellation");
         assert!(said.contains("line 2"), "{said}");
         assert!(said.contains("cancels a rule"), "{said}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 
         // And a file of nothing but comments is not an import either.
         std::fs::write(&list, "# nothing here\n\n").unwrap();
-        let said = import(&roots, Which::Block, list.to_str().unwrap()).expect_err("no names");
+        let said = import(&roots, Place::Block, list.to_str().unwrap()).expect_err("no names");
         assert!(said.contains("holds no names"), "{said}");
     }
 
@@ -3081,7 +3653,7 @@ mod tests {
             .map(|at| format!("n{at}.example.com\n"))
             .collect();
         std::fs::write(&list, &names).unwrap();
-        import(&roots, Which::Block, list.to_str().unwrap()).unwrap();
+        import(&roots, Place::Block, list.to_str().unwrap()).unwrap();
         assert_eq!(
             config::blocking::Blocking::read(&file)
                 .unwrap()
@@ -3092,7 +3664,7 @@ mod tests {
 
         let before = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&list, "one.more.example.com\n").unwrap();
-        let said = import(&roots, Which::Block, list.to_str().unwrap()).expect_err("one too many");
+        let said = import(&roots, Place::Block, list.to_str().unwrap()).expect_err("one too many");
         assert!(
             said.contains(&(config::blocking::MAX_ENTRIES + 1).to_string()),
             "{said}"
@@ -3131,10 +3703,307 @@ mod tests {
 
         let list = dir.path().join("names.txt");
         std::fs::write(&list, "first.example.com\nsecond.example.com\n").unwrap();
-        import(&roots, Which::Block, list.to_str().unwrap()).unwrap();
+        import(&roots, Place::Block, list.to_str().unwrap()).unwrap();
 
         let blocking = config::blocking::Blocking::read(&file).unwrap();
         assert_eq!(blocking.blocks().len(), 2);
+    }
+
+    /// A Pi-hole regex list imports, with each of the five mappings.
+    ///
+    /// One file holding all of them, because what the table in `07-regex-rules.md` promises is
+    /// the set rather than any one line.
+    #[test]
+    fn a_pi_hole_regex_list_imports() {
+        let (dir, roots) = adopted();
+        let file = roots.config.path.join(config::blocking::FILE);
+        applied(
+            &roots,
+            "# the answer this house gives\nmode = \"address\"\nblock_v4 = \
+             \"10.0.0.1\"\n\n[[allow]]\nname = \"clicks.example.com\"\n",
+        );
+
+        let list = dir.path().join("regex.list");
+        std::fs::write(
+            &list,
+            "# from the old server\n^ads\\.\n^track\\.;querytype=AAAA\n\
+             ^beacon\\.;reply=NXDOMAIN\n^pixel\\.;reply=NODATA\n^banner\\.;reply=IP\n\
+             ^(?!www\\.)shop\\.example\\.com$\n",
+        )
+        .unwrap();
+
+        // The last line uses a lookahead, which this engine has none of, so the file is
+        // refused and the line names itself.
+        let said = import(&roots, Place::Regex, list.to_str().unwrap())
+            .expect_err("a pattern this engine cannot compile");
+        assert!(said.contains("line 7"), "{said}");
+        assert!(said.contains("nothing was imported"), "{said}");
+
+        std::fs::write(
+            &list,
+            "# from the old server\n^ads\\.\n^track\\.;querytype=AAAA\n\
+             ^beacon\\.;reply=NXDOMAIN\n^pixel\\.;reply=NODATA\n^banner\\.;reply=IP\n\
+             ^many\\.;querytype=A,aaaa;invert\n",
+        )
+        .unwrap();
+        import(&roots, Place::Regex, list.to_str().unwrap()).unwrap();
+
+        // The rest of the file survives, the same as a name import.
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("# the answer this house gives"), "{text}");
+        let blocking = config::blocking::Blocking::read(&file).unwrap();
+        assert_eq!(blocking.allows().len(), 1, "the entry is still there");
+
+        let rules = blocking.patterns();
+        assert_eq!(rules.len(), 6);
+        assert_eq!(rules[0].pattern, "^ads\\.");
+        assert_eq!(rules[0].action, blocklist::Action::Block);
+        assert_eq!(
+            rules[0].qtype, None,
+            "a line with no modifier is every type"
+        );
+        assert_eq!(rules[0].mode, None, "and the group's answer");
+        assert!(!rules[0].invert);
+
+        assert_eq!(rules[1].qtype, Some(vec![blocklist::RecordType::AAAA]));
+        assert_eq!(rules[2].mode, Some(ariadne_core::Blocked::NxDomain));
+        assert_eq!(rules[3].mode, Some(ariadne_core::Blocked::NoData));
+
+        // `reply=IP` names no address, so the address is the one the file already answers
+        // with. A rule with `mode = "address"` and no address of its own is refused by the
+        // configuration check, so the mode alone cannot be written.
+        assert_eq!(
+            rules[4].mode,
+            Some(ariadne_core::Blocked::V4(std::net::Ipv4Addr::new(
+                10, 0, 0, 1
+            )))
+        );
+
+        assert_eq!(
+            rules[5].qtype,
+            Some(vec![blocklist::RecordType::A, blocklist::RecordType::AAAA]),
+            "a comma separated list, in any case"
+        );
+        assert!(rules[5].invert, "and `;invert` is the sixth mapping");
+
+        // Twice is once, which is what `already` counts. A rule is the same rule when every
+        // field a rule acts on is the same, whatever the file wrote in what order.
+        import(&roots, Place::Regex, list.to_str().unwrap()).unwrap();
+        let blocking = config::blocking::Blocking::read(&file).unwrap();
+        assert_eq!(blocking.patterns().len(), 6, "a second run added nothing");
+    }
+
+    /// A negated query type is refused rather than approximated.
+    ///
+    /// `;querytype=!A` means every type except A, and no field here writes that. Reading it as
+    /// "A" inverts the rule, which blocks what the operator allowed
+    /// (`07-regex-rules.md`).
+    #[test]
+    fn a_negated_query_type_is_refused() {
+        let (dir, roots) = adopted();
+        let list = dir.path().join("regex.list");
+        std::fs::write(&list, "^ads\\.\n^track\\.;querytype=!A\n").unwrap();
+
+        let said = import(&roots, Place::Regex, list.to_str().unwrap())
+            .expect_err("a type no field here holds");
+        assert!(said.contains("line 2"), "{said}");
+        assert!(said.contains("except A"), "{said}");
+        assert!(said.contains("nothing was imported"), "{said}");
+
+        let file = roots.config.path.join(config::blocking::FILE);
+        let blocking = config::blocking::Blocking::read(&file).unwrap();
+        assert!(blocking.patterns().is_empty(), "the first line landed");
+    }
+
+    /// A `reply=` value this server has no mode for is refused.
+    #[test]
+    fn an_unknown_reply_is_refused() {
+        let (dir, roots) = adopted();
+        let list = dir.path().join("regex.list");
+        std::fs::write(&list, "^ads\\.;reply=REFUSED\n").unwrap();
+
+        let said = import(&roots, Place::Regex, list.to_str().unwrap())
+            .expect_err("an answer this server does not give");
+        assert!(said.contains("reply=REFUSED"), "{said}");
+        assert!(said.contains("NXDOMAIN"), "{said}");
+
+        // And a modifier that is not one of the three named.
+        std::fs::write(&list, "^ads\\.;querytype=A;wildcard\n").unwrap();
+        let said = import(&roots, Place::Regex, list.to_str().unwrap())
+            .expect_err("a modifier this does not read");
+        assert!(said.contains("wildcard"), "{said}");
+    }
+
+    /// `reply=IP` with no address in the file names the fix instead of writing a refused rule.
+    #[test]
+    fn a_reply_of_ip_without_an_address_says_what_to_write() {
+        let (dir, roots) = adopted();
+        applied(&roots, "[[block]]\nname = \"ads.example.com\"\n");
+
+        let list = dir.path().join("regex.list");
+        std::fs::write(&list, "^ads\\.;reply=IP\n").unwrap();
+        let said = import(&roots, Place::Regex, list.to_str().unwrap())
+            .expect_err("no address to answer with");
+        assert!(said.contains("block_v4"), "{said}");
+        assert!(said.contains("Nothing was imported"), "{said}");
+        assert!(
+            said.contains("line 1"),
+            "every other refusal names its line, and so does this one: {said}"
+        );
+    }
+
+    /// A query type this build does not name is refused with the form that takes it.
+    ///
+    /// `HTTPS` is a real type and `OTHER` is a Pi-hole class, and one message covers both
+    /// because the line cannot say which it meant (`07-regex-rules.md`).
+    #[test]
+    fn a_query_type_this_build_does_not_name_says_the_number_form() {
+        let (dir, roots) = adopted();
+        let list = dir.path().join("regex.list");
+        std::fs::write(&list, "^ads\\.;querytype=HTTPS\n").unwrap();
+
+        let said = import(&roots, Place::Regex, list.to_str().unwrap())
+            .expect_err("a type this build does not name");
+        assert!(said.contains("line 1"), "{said}");
+        assert!(said.contains("TYPE65"), "{said}");
+        assert!(said.contains("OTHER"), "{said}");
+    }
+
+    /// A rule the file holds for one group is not the rule an import writes.
+    ///
+    /// An imported rule names no group, so it covers the house. Counting the narrow rule as this
+    /// one leaves every other group uncovered and says nothing changed.
+    #[test]
+    fn a_rule_for_one_group_is_not_the_imported_rule() {
+        let (dir, roots) = adopted();
+        let file = roots.config.path.join(config::blocking::FILE);
+        applied(
+            &roots,
+            "[[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"default\"]\n",
+        );
+
+        let list = dir.path().join("regex.list");
+        std::fs::write(&list, "^ads\\.\n").unwrap();
+        import(&roots, Place::Regex, list.to_str().unwrap()).unwrap();
+
+        let blocking = config::blocking::Blocking::read(&file).unwrap();
+        assert_eq!(
+            blocking.patterns().len(),
+            2,
+            "the narrow rule stayed and the house rule landed"
+        );
+    }
+
+    /// The same address written two ways is one address, so the rule is already there.
+    #[test]
+    fn an_address_written_another_way_is_not_a_second_rule() {
+        let (dir, roots) = adopted();
+        let file = roots.config.path.join(config::blocking::FILE);
+        applied(
+            &roots,
+            "mode = \"address\"\nblock_v6 = \"0:0:0:0:0:0:0:1\"\n\n[[regex]]\npattern = \
+             \"^ads\\\\.\"\nmode = \"address\"\nblock_v6 = \"::1\"\n",
+        );
+
+        let list = dir.path().join("regex.list");
+        std::fs::write(&list, "^ads\\.;reply=IP\n").unwrap();
+        import(&roots, Place::Regex, list.to_str().unwrap()).unwrap();
+
+        let blocking = config::blocking::Blocking::read(&file).unwrap();
+        assert_eq!(blocking.patterns().len(), 1, "one address, one rule");
+    }
+
+    /// A `regex` key that is not a list of rules is refused rather than written over.
+    ///
+    /// The configuration refuses such a file anyway. Replacing it passes the check and takes away
+    /// what somebody typed, which is the one outcome worse than a refusal. `with_rules` rather
+    /// than `import`, because such a file never becomes a revision to import against.
+    #[test]
+    fn a_regex_key_that_is_not_a_list_is_refused() {
+        let rule = Pattern {
+            at: 1,
+            rule: blocklist::RegexRule::new(0, String::from("^ads\\."), blocklist::Action::Block),
+            address: false,
+        };
+        let said = with_rules("regex = \"keep me\"\n", &[rule]).expect_err("a key to keep");
+        assert!(said.contains("regex"), "{said}");
+        assert!(said.contains("Nothing was imported"), "{said}");
+    }
+
+    /// A line the file holds twice is one rule, and the repeat does not reach the bound.
+    #[test]
+    fn a_repeated_line_is_one_rule() {
+        let (dir, roots) = adopted();
+        let file = roots.config.path.join(config::blocking::FILE);
+
+        let mut body = String::new();
+        for at in 0..blocklist::pattern::MAX_PATTERNS {
+            body.push_str(&format!("^ads{at}\\.\n"));
+        }
+        body.push_str("^ads0\\.\n");
+        let list = dir.path().join("regex.list");
+        std::fs::write(&list, &body).unwrap();
+
+        import(&roots, Place::Regex, list.to_str().unwrap()).unwrap();
+        let blocking = config::blocking::Blocking::read(&file).unwrap();
+        assert_eq!(
+            blocking.patterns().len(),
+            blocklist::pattern::MAX_PATTERNS,
+            "the repeat added nothing and refused nothing"
+        );
+    }
+
+    /// A regex list writes into the shape the file already uses, as a name list does.
+    #[test]
+    fn a_regex_list_keeps_rules_that_were_written_inline() {
+        let (dir, roots) = adopted();
+        let file = roots.config.path.join(config::blocking::FILE);
+        applied(
+            &roots,
+            "regex = [{ pattern = \"^ads\\\\.\", qtype = [\"aaaa\"] }]\n",
+        );
+
+        let list = dir.path().join("regex.list");
+        // The first line is the inline rule written another way: `action` left out is
+        // `block`, and `aaaa` is `AAAA`. So it is already there.
+        std::fs::write(&list, "^ads\\.;querytype=AAAA\n^track\\.\n").unwrap();
+        import(&roots, Place::Regex, list.to_str().unwrap()).unwrap();
+
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains("regex = ["),
+            "the inline shape survived: {text}"
+        );
+        let blocking = config::blocking::Blocking::read(&file).unwrap();
+        let patterns: Vec<&str> = blocking
+            .patterns()
+            .iter()
+            .map(|rule| rule.pattern.as_str())
+            .collect();
+        assert_eq!(patterns, vec!["^ads\\.", "^track\\."]);
+    }
+
+    /// An import past the pattern bound writes nothing.
+    #[test]
+    fn a_regex_import_past_the_pattern_bound_writes_nothing() {
+        let (dir, roots) = adopted();
+        let file = roots.config.path.join(config::blocking::FILE);
+
+        let mut body = String::new();
+        for at in 0..blocklist::pattern::MAX_PATTERNS + 1 {
+            body.push_str(&format!("^ads{at}\\.\n"));
+        }
+        let list = dir.path().join("regex.list");
+        std::fs::write(&list, &body).unwrap();
+
+        let said =
+            import(&roots, Place::Regex, list.to_str().unwrap()).expect_err("one rule too many");
+        assert!(
+            said.contains(&(blocklist::pattern::MAX_PATTERNS + 1).to_string()),
+            "{said}"
+        );
+        let blocking = config::blocking::Blocking::read(&file).unwrap();
+        assert!(blocking.patterns().is_empty());
     }
 
     /// An export reads back in, which is the round trip an operator relies on.
@@ -3161,7 +4030,7 @@ mod tests {
         let (_other, empty) = adopted();
         let list = dir.path().join("exported.txt");
         std::fs::write(&list, &exported).unwrap();
-        import(&empty, Which::Allow, list.to_str().unwrap()).unwrap();
+        import(&empty, Place::Allow, list.to_str().unwrap()).unwrap();
 
         let there = config::blocking::Blocking::read(&file).unwrap();
         let back =
