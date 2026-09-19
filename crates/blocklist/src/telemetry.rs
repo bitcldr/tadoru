@@ -42,8 +42,9 @@ pub const PASSES: &str = "dns_blocklist_passes_total";
 /// Answers blocked, a counter. Labelled by the client group and by the source that held the rule.
 ///
 /// The counter a person actually watches. `source` is `(entries)` for one of the operator's own
-/// rules, because those belong to no list. `group` is the group whose policy blocked the answer,
-/// and `(hidden)` where the operator turned `store_clients` off.
+/// name rules and `(regex)` for one of their pattern rules, because neither belongs to a list.
+/// `group` is the group whose policy blocked the answer, and `(hidden)` where the operator turned
+/// `store_clients` off.
 pub const BLOCKED: &str = "dns_blocked_total";
 
 /// The label for a rule that came from the operator's own entries rather than a list.
@@ -52,6 +53,14 @@ pub const BLOCKED: &str = "dns_blocked_total";
 /// digits and hyphens, so no source can be called this, and an operator who names a list `entries`
 /// does not silently share a line with their own rules. Found by review.
 pub const OWN_ENTRIES: &str = "(entries)";
+
+/// The label for a rule that came from a pattern rather than from a name.
+///
+/// Its own label, and not [`OWN_ENTRIES`], because a pattern is not an entry: an operator reading
+/// the counter wants to know that their `[[regex]]` rules are what block the traffic. The brackets
+/// keep it apart from a source id, for the reason `OWN_ENTRIES` gives
+/// (`04-blocking-and-first-deploy/07-regex-rules.md`).
+pub const OWN_PATTERNS: &str = "(regex)";
 
 /// The group label where the operator asked not to store which machine asked.
 ///
@@ -120,6 +129,11 @@ mod tests {
             "{OWN_ENTRIES} is an id a source can have"
         );
         assert!(crate::SourceId::new("entries").is_ok(), "and this one is");
+        assert!(
+            crate::SourceId::new(OWN_PATTERNS).is_err(),
+            "{OWN_PATTERNS} is an id a source can have"
+        );
+        assert_ne!(OWN_PATTERNS, OWN_ENTRIES, "two kinds of rule, two lines");
     }
 
     /// Every state a record can hold is a label this build can produce.

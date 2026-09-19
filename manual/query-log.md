@@ -26,10 +26,11 @@ a name, and the order they are read in.
 A blocked row carries four more things. The kind of rule that matched, the list that holds it, the
 rule as this server compiled it, and the group whose policy applied. The kind is
 `source` for a list, and `baseline` for an entry at the top of `blocking.toml`. It is `group`
-for an entry of the client's own group. The list is empty for one of your own entries, because that
-rule is yours rather than a list's. The group is the one the client is in, and `default` where no
-group claims it. With `store_names` off, the rule is left out as well as the name: a rule is a
-name, and a server told not to store one must not store the other.
+for an entry of the client's own group, and `regex` for a pattern rule. The list is empty for one
+of your own entries and for a pattern rule, because neither is a list's. The rule column holds the
+pattern where a pattern matched, written the way you wrote it. The group is the one the client is
+in, and `default` where no group claims it. With `store_names` off, the rule is left out as well
+as the name: a rule is a name, and a server told not to store one must not store the other.
 
 Every row also carries `policy`, which says whether the blocking test ran at all. `applied` is
 a query it ran for, whether or not a rule matched it, and it also covers a malformed query the

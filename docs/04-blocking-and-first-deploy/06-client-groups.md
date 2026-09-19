@@ -464,9 +464,8 @@ carried the name the operator asked not to store.
       built it: `Compiled` holds a `Rules` beside its identity, and a group holds a `Rules`
       alone.
 - [x] The five-step order, including the disable switch, the bypass list, `blocking = false`, and
-      the source exceptions marked global. The regex steps of 4 and 5 arrive with
-      `07-regex-rules.md`, which is the next feature: every other step of the order is in
-      `pipeline` and tested.
+      the source exceptions marked global. Every step is in `pipeline` and tested. The regex steps
+      of 4 and 5 arrived with `07-regex-rules.md`, at the end of each half.
 - [x] Per-group `mode`, `block_v4` and `block_v6` answered for a blocked name. The three keys
       are read and checked as one answer, and a group with none of them carries `None` for the
       global one. `Group` in `pipeline` carries the answer resolved rather than the `Option`,

@@ -333,13 +333,20 @@ groups = ["work"]
 | `groups`   |           | Names `clients.toml` declares           | The groups this rule is about, and every group where the key is absent |
 | `note`     |           | Text                                    | Why, for whoever reads the file in a year                            |
 
-This build reads a `[[regex]]` rule and refuses a file that holds a bad one. Matching a query
-against these rules is not in it yet.
+A pattern rule is the last thing tested, after your own entries and after the lists. So an allow
+entry of yours answers before any pattern runs. An allow pattern still cancels a block that a
+list found. A blocked row reads `regex` in its rule kind column, and it names
+the pattern rather than a list.
 
 The pattern is matched against the name in lower case with no trailing dot, and it is matched
 unanchored. So `ads\.` matches `ads.example.com` and `img.ads.example.com`, and `^ads\.` matches
-the first alone. Capital letters in a pattern match either case. A pattern that means one exact
-name belongs in `[[block]]`.
+the first alone. Capital letters in a pattern match either case, by the Unicode rules, so a letter
+such as `ſ` matches `s`. A pattern that means one exact name belongs in `[[block]]`.
+
+Every `.` in the text you match against is a boundary between two labels. A name can hold a dot
+inside one label. The text writes that dot as `%2e`, so `\.` in your pattern always means a
+boundary. Every byte that is not `a-z`, `0-9`, `-` or `_` is written the same way: `%` and two
+lower case hex digits. Write `%25` for a name that holds a real `%`.
 
 `invert = true` is the sharp one. It turns the rule inside out, so a block rule blocks every name
 the pattern does **not** match. When you mean it, that is a walled garden for one machine. When
