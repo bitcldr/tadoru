@@ -1402,6 +1402,7 @@ fn pass_over_offline(
         config::Server::default(),
         blocking,
         config::clients::Checked::default(),
+        std::collections::BTreeMap::new(),
     )));
 
     let runtime = tokio::runtime::Builder::new_multi_thread()

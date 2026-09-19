@@ -534,7 +534,10 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     ));
 
     if live.revision() != revision {
-        let snapshot = manager.snapshot_of(revision)?;
+        // The snapshot read above rather than a second read of the same revision. Validating a
+        // revision compiles every group's pattern rules, so a second read paid for that twice at
+        // every start (`04-blocking-and-first-deploy/07-regex-rules.md`). Found by review.
+        let snapshot = held;
         reload.bind_for(&snapshot).map_err(|problem| {
             format!("the configuration that is running cannot be served: {problem}")
         })?;
@@ -1484,6 +1487,7 @@ mod tests {
             config::Server::default(),
             config::Blocking::default(),
             config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
         );
         let refusal = reload
             .bind_for(&asked)
@@ -1500,6 +1504,7 @@ mod tests {
             config::Server::default(),
             config::Blocking::default(),
             config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
         );
         reload
             .bind_for(&allowed)

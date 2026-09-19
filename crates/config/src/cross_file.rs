@@ -37,11 +37,15 @@ const IDS_IN_A_MESSAGE: usize = 8;
 /// The config root is the argument rather than one file, because a refusal names the file
 /// the mistake is in and that is not always the same file.
 ///
-/// Two checks today, one per direction. Every source a group names is a source
-/// `blocking.toml` defines. And every group a pattern rule names is a group `clients.toml`
-/// declares. A group with `sources = "all"` names no source and a rule with no `groups` names
-/// no group, so neither can be wrong, which is the point of leaving them out
-/// (`06-client-groups.md`, `07-regex-rules.md`).
+/// Two checks, one per direction. Every source a group names is a source `blocking.toml`
+/// defines. And every group a pattern rule names is a group `clients.toml` declares. A group
+/// with `sources = "all"` names no source and a rule with no `groups` names no group, so
+/// neither can be wrong, which is the point of leaving them out (`06-client-groups.md`,
+/// `07-regex-rules.md`).
+///
+/// Both read names. What the two files build together is [`crate::patterns::compile`], which
+/// runs after this, so a rule that names a group with a typo hears about the typo rather than
+/// about a group nobody declared.
 pub fn check(root: &Path, blocking: &Blocking, clients: &Checked) -> Result<(), ConfigError> {
     every_source_a_group_names_exists(root, blocking, clients)?;
     every_group_a_pattern_names_exists(root, blocking, clients)
