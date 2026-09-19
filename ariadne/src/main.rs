@@ -117,6 +117,29 @@ enum Command {
         #[command(subcommand)]
         what: cli::BlockingCommand,
     },
+    /// Say what a pattern matches, before you write it or after it is running.
+    ///
+    /// With a pattern first, it tests that pattern against the names after it, and the
+    /// configuration is not read at all. With `--running`, every word is a name and the
+    /// answer comes from the pattern rules of the running revision, group by group.
+    ///
+    /// Read-only either way. It writes nothing, it takes no lock, and it is not a change.
+    // The design is `04-blocking-and-first-deploy/07-regex-rules.md`. It is not in the
+    // doc comment above, because that comment is what `--help` prints.
+    RegexTest {
+        /// A pattern and then the names, or only the names with `--running`.
+        #[arg(value_name = "WORD", required = true)]
+        words: Vec<String>,
+        /// Ask the pattern rules of the running revision instead of a pattern you typed.
+        #[arg(long)]
+        running: bool,
+        /// The query type to ask as. A rule that names types applies to those and no other.
+        #[arg(long = "type", value_name = "TYPE", default_value = "A")]
+        qtype: String,
+        /// Test the pattern the way an inverted rule reads it, which is every name it misses.
+        #[arg(long, conflicts_with = "running")]
+        invert: bool,
+    },
     /// Write one archive holding what a rebuilt server needs.
     Backup {
         #[arg(long, value_name = "PATH")]
@@ -235,6 +258,33 @@ fn main() -> std::process::ExitCode {
         return cli::blocking(what, &roots);
     }
 
+    // What a pattern matches. The first form reads no root at all, and the second reads
+    // the active generation the way `config show` does, so neither takes the lock
+    // (`07-regex-rules.md`).
+    if let Some(Command::RegexTest {
+        words,
+        running,
+        qtype,
+        invert,
+    }) = args.command.clone()
+    {
+        // The first form reads no file, so it does not read `bootstrap.toml` either. A
+        // damaged bootstrap file stopping a question about a pattern is the mistake
+        // `config validate` already made once.
+        if !running {
+            return cli::regex_pattern(&words, &qtype, invert);
+        }
+        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
+            Ok(bootstrap) => bootstrap,
+            Err(error) => {
+                eprintln!("ariadne regex-test: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let roots = Roots::resolve(&args.roots(), &bootstrap);
+        return cli::regex_running(&roots, &words, &qtype);
+    }
+
     // A backup or a restore, which are the other two things this binary does
     // besides serving and reading the configuration (`14-backup-restore.md`).
     if let Some(command) = args.command.clone()
@@ -266,7 +316,8 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
         Command::Config { .. }
         | Command::Accounts { .. }
         | Command::Blocklist { .. }
-        | Command::Blocking { .. } => None,
+        | Command::Blocking { .. }
+        | Command::RegexTest { .. } => None,
         Command::Backup {
             output,
             include_telemetry,
