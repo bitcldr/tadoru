@@ -565,6 +565,7 @@ dependencies = [
  "ariadne-core",
  "blake3",
  "blocklist",
+ "dns-proto",
  "notify",
  "serde",
  "serde_json",
@@ -577,6 +578,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "utoipa",
+ "zone",
 ]
 
 [[package]]

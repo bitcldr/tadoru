@@ -37,7 +37,7 @@ No RFC. These rules come from `00-project/05-storage-layout.md` and ADR-012.
 | `blocking.toml`                 | shared| Blocklist source URLs, defaults, rules            |
 | `clients.toml`                  | shared| Client identities, groups, selectors, policies    |
 | `dhcp.toml`                     | shared| Scopes, reservations, options. Never leases.      |
-| `zones/<zone-id>/zone.toml`     | shared| Zone type, access lists, update and DNSSEC policy |
+| `zones/<zone-id>/zone.toml`     | shared| The name the zone answers for, and its kind       |
 | `zones/<zone-id>/records.zone`  | shared| Unsigned primary zone data, RFC 1035 master file  |
 
 "Local" and "shared" are the replication boundary for phase 12, and the boundary
@@ -323,7 +323,10 @@ that can be called to write, however convenient it would be.
       brings `blocking.toml` and `clients.toml` with the blocking engine, and **phase
       13** brings `dhcp.toml` with the DHCP server. Writing a shape before the code
       that reads it is how a file gets a field nobody needs.
-- [ ] `zones/<id>/zone.toml`: the shape only, for phase 09.
+- [x] `zones/<id>/zone.toml`. Phase 04 brought the real file rather than a shape, because
+      feature `04-blocking-and-first-deploy/10-local-zone-lite.md` needs a zone that answers.
+      It holds `name` and `kind`. The access lists, the update policy and the DNSSEC policy
+      arrive with the phases that read them, which is the rule the entry above states.
 - [x] Read with `toml`, edit with `toml_edit`, and no function in this crate
       that writes a file. Both halves are built: the write path edits, and a `PATCH`
       of one setting keeps the comments and the layout around it, which a live server

@@ -74,6 +74,11 @@ Dependency rules that prevent cycles (from external review):
   the checked types of `blocklist` while a generation is checked, so a bad source id is a
   refused revision rather than a value the refresh task defends against. The reader must not
   need to know the shape of a TOML file.
+- `config` depends on `zone`, and `zone` never on `config`. This is the `blocklist` rule for
+  the other pure engine. The two files of a zone become a checked `zone::Zone` while a
+  generation is checked. So a master file that does not read is a refused revision, rather than
+  a zone the query path defends against. `config` also depends on `dns-proto`, for the one
+  name `zone.toml` carries as text.
 - `config` depends on `state`, and `state` never on `config`. The command applier needs
   the control database; the database must not need to know the shape of a TOML file.
   What they share, `CommandId`, `ChangeOrigin` and `CommandState`, lives in `core`.

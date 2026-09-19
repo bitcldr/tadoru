@@ -101,10 +101,15 @@ ariadne config rollback 4
 | `edit <file>`                 | A file name             |                            |
 | `rollback <revision>`         | A revision number       |                            |
 
-`validate` takes a path or a config file's name. A bare name that is not in the current
-directory is the file of that name in the config root. So
-`ariadne config validate server.toml` means what `ariadne config edit server.toml` means.
-The answer names the file it read, so there is no doubt about which one was checked.
+`validate` takes a path or a config file's name. A relative path that is not in the current
+directory is read from the config root. So `ariadne config validate server.toml` means what
+`ariadne config edit server.toml` means, and `ariadne config validate zones/home-arpa` works
+from anywhere. The answer names the file it read, so there is no doubt about which one was
+checked.
+
+A zone is two files, so `validate` takes the zone's directory and reads both:
+`ariadne config validate zones/home-arpa`. Either file alone is refused, because the records
+cannot be read without the name that `zone.toml` declares.
 
 The name decides how a file is read, so a copy has to keep it. `server.toml` works, and
 `server.toml.new` is refused with a message naming the files this build checks. A refusal
