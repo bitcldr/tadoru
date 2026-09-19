@@ -31,9 +31,13 @@ pub const FILE: &str = "telemetry.sqlite";
 
 /// How many rows wait in memory before the query path starts dropping them.
 ///
-/// One row is about 200 bytes, so this is a few hundred kilobytes at worst. It is
-/// deep enough to absorb a burst and shallow enough that a stalled writer cannot
-/// grow into the server's memory.
+/// An ordinary row is about 200 bytes, so a full queue of them is under a
+/// megabyte. The bounds below cap one row near ten kilobytes, which puts the
+/// worst case in the tens of megabytes: every row of the queue would have to
+/// carry a name of escaped bytes and a full alias chain. Review corrected the
+/// first version of this note, which called the worst case a few hundred
+/// kilobytes. The depth absorbs a burst, and it stops a stalled writer from
+/// growing into the server's memory.
 pub const QUEUE_DEPTH: usize = 4096;
 
 /// How many rows one transaction writes.
@@ -625,9 +629,20 @@ pub struct Telemetry {
 
 /// The most one text field of a row holds.
 ///
-/// A DNS name is at most 255 bytes (RFC 1035 section 2.3.4), so this is room to
-/// spare for the presentation form of one.
+/// The short columns: a client name, a group name, a source id, an upstream address. Each of
+/// those is bounded well under this by the file it comes from, so this is the net under a bug
+/// rather than a limit an operator meets.
 pub const MAX_ROW_TEXT: usize = 512;
+
+/// The most a column holding one name holds.
+///
+/// A DNS name is 255 bytes on the wire (RFC 1035 section 2.3.4), and its presentation form is
+/// longer: a byte that is not printable writes as four characters, so one name reaches about a
+/// thousand. The first version cut every column at [`MAX_ROW_TEXT`], which cut such a name in
+/// half and could cut it inside an escape. Review found it, after the chain column was given a
+/// bound of its own and the fallback the feature promised turned out to be the cut column
+/// (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+pub const MAX_NAME_TEXT: usize = 1024;
 
 /// The most the alias chain holds, which is longer because it is several names.
 pub const MAX_CHAIN_TEXT: usize = 4096;
@@ -736,16 +751,19 @@ impl QueryLog {
     /// exists to explain the server, not to stop it.
     pub fn record(&self, mut row: QueryRow) {
         // The queue bounds rows, and this is what makes it bound memory as well.
-        // A name is at most 255 bytes on the wire, so an honest row is far inside
-        // these; what they stop is a caller handing over something arbitrary and
-        // four thousand of those sitting in the queue. Found by review.
-        cut(&mut row.name, MAX_ROW_TEXT);
+        // What they stop is a caller handing over something arbitrary and four
+        // thousand of those sitting in the queue. Found by review.
+        //
+        // A column holding a name has the wider bound, because the presentation
+        // form of one name is longer than the wire form and an honest row carries
+        // all of it. The rest are ids and addresses.
+        cut(&mut row.name, MAX_NAME_TEXT);
         cut(&mut row.upstream, MAX_ROW_TEXT);
         cut(&mut row.dnssec, MAX_ROW_TEXT);
         cut(&mut row.block_group, MAX_ROW_TEXT);
         cut(&mut row.block_list, MAX_ROW_TEXT);
         cut(&mut row.block_rule, MAX_RULE_TEXT);
-        cut(&mut row.block_name, MAX_ROW_TEXT);
+        cut(&mut row.block_name, MAX_NAME_TEXT);
         cut(&mut row.client_name, MAX_ROW_TEXT);
         cut(&mut row.chain, MAX_CHAIN_TEXT);
 
@@ -1948,18 +1966,27 @@ mod tests {
         let answered = reader.between(0, 2_000, None, 10).unwrap();
         let stored = &answered.rows[0];
         for (column, held) in [
-            ("name", stored.name.as_deref()),
             ("client_name", stored.client_name.as_deref()),
             ("upstream", stored.upstream.as_deref()),
             ("dnssec", stored.dnssec.as_deref()),
             ("block_group", stored.block_group.as_deref()),
             ("block_list", stored.block_list.as_deref()),
-            ("block_name", stored.block_name.as_deref()),
         ] {
             assert_eq!(
                 held.map(str::len),
                 Some(MAX_ROW_TEXT),
                 "{column} was not cut to the bound"
+            );
+        }
+        // The two columns that hold one name each, which have the wider bound.
+        for (column, held) in [
+            ("name", stored.name.as_deref()),
+            ("block_name", stored.block_name.as_deref()),
+        ] {
+            assert_eq!(
+                held.map(str::len),
+                Some(MAX_NAME_TEXT),
+                "{column} was not cut to the name bound"
             );
         }
         assert_eq!(stored.chain.as_deref().map(str::len), Some(MAX_CHAIN_TEXT));
@@ -1989,6 +2016,47 @@ mod tests {
 
         let answered = reader.between(0, 2_000, None, 10).unwrap();
         assert_eq!(answered.rows[0].block_rule.as_deref(), Some(&*pattern));
+    }
+
+    /// A name as long as its presentation form goes is stored whole.
+    ///
+    /// The row bound cut a name at 512 characters, and a name of escaped bytes is about two
+    /// thousand. So the column named half a name, and a cut inside `\255` named a different one.
+    /// The alias chain column made that worse: a chain too long for its own bound is left out,
+    /// and the row's fallback is this column. Found by review.
+    #[test]
+    fn a_name_the_length_of_its_escaped_form_is_not_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        // The longest name there is, in its longest form. A name is 255 wire bytes, and four
+        // labels of 63, 63, 63 and 61 bytes spend all of them with their length bytes and the
+        // root. Each of those 250 bytes writes as four characters, and the dots and the trailing
+        // dot add four more, which is 1004.
+        //
+        // The first version built 999 characters and left the trailing dot off, so a bound
+        // reduced to 1000 passed it while cutting a real name inside an escape. Found by review.
+        let labels = [63, 63, 63, 61].map(|bytes| "\\000".repeat(bytes));
+        let escaped = format!("{}.", labels.join("."));
+        assert_eq!(escaped.len(), 1004, "the longest a name reaches");
+        assert!(
+            escaped.len() > MAX_ROW_TEXT,
+            "past the bound of a short column"
+        );
+        assert!(
+            escaped.len() <= MAX_NAME_TEXT,
+            "the name bound holds the longest name whole"
+        );
+
+        telemetry.log.record(QueryRow {
+            block_name: Some(escaped.clone()),
+            ..row(1_000, "192.0.2.10", &escaped)
+        });
+        let reader = telemetry.store.reader().unwrap();
+        wait_for_rows(&reader, 1);
+
+        let answered = reader.between(0, 2_000, None, 10).unwrap();
+        assert_eq!(answered.rows[0].name.as_deref(), Some(&*escaped));
+        assert_eq!(answered.rows[0].block_name.as_deref(), Some(&*escaped));
     }
 
     /// A policy other than the default is written and read back as what it was.

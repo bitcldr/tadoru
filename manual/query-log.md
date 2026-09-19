@@ -32,6 +32,13 @@ pattern where a pattern matched, written the way you wrote it. The group is the 
 in, and `default` where no group claims it. With `store_names` off, the rule is left out as well
 as the name: a rule is a name, and a server told not to store one must not store the other.
 
+A row blocked for a name inside its answer carries two more. `block_name` is the name in the
+alias chain that matched. `chain` is the whole walk as a list of names, the name asked for first.
+Both are empty for a row the name asked for blocked, which is how a row says which of the
+two tests fired. Both follow `store_names`, because both are names. A chain too long for one
+column is left out whole, and `block_name` still says what matched. The API answers `chain` as a
+list of names, so `jq` reads it without a second parse.
+
 Every row also carries `policy`, which says whether the blocking test ran at all. `applied` is
 a query it ran for, whether or not a rule matched it, and it also covers a malformed query the
 test never reached. `bypassed` is a client in `bypass`, which the test skipped entirely.
@@ -61,14 +68,15 @@ curl -s --unix-socket $S -H "$A" \
 # Why each blocked row was blocked.
 curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?limit=100" \
   | jq '.rows[] | select(.source=="blocked")
-        | {client_name, name, block_group, block_origin, block_list, block_rule}'
+        | {client_name, name, block_group, block_origin, block_list, block_rule,
+           block_name, chain}'
 
 # Hour by hour, and the busiest names.
 curl -s --unix-socket $S -H "$A" http://localhost/api/stats/hourly
 curl -s --unix-socket $S -H "$A" "http://localhost/api/stats/top?kind=domains&limit=20"
 ```
 
-Those six fields answer "why was this name blocked for that machine". `block_group` is the
+Those eight fields answer "why was this name blocked for that machine". `block_group` is the
 policy that ran, and [clients.md](clients.md) has what each group tests against.
 
 Every role reads the log and the statistics. [api.md](api.md) has each parameter, its

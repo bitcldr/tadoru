@@ -237,6 +237,67 @@ the file later. A file holding no rule at all is refused too, and that message n
 A rule the file already holds is counted instead of added. So a second run of the same list
 changes nothing.
 
+## A tracker behind an alias of the site
+
+The server tests the names inside an answer as well as the name that was asked for. A site can
+publish `metrics.example.com` as an alias for `tracker.adtech.test`. The name a browser asks for
+belongs to the site, and the answer belongs to the tracker. No list can hold the first name,
+because the site invents it and every site invents a different one. This trick is called CNAME
+cloaking.
+
+So a query gets two tests. The first is on the name in the question, and it is the one the rest of
+this page is about. The second runs after an answer arrives, on the names the answer's alias chain
+reaches. Where the second test finds a rule, the client gets the blocked answer of that group,
+the same answer a blocked question gets.
+
+The walk starts at the name in the question and follows CNAME owners. At each hop it looks for a
+CNAME whose owner is the name it stands on. So the order of the records in the answer changes
+nothing. It stops at 16 hops. An answer whose chain is longer than that is refused with SERVFAIL
+rather than sent. A longer chain hides a name this server did not test.
+
+A query whose type is CNAME is the one query with no second test. It asks for the alias record
+itself, so the answer stops there and the chain behind it is the client's business.
+
+Three answers are refused for the same reason. An answer with two different aliases of one name has
+no single chain, because the client picks whichever record comes first. An answer with more hops
+than the walk covers holds a name no rule was read against. An answer rewritten by a DNAME record,
+with no alias beside it, leads a client to a name this server cannot read. A server with no
+blocking rule at all refuses none of them: with nothing to block, there is nothing for a chain to
+hide. A failed answer is not blocked either, because the names it carries resolved for nobody.
+
+The first blocked name in chain order is the one that matched. An allow entry exempts the name it
+is about and nothing else. So an allowed name in the middle of a chain does not clear a block
+further along it. And allowing the name the browser asked for does not allow the tracker behind
+it. To allow a chain that a rule stopped, allow the name the query log names.
+
+The query log row of such a block carries two columns. `block_name` holds the name in the chain
+that matched, which is not the name in the question. `chain` holds the whole walk as a list of
+names in JSON, the question's name first. A row for a name the first test blocked leaves both
+empty, because there was no chain to walk. Both follow `store_names`: with it off, the row says
+which list and rule matched and names nobody. A chain too long for the column is left out whole,
+and `block_name` still says what matched.
+
+```
+# The two columns of a cloaked block, as the query log holds them.
+block_name  tracker.adtech.test
+chain       ["metrics.example.com","tracker.adtech.test"]
+```
+
+Three things stay invisible to this test:
+
+- An address record for a name no hop of the chain reaches. The walk tests the chain, not every
+  name an answer mentions.
+- A tracker the site serves from its own address. With no alias in the answer, there is nothing to
+  walk.
+- A device that asks another resolver. This test runs on the answers this server gives.
+
+`cname_blocking = false` in `blocking.toml` turns the second test off for every group that writes
+no answer of its own. A group in `clients.toml` can write its own `cname_blocking` and keep the rest
+of its rules, either way round: `false` in one group with the test on everywhere else, or `true` in
+one group with it off everywhere else. That is the answer for one group that has to tolerate one
+vendor's aliases. Where the test is off, only the name in the question is tested for that group.
+[configuration.md](configuration.md) has both settings.
+
 ## What the counts mean
 
 Every pass writes one line per source:

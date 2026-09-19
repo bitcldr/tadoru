@@ -145,6 +145,7 @@ looser check.
 | `mode`     | `zero`, `nodata`, `nxdomain` or `address`. Absent, with both addresses absent, takes the global answer |
 | `block_v4` | The A address, where `mode` is `address`                                  |
 | `block_v6` | The AAAA address, where `mode` is `address`                               |
+| `cname_blocking` | Whether the names inside an answer are tested. Absent takes the `blocking.toml` answer |
 
 A group states its whole blocked answer or none of it. A group that writes any of the three
 keys writes all of what it wants. A group that writes none takes the `blocking.toml` answer
@@ -161,6 +162,11 @@ Two address keys rather than one `address`. `Blocked` needs a value per family a
 global ones. The implementation calls one checking function for both files, rather than a
 copy of it. The first draft of this table wrote one `address` key, and it left `nodata` out
 of the mode list.
+
+`cname_blocking` resolves the same way as `blocked`: the group's key where it wrote one, and the
+`blocking.toml` answer where it did not. It changes what the group is protected from, so it belongs
+with the rest of the group's protection. `08-cname-cloaking.md` has the test itself, and the review
+that moved the key here from `blocking.toml` alone.
 
 `answer_ttl_seconds` stays global. A lifetime per group is a knob with no question behind it, and
 every setting in a file is something somebody has to read.

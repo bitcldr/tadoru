@@ -218,6 +218,7 @@ pub struct Blocking {
     blocked: ariadne_core::Blocked,
     answer_ttl: u32,
     block_report: bool,
+    cname_blocking: bool,
     bypass: Vec<ariadne_core::IpNet>,
 }
 
@@ -239,6 +240,7 @@ impl Default for Blocking {
             blocked: ariadne_core::Blocked::default(),
             answer_ttl: ANSWER_TTL_SECONDS,
             block_report: true,
+            cname_blocking: true,
             bypass: Vec::new(),
         }
     }
@@ -369,6 +371,15 @@ impl Blocking {
     /// Whether a TXT question about a blocked name answers with the list and the rule.
     pub fn block_report(&self) -> bool {
         self.block_report
+    }
+
+    /// Whether the names inside an answer are tested as well as the name asked for.
+    ///
+    /// The answer for every group. A group of `clients.toml` that writes its own
+    /// `cname_blocking` gets another one, the same way `blocked` works
+    /// (`08-cname-cloaking.md`).
+    pub fn cname_blocking(&self) -> bool {
+        self.cname_blocking
     }
 
     /// A client address or subnet no rule blocks.
@@ -563,6 +574,7 @@ impl Blocking {
             ));
         }
         let block_report = raw.block_report.unwrap_or(true);
+        let cname_blocking = raw.cname_blocking.unwrap_or(true);
         let bypass_text = raw.bypass.unwrap_or_default();
         if bypass_text.len() > MAX_BYPASS {
             return Err(ConfigError::invalid(
@@ -701,6 +713,7 @@ impl Blocking {
             blocked,
             answer_ttl,
             block_report,
+            cname_blocking,
             bypass,
         })
     }
@@ -1427,6 +1440,7 @@ impl From<&Blocking> for raw::Blocking {
             block_v6: checked.blocked.v6().map(|six| six.to_string()),
             answer_ttl_seconds: Some(checked.answer_ttl),
             block_report: Some(checked.block_report),
+            cname_blocking: Some(checked.cname_blocking),
             bypass: Some(checked.bypass.iter().map(ToString::to_string).collect()),
             max_source_bytes: checked.thresholds.bytes,
             max_invalid_percent: checked.thresholds.invalid_percent,
@@ -1737,6 +1751,20 @@ url = "https://lists.example.com/l.txt"
         assert!(!off.block_report());
         assert_eq!(
             raw::Blocking::from(&off).block_report,
+            Some(false),
+            "off does not read back as the default"
+        );
+    }
+
+    /// The second test is on unless the file turns it off.
+    #[test]
+    fn cname_blocking_is_on_by_default() {
+        assert!(checked("").unwrap().cname_blocking());
+        assert!(checked("cname_blocking = true").unwrap().cname_blocking());
+        let off = checked("cname_blocking = false").unwrap();
+        assert!(!off.cname_blocking());
+        assert_eq!(
+            raw::Blocking::from(&off).cname_blocking,
             Some(false),
             "off does not read back as the default"
         );

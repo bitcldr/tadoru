@@ -617,6 +617,18 @@ impl Patterns {
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
     }
+
+    /// Whether any rule here is about this query type.
+    ///
+    /// A rule with no `qtype` is about every type, so a list of ordinary rules answers `true` at
+    /// the first one. The query path asks before it refuses an answer it could not walk: a group
+    /// whose only block rules are about AAAA blocks nothing in an A query, and refusing that
+    /// query would be a refusal with no rule behind it
+    /// (`04-blocking-and-first-deploy/08-cname-cloaking.md`). Found by review.
+    #[must_use]
+    pub fn any_applies(&self, qtype: RecordType) -> bool {
+        self.held.iter().any(|held| held.rule.applies_to(qtype))
+    }
 }
 
 /// One group's pattern rules, beside the program of their revision.
