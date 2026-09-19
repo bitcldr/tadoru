@@ -602,12 +602,72 @@ rule is about one. A wider subnet that holds the whole range is the same mistake
 differently. An IPv4 link-local address, such as `169.254.1.5`, names one machine the way any
 other IPv4 address does, so this server takes it.
 
+## `zones/<zone-id>/zone.toml`: a name this server holds records for
+
+A local zone is a directory under `zones/`, and it holds two files. `zone.toml` says what the
+zone is called. `records.zone` holds the records, as a master file of the kind BIND reads.
+
+This server reads a zone and checks it, and a zone that does not read is a refused revision.
+It does not answer queries from a zone yet. Until it does, a zone you add changes no answer.
+
+```
+zones/
+  home-arpa/
+    zone.toml
+    records.zone
+```
+
+```toml
+# zones/home-arpa/zone.toml
+name = "home.arpa"
+kind = "primary"
+```
+
+| Key      | Default     | Range                          | What it does                          |
+| -------- | ----------- | ------------------------------ | ------------------------------------- |
+| `name`   |             | A domain name, not the root    | What this zone answers for. Required  |
+| `kind`   | `"primary"` | `primary`                      | Where the records are. Here, for now  |
+
+The directory name is the zone's identity, and `name` is what the zone answers for. They are
+not the same string. `home-arpa` holds `home.arpa` above, and the directory is what a rollback
+and the audit trail follow. So you can change what a zone answers for and keep its history.
+
+A directory name uses lower case letters, digits and `-`, and 40 bytes at most. Pick one that
+reads like the name: `home-arpa` for `home.arpa`.
+
+Both files are checked together, and a zone with one of the two is refused. The records cannot
+be read without the name, because every owner in the file is read against it. So adding a zone
+is one change that carries both files, and `ariadne config validate zones/home-arpa` takes the
+directory rather than either file.
+
+Every zone change this server has not applied yet is judged together, as one change. A rename is
+one zone that leaves and one that arrives, and one change carries both, so the zone survives it.
+The cost is that one zone which does not read refuses every zone change beside it, including one
+you save later. Fix that zone, or move it out of `zones/`, and the rest applies. A zone you
+deleted comes back on disk until the change goes through.
+
+A file under `zones/` that is neither `zone.toml` nor `records.zone` is refused, and so is a
+directory inside a zone. A note beside `server.toml` costs nobody an answer, and a stray file
+under `zones/` looks like a zone this server answers for. What your editor leaves behind is the
+exception: a name that starts with `.`, or ends with `~` or `.tmp`, is skipped here and
+everywhere else in the config root.
+
+The limits: 50 zones, 10,000 records in one zone, 50,000 names in one zone, and a chain of 8
+aliases. A revision past one of them is refused, and the message names the number.
+
+The name limit is the one to know about, because a zone names more than it lists. A record for
+`a.b.c.example` names `b.c.example` and `c.example` as well, so 10,000 long names reach the
+limit while the file looks small.
+
 ## Changing a file by hand
 
 Edit it, save it, and the watcher notices. A file that validates becomes the next
 revision, and the running server uses it without a restart. A file that does not validate
 is refused, the last good configuration keeps serving, and the refusal goes in the audit
 trail. [troubleshooting.md](troubleshooting.md) shows what a refusal looks like.
+
+Each file you save is its own change, and the zones are the exception. Every zone change waiting
+to be applied is one change, for the reason the zone section above gives.
 
 The command line can check a file before the server sees it, and can submit one whether or
 not the server is running. [cli.md](cli.md) has both.
