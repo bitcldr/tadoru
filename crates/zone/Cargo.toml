@@ -1,0 +1,15 @@
+[package]
+name = "zone"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Compiles an RFC 1035 master file into the zone a query is answered from, and gives the lookup its four answers. Pure: no filesystem, no async, and no cache."
+
+[dependencies]
+thiserror.workspace = true
+# A zone holds records, and a record is this crate's type. Reading a name written as text is
+# this crate's job too (`docs/04-blocking-and-first-deploy/10-local-zone-lite.md`).
+dns-proto.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,4 @@
+2$TTL 300
+@ IN SOA ns admin 1 3600 600 604800 300
+@ IN NS ns
+example.com. IN A 192.0.2.1

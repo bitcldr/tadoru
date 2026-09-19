@@ -54,11 +54,21 @@ poisons whatever caches the value downstream.
 | `message_parse` | `Message::parse` on arbitrary bytes, then write, reparse, and write again: the round trip must preserve the value and the second write must be byte-identical   | done           |
 | `write_within`  | `Message::write_within` with the limit taken from the first two input bytes: the answer must fit the limit, parse, split no record set, and reorder nothing     | done           |
 | `pipeline`      | `DnsService::handle` with the transport and the server's UDP limit taken from the input: a dropped query writes nothing, an answer parses, echoes the id and the question, and fits the budget | done |
+| `read_line`     | One line of a blocklist, in each of the formats the reader knows: a rule or a refusal, and never a panic                                                        | done           |
+| `artifact_decode` | A compiled artifact's bytes: the decoder either gives a revision or refuses, and a checksum mismatch never reads past the buffer                              | done           |
+| `zone_read`     | `Zone::read` on arbitrary text, with the apex chosen by the first byte. The lookup is then held record by record to what the zone holds, rather than to a second lookup | done           |
 
 The targets live with the crate they fuzz: `crates/dns-proto/fuzz/` for the first
-six, `crates/pipeline/fuzz/` for the last. Each is its own cargo workspace. They
-are split because the crate map forbids `dns-proto` from depending on `pipeline`,
-and a fuzz crate that reached across would invert that.
+six, then `crates/pipeline/fuzz/`, `crates/blocklist/fuzz/` and
+`crates/zone/fuzz/`. Each is its own cargo workspace. They are split because the
+crate map forbids `dns-proto` from depending on `pipeline`, and a fuzz crate that
+reached across would invert that.
+
+`zone_read` reads a file somebody typed, so its oracle has a hole the byte parsers do not. The target
+returns as soon as the reader refuses. A reader that refuses a valid file is a pass, and review found
+one such refusal by reading the code rather than by fuzzing. Closing the hole needs a second reader
+to disagree with, which is the differential work below. Until then the unit tests carry the cases
+where a valid file is at risk, one per rule the reader adds beyond syntax.
 
 `write_within` is the only target that fuzzes a writer rather than a parser, and
 it is there because the truncating writer is what the UDP path calls on every
