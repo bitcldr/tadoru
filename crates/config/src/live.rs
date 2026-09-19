@@ -20,7 +20,6 @@ use tokio::sync::watch;
 use crate::blocking::Blocking;
 use crate::clients::Checked;
 use crate::node::Node;
-use crate::patterns::GroupPatterns;
 use crate::server::Server;
 
 /// Everything the running server reads, from one generation.
@@ -56,7 +55,7 @@ pub struct Snapshot {
     /// Compiled here rather than on the query path, because a compile can fail and a query
     /// cannot refuse a revision that is already current. Validating a revision is what builds
     /// these, which is the same reason the rest of this struct is built there.
-    pub patterns: BTreeMap<GroupName, GroupPatterns>,
+    pub patterns: BTreeMap<GroupName, blocklist::GroupPatterns>,
 }
 
 impl Snapshot {
@@ -68,7 +67,7 @@ impl Snapshot {
         server: Server,
         blocking: Blocking,
         clients: Checked,
-        patterns: BTreeMap<GroupName, GroupPatterns>,
+        patterns: BTreeMap<GroupName, blocklist::GroupPatterns>,
     ) -> Self {
         Self {
             revision,

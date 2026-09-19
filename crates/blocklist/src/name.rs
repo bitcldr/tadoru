@@ -152,6 +152,94 @@ pub fn text_of(encoded: &[u8]) -> String {
     out
 }
 
+/// The same, with every byte that is not a name byte written as `%` and two hex digits.
+///
+/// This is the text a pattern rule is matched against, and [`text_of`] is not. A label off the
+/// wire can hold a dot, and `text_of` writes that dot as it is, so the two labels `ads.example`
+/// and `com` read as the three labels `ads`, `example` and `com`. One pattern then answers for
+/// two different names. A byte that is not valid UTF-8 is the same failure by another road:
+/// `text_of` writes the replacement character, so two names arrive as one text.
+///
+/// The one rule this text keeps is that every `.` in it is a label boundary and nothing else is.
+/// So a pattern that writes `\.` reads a boundary, whatever bytes a label holds. The escape is
+/// `%2e` rather than the `\.` of RFC 1035 section 5.1, because a regular expression does not
+/// read a backslash in its subject as an escape: it walks characters. It can start a match
+/// after the backslash, so `\.example\.com$` matched the escaped form of the two labels
+/// `evil.example` and `com` and answered for a name that is not under `example.com`. Review
+/// found that, and the first version of this function was the RFC form.
+///
+/// The encoding is injective, because `%` is not a name byte and so is itself encoded. Two
+/// names are never one text. The reverse does not follow, and review found the claim that it
+/// did: an escape puts hex digits into the text, so `%ad` holds the characters `a` and `d`,
+/// and a pattern spelling `ad` matches the escape of the byte `0xad`. Every readable escape
+/// has that property, because its characters come from the alphabet the text already uses.
+/// What holds is the boundary: such a match stays inside the label that holds the byte, and a
+/// pattern ending `\.example\.com$` still means that name. The cost is an escape an operator
+/// writes for a name that holds such a byte, which is a name nobody registers. See
+/// `07-regex-rules.md`.
+pub fn escaped_text_of(encoded: &[u8]) -> EscapedText {
+    let mut labels: Vec<&[u8]> = labels(encoded).collect();
+    labels.reverse();
+    let mut out = String::with_capacity(encoded.len());
+    for (at, label) in labels.iter().enumerate() {
+        if at > 0 {
+            out.push('.');
+        }
+        for byte in *label {
+            // Lower case first, the way a key is built, so a caller that hands over bytes from
+            // somewhere else reads the same text as the query path.
+            let byte = byte.to_ascii_lowercase();
+            match allowed(byte) {
+                true => out.push(char::from(byte)),
+                // Lower case hex, so the two digits are themselves name bytes and a pattern that
+                // means one of these reads the way it is written. The digits go in one at a time
+                // rather than through `format!`, which allocated a string per escaped byte.
+                // Review found that.
+                false => {
+                    out.push('%');
+                    out.push(hex(byte >> 4));
+                    out.push(hex(byte & 0x0f));
+                }
+            }
+        }
+    }
+    EscapedText(out)
+}
+
+/// One lower case hex digit of a nibble.
+///
+/// A match rather than a table lookup, so nothing here can index past the end.
+fn hex(nibble: u8) -> char {
+    char::from(match nibble {
+        0..=9 => b'0' + nibble,
+        _ => b'a' + nibble - 10,
+    })
+}
+
+/// The text a pattern rule is matched against, as [`escaped_text_of`] writes it.
+///
+/// A type of its own rather than a `String`, because [`text_of`] gives a `String` too and the
+/// two read the same for every ordinary name. A caller that passed the wrong one saw nothing
+/// wrong until a label held a dot, which is the shape of a mistake nobody finds. Review asked
+/// for it, and [`Patterns::matched`](crate::Patterns::matched) now takes this type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EscapedText(String);
+
+impl EscapedText {
+    /// The text itself, which the matcher hands to the engine.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<&str> for EscapedText {
+    /// A comparison against a literal, which is what a test writes.
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
 impl core::fmt::Display for Name {
     /// The name as somebody wrote it: outermost label first, dots between.
     fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -239,6 +327,17 @@ impl Key {
     /// The reversed length-prefixed labels.
     pub fn encoded(&self) -> &[u8] {
         &self.buffer[..self.written]
+    }
+
+    /// The text a pattern rule is matched against: outermost label first, lower case, escaped.
+    ///
+    /// The key rather than the wire name, because the key holds the name in lower case already
+    /// and a pattern is matched against the lower case form (`07-regex-rules.md`). It allocates,
+    /// so the caller builds it only where a group holds a pattern.
+    ///
+    /// [`escaped_text_of`] says what the escaping is for.
+    pub fn escaped_text(&self) -> EscapedText {
+        escaped_text_of(self.encoded())
     }
 
     /// This name and every name above it, longest first.
@@ -483,6 +582,126 @@ mod tests {
     fn a_name_prints_the_way_somebody_wrote_it() {
         assert_eq!(name("ads.example.com").to_string(), "ads.example.com");
         assert_eq!(name("_dmarc.example.com").to_string(), "_dmarc.example.com");
+    }
+
+    /// An ordinary name escapes to itself, so a pattern an operator wrote reads the same.
+    #[test]
+    fn an_ordinary_name_is_the_same_text_escaped() {
+        let key = Key::new([b"ads".as_slice(), b"example", b"com"]).expect("a name");
+        assert_eq!(key.escaped_text(), "ads.example.com");
+    }
+
+    /// A key lower-cases as it is built, so the text a pattern reads is lower case.
+    #[test]
+    fn the_escaped_text_is_lower_case() {
+        let key = Key::new([b"ADS".as_slice(), b"Example", b"COM"]).expect("a name");
+        assert_eq!(key.escaped_text(), "ads.example.com");
+    }
+
+    /// A dot inside a label is written as an escape, so two names stay two texts.
+    ///
+    /// Without this, one label of `ads.example` and one label of `com` write the same text as
+    /// the three labels `ads`, `example` and `com`, and one pattern answers for both.
+    #[test]
+    fn a_dot_inside_a_label_is_escaped() {
+        let one = Key::new([b"ads.example".as_slice(), b"com"]).expect("a name");
+        let three = Key::new([b"ads".as_slice(), b"example", b"com"]).expect("a name");
+        assert_eq!(one.escaped_text(), "ads%2eexample.com");
+        assert_eq!(three.escaped_text(), "ads.example.com");
+        assert_ne!(one.escaped_text(), three.escaped_text());
+    }
+
+    /// The only dot in the text is a label boundary, whatever a label holds.
+    ///
+    /// This is the property a pattern depends on, and the reason the escape is not the `\.` of
+    /// RFC 1035 section 5.1. A regular expression walks characters and can start a match after a
+    /// backslash, so `\.example\.com$` matched the RFC form of the two labels `evil.example` and
+    /// `com`. It must not match this form. Review found the defect.
+    #[test]
+    fn no_dot_in_the_text_is_anything_but_a_boundary() {
+        let forged = Key::new([b"evil.example".as_slice(), b"com"]).expect("a name");
+        let real = Key::new([b"evil".as_slice(), b"example", b"com"]).expect("a name");
+        let text = forged.escaped_text();
+        assert_eq!(text, "evil%2eexample.com");
+        assert_eq!(
+            text.as_str().matches('.').count(),
+            1,
+            "one boundary, one dot"
+        );
+
+        let pattern = regex::Regex::new(r"\.example\.com$").expect("a pattern");
+        assert!(
+            !pattern.is_match(text.as_str()),
+            "the forged name matched: {}",
+            text.as_str()
+        );
+        assert!(pattern.is_match(real.escaped_text().as_str()));
+    }
+
+    /// A pattern that spells hex digits matches the escape of a byte, and the boundary holds.
+    ///
+    /// The escape is readable, so its characters are characters a pattern can spell. An
+    /// operator who writes `ad` matches the byte `0xad` as well as the letters. No readable
+    /// escape avoids that, because its digits come from the alphabet of the text. What the
+    /// escaping promises is the dot, and this holds it to that promise. Review found the doc
+    /// comment claiming more.
+    #[test]
+    fn a_pattern_that_spells_hex_digits_reads_an_escape() {
+        let odd = Key::new([b"x\xadz".as_slice(), b"example", b"com"]).expect("a name");
+        assert_eq!(odd.escaped_text(), "x%adz.example.com");
+        let spelled = regex::Regex::new("ad").expect("a pattern");
+        assert!(
+            spelled.is_match(odd.escaped_text().as_str()),
+            "the escape reads as its digits, which is the residual"
+        );
+
+        let under = regex::Regex::new(r"\.example\.com$").expect("a pattern");
+        assert!(under.is_match(odd.escaped_text().as_str()));
+        let outside = Key::new([b"x\xadz.example".as_slice(), b"com"]).expect("a name");
+        assert!(
+            !under.is_match(outside.escaped_text().as_str()),
+            "a dot inside a label read as a boundary"
+        );
+    }
+
+    /// A backslash is not special in this text, and it is not a name byte either.
+    #[test]
+    fn a_backslash_is_a_byte_like_any_other() {
+        let forged = Key::new([br"ads\.example".as_slice(), b"com"]).expect("a name");
+        let real = Key::new([b"ads.example".as_slice(), b"com"]).expect("a name");
+        assert_eq!(forged.escaped_text(), "ads%5c%2eexample.com");
+        assert_eq!(real.escaped_text(), "ads%2eexample.com");
+        assert_ne!(forged.escaped_text(), real.escaped_text());
+    }
+
+    /// A byte that is not a name byte becomes two hex digits behind a `%`.
+    ///
+    /// The lossy text form writes the replacement character for a byte that is not valid UTF-8,
+    /// so two names arrive as one text. This keeps them apart.
+    #[test]
+    fn a_byte_that_is_not_a_name_byte_is_escaped() {
+        let key = Key::new([b"a\xffb".as_slice(), b"com"]).expect("a name");
+        assert_eq!(key.escaped_text(), "a%ffb.com");
+        let space = Key::new([b"a b".as_slice(), b"com"]).expect("a name");
+        assert_eq!(space.escaped_text(), "a%20b.com");
+        let two = Key::new([b"a\xfeb".as_slice(), b"com"]).expect("a name");
+        assert_ne!(
+            key.escaped_text(),
+            two.escaped_text(),
+            "two invalid bytes are two texts"
+        );
+    }
+
+    /// A `%` in a label is escaped too, which is what makes the text one name each.
+    ///
+    /// Without it the label `%2e` and the label holding a dot would write the same text, so a
+    /// pattern an operator wrote for the escape would answer for a name somebody registered.
+    #[test]
+    fn the_escape_marker_is_itself_escaped() {
+        let marker = Key::new([b"ads%2eexample".as_slice(), b"com"]).expect("a name");
+        let dot = Key::new([b"ads.example".as_slice(), b"com"]).expect("a name");
+        assert_eq!(marker.escaped_text(), "ads%252eexample.com");
+        assert_ne!(marker.escaped_text(), dot.escaped_text());
     }
 
     /// `_` is in a real name, so it is in the alphabet.
