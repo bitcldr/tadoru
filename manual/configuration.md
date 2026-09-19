@@ -343,7 +343,8 @@ name belongs in `[[block]]`.
 
 `invert = true` is the sharp one. It turns the rule inside out, so a block rule blocks every name
 the pattern does **not** match. When you mean it, that is a walled garden for one machine. When
-you do not, nothing resolves.
+you do not, nothing resolves. One group takes 8 inverted rules, because each one costs a match of
+its own on every query. A rule with no `groups` key is in every group, so it counts against each.
 
 A file this server cannot use is refused, and the last good configuration keeps serving. What
 is refused: an id that is not lower case letters, digits and hyphens, two sources with one id,
@@ -359,9 +360,12 @@ past one of the limits above. A pattern rule is refused for any of these:
 - a group name no `[[group]]` in `clients.toml` declares
 - an address where `mode` is not `address`
 - a `mode` on an allow rule, which answers nothing
+- more than 8 inverted rules in one group, counted across block rules and allow rules
+- patterns in one group that together build a program the engine calls too large
 
-Each refusal names the source, the entry, or the rule by its position.
-[troubleshooting.md](troubleshooting.md) has what to do about one.
+Each refusal names the source, the entry, or the rule by its position. The last two in the list
+above name the group instead, because they are about a group's rules together rather than about one
+rule. [troubleshooting.md](troubleshooting.md) has what to do about one.
 
 A `path` source is read from the config root, so the list is part of every revision and every
 backup, and it counts against the 4 mebibytes one configuration file holds. A list somebody
