@@ -610,8 +610,15 @@ compiled sets are a function of them.
       second form reporting one answer for every query type, and reporting a rule for a group that
       sets `blocking = false`. Both now follow the order `pipeline` answers in.
 - [x] `block_origin = "regex"` and the pattern in `block_rule`, cleared with `store_names`.
-- [ ] `manual/blocking.md` gains a section on patterns, the inversion hazard, `regex-test`, and
-      what an import refuses.
+- [x] `manual/blocking.md` gains a section on patterns, the inversion hazard, `regex-test`, and
+      what an import refuses. It names no key and no limit of its own. `manual/configuration.md`
+      holds the keys and `manual/cli.md` holds the options. A number on two pages is two numbers to
+      keep together. The section says instead where a pattern sits in the order, which is the thing
+      an operator gets wrong. Review then found four false claims in it. Every allow rule read
+      before every block rule. The second form of `regex-test` reading what the server runs. Every
+      line of an import becoming a rule. And nothing bounding an inverted rule. It also found the
+      refusal list naming the modifiers alone. A pattern this engine cannot compile and a file
+      holding no rule are refused as well.
 - [ ] The compiled sets of one revision bounded together, rather than one set at a time. The
       10 MiB limit is per set, and a revision whose groups take different rules holds one set
       per group and action. Sixty-four groups are a hundred and twenty-eight of those. Each one

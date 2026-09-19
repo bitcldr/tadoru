@@ -157,6 +157,86 @@ ariadne blocklist import allow ./allowlist.txt
 
 [cli.md](cli.md) has the rules an import follows, and what an export writes.
 
+## Blocking by shape instead of by name
+
+A `[[regex]]` rule matches a name by its shape. It is for a family of names one advertiser adds
+to every week, which a list of exact names never catches up with.
+
+```toml
+[[regex]]
+pattern = "^ad[sx]?[0-9]*\\."
+note = "the advertiser that numbers its hosts"
+```
+
+Save the file and apply it, the same as any other change. [configuration.md](configuration.md)
+has every key of a rule: the query types it applies to, the answer it carries, the groups it
+covers, and the limits one revision holds them all to.
+
+A pattern is tested last. Your own entries answer first, then the lists, then the patterns. So an
+allow entry of yours reaches no pattern at all, and a name a list blocked keeps the list's
+answer. An allow pattern still cancels a block a list found. No block answers until the allow
+half is finished, and the allow patterns are the end of that half.
+
+### Ask what a pattern does
+
+Ask before you write the rule down:
+
+```bash
+ariadne regex-test '^ad[sx]?[0-9]*\.' ads.example.com img.example.com
+```
+
+That reads no configuration file, so it answers about a pattern that is nowhere yet. Each name
+goes through the matcher a real query goes through.
+
+```bash
+ariadne regex-test --running www.example.com
+```
+
+That asks the rules of the revision the server adopted, one answer per group. Both forms are
+read-only and both work while the server answers queries. [cli.md](cli.md) has the options, the
+moment after an apply where the two differ, and what the second form leaves out.
+
+### `invert = true` is the sharp one
+
+An inverted rule fires for every name its pattern does **not** match. An inverted block rule
+therefore blocks the whole internet apart from what it matches. When you mean it, that is a
+walled garden for one machine. When you do not, it is a house with no working name.
+
+Its own keys still bound it. It reaches the groups it names and the query types it names. An
+allow entry of yours still wins, and a `bypass` client never sees it.
+
+Nothing refuses such a rule, because it is a real policy. So look at one first:
+
+```bash
+ariadne regex-test --invert '^school\.' school.example.com ads.example.com
+```
+
+### Reading in a Pi-hole regex list
+
+```bash
+# The server must be stopped for an import.
+ariadne blocklist import regex ./regex.list
+```
+
+Every line that names a pattern becomes one rule, with its `;querytype=`, `;reply=` and `;invert`
+modifiers. A blank line and a `#` comment are skipped. The server refuses the whole file rather
+than write a rule that means less than your old one did. These modifiers refuse, and each refusal
+names the line it read:
+
+- A negated query type, such as `;querytype=!A`. No rule here says "every type except this one"
+- `;querytype=OTHER`, which is a Pi-hole class of query rather than a query type
+- A query type this build does not name by word, and the message says what to write instead
+- Any `;reply=` value beyond `NXDOMAIN`, `NODATA` and `IP`
+- `;reply=IP` where `blocking.toml` names neither `block_v4` nor `block_v6`
+- Any other modifier, and a second `;querytype=` or `;reply=` on one line
+
+A pattern is refused the same way. Every rule goes through the same check `blocking.toml` goes
+through. So a Pi-hole pattern this engine cannot compile names its own line, rather than failing
+the file later. A file holding no rule at all is refused too, and that message names the file.
+
+A rule the file already holds is counted instead of added. So a second run of the same list
+changes nothing.
+
 ## What the counts mean
 
 Every pass writes one line per source:

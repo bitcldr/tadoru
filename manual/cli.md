@@ -334,6 +334,9 @@ one of them. An allow rule that matches cancels a block from either. The kill sw
 A query type is a word such as `A` or `AAAA`. For a type this build does not name by word, write
 the number form `TYPE65`. An unknown word is refused and the message names the number form.
 
+[blocking.md](blocking.md) says where a pattern sits in the order, and why an inverted rule is
+the one to look at first.
+
 ## `ariadne blocking`
 
 Turn blocking off for a while, or on again, on a server that is running.
