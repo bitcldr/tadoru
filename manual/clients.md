@@ -133,21 +133,23 @@ ones in `blocking.toml`.
 
 ## What a query is tested against
 
-Five steps, in this order. The first step that answers ends the test.
+Six steps, in this order. The first step that answers ends the test.
 
 1. The disable switch. Blocking turned off answers the query normally.
 2. The `bypass` list of `blocking.toml`, by the address that asked.
 3. The client's group. A group with `blocking = false` answers normally.
-4. Allow, narrowest first: the group's own `allow` names, then the `[[allow]]` entries at the top
+4. The two names this server answers about itself, which `canary` and `private_relay` turn on and
+   off. [blocking.md](blocking.md) has both.
+5. Allow, narrowest first: the group's own `allow` names, then the `[[allow]]` entries at the top
    of `blocking.toml`, then the allow rules inside the group's sources that carry
    `exceptions = "global"`, then the `[[regex]]` rules with `action = "allow"`.
-5. Block: the group's own `block` names, then the `[[block]]` entries at the top of
+6. Block: the group's own `block` names, then the `[[block]]` entries at the top of
    `blocking.toml`, then the group's sources in the order the group names them, then the
    `[[regex]]` rules that block.
 
 So a group's `allow` name beats a `block` entry in `blocking.toml`. That entry is what applies
 where nothing more specific does, and the group name is more specific: this name, for these
-machines. The order inside step 5 changes no answer, because a block is a block. It decides which
+machines. The order inside step 6 changes no answer, because a block is a block. It decides which
 rule the log row names, and your own entry comes before a list. A pattern rule is last in that
 order, so a row names a pattern only where no name blocked first.
 
