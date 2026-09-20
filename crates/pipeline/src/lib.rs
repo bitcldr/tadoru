@@ -157,6 +157,12 @@ pub struct Settings {
     /// Not behind an `Arc`, unlike the three tables below. It is a handful of ranges, so a
     /// revision copies less than a pointer's worth of indirection saves.
     pub recursion: ariadne_core::Recursion,
+    /// The suffixes that go to a resolver the operator chose, rather than to the ordinary upstream
+    /// list (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    ///
+    /// A name inside one of these beats a zone this build serves itself, and loses to a zone an
+    /// operator wrote. Empty in a revision that names none, which is the default.
+    pub forwards: ariadne_core::Forwards,
     /// Whether an answer from outside may point at a private address, and which names may
     /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
     ///
@@ -387,6 +393,7 @@ impl Default for Settings {
             store_clients: true,
             blocking: Blocking::default(),
             recursion: ariadne_core::Recursion::default(),
+            forwards: ariadne_core::Forwards::default(),
             rebinding: ariadne_core::Rebinding::default(),
             clients: Arc::default(),
             groups: Arc::default(),
@@ -408,6 +415,18 @@ struct Policy {
     /// until an upstream list is configured. Behind an `Arc` so every transport
     /// worker's clone shares one socket budget.
     forwarder: Option<Arc<Forwarder>>,
+    /// Each `[[forward]]` with the client that spends its destinations, in the order the file wrote
+    /// them.
+    ///
+    /// One client per suffix rather than one shared, because a `Forwarder` holds the health and the
+    /// latency of its own destinations. A router that is slow must not make a public upstream look
+    /// slow, and a shared value averages the two
+    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    ///
+    /// The entry and its client are one value rather than two lists read by the same index. Review
+    /// found the pair drifting apart without a sound: a missing client answered `None`, and the
+    /// query then fell through to a route the operator did not ask for.
+    by_suffix: Vec<(ariadne_core::Forward, Arc<Forwarder>)>,
     /// What the cache keys entries under, from the settings that decide what an
     /// answer **is** rather than how it was fetched.
     ///
@@ -450,15 +469,193 @@ impl Policy {
     /// `rebind_allow` that gains or loses a name has nothing in the cache to hide, and an edit that
     /// only reorders the list flushes nothing. Review found the earlier rule threw the cache away
     /// for a reordered list (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// The whole map from suffix to destination is part of that identity, not only the ordinary
+    /// list. Two destinations can answer one name differently, which is what a router answering for
+    /// `home.lan` means, so an answer fetched under the old map is not an answer under the new one.
+    /// A change to one entry therefore moves the generation and the answers cached under the old
+    /// map stop being found, which is the property ADR-004 buys
+    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
     fn cache_generation_after(running: &Self, settings: &Settings) -> Generation {
         let protection_arrived = !running.settings.rebinding.is_on() && settings.rebinding.is_on();
+        // The map rather than the list, so writing the same entries in another order keeps the
+        // cache. A route is decided by the longest matching suffix, which no order changes, and
+        // throwing the cache away for an edit that changed nothing is what review found for
+        // `rebind_allow` in feature 11.
+        //
+        // `rebind_protection` is in the key as well, because it decides what is stored. An entry
+        // the cache took while a suffix was exempt is an answer the check refuses once the exemption
+        // goes, and a lookup reads the cache without reading the rule. That is the same reason the
+        // global setting moves it. `dnssec` is not in the key: nothing reads it yet, so it cannot
+        // change an answer, and phase 07 adds it when that stops being true.
+        let map_of = |settings: &Settings| {
+            let mut entries: Vec<(String, Vec<std::net::SocketAddr>, bool)> = settings
+                .forwards
+                .iter()
+                .map(|forward| {
+                    (
+                        forward.suffix().to_string(),
+                        forward.to(),
+                        forward.rebind_protection(),
+                    )
+                })
+                .collect();
+            entries.sort();
+            entries
+        };
         if running.settings.forwarding.upstreams == settings.forwarding.upstreams
+            && map_of(&running.settings) == map_of(settings)
             && !protection_arrived
         {
             return running.cache_generation;
         }
         Generation::new(running.cache_generation.value().wrapping_add(1))
     }
+
+    /// The forward for this name, and the client that spends its destinations.
+    ///
+    /// `None` for a name no suffix covers, which is every name in a revision that writes no
+    /// `[[forward]]`. The two come from one place in the file, so a set and its clients cannot
+    /// drift apart without this answering `None` and the name going to the ordinary list.
+    fn forward_for(&self, name: &Name<'_>) -> Option<(&ariadne_core::Forward, &Arc<Forwarder>)> {
+        // The rule lives in `Forwards::for_name`, which is where it is written and tested. This
+        // pairs its answer with the client built for that entry.
+        //
+        // The pair is always there: `build_suffix_forwarders` maps over these same entries, one
+        // client each. If it were not, this answers `None`, the name goes to the ordinary upstream
+        // list, and the recursion gate stays right, because both readers ask this one function.
+        let (_, forward) = self.settings.forwards.for_name(name)?;
+        self.by_suffix
+            .iter()
+            .find(|(same, _)| same.suffix() == forward.suffix())
+            .map(|(same, forwarder)| (same, forwarder))
+    }
+
+    /// Whether this server forwards anything at all.
+    ///
+    /// The ordinary upstream list, or one `[[forward]]`. A server with a forward and no
+    /// `forwarders` does recursion for the names of that suffix, so it offers recursion and the RA
+    /// bit has to say so. Review found both answer paths reading the ordinary list alone
+    /// (`12-reverse-forwarding.md`).
+    fn forwards_anything(&self) -> bool {
+        self.forwarder.is_some() || !self.by_suffix.is_empty()
+    }
+
+    /// What answers this name: the four classes of `12-reverse-forwarding.md`, in their order.
+    ///
+    /// One walk and one rule, because two readers need the answer. The routing step needs to know
+    /// where to go, and the policy step needs to know whether going there is work done for the
+    /// client. A second copy of the order in one of the two is a server that refuses a client for a
+    /// name it would have answered locally, or the reverse.
+    fn route(&self, name: &Name<'_>) -> Route<'_> {
+        if let Some(zone) = self
+            .settings
+            .zones
+            .covering_in(name, zone::Origin::Operator)
+        {
+            return Route::Zone(zone);
+        }
+        if let Some((_, forwarder)) = self.forward_for(name) {
+            return Route::Forwarded(forwarder);
+        }
+        match self.settings.zones.covering_in(name, zone::Origin::BuiltIn) {
+            Some(zone) => Route::Zone(zone),
+            None => Route::Upstream,
+        }
+    }
+}
+
+/// What answers one name.
+///
+/// A zone covers the two zone classes, because the difference between them is which one wins and
+/// the answer is built the same way from either.
+#[derive(Debug)]
+enum Route<'p> {
+    /// A zone this server holds, whoever put it there.
+    Zone(&'p zone::Zone),
+    /// A suffix an operator sends somewhere, with the client that spends its destinations.
+    ///
+    /// The entry itself is not here. `Policy::forward_for` answers with it, which is what phase 07
+    /// reads `dnssec` and `note` through, and the suffix travels on the [`Forwarder`] because that
+    /// is what names it in a log line.
+    Forwarded(&'p Arc<Forwarder>),
+    /// The ordinary upstream list, which is every name nothing above covers.
+    Upstream,
+}
+
+impl Route<'_> {
+    /// Whether answering this way means asking somebody else.
+    ///
+    /// A zone is data on this machine, so answering from one costs nothing and hides nothing. The
+    /// other two are work done for whoever asked, which is what the recursion list decides about.
+    /// Asking a router on a client's behalf is still work done for them
+    /// (`11-first-deploy-safety.md`).
+    fn asks_elsewhere(&self) -> bool {
+        matches!(self, Self::Forwarded(_) | Self::Upstream)
+    }
+}
+
+/// Build one forwarder per `[[forward]]`, keeping the latency history where it still holds.
+///
+/// `running` is the policy in force, and a suffix keeps its history when the same suffix is still
+/// there with the same destinations. The history is measured against the destinations, the alpha
+/// and the timeout, which is what [`DnsService::reload`] compares for the ordinary list.
+///
+/// Matched by suffix rather than by place in the file. An entry added above another one moves every
+/// place below it, and the history belongs to the destinations rather than to a line number.
+fn build_suffix_forwarders(
+    settings: &Settings,
+    running: Option<&Policy>,
+) -> Vec<(ariadne_core::Forward, Arc<Forwarder>)> {
+    settings
+        .forwards
+        .iter()
+        .map(|forward| {
+            // One `Upstream` per address rather than one holding them all. The resolver budgets its
+            // attempts by upstream count and measures health per upstream, so a single one would
+            // leave every address past the retry budget untried and would average them into one
+            // number. Review found that: `to = [a, b, c]` never reached `c`.
+            let upstreams: Vec<Upstream> = forward
+                .to()
+                .into_iter()
+                .map(|socket| Upstream {
+                    protocol: resolver::UpstreamProtocol::Udp,
+                    addresses: vec![resolver::UpstreamAddress::plain(socket)],
+                })
+                .collect();
+            let forwarding = Forwarding {
+                upstreams,
+                resolution: settings.forwarding.resolution.clone(),
+                latency_alpha: settings.forwarding.latency_alpha,
+            };
+            let keep = running.and_then(|running| {
+                // The entry with this exact suffix, rather than the one a lookup would answer with.
+                // A shorter suffix covering this one is a different entry with its own destinations.
+                let (same, held) = running
+                    .by_suffix
+                    .iter()
+                    .find(|(same, _)| same.suffix() == forward.suffix())?;
+                if same.to() != forward.to() {
+                    return None;
+                }
+                if running.settings.forwarding.latency_alpha != settings.forwarding.latency_alpha
+                    || running.settings.forwarding.resolution.upstream_timeout()
+                        != settings.forwarding.resolution.upstream_timeout()
+                {
+                    return None;
+                }
+                Some(held.as_ref())
+            });
+            let client = Arc::new(Forwarder {
+                suffix: Some(forward.suffix().clone()),
+                exempt: match forward.rebind_protection() {
+                    true => None,
+                    false => Some(forward.suffix().clone()),
+                },
+                ..forwarder_of(&forwarding, keep)
+            });
+            (forward.clone(), client)
+        })
+        .collect()
 }
 
 /// Everything the forwarding path is configured with.
@@ -498,22 +695,47 @@ fn build_forwarder(forwarding: &Forwarding, keep: Option<&Forwarder>) -> Option<
         // unchanged list: dropping the forwarder is the change.
         return None;
     }
+    Some(Arc::new(forwarder_of(forwarding, keep)))
+}
+
+/// The forwarder itself, for a caller that already knows there is something to forward to.
+///
+/// Split out of [`build_forwarder`] so the per-suffix path needs no `Option`. A `[[forward]]`
+/// always names a destination, because `config` refuses one without, so there is no empty case to
+/// answer for and a fallback there would be dead code beside a second copy of this.
+fn forwarder_of(forwarding: &Forwarding, keep: Option<&Forwarder>) -> Forwarder {
     let health = match keep {
         Some(old) => Arc::clone(&old.health),
         None => Arc::new(
             UpstreamHealth::new(&forwarding.upstreams).with_alpha(forwarding.latency_alpha),
         ),
     };
-    Some(Arc::new(Forwarder {
+    Forwarder {
+        suffix: None,
+        exempt: None,
         resolution: forwarding.resolution.clone(),
         upstreams: forwarding.upstreams.clone(),
         health,
-    }))
+    }
 }
 
 /// The upstream list and the policy for spending it.
 #[derive(Debug)]
 struct Forwarder {
+    /// The `[[forward]]` suffix this client belongs to, or `None` for the ordinary upstream list.
+    ///
+    /// A log line names it, because a router that stops answering makes every name under its suffix
+    /// SERVFAIL, and a line without it sends an operator to the wrong upstream
+    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    suffix: Option<Name<'static>>,
+    /// The subtree the rebinding check skips for an answer from this client.
+    ///
+    /// `Some` only where the entry set `rebind_protection = false`, so a forward is as guarded as
+    /// the ordinary list until an operator says otherwise. It is the suffix rather than a flag,
+    /// because the check skips the names of that subtree and still reads every other name in the
+    /// same answer. Review found a flag exempting the whole answer, which let one reply from the
+    /// destination put a private address in the cache under any name at all.
+    exempt: Option<Name<'static>>,
     resolution: Resolution,
     upstreams: Vec<Upstream>,
     /// How fast each of them has been answering. Read on every query and
@@ -551,6 +773,7 @@ impl DnsService {
                 cache_generation: Policy::FIRST_CACHE_GENERATION,
                 settings,
                 forwarder: None,
+                by_suffix: Vec::new(),
                 asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             })),
             queries: None,
@@ -647,6 +870,7 @@ impl DnsService {
             revision: running.revision,
             cache_generation: Policy::cache_generation_after(&running, &settings),
             forwarder: build_forwarder(&settings.forwarding, None),
+            by_suffix: build_suffix_forwarders(&settings, None),
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             settings,
         }));
@@ -688,6 +912,9 @@ impl DnsService {
                     == settings.forwarding.resolution.upstream_timeout()
         });
         let forwarder = build_forwarder(&settings.forwarding, unchanged.map(Arc::as_ref));
+        // The same rule per suffix, matched by suffix rather than by place in the file
+        // (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+        let by_suffix = build_suffix_forwarders(&settings, Some(&running));
 
         let cache_generation = Policy::cache_generation_after(&running, &settings);
 
@@ -695,6 +922,7 @@ impl DnsService {
             revision,
             settings,
             forwarder,
+            by_suffix,
             cache_generation,
             // One map per policy. Carrying it while the upstream list was
             // unchanged looked like a saving and let a query under new timeouts
@@ -864,7 +1092,7 @@ impl DnsService {
             // resolve for. Saying so is what tells a client it can ask us for names we do not
             // own, so a client outside the list reads a clear bit rather than an offer this
             // server refuses a moment later (`11-first-deploy-safety.md`).
-            .with_recursion_available(policy.forwarder.is_some() && recursion);
+            .with_recursion_available(policy.forwards_anything() && recursion);
 
         // Finalize. A message we cannot serialize is a bug on our side, so the
         // client gets SERVFAIL rather than silence.
@@ -1082,8 +1310,13 @@ impl DnsService {
         // nothing for this. `Policy::Applied` is the row for both, the same as the protocol
         // refusals above: no rule of the blocking policy was skipped for this client, and
         // `manual/query-log.md` says what `applied` covers.
+        //
+        // A suffix forward is on the asking side of this gate, not the zone side. A forward for a
+        // reverse name beats the zone this build serves, so the query leaves the machine, and
+        // asking a router on a stranger's behalf is work done for them
+        // (`12-reverse-forwarding.md`). `Policy::route` is the one place that order is written.
         if !recursion {
-            if policy.settings.zones.covering(&question.name).is_none() {
+            if policy.route(&question.name).asks_elsewhere() {
                 counter!(
                     telemetry::REFUSED,
                     "reason" => telemetry::REFUSED_RECURSION,
@@ -1136,9 +1369,13 @@ impl DnsService {
         let question = &request.questions[0];
         // A transfer never arrives here: the policy step above refuses it with the other protocol
         // refusals.
-        match policy.settings.zones.covering(&question.name) {
-            Some(zone) => self.answer_in_zone(request, zone, policy, recursion).await,
-            None => self.ask_elsewhere(request, policy).await,
+        match policy.route(&question.name) {
+            Route::Zone(zone) => self.answer_in_zone(request, zone, policy, recursion).await,
+            Route::Forwarded(forwarder) => {
+                let forwarder = Arc::clone(forwarder);
+                self.ask_elsewhere(request, policy, Some(forwarder)).await
+            }
+            Route::Upstream => self.ask_elsewhere(request, policy, None).await,
         }
     }
 
@@ -1210,12 +1447,17 @@ impl DnsService {
                     };
                     let target = target.clone();
                     answer.push(alias.clone());
-                    match policy.settings.zones.covering(&target) {
-                        Some(next) => {
+                    // The same four classes the question's own name went through. A target a
+                    // forward covers leaves this walk even where a zone this build serves holds
+                    // it, because a forward beats that zone (`12-reverse-forwarding.md`). Review
+                    // of the first draft found `Zones::covering` here, which sent such a target
+                    // into the empty served zone instead of to the destination the operator named.
+                    match policy.route(&target) {
+                        Route::Zone(next) => {
                             holder = next;
                             name = target;
                         }
-                        None => {
+                        Route::Forwarded(_) | Route::Upstream => {
                             return self
                                 .chase_outside(request, answer, target, policy, recursion)
                                 .await;
@@ -1235,8 +1477,9 @@ impl DnsService {
     /// it takes what that path takes: the deadline of the request that caused it, because this
     /// runs inside the caller's timeout, and the forwarder of the revision the query is being
     /// answered under. The recursion access list of `11-first-deploy-safety.md` applies here for
-    /// the same reason, and the forwarded suffixes of `12-reverse-forwarding.md` will when that
-    /// feature lands: the chase is an ordinary query and not a path beside one.
+    /// the same reason, and so do the forwarded suffixes of `12-reverse-forwarding.md`: the chase is
+    /// an ordinary query and not a path beside one. So the destination is the one the target's own
+    /// suffix names, which is not always the one the question's name would have used.
     ///
     /// One query, not a loop. The forwarder returns the whole chain it followed, so there is no
     /// hop to count here. The local hops are bounded where the revision is checked.
@@ -1264,7 +1507,14 @@ impl DnsService {
         recursion: bool,
     ) -> Answer<'a> {
         let question = &request.questions[0];
-        let Some(forwarder) = policy.forwarder.clone() else {
+        // The destination the target's own suffix names, and the ordinary list otherwise. The chase
+        // is an ordinary query rather than a path beside one, so an alias into a forwarded suffix
+        // goes where that suffix says (`12-reverse-forwarding.md`).
+        let chosen = policy
+            .forward_for(&target)
+            .map(|(_, forwarder)| Arc::clone(forwarder))
+            .or_else(|| policy.forwarder.clone());
+        let Some(forwarder) = chosen else {
             return Answer::authoritative(aliases);
         };
         if !request.flags.recursion_desired() || !recursion {
@@ -1305,9 +1555,16 @@ impl DnsService {
     /// function (`11-first-deploy-safety.md`). A cached answer is guarded as much as a fetched
     /// one: it is the same work with the cost already paid, and handing it to a stranger answers a
     /// question they had no right to ask. Both come through here, so one gate above covers both.
-    async fn ask_elsewhere<'a>(&self, request: &Message<'a>, policy: &Arc<Policy>) -> Answer<'a> {
-        // Not a name we hold. Ask somebody who might, if we were given anybody to ask.
-        let Some(forwarder) = policy.forwarder.clone() else {
+    async fn ask_elsewhere<'a>(
+        &self,
+        request: &Message<'a>,
+        policy: &Arc<Policy>,
+        suffix: Option<Arc<Forwarder>>,
+    ) -> Answer<'a> {
+        // The forwarder of this name's suffix, where it has one, and the ordinary list otherwise.
+        // A suffix that names a destination is never NXDOMAIN for want of somewhere to ask, even on
+        // a server with an empty `forwarders` (`12-reverse-forwarding.md`).
+        let Some(forwarder) = suffix.or_else(|| policy.forwarder.clone()) else {
             return Answer::code(Rcode::NXDOMAIN);
         };
 
@@ -1753,7 +2010,7 @@ impl DnsService {
         policy: Arc<Policy>,
     ) -> Answer<'static> {
         let answer = forwarder.forward(request).await;
-        match self.rebound(request, &answer, &policy) {
+        match self.rebound(request, &answer, &policy, forwarder) {
             Rebound::Ordinary => {}
             Rebound::Refused(refusal) => return refusal,
             // An answer the allow list covers goes to the clients that asked and no further. The
@@ -1811,7 +2068,13 @@ impl DnsService {
     ///
     /// The refusal carries no records and is remembered nowhere, so the next query reaches a
     /// corrected upstream. The cost of the rule is one forwarded query per client that asks.
-    fn rebound(&self, request: &Request<'_>, answer: &Answer<'_>, policy: &Policy) -> Rebound {
+    fn rebound(
+        &self,
+        request: &Request<'_>,
+        answer: &Answer<'_>,
+        policy: &Policy,
+        forwarder: &Forwarder,
+    ) -> Rebound {
         let rebinding = &policy.settings.rebinding;
         if !rebinding.is_on() {
             return Rebound::Ordinary;
@@ -1838,8 +2101,17 @@ impl DnsService {
             Cut::Ended => ariadne_core::Reach::Walked(&chain.targets),
             Cut::TooLong | Cut::Ambiguous | Cut::Rewritten => ariadne_core::Reach::Unknown,
         };
-        let Some((record, address)) = rebinding.inside(&request.question, reach, &answer.records)
-        else {
+        // The subtree this destination is allowed to answer private addresses for, and `None` for
+        // every other query. A `[[forward]]` to a resolver on this network exists to answer those,
+        // and an entry says so with `rebind_protection = false`. The names of that subtree pass and
+        // every other name in the same answer is still read, so one answer cannot carry a private
+        // address for a name nobody forwarded (`12-reverse-forwarding.md`).
+        let Some((record, address)) = rebinding.inside(
+            &request.question,
+            reach,
+            &answer.records,
+            forwarder.exempt.as_ref(),
+        ) else {
             return Rebound::Ordinary;
         };
         if rebinding.allows(&request.question.name) {
@@ -1898,7 +2170,7 @@ impl DnsService {
         // recursion because one answer failed to serialize.
         response.flags = response
             .flags
-            .with_recursion_available(policy.forwarder.is_some());
+            .with_recursion_available(policy.forwards_anything());
         response
     }
 }
@@ -1952,7 +2224,13 @@ impl Forwarder {
                 }
             }
             Err(error) => {
-                tracing::debug!(%error, "forwarding failed");
+                // The suffix, where this client belongs to one. A router that went quiet makes
+                // every name under its suffix fail, and a line naming no suffix reads as the
+                // ordinary upstream list going down (`12-reverse-forwarding.md`).
+                match &self.suffix {
+                    Some(suffix) => tracing::debug!(%error, %suffix, "forwarding failed"),
+                    None => tracing::debug!(%error, "forwarding failed"),
+                }
                 counter!(telemetry::FORWARD_FAILURES, "reason" => error.label()).increment(1);
                 let mut answer = Answer::code(Rcode::SERVFAIL);
                 answer.failed = true;
@@ -7481,6 +7759,617 @@ mod tests {
             .handle(query, context(Transport::Udp), &mut out)
             .await;
         (response, out)
+    }
+
+    /// A fake upstream, with the address a `[[forward]]` names it by.
+    ///
+    /// The same server `fake_upstream` makes, answering with a fixed address, and the socket it
+    /// listens on. A forward names a destination rather than an `Upstream`, so a test that points
+    /// one at this server needs the address.
+    async fn fake_router(address: [u8; 4]) -> (std::net::SocketAddr, Upstream) {
+        let upstream = fake_upstream(address).await;
+        let socket = upstream.addresses[0].socket;
+        (socket, upstream)
+    }
+
+    /// One `[[forward]]`, as `config` would have checked it, with the rebinding check on.
+    fn forward_to(suffix: &str, to: std::net::SocketAddr) -> ariadne_core::Forward {
+        ariadne_core::Forward::new(
+            Name::from_text(suffix).expect("a suffix this test wrote"),
+            to,
+            Vec::new(),
+            ariadne_core::Dnssec::default(),
+            true,
+        )
+    }
+
+    /// The same, with the rebinding check off, which is what a forward to a router carries.
+    fn forward_to_router(suffix: &str, to: std::net::SocketAddr) -> ariadne_core::Forward {
+        ariadne_core::Forward::new(
+            Name::from_text(suffix).expect("a suffix this test wrote"),
+            to,
+            Vec::new(),
+            ariadne_core::Dnssec::default(),
+            false,
+        )
+    }
+
+    /// A service with these forwards, these zones, and this ordinary upstream list.
+    fn forwarding_suffixes(
+        zones: Arc<zone::Zones>,
+        forwards: Vec<ariadne_core::Forward>,
+        upstreams: Vec<Upstream>,
+    ) -> DnsService {
+        let service = service().with_upstreams(upstreams);
+        let settings = Settings {
+            zones,
+            forwards: ariadne_core::Forwards::of(forwards),
+            recursion: everybody(),
+            ..settings_of(&service)
+        };
+        service.built_with(settings)
+    }
+
+    /// A name inside a forwarded suffix goes to that suffix's destination and nowhere else.
+    ///
+    /// The ordinary upstream answers a different address, so the answer says which one was asked.
+    /// An empty ordinary list would prove less: the name has to reach the router rather than merely
+    /// fail to reach anybody else.
+    #[tokio::test]
+    async fn a_name_in_a_forwarded_suffix_goes_to_its_own_destination() {
+        let (router, _keep) = fake_router([198, 51, 100, 42]).await;
+        let ordinary = fake_upstream([203, 0, 113, 7]).await;
+        let service = forwarding_suffixes(
+            zoned(),
+            vec![forward_to("home.lan", router)],
+            vec![ordinary],
+        );
+
+        let query = query_for(b"\x06tablet\x04home\x03lan\x00", RecordType::A);
+        let mut out = Vec::new();
+        let response = service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(response, Response::Answered);
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.rcode(), Rcode::NOERROR, "{message:?}");
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A([198, 51, 100, 42].into()),
+            "the router answered, not the ordinary upstream"
+        );
+        assert!(
+            !message.flags.authoritative(),
+            "a forwarded answer is somebody else's"
+        );
+
+        // And a name outside every suffix still goes to the ordinary list.
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.answers[0].rdata, RData::A([203, 0, 113, 7].into()));
+    }
+
+    /// A router on this network, counting the queries it answered.
+    ///
+    /// The count is what proves a second query was a cache hit rather than a second exchange.
+    async fn counting_router(address: [u8; 4]) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.answers.push(Record {
+                    name: query.questions[0].name.clone().into_owned(),
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::A(address.into()),
+                });
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        (local, asked)
+    }
+
+    /// `rebind_protection = false` on a forward lets that suffix answer private addresses.
+    ///
+    /// This is the case the feature exists for: the router answers `192.168.1.42` for a name it
+    /// handed out, and an answer pointing at a private address is what the check refuses. Three
+    /// assertions, because the exemption has three edges (`12-reverse-forwarding.md`).
+    ///
+    /// The answer is cached, which the request count proves rather than assumes. Review found the
+    /// first version of this test passing with the caching removed.
+    #[tokio::test]
+    async fn a_forward_that_turns_the_rebinding_check_off_answers_private_addresses() {
+        let (router, asked) = counting_router([192, 168, 1, 42]).await;
+        let service = forwarding_suffixes(
+            zoned(),
+            vec![forward_to_router("home.lan", router)],
+            Vec::new(),
+        );
+        assert!(
+            service.policy.load().settings.rebinding.is_on(),
+            "the setting itself is on, which is the default"
+        );
+
+        let query = query_for(b"\x06tablet\x04home\x03lan\x00", RecordType::A);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.rcode(), Rcode::NOERROR, "{message:?}");
+        assert_eq!(message.answers[0].rdata, RData::A([192, 168, 1, 42].into()));
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+
+        // The second query is a cache hit, so the router is not asked again.
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.answers[0].rdata, RData::A([192, 168, 1, 42].into()));
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the exempt answer was cached, not served and dropped"
+        );
+    }
+
+    /// The same suffix with `rebind_protection` left on is refused, which is the default.
+    #[tokio::test]
+    async fn a_forward_that_keeps_the_rebinding_check_refuses_a_private_answer() {
+        let (router, _keep) = counting_router([192, 168, 1, 42]).await;
+        let service =
+            forwarding_suffixes(zoned(), vec![forward_to("home.lan", router)], Vec::new());
+
+        let query = query_for(b"\x06tablet\x04home\x03lan\x00", RecordType::A);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(
+            Message::parse(&out).unwrap().rcode(),
+            Rcode::SERVFAIL,
+            "a forward is as guarded as the ordinary list until an operator says otherwise"
+        );
+    }
+
+    /// The exemption stops at the edge of its suffix.
+    ///
+    /// The destination answers a chain that leaves the suffix and ends at a private address. The
+    /// name at the end is not one the operator forwarded, so it is refused, and nothing about it
+    /// reaches the cache. Without this edge, one reply from the router could put a private address
+    /// under any name at all, and a later direct query for that name would read it.
+    #[tokio::test]
+    async fn the_exemption_does_not_reach_a_name_outside_the_suffix() {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let asked = query.questions[0].name.clone().into_owned();
+                let target = Name::from_text("elsewhere.example.com").expect("a name");
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.answers.push(Record {
+                    name: asked,
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::Cname(target.clone()),
+                });
+                reply.answers.push(Record {
+                    name: target,
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::A([192, 168, 1, 1].into()),
+                });
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        let service = forwarding_suffixes(
+            zoned(),
+            vec![forward_to_router("home.lan", local)],
+            Vec::new(),
+        );
+
+        let query = query_for(b"\x06tablet\x04home\x03lan\x00", RecordType::A);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(
+            Message::parse(&out).unwrap().rcode(),
+            Rcode::SERVFAIL,
+            "the private address is for a name outside the suffix"
+        );
+    }
+
+    /// The longest matching suffix decides, whichever order the file wrote the two entries in.
+    #[tokio::test]
+    async fn the_longest_forwarded_suffix_wins() {
+        let (specific, _keep) = fake_router([198, 51, 100, 42]).await;
+        let (general, _keep) = fake_router([198, 51, 100, 43]).await;
+        let deep = forward_to("iot.home.lan", specific);
+        let shallow = forward_to("home.lan", general);
+
+        for forwards in [
+            vec![deep.clone(), shallow.clone()],
+            vec![shallow, deep.clone()],
+        ] {
+            let service = forwarding_suffixes(zoned(), forwards, Vec::new());
+            let query = query_for(b"\x04lamp\x03iot\x04home\x03lan\x00", RecordType::A);
+            let mut out = Vec::new();
+            service
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await;
+            let message = Message::parse(&out).unwrap();
+            assert_eq!(
+                message.answers[0].rdata,
+                RData::A([198, 51, 100, 42].into()),
+                "the deeper suffix answered"
+            );
+        }
+    }
+
+    /// An alias out of a local zone into a forwarded suffix goes to that suffix's destination.
+    ///
+    /// The chase is an ordinary query, so it takes the four classes the question's own name took.
+    /// The zone holds `away IN CNAME outside.example.com.`, and a forward for `example.com` has to
+    /// answer the chase rather than the ordinary upstream list.
+    #[tokio::test]
+    async fn an_alias_into_a_forwarded_suffix_is_chased_to_its_destination() {
+        let (router, _keep) = fake_router([198, 51, 100, 42]).await;
+        let ordinary = fake_upstream([203, 0, 113, 7]).await;
+        let service = forwarding_suffixes(
+            zoned(),
+            vec![forward_to("example.com", router)],
+            vec![ordinary],
+        );
+
+        let query = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.rcode(), Rcode::NOERROR, "{message:?}");
+        // The alias, then the address the forward's destination gave for the target.
+        assert_eq!(message.answers.len(), 2);
+        assert!(matches!(message.answers[0].rdata, RData::Cname(_)));
+        assert_eq!(
+            message.answers[1].rdata,
+            RData::A([198, 51, 100, 42].into()),
+            "the destination of the target's suffix answered"
+        );
+    }
+
+    /// The four classes hold their order, in one test, over one revision.
+    ///
+    /// An operator's zone beats a forward for a name inside it. A forward beats the reverse zone
+    /// this build serves. And a name nothing covers goes to the ordinary list. The zone is
+    /// `example.test`, the forward is the reverse of `10.0.0.0/8`, and the ordinary upstream answers
+    /// everything else.
+    #[tokio::test]
+    async fn the_four_classes_answer_in_their_order() {
+        let (router, _keep) = fake_router([198, 51, 100, 42]).await;
+        let ordinary = fake_upstream([203, 0, 113, 7]).await;
+        // The built-in reverse zones are in this set, because class 3 is one of them.
+        let mine = "$TTL 300\n\
+                    @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @   IN NS  ns.example.test.\n\
+                    nas IN A   192.168.1.10\n";
+        let service = forwarding_suffixes(
+            served_zones_from(&[("example-test", "example.test.", mine)]),
+            vec![
+                forward_to("10.in-addr.arpa", router),
+                forward_to("example.test", router),
+            ],
+            vec![ordinary],
+        );
+
+        // Class 1: the operator's own zone, for a name a forward does cover. The second entry
+        // overlaps the zone on purpose, which `config` refuses and this settings value can hold, so
+        // the assertion is about the order rather than about there being nothing to order.
+        let query = query_for(b"\x03nas\x07example\x04test\x00", RecordType::A);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.answers[0].rdata, RData::A([192, 168, 1, 10].into()));
+        assert!(message.flags.authoritative(), "the zone is this server's");
+
+        // Class 2: the forward, for a reverse name the built-in zone also covers.
+        let query = query_for(
+            b"\x015\x010\x010\x0210\x07in-addr\x04arpa\x00",
+            RecordType::A,
+        );
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A([198, 51, 100, 42].into()),
+            "the forward beat the zone this build serves"
+        );
+
+        // Class 3: the built-in zone, for a reverse name no forward covers.
+        let query = query_for(
+            b"\x015\x011\x03168\x03192\x07in-addr\x04arpa\x00",
+            RecordType::PTR,
+        );
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.rcode(), Rcode::NXDOMAIN, "an empty served zone");
+        assert!(message.answers.is_empty());
+
+        // Class 4: the ordinary list, for a name nothing else covers.
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.answers[0].rdata, RData::A([203, 0, 113, 7].into()));
+    }
+
+    /// A client outside the recursion list is refused for a forwarded name.
+    ///
+    /// The name is the reverse of a private address, which a zone this build serves covers. Under
+    /// the rule feature 11 wrote, a name a zone covers passes the gate. A forward takes the query
+    /// off this machine, so the gate has to close: asking a router for a stranger is work done for
+    /// them (`12-reverse-forwarding.md`).
+    #[tokio::test]
+    async fn a_client_outside_the_list_is_refused_for_a_forwarded_name() {
+        let (router, _keep) = fake_router([198, 51, 100, 42]).await;
+        let service = service();
+        let settings = Settings {
+            zones: zoned(),
+            forwards: ariadne_core::Forwards::of(vec![forward_to("10.in-addr.arpa", router)]),
+            recursion: ariadne_core::Recursion::default(),
+            ..settings_of(&service)
+        };
+        let service = service.built_with(settings);
+        let query = query_for(
+            b"\x015\x010\x010\x0210\x07in-addr\x04arpa\x00",
+            RecordType::PTR,
+        );
+
+        // A stranger on the internet, for the same name.
+        let outside = QueryContext {
+            client: "198.51.100.7:53535".parse().expect("valid address"),
+            ..context(Transport::Udp)
+        };
+        let mut out = Vec::new();
+        service.handle(&query, outside, &mut out).await;
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(
+            message.rcode(),
+            Rcode::REFUSED,
+            "a forward sends the query off this machine"
+        );
+
+        // The same name, for a client of the house, reaches the router.
+        let inside = QueryContext {
+            client: "10.0.0.5:53535".parse().expect("valid address"),
+            ..context(Transport::Udp)
+        };
+        let mut out = Vec::new();
+        service.handle(&query, inside, &mut out).await;
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOERROR);
+    }
+
+    /// A query with RD clear is not forwarded, whatever suffix it names.
+    ///
+    /// That client asked for this server's own data alone, and a forward is somebody else's.
+    #[tokio::test]
+    async fn a_query_with_no_recursion_desired_is_not_forwarded() {
+        let (router, _keep) = fake_router([198, 51, 100, 42]).await;
+        let service =
+            forwarding_suffixes(zoned(), vec![forward_to("home.lan", router)], Vec::new());
+
+        let mut query = query_for(b"\x06tablet\x04home\x03lan\x00", RecordType::A);
+        query[2] = 0x00; // RD clear
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::REFUSED);
+    }
+
+    /// A destination that does not answer is SERVFAIL, and the log line names the suffix.
+    ///
+    /// The address is one nothing listens on, so the resolution spends its deadline. The service
+    /// carries a short one, or the test waits the default four seconds.
+    #[tokio::test]
+    async fn a_forward_whose_destination_is_silent_is_servfail() {
+        let silent: std::net::SocketAddr = "127.0.0.1:1".parse().expect("an address");
+        let service = service();
+        let settings = Settings {
+            zones: zoned(),
+            forwards: ariadne_core::Forwards::of(vec![forward_to("home.lan", silent)]),
+            recursion: everybody(),
+            forwarding: Forwarding {
+                resolution: Resolution::new(
+                    resolver::UpstreamClient::new().with_timeout(Duration::from_millis(100)),
+                    resolver::RetryPolicy {
+                        deadline: Duration::from_millis(300),
+                        max_retries: 0,
+                        ..resolver::RetryPolicy::default()
+                    },
+                ),
+                ..Forwarding::to(Vec::new())
+            },
+            ..settings_of(&service)
+        };
+        let service = service.built_with(settings);
+
+        let query = query_for(b"\x06tablet\x04home\x03lan\x00", RecordType::A);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        assert_eq!(
+            Message::parse(&out).unwrap().rcode(),
+            Rcode::SERVFAIL,
+            "a router that does not answer is not NXDOMAIN"
+        );
+        // The field the log line names. This reads the value rather than the line, because
+        // capturing a `tracing` event needs a subscriber this crate's tests do not install. A
+        // forwarder with no suffix would log the ordinary upstream list going down instead.
+        let policy = service.policy.load();
+        let name = Name::from_text("tablet.home.lan").expect("a name");
+        let (_, forwarder) = policy.forward_for(&name).expect("the suffix covers it");
+        assert_eq!(
+            forwarder.suffix.as_ref(),
+            Some(&Name::from_text("home.lan").expect("a name"))
+        );
+    }
+
+    /// A forward keeps its own health, so a slow destination does not slow another one.
+    ///
+    /// Two suffixes, and the `Arc` behind each one's health is a different allocation. A shared
+    /// value would average the two, and a router that is slow would make a public upstream look
+    /// slow (`12-reverse-forwarding.md`).
+    #[tokio::test]
+    async fn each_forward_keeps_its_own_health() {
+        let (first, _keep) = fake_router([198, 51, 100, 42]).await;
+        let (second, _keep) = fake_router([198, 51, 100, 43]).await;
+        let service = forwarding_suffixes(
+            zoned(),
+            vec![
+                forward_to("home.lan", first),
+                forward_to("iot.example", second),
+            ],
+            Vec::new(),
+        );
+        let policy = service.policy.load();
+        assert_eq!(policy.by_suffix.len(), 2);
+        assert!(
+            !Arc::ptr_eq(&policy.by_suffix[0].1.health, &policy.by_suffix[1].1.health),
+            "two suffixes share no health"
+        );
+        // And neither shares with the ordinary list, where there is one.
+        assert!(policy.forwarder.is_none(), "this test writes no upstreams");
+    }
+
+    /// A reload keeps the health of a suffix whose destinations did not change.
+    ///
+    /// Matched by suffix rather than by place in the file, so an entry added above another one does
+    /// not throw away what was measured about it.
+    #[tokio::test]
+    async fn a_reload_keeps_the_health_of_an_unchanged_suffix() {
+        let (kept, _keep) = fake_router([198, 51, 100, 42]).await;
+        let (added, _keep) = fake_router([198, 51, 100, 43]).await;
+        let service = forwarding_suffixes(zoned(), vec![forward_to("home.lan", kept)], Vec::new());
+        let before = Arc::clone(&service.policy.load().by_suffix[0].1.health);
+        // The history is a real table rather than an empty one, or this test would hold two empty
+        // values to each other and pass however the matching went. Review asked for that.
+        assert_eq!(before.len(), 1, "one destination, one slot");
+
+        // The new entry is a name under the kept one, and it goes first. So `home.lan` moves from
+        // place 0 to place 1, and a lookup for `iot.home.lan` matches both suffixes.
+        let settings = Settings {
+            forwards: ariadne_core::Forwards::of(vec![
+                forward_to("iot.home.lan", added),
+                forward_to("home.lan", kept),
+            ]),
+            ..settings_of(&service)
+        };
+        service.reload(2, settings);
+        let policy = service.policy.load();
+        assert_eq!(policy.by_suffix.len(), 2);
+        assert!(
+            Arc::ptr_eq(&policy.by_suffix[1].1.health, &before),
+            "the unchanged suffix kept its measurements"
+        );
+        assert!(
+            !Arc::ptr_eq(&policy.by_suffix[0].1.health, &before),
+            "the child suffix is a different entry and starts with none"
+        );
+        // And the deeper suffix is the one a name inside both resolves to.
+        let inside = Name::from_text("lamp.iot.home.lan").expect("a name");
+        let (forward, _) = policy.forward_for(&inside).expect("both suffixes cover it");
+        assert_eq!(
+            forward.suffix(),
+            &Name::from_text("iot.home.lan").expect("a name")
+        );
+    }
+
+    /// Changing a forward moves the cache generation, so answers under the old map are not found.
+    ///
+    /// Two destinations can answer one name differently, which is the whole point of a forward, so
+    /// an answer fetched under the old map is not an answer under the new one.
+    #[tokio::test]
+    async fn changing_a_forward_moves_the_cache_generation() {
+        let (first, _keep) = fake_router([198, 51, 100, 42]).await;
+        let (second, _keep) = fake_router([198, 51, 100, 43]).await;
+        let service = forwarding_suffixes(zoned(), vec![forward_to("home.lan", first)], Vec::new());
+        let before = service.cache_generation();
+
+        // The same suffix, a different destination.
+        let settings = Settings {
+            forwards: ariadne_core::Forwards::of(vec![forward_to("home.lan", second)]),
+            ..settings_of(&service)
+        };
+        service.reload(2, settings.clone());
+        let moved = service.cache_generation();
+        assert_ne!(moved, before, "a changed destination is a changed answer");
+
+        // The same map again changes nothing, so an edit elsewhere keeps the cache.
+        service.reload(3, settings);
+        assert_eq!(service.cache_generation(), moved);
+    }
+
+    /// The DNSSEC policy and the note reach the policy the pipeline runs.
+    ///
+    /// Phase 07 reads them where a query is sent, through `Policy::forward_for`. This phase asserts
+    /// the values arrive rather than what validation does with them.
+    #[tokio::test]
+    async fn the_dnssec_policy_and_the_note_reach_the_running_policy() {
+        let (router, _keep) = fake_router([198, 51, 100, 42]).await;
+        let insecure = ariadne_core::Dnssec::parse("insecure")
+            .and_then(|policy| policy.with_note(String::from("the vendor's chain is broken")))
+            .expect("insecure takes a note");
+        let service = forwarding_suffixes(
+            zoned(),
+            vec![ariadne_core::Forward::new(
+                Name::from_text("broken.example").expect("a name"),
+                router,
+                Vec::new(),
+                insecure,
+                true,
+            )],
+            Vec::new(),
+        );
+
+        let policy = service.policy.load();
+        let name = Name::from_text("www.broken.example").expect("a name");
+        let (forward, _) = policy.forward_for(&name).expect("the suffix covers it");
+        assert_eq!(forward.dnssec().as_str(), "insecure");
+        assert_eq!(forward.note(), Some("the vendor's chain is broken"));
+
+        // A name no suffix covers has no forward to read a policy from.
+        let outside = Name::from_text("example.com").expect("a name");
+        assert!(policy.forward_for(&outside).is_none());
     }
 
     /// The phase goal: a name this server does not hold is answered by asking
