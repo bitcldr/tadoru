@@ -13,7 +13,10 @@ use std::path::{Path, PathBuf};
 use http_body_util::BodyExt as _;
 
 /// The name the API listens on, inside the runtime directory.
-const SOCKET: &str = "api.sock";
+///
+/// Public because a refusal names it. `ariadne health` says what it looked for when nothing
+/// answers, and a path in that message is what an operator checks first.
+pub const SOCKET: &str = "api.sock";
 
 /// How long one request may take.
 ///
@@ -143,13 +146,25 @@ impl Running {
     ) -> Result<Answer, String> {
         match tokio::time::timeout(DEADLINE, self.sending(method, route, body, against)).await {
             Ok(answer) => answer,
-            Err(_) => Err(format!(
-                "{}: no answer in {} seconds. The change may or may not have been \
-                 applied, and a read of what this command changes says which: `ariadne config \
-                 show` for a setting, `ariadne blocklist status` for a list",
-                self.path.display(),
-                DEADLINE.as_secs()
-            )),
+            // What to say next depends on whether this asked the server to change anything. A read
+            // that timed out changed nothing, so telling its caller to go and check what was
+            // applied sends them looking for a change nobody made. Review found the one message
+            // being given to both, once `ariadne health` started reading through here.
+            Err(_) => Err(match method {
+                "GET" => format!(
+                    "{}: no answer in {} seconds. Nothing was changed, because this only read. A \
+                     server that is busy or stopping answers slowly, and the log says which",
+                    self.path.display(),
+                    DEADLINE.as_secs()
+                ),
+                _ => format!(
+                    "{}: no answer in {} seconds. The change may or may not have been \
+                     applied, and a read of what this command changes says which: `ariadne config \
+                     show` for a setting, `ariadne blocklist status` for a list",
+                    self.path.display(),
+                    DEADLINE.as_secs()
+                ),
+            }),
         }
     }
 

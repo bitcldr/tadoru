@@ -149,6 +149,23 @@ enum Command {
         #[arg(long, value_name = "PATH")]
         passphrase_file: Option<PathBuf>,
     },
+    /// Say whether the server on this runtime directory is serving, for a supervisor to read.
+    ///
+    /// It reads the health endpoint over the management socket and needs no credential,
+    /// because that endpoint needs none. The exit code is the interface: zero where the
+    /// server answers and is serving a revision, and non-zero where it does not answer or
+    /// is serving nothing.
+    ///
+    /// A change that was refused in the past does not make it fail, and neither does a
+    /// blocklist that is serving no rules. Both are things to read rather than reasons to
+    /// restart a server that is answering.
+    // The design is `04-blocking-and-first-deploy/13-packaging-basics.md`. It is not in the
+    // doc comment above, because that comment is what `--help` prints.
+    Health {
+        /// Print what the endpoint said, for a script to read.
+        #[arg(long)]
+        json: bool,
+    },
     /// Put an archive back, replacing what is there.
     Restore {
         archive: PathBuf,
@@ -285,6 +302,21 @@ fn main() -> std::process::ExitCode {
         return cli::regex_running(&roots, &words, &qtype);
     }
 
+    // The health check, which reads the socket and nothing else. Before the archive commands
+    // and before the start, because it opens no store: a supervisor runs it while the server
+    // holds the lock (`13-packaging-basics.md`).
+    if let Some(Command::Health { json }) = args.command.clone() {
+        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
+            Ok(bootstrap) => bootstrap,
+            Err(error) => {
+                eprintln!("ariadne: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let roots = Roots::resolve(&args.roots(), &bootstrap);
+        return cli::health(&roots, json);
+    }
+
     // A backup or a restore, which are the other two things this binary does
     // besides serving and reading the configuration (`14-backup-restore.md`).
     if let Some(command) = args.command.clone()
@@ -317,7 +349,8 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
         | Command::Accounts { .. }
         | Command::Blocklist { .. }
         | Command::Blocking { .. }
-        | Command::RegexTest { .. } => None,
+        | Command::RegexTest { .. }
+        | Command::Health { .. } => None,
         Command::Backup {
             output,
             include_telemetry,
