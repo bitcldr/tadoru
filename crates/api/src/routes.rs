@@ -1164,7 +1164,7 @@ fn file_text(state: &ApiState, name: &str) -> axum::response::Response {
             body = config::raw::Server,
             description = "The resolver settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag",
             headers(("etag" = String, description = "The revision this answer is from. Send it back as If-Match to write against it")),
-            example = json!({"forwarders": ["1.1.1.1", "9.9.9.9"], "resolution_deadline_ms": 3000, "upstream_timeout_ms": 2000, "max_retries": 2, "latency_alpha": 20, "cache_bytes": 67108864, "minimum_ttl": 0, "maximum_ttl": 86400, "failure_ttl": 60, "rebind_protection": true, "rebind_allow": ["nas.example.com"], "local_zones": true, "store_names": true, "store_clients": true, "retention_days": 30}),
+            example = json!({"forwarders": ["1.1.1.1", "9.9.9.9"], "resolution_deadline_ms": 3000, "upstream_timeout_ms": 2000, "max_retries": 2, "latency_alpha": 20, "cache_bytes": 67108864, "minimum_ttl": 0, "maximum_ttl": 86400, "failure_ttl": 60, "rebind_protection": true, "rebind_allow": ["nas.example.com"], "local_zones": true, "store_names": true, "store_clients": true, "retention_days": 30, "forward": []}),
         ),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "Asked for the text, and the running generation has no such file"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Asked for the text, and reading the generation failed"),
@@ -4011,8 +4011,12 @@ async fn patch_file(
         // these files hold. A value neither can express is refused rather than
         // guessed at.
         let Some(toml) = json_as_toml(value) else {
+            // The file can hold a table. This body cannot carry one, because it changes one
+            // setting at a time and a table is a group of them. Review found the earlier wording
+            // blaming the file for that.
             return Problem::bad_request(format!(
-                "{setting} was sent as something a configuration file cannot hold"
+                "{setting} was sent as a value this body cannot carry. A table, such as a \
+                 [[forward]] or a [[source]], goes in the whole file sent as text/plain"
             ))
             .into_response();
         };

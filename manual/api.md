@@ -410,6 +410,7 @@ curl -s --unix-socket $S -H "$A" \
 {
   "cache_bytes": 67108864,
   "failure_ttl": 60,
+  "forward": [],
   "forwarders": [
     "1.1.1.1",
     "9.9.9.9"
@@ -444,6 +445,7 @@ Role: `operator` or `admin`.
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `cache_bytes` | integer | no | How much memory the cache accounts for, in bytes. At least 32768, and 67108864 by default. The cache divides it between shards, so a budget near the floor leaves each shard very little. |
 | body | `failure_ttl` | integer | no | How long a resolution failure is remembered, in seconds (RFC 9520). 1 to 300, and 60 by default. |
+| body | `forward` | array of [`Forward`](#schema-forward) | no | The suffixes that go to a resolver of your choosing rather than to `forwarders`. 32 at most, and none by default. Each is a `[[forward]]` table. |
 | body | `forwarders` | array of string | no | Where to send a question this server cannot answer. An address with a port after it, or without one to default to 53. A name is refused, because resolving one needs the resolver this list configures. Empty by default, which answers NXDOMAIN for every name this server does not hold. |
 | body | `latency_alpha` | integer | no | How far one measurement moves an upstream's average round-trip time, in hundredths. 1 to 100, and 20 by default. |
 | body | `local_zones` | boolean | no | Whether this server answers the 33 reverse zones of RFC 6303 itself. They are the reverse names of the addresses that no name on the public internet answers for: the private ranges, loopback, link-local, the documentation ranges and the broadcast address. On by default, and turning it off sends those queries to the forwarders, which is what a router that knows the names of the addresses it handed out needs. `localhost`, `test` and `invalid` are answered here whatever this is set to. |
@@ -1530,6 +1532,23 @@ A change the server refused.
 | `problem` | string | yes | Why it was refused, in the words the caller was given. |
 | `revision` | integer | yes | The revision the refused change asked for. The number is spent: a refusal is in the history like anything else. |
 
+<a id="schema-forward"></a>
+
+### Forward
+
+One `[[forward]]`: a suffix, and where the names inside it go.
+
+It is how a house gets names for the machines the router knows about. The router holds the
+names it handed out by DHCP, and this server holds nothing about them until it runs DHCP
+itself.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `dnssec` | string | no | Whether this suffix is validated: `validate`, which is the default, or `insecure` for a local zone with no chain to the root. A validating resolver treats unsigned data from a zone the public tree does not hold as bogus, and answers SERVFAIL for every name in it. |
+| `note` | string | no | Why this suffix is `insecure`, in your own words. A later release sends it to whoever asks about a name here, so write it for a stranger and leave private information out. 255 bytes at most, no control characters, and only on an entry whose `dnssec` is `insecure`. |
+| `suffix` | string | no | The name this entry is about, and every name under it, such as `home.lan` or `1.168.192.in-addr.arpa`. The longest matching suffix wins. The root is refused, because that is what `forwarders` already means, and so are `localhost` and `invalid`. |
+| `to` | array of string | no | Where to send a query for a name inside the suffix. An address with a port after it, or without one to default to 53. 8 at most, and one is required. |
+
 <a id="schema-health"></a>
 
 ### Health
@@ -1770,6 +1789,7 @@ One revision, as the history shows it.
 | --- | --- | --- | --- |
 | `cache_bytes` | integer | no | How much memory the cache accounts for, in bytes. At least 32768, and 67108864 by default. The cache divides it between shards, so a budget near the floor leaves each shard very little. |
 | `failure_ttl` | integer | no | How long a resolution failure is remembered, in seconds (RFC 9520). 1 to 300, and 60 by default. |
+| `forward` | array of [`Forward`](#schema-forward) | no | The suffixes that go to a resolver of your choosing rather than to `forwarders`. 32 at most, and none by default. Each is a `[[forward]]` table. |
 | `forwarders` | array of string | no | Where to send a question this server cannot answer. An address with a port after it, or without one to default to 53. A name is refused, because resolving one needs the resolver this list configures. Empty by default, which answers NXDOMAIN for every name this server does not hold. |
 | `latency_alpha` | integer | no | How far one measurement moves an upstream's average round-trip time, in hundredths. 1 to 100, and 20 by default. |
 | `local_zones` | boolean | no | Whether this server answers the 33 reverse zones of RFC 6303 itself. They are the reverse names of the addresses that no name on the public internet answers for: the private ranges, loopback, link-local, the documentation ranges and the broadcast address. On by default, and turning it off sends those queries to the forwarders, which is what a router that knows the names of the addresses it handed out needs. `localhost`, `test` and `invalid` are answered here whatever this is set to. |

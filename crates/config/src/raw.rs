@@ -112,6 +112,35 @@ pub struct Server {
     pub store_clients: Option<bool>,
     /// How long a query log row is kept, in days. 1 to 3650, and 30 by default.
     pub retention_days: Option<u32>,
+    /// The suffixes that go to a resolver of your choosing rather than to `forwarders`. 32 at
+    /// most, and none by default. Each is a `[[forward]]` table.
+    #[serde(rename = "forward", skip_serializing_if = "Option::is_none")]
+    pub forward: Option<Vec<Forward>>,
+}
+
+/// One `[[forward]]`: a suffix, and where the names inside it go.
+///
+/// It is how a house gets names for the machines the router knows about. The router holds the
+/// names it handed out by DHCP, and this server holds nothing about them until it runs DHCP
+/// itself.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Forward {
+    /// The name this entry is about, and every name under it, such as `home.lan` or
+    /// `1.168.192.in-addr.arpa`. The longest matching suffix wins. The root is refused, because
+    /// that is what `forwarders` already means, and so are `localhost` and `invalid`.
+    pub suffix: Option<String>,
+    /// Where to send a query for a name inside the suffix. An address with a port after it, or
+    /// without one to default to 53. 8 at most, and one is required.
+    pub to: Option<Vec<String>>,
+    /// Whether this suffix is validated: `validate`, which is the default, or `insecure` for a
+    /// local zone with no chain to the root. A validating resolver treats unsigned data from a
+    /// zone the public tree does not hold as bogus, and answers SERVFAIL for every name in it.
+    pub dnssec: Option<String>,
+    /// Why this suffix is `insecure`, in your own words. A later release sends it to whoever asks
+    /// about a name here, so write it for a stranger and leave private information out. 255 bytes
+    /// at most, no control characters, and only on an entry whose `dnssec` is `insecure`.
+    pub note: Option<String>,
 }
 
 /// `blocking.toml`: the lists this server blocks from, and the names an operator decided
@@ -540,6 +569,48 @@ mod tests {
         out
     }
 
+    /// Every key one `[[forward]]` of `server.toml` can carry, and the table's own name.
+    ///
+    /// [`settings`] cannot find these. A default `Server` holds no forward, and `From` writes the
+    /// key only where there is one, so the file shape of the default names nothing about them. One
+    /// example with every field set is what enumerates them, the same way `[[source]]` is
+    /// enumerated. A field added here without a row in the manual then fails the build.
+    fn forward_keys() -> Vec<String> {
+        let example = Forward {
+            suffix: Some(String::from("home.lan")),
+            to: Some(vec![String::from("192.168.1.1")]),
+            dnssec: Some(String::from("validate")),
+            note: Some(String::from("why")),
+        };
+        let mut out = vec![String::from("forward")];
+        out.extend(settings(&example));
+        out
+    }
+
+    /// The one default a `[[forward]]` has, which is its DNSSEC policy.
+    ///
+    /// The other three keys have none. A forward with no suffix and no destination is refused,
+    /// because nothing can stand in for which names it is about or where they go, and a note is
+    /// the operator's own words or nothing.
+    ///
+    /// From a checked entry rather than from the word, so the page is held to what the server does
+    /// with an entry that names no policy.
+    fn forward_defaults() -> Vec<(String, String)> {
+        let text = "[[forward]]\nsuffix = \"home.lan\"\nto = [\"192.168.1.1\"]\n";
+        let raw: Server = toml::from_str(text).expect("valid TOML");
+        let checked = crate::Server::validate(raw, std::path::Path::new("server.toml"))
+            .expect("a forward with neither dnssec nor note set");
+        let back = Server::from(&checked);
+        let forward = back.forward.expect("one forward");
+        let first = forward.first().expect("one forward");
+        vec![(
+            String::from("dnssec"),
+            toml::Value::try_from(first.dnssec.clone())
+                .unwrap()
+                .to_string(),
+        )]
+    }
+
     /// Every key a zone's `zone.toml` can carry.
     ///
     /// Two, and both are settings of the file rather than of a table in it. The records beside
@@ -575,6 +646,7 @@ mod tests {
         out.extend(blocking_defaults());
         out.extend(clients_defaults());
         out.extend(zones_defaults());
+        out.extend(forward_defaults());
         out
     }
 
@@ -667,6 +739,7 @@ mod tests {
             .chain(blocking_keys())
             .chain(clients_keys())
             .chain(zones_keys())
+            .chain(forward_keys())
         {
             *wanted.entry(setting).or_default() += 1;
         }
@@ -716,6 +789,7 @@ mod tests {
             .chain(blocking_keys())
             .chain(clients_keys())
             .chain(zones_keys())
+            .chain(forward_keys())
             .collect();
         for line in text.lines().filter(|line| line.starts_with("| `")) {
             let setting = line

@@ -140,7 +140,13 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
         patterns: std::collections::BTreeMap::new(),
         zones: std::sync::Arc::new(zones),
     };
-    cross_file::check(&roots.config.path, &config.blocking, &config.clients)?;
+    cross_file::check(
+        &roots.config.path,
+        &config.blocking,
+        &config.clients,
+        &config.server,
+        &config.zones,
+    )?;
     let patterns = patterns::compile(&roots.config.path, &config.blocking, &config.clients)?;
     Ok(Config { patterns, ..config })
 }
@@ -272,8 +278,8 @@ pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError>
     // start after it will build. Review found the hard-coded value: the two agree today, because
     // the built-in zones add no refusal of their own, but a check that reads the setting stays
     // right when that stops being true.
-    zones::assemble(root, zone_parts, server.local_zones())?;
-    cross_file::check(root, &blocking, &clients)?;
+    let zones = zones::assemble(root, zone_parts, server.local_zones())?;
+    cross_file::check(root, &blocking, &clients, &server, &zones)?;
     // The value is dropped, because a restore checks a staged copy rather than publishing it.
     // What the compile is here for is the refusal: a set the engine calls too large must stop
     // the restore rather than the start that follows it.
@@ -729,6 +735,95 @@ mod tests {
         .unwrap();
         let config = load(&roots).expect("the group names the source that is there");
         assert_eq!(config.clients.groups().len(), 2, "default and kids");
+    }
+
+    /// The read refuses a `[[forward]]` for a name one of this server's own zones holds.
+    ///
+    /// `server.toml` and the zone are both valid alone, and the pair is the mistake. This is the
+    /// test that holds the wiring: review found that a check nothing calls passes its own tests
+    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    #[test]
+    fn a_forward_landing_in_a_zone_stops_the_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        prepare(&roots).unwrap();
+        let zone = roots.config.path.join(zones::DIR).join("home");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join(zones::META), "name = \"home.arpa\"\n").unwrap();
+        std::fs::write(
+            zone.join(zones::RECORDS),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+             @ IN A 192.168.1.5\n",
+        )
+        .unwrap();
+        let forward =
+            |suffix: &str| format!("[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n");
+
+        std::fs::write(
+            roots.config.path.join(server::FILE),
+            forward("iot.home.arpa"),
+        )
+        .unwrap();
+        let error = load(&roots).expect_err("the zone holds every name under home.arpa");
+        let text = error.to_string();
+        assert!(text.contains(server::FILE), "{text}");
+        assert!(text.contains("forward[0].suffix"), "{text}");
+        assert!(text.contains("home"), "{text} names the zone");
+
+        // A suffix the zone does not hold loads, so the refusal is about the pair rather than
+        // about having a forward at all.
+        std::fs::write(
+            roots.config.path.join(server::FILE),
+            forward("1.168.192.in-addr.arpa"),
+        )
+        .unwrap();
+        let config = load(&roots).expect("a reverse suffix the zone says nothing about");
+        assert_eq!(config.server.forwards().len(), 1);
+    }
+
+    /// The same refusal from names and text, which is the path a restore takes.
+    #[test]
+    fn a_forward_landing_in_a_zone_stops_a_staged_set() {
+        let root = Path::new("generations").join("7");
+        let meta = Path::new(zones::DIR)
+            .join("home")
+            .join(zones::META)
+            .to_string_lossy()
+            .into_owned();
+        let records = Path::new(zones::DIR)
+            .join("home")
+            .join(zones::RECORDS)
+            .to_string_lossy()
+            .into_owned();
+        let zone = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                    @ IN A 192.168.1.5\n";
+
+        let error = check_set(
+            &root,
+            &[
+                (
+                    server::FILE,
+                    "[[forward]]\nsuffix = \"home.arpa\"\nto = [\"192.168.1.1\"]\n",
+                ),
+                (&meta, "name = \"home.arpa\"\n"),
+                (&records, zone),
+            ],
+        )
+        .expect_err("the forward and the zone are the same name");
+        assert_eq!(error.setting.as_deref(), Some("forward[0].suffix"));
+        assert!(error.to_string().contains("home"), "{error}");
+
+        // The forward alone, with no zone in the set, is fine.
+        assert!(
+            check_set(
+                &root,
+                &[(
+                    server::FILE,
+                    "[[forward]]\nsuffix = \"home.arpa\"\nto = [\"192.168.1.1\"]\n",
+                )],
+            )
+            .is_ok()
+        );
     }
 
     /// The same answer from names and text, with no directory to read.

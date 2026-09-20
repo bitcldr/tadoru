@@ -116,6 +116,37 @@ because a name needs a resolver to become an address, and this list is what conf
 that resolver. With more than one upstream the fastest is preferred, and the others keep
 receiving a small share, so an upstream that recovers is noticed.
 
+### Public services you can name
+
+Six are common choices. Each one answers the same question differently, so the table says
+what is different about it.
+
+| Service    | Addresses                                                                        | What is different about it                                                                                 |
+| ---------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Cloudflare | `1.1.1.1`, `1.0.0.1`, `2606:4700:4700::1111`, `2606:4700:4700::1001`             | Filters nothing. Sends no client subnet, so a content network places you by this machine's address         |
+| Google     | `8.8.8.8`, `8.8.4.4`, `2001:4860:4860::8888`, `2001:4860:4860::8844`             | Filters nothing. Sends a client subnet, so a content network places you nearer your own address            |
+| Quad9      | `9.9.9.9`, `149.112.112.112`, `2620:fe::fe`, `2620:fe::9`                        | Answers NXDOMAIN for names on its malware feeds. A Swiss foundation runs it                                |
+| OpenDNS    | `208.67.222.222`, `208.67.220.220`, `2620:119:35::35`, `2620:119:53::53`         | Cisco runs it. Blocks phishing. A free account adds category filters, tied to the address you sign in from |
+| AdGuard    | `94.140.14.14`, `94.140.15.15`, `2a10:50c0::ad1:ff`, `2a10:50c0::ad2:ff`         | Blocks advertising and tracking names, which is what this server's own lists do                            |
+| DNS4EU     | `86.54.11.1`, `86.54.11.201`, `2a13:1001::86:54:11:1`, `2a13:1001::86:54:11:201` | Blocks malware and phishing. Answers inside the European Union, under European Union law                   |
+
+Each row names two IPv4 addresses and then two IPv6 addresses. The second of each pair is
+the other server of that service, so name both and the list survives one of them going
+away. Name two services rather than one, and a bad day at either is still a working house.
+
+Cloudflare, Google, Quad9 and AdGuard validate DNSSEC. This server does not validate yet,
+so the upstream you name is what rejects a forged answer for a signed name on your behalf.
+
+Every address above answers plain DNS on port 53, with no encryption. The service you name
+reads every question your house asks. These services also publish endpoints that encrypt,
+over TLS and over HTTPS, and those are names and URLs rather than addresses, so
+`forwarders` refuses them.
+
+A filtering upstream blocks a second time, after this server's own lists. Then a name that
+goes missing has two places to look, and one of them is not yours. Quad9, OpenDNS, AdGuard
+and DNS4EU each filter something by default. Several of them publish other addresses that
+filter more, or that filter nothing at all.
+
 Two pairs have to agree. `upstream_timeout_ms` must not outlive
 `resolution_deadline_ms`, and `minimum_ttl` must not exceed `maximum_ttl`. A floor above a
 ceiling is two rules that cannot both hold, so the server refuses the pair rather than
@@ -144,6 +175,69 @@ under it, is refused, and loopback addresses do not make it allowed. `ariadne co
 so before you apply anything. Every program on every client takes that name as itself, and it takes
 every name under it the same way.
 [troubleshooting.md](troubleshooting.md) has the refusal a `localhost` zone gets.
+
+### Sending some names to a resolver you choose
+
+Your router knows the names it handed out and this server does not, until it runs DHCP
+itself. A `[[forward]]` sends those names to the router, so the house gets names for its
+machines instead of addresses.
+
+```toml
+[[forward]]
+suffix = "home.lan"
+to = ["192.168.1.1"]
+
+[[forward]]
+suffix = "1.168.192.in-addr.arpa"
+to = ["192.168.1.1"]
+```
+
+The first sends every name under `home.lan` to the router. The second sends the reverse
+names of `192.168.1.0/24` there, so a lookup of `192.168.1.42` answers with the name the
+router gave it. Without the second one, that lookup answers with nothing, because
+`local_zones` holds the reverse names of your private ranges.
+
+This release reads these entries and refuses a wrong one. It does not route a query through
+one yet. A name inside a suffix is still answered the way it was before you wrote the entry.
+Write them now and the next release uses them, or wait.
+
+Every rule below is a rule this release enforces, because the refusals are here already.
+
+| Setting   | Default      | Range                    | What it does                                                |
+| --------- | ------------ | ------------------------ | ----------------------------------------------------------- |
+| `forward` | `[]`         | Up to 32 entries         | One `[[forward]]` per suffix, longest matching suffix first |
+| `suffix`  |              | A name                   | The name this entry is about, and every name under it       |
+| `to`      |              | 1 to 8 addresses         | Where to send a query for a name inside the suffix          |
+| `dnssec`  | `"validate"` | `validate` or `insecure` | Whether the names in the suffix are validated               |
+| `note`    |              | 255 bytes                | Why the suffix is `insecure`, in your own words             |
+
+A query whose name is inside a suffix goes to those addresses and nowhere else. The longest
+matching suffix wins, so an entry for `1.168.192.in-addr.arpa` and one for `in-addr.arpa`
+can both exist, and the specific one decides. An address takes a port after it, or leaves
+one out to default to 53, the same as `forwarders`.
+
+A forward beats a reverse name this server answers itself, which is the point of it. A zone
+of your own beats a forward. A zone holds every name below its own name, so a forward for a
+zone of yours, or for a name inside one, is refused.
+
+Three names are refused as a suffix. The root, because `forwarders` is the list for every
+name. `localhost` and `invalid`, because this server has to answer those two itself. `test`
+is allowed.
+
+`dnssec = "insecure"` turns validation off for the suffix. Use it for a local zone, which
+has no chain to the root. A resolver that validates reads unsigned data from such a zone as
+bogus. It then answers SERVFAIL for every name in the suffix. Leave it at `validate` for a
+suffix that a public signed zone holds, or the guarantee goes away with no sign of it.
+
+`note` is for the case where you turn validation off for a public name. Write why, and a
+later release sends the text to whoever asks about a name in the suffix. It reaches
+strangers, so leave private information out of it. It goes only on a forward that says
+`insecure`, because that is what it explains. For anything else you want to write down, use
+a `#` comment.
+
+Send a `[[forward]]` by editing the file, or by sending the whole file over the API. The
+JSON body of a change to one setting cannot carry a table, so it cannot carry one of these.
+That is true of every `[[table]]` in these files.
 
 `store_names`, `store_clients` and `retention_days` are about the query log.
 [query-log.md](query-log.md) says what they do to the rows you already have.
