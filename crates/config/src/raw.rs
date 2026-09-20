@@ -91,6 +91,12 @@ pub struct Server {
     /// How long a resolution failure is remembered, in seconds (RFC 9520). 1 to 300,
     /// and 60 by default.
     pub failure_ttl: Option<u32>,
+    /// Whether an answer from outside that points at a private address is refused. On by
+    /// default. It is what stops a name on the internet becoming a way to reach the router.
+    pub rebind_protection: Option<bool>,
+    /// Names whose private answers are expected, so the check lets them through. At most 64,
+    /// and empty by default. One name per entry, and a name under an entry is not covered by it.
+    pub rebind_allow: Option<Vec<String>>,
     /// Whether the query log stores the name that was asked for. On by default, and
     /// turning it off stops new rows carrying it.
     pub store_names: Option<bool>,

@@ -37,18 +37,26 @@ pub const TRUNCATED: &str = "dns_truncated_responses_total";
 /// REFUSED, and the error's own label when nobody answered at all.
 pub const FORWARD_FAILURES: &str = "dns_forward_failures_total";
 
-/// Queries answered REFUSED, labelled by the reason.
+/// Queries this server refused to serve, labelled by the reason.
 ///
-/// One label today, `recursion`, for a client outside `allow_recursion`
-/// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`). It makes a scan visible: a
-/// resolver on a public address gets found, and without this an operator reads a busy server
-/// and cannot tell whose queries those are. The response counter beside it says REFUSED without
-/// saying why, and a refusal that is a protocol rule is a different event from a refusal that is
-/// somebody probing.
+/// Two labels (`04-blocking-and-first-deploy/11-first-deploy-safety.md`). `recursion` is a
+/// client outside `allow_recursion`, and `rebinding` is an answer from outside that points at a
+/// private address. The first makes a scan visible: a resolver on a public address gets found,
+/// and without this an operator reads a busy server and cannot tell whose queries those are.
+/// The response counter beside it says the response code without saying why, and a refusal that
+/// is a protocol rule is a different event from a refusal that is somebody probing.
+///
+/// The name says REFUSED and the second reason answers SERVFAIL, because a dropped answer is a
+/// failure to resolve rather than a rule about who asked. One counter for both anyway: an
+/// operator reading it wants the queries this server would not serve, and splitting them by
+/// response code puts one question in two places.
 pub const REFUSED: &str = "dns_refused_total";
 
 /// The reason label of [`REFUSED`] for a client outside the recursion access list.
 pub const REFUSED_RECURSION: &str = "recursion";
+
+/// The reason label of [`REFUSED`] for an answer that points at a private address.
+pub const REFUSED_REBINDING: &str = "rebinding";
 
 /// TCP connections open right now.
 pub const TCP_CONNECTIONS: &str = "dns_tcp_connections_open";

@@ -157,6 +157,15 @@ pub struct Settings {
     /// Not behind an `Arc`, unlike the three tables below. It is a handful of ranges, so a
     /// revision copies less than a pointer's worth of indirection saves.
     pub recursion: ariadne_core::Recursion,
+    /// Whether an answer from outside may point at a private address, and which names may
+    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    ///
+    /// Read once per answer that arrived from an upstream, before the answer reaches the cache.
+    /// Not once per query: a query the cache answers is reading an answer this already passed.
+    ///
+    /// Not behind an `Arc`, for the reason `recursion` is not: a handful of names an operator
+    /// wrote by hand copies less than the indirection saves.
+    pub rebinding: ariadne_core::Rebinding,
     /// Who each query is, by the address it came from and the address it arrived on.
     ///
     /// One lookup per row the query log takes, and the name that comes back is what
@@ -378,6 +387,7 @@ impl Default for Settings {
             store_clients: true,
             blocking: Blocking::default(),
             recursion: ariadne_core::Recursion::default(),
+            rebinding: ariadne_core::Rebinding::default(),
             clients: Arc::default(),
             groups: Arc::default(),
             zones: Arc::default(),
@@ -432,8 +442,19 @@ impl Policy {
     /// collided would share their cached answers, which is the one thing this
     /// exists to prevent. A counter cannot collide. Found by review, which also
     /// pointed out that the standard hasher promises nothing across releases.
-    fn cache_generation_after(running: &Self, forwarding: &Forwarding) -> Generation {
-        if running.settings.forwarding.upstreams == forwarding.upstreams {
+    ///
+    /// Turning the rebinding check on moves it too. An entry the cache took while the check was off
+    /// is an answer the check now refuses, and a lookup reads the cache without reading the rule, so
+    /// those entries have to be left behind. Nothing else about the check moves it: while the check
+    /// is on, no answer that points inside is stored at all, not even an allowed one. So a
+    /// `rebind_allow` that gains or loses a name has nothing in the cache to hide, and an edit that
+    /// only reorders the list flushes nothing. Review found the earlier rule threw the cache away
+    /// for a reordered list (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    fn cache_generation_after(running: &Self, settings: &Settings) -> Generation {
+        let protection_arrived = !running.settings.rebinding.is_on() && settings.rebinding.is_on();
+        if running.settings.forwarding.upstreams == settings.forwarding.upstreams
+            && !protection_arrived
+        {
             return running.cache_generation;
         }
         Generation::new(running.cache_generation.value().wrapping_add(1))
@@ -624,7 +645,7 @@ impl DnsService {
         let running = self.policy.load();
         self.policy = Arc::new(ArcSwap::from_pointee(Policy {
             revision: running.revision,
-            cache_generation: Policy::cache_generation_after(&running, &settings.forwarding),
+            cache_generation: Policy::cache_generation_after(&running, &settings),
             forwarder: build_forwarder(&settings.forwarding, None),
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             settings,
@@ -668,7 +689,7 @@ impl DnsService {
         });
         let forwarder = build_forwarder(&settings.forwarding, unchanged.map(Arc::as_ref));
 
-        let cache_generation = Policy::cache_generation_after(&running, &settings.forwarding);
+        let cache_generation = Policy::cache_generation_after(&running, &settings);
 
         self.policy.store(Arc::new(Policy {
             revision,
@@ -1710,6 +1731,12 @@ impl DnsService {
     /// `bypass` says the answer must not be remembered: a query with checking
     /// disabled or with DNSSEC OK is shared with the clients that asked the
     /// same way, and stored for nobody.
+    ///
+    /// The rebinding check runs here, ahead of both: ahead of the cache, so a refused answer is
+    /// never stored and the next query asks again, and ahead of the `bypass` return, so a query
+    /// with CD or DO set does not walk past the rule. This is the one place an upstream answer
+    /// enters the server, so one test here covers the leader, every waiter behind it and the
+    /// cache (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
     async fn fetch(
         &self,
         forwarder: &Forwarder,
@@ -1718,6 +1745,16 @@ impl DnsService {
         policy: Arc<Policy>,
     ) -> Answer<'static> {
         let answer = forwarder.forward(request).await;
+        match self.rebound(request, &answer, &policy) {
+            Rebound::Ordinary => {}
+            Rebound::Refused(refusal) => return refusal,
+            // An answer the allow list covers goes to the clients that asked and no further. The
+            // cache is keyed by name and shared by everybody, and `resolver::cacheable` stores the
+            // set at the end of the chain under its own name. Storing it would answer a later
+            // question for that name, from any client, with an address an exception was written for
+            // one name. Review found it.
+            Rebound::Allowed => return answer,
+        }
         if bypass {
             return answer;
         }
@@ -1756,6 +1793,76 @@ impl DnsService {
             counter!(cache::telemetry::FAILURES).increment(1);
         }
         answer
+    }
+
+    /// What to do with an upstream answer that points at an address inside the network.
+    ///
+    /// [`Rebound::Ordinary`] for every answer on an ordinary server. The chain walk runs only where
+    /// the check can act: the setting off returns before the walk rather than after it
+    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    ///
+    /// The refusal carries no records and is remembered nowhere, so the next query reaches a
+    /// corrected upstream. The cost of the rule is one forwarded query per client that asks.
+    fn rebound(&self, request: &Request<'_>, answer: &Answer<'_>, policy: &Policy) -> Rebound {
+        let rebinding = &policy.settings.rebinding;
+        if !rebinding.is_on() {
+            return Rebound::Ordinary;
+        }
+        // A failure carries no answer to read, and the records of a SERVFAIL or a REFUSED are
+        // whatever the upstream sent beside it. Refusing one of those would replace a failure the
+        // resolver already recorded with a second failure that the failure cache never sees, so
+        // every client would ask again. `cloaked` stops at the same place. Found by review.
+        if answer.rcode != Rcode::NOERROR {
+            return Rebound::Ordinary;
+        }
+        // A query for the alias itself is answered with the alias, and the chain it starts is not
+        // followed (RFC 1034 section 4.3.2). `cloaked` reads the same rule. Such an answer holds
+        // the alias and nothing a client connects to. Found by review.
+        if request.question.qtype == RecordType::CNAME {
+            return Rebound::Ordinary;
+        }
+        let chain = chain_of(&request.question, &answer.records);
+        // A walk that stopped early leaves a name no rule was read against, and the address can sit
+        // on exactly that name. `cloaked` refuses such an answer already, but only where a rule
+        // tests the question at all, so a server that blocks nothing serves it. This check is not
+        // about blocking, so it reads every record of the answer instead. Found by review.
+        let reach = match chain.stop {
+            Cut::Ended => ariadne_core::Reach::Walked(&chain.targets),
+            Cut::TooLong | Cut::Ambiguous | Cut::Rewritten => ariadne_core::Reach::Unknown,
+        };
+        let Some((record, address)) = rebinding.inside(&request.question, reach, &answer.records)
+        else {
+            return Rebound::Ordinary;
+        };
+        if rebinding.allows(&request.question.name) {
+            return Rebound::Allowed;
+        }
+        // The name asked for and the name that answered, because a refusal an operator cannot act
+        // on is a refusal they turn off. A chain that ends inside the network is refused over its
+        // last hop, and the question alone does not say which name carried the address.
+        //
+        // Both are names, so `store_names = false` takes them out and leaves the address, which is
+        // the part that is not somebody's browsing (`12-privacy-levels.md`). `cloaked` writes its
+        // own refusal the same way. Found by review.
+        let reason = "refused an answer that points at a private address";
+        match policy.settings.store_names {
+            true => tracing::warn!(
+                question = %request.question.name,
+                owner = %record.name,
+                %address,
+                "{reason}"
+            ),
+            false => tracing::warn!(%address, "{reason}"),
+        }
+        counter!(
+            telemetry::REFUSED,
+            "reason" => telemetry::REFUSED_REBINDING,
+        )
+        .increment(1);
+        // SERVFAIL rather than REFUSED. REFUSED says this server will not do the work for policy
+        // reasons (RFC 1035 section 4.1.1), and it did the work. What came back is the thing at
+        // fault, so the failure is this server's to report.
+        Rebound::Refused(Answer::code(Rcode::SERVFAIL))
     }
 
     /// Answer SERVFAIL when the real response cannot be written.
@@ -2319,6 +2426,23 @@ enum Cut {
     Ambiguous,
     /// A DNAME rewrites the name the walk stopped at, and this server cannot say into what.
     Rewritten,
+}
+
+/// What the rebinding check says about an answer that arrived from outside.
+///
+/// Three outcomes rather than an `Option`, because an answer the allow list covers is neither
+/// refused nor ordinary. It goes to the client that asked and it stays out of the cache, and an
+/// `Option` would have the caller read the allow list a second time to tell those two apart
+/// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+#[derive(Debug)]
+enum Rebound {
+    /// Nothing the question reaches points inside, or the check is off. The answer is cached as any
+    /// other is.
+    Ordinary,
+    /// The answer points inside and `rebind_allow` names the question. Serve it, store nothing.
+    Allowed,
+    /// The answer points inside and no exception covers it.
+    Refused(Answer<'static>),
 }
 
 /// The chain of an answer, walked by CNAME owner from the question's name.
@@ -9471,6 +9595,518 @@ mod tests {
         ) -> metrics::Histogram {
             metrics::Histogram::noop()
         }
+    }
+
+    /// A service forwarding to `upstream`, with the rebinding check set as asked.
+    ///
+    /// The zones of every other test come with it, so a test can put a name this server holds
+    /// against the rule (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    fn housed(check: ariadne_core::Rebinding, upstream: Upstream) -> DnsService {
+        let service = service();
+        service.reload(
+            1,
+            Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                rebinding: check,
+                zones: zoned(),
+                ..settings()
+            },
+        );
+        service
+    }
+
+    /// One IPv6 address record of an answer a test writes.
+    fn address6_of(owner: &str, text: &str) -> Record<'static> {
+        Record {
+            name: name_of(owner),
+            class: Class::IN,
+            ttl: Ttl::new(300).expect("a lifetime this test wrote"),
+            rdata: RData::Aaaa(text.parse().expect("an address this test wrote")),
+        }
+    }
+
+    /// An upstream that answers `rcode` and carries `records` in the answer section anyway.
+    ///
+    /// A failure with records in it is what a broken or a hostile upstream sends. The rebinding
+    /// check leaves it to the failure path (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    async fn failing_upstream(
+        rcode: Rcode,
+        records: Vec<Record<'static>>,
+    ) -> (Upstream, Arc<AtomicUsize>) {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 4096).into_owned();
+                reply.set_rcode(rcode);
+                reply.answers = records.clone();
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        (Upstream::udp([local]), asked)
+    }
+
+    /// An answer for a public name that points at a private address is refused.
+    #[tokio::test]
+    async fn a_private_address_for_a_public_name_is_refused() {
+        let (upstream, asked) =
+            answering_upstream(vec![address_of("tracker.example.com", [192, 168, 1, 1])]).await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("tracker.example.com"), RecordType::A),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::SERVFAIL);
+        assert!(
+            message.answers.is_empty(),
+            "a refused answer carries none of the records that got it refused"
+        );
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+    }
+
+    /// A chain that ends inside the network is refused over its last hop.
+    #[tokio::test]
+    async fn a_chain_that_ends_inside_is_refused() {
+        let (upstream, _) = answering_upstream(vec![
+            alias("metrics.example.com", "cdn.example.net"),
+            address_of("cdn.example.net", [10, 0, 0, 5]),
+        ])
+        .await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("metrics.example.com"), RecordType::A),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::SERVFAIL);
+        assert!(
+            message.answers.is_empty(),
+            "the alias that led inside went with the refusal"
+        );
+    }
+
+    /// A refused answer is remembered nowhere, so the next query asks again.
+    ///
+    /// This is what makes the rule recoverable. An operator who corrects the upstream or names
+    /// the name in `rebind_allow` gets the answer on the next query rather than after a TTL.
+    #[tokio::test]
+    async fn a_refused_answer_never_reaches_the_cache() {
+        let (upstream, asked) =
+            answering_upstream(vec![address_of("tracker.example.com", [192, 168, 1, 1])]).await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let query = query_for(&wire_of("tracker.example.com"), RecordType::A);
+
+        for _ in 0..2 {
+            assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::SERVFAIL);
+        }
+
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            2,
+            "the second query was answered from something the first one left behind"
+        );
+    }
+
+    /// A private record about a name the chain never reaches does not refuse the answer.
+    #[tokio::test]
+    async fn an_unrelated_private_record_is_served() {
+        let (upstream, _) = answering_upstream(vec![
+            address_of("www.example.com", [203, 0, 113, 5]),
+            address_of("other.example.com", [10, 0, 0, 5]),
+        ])
+        .await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("www.example.com"), RecordType::A),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers.len(),
+            2,
+            "the answer is served as it arrived, and no record is filtered out of it"
+        );
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A([203, 0, 113, 5].into()),
+            "the name the question reaches answered"
+        );
+    }
+
+    /// An upstream answering `0.0.0.0` is serving a blocked name rather than pointing inside.
+    #[tokio::test]
+    async fn an_upstream_answering_zero_is_served() {
+        let (upstream, _) =
+            answering_upstream(vec![address_of("ads.example.com", [0, 0, 0, 0])]).await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("ads.example.com"), RecordType::A),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A([0, 0, 0, 0].into()),
+            "the record a filtering upstream sent reached the client"
+        );
+    }
+
+    /// The rest of `0.0.0.0/8` is not the exception, and neither is a carrier range.
+    ///
+    /// The exception is the one address an upstream filter answers with. Review found the code let
+    /// the whole range through while the design named one address.
+    #[tokio::test]
+    async fn a_range_beside_the_zero_exception_is_refused() {
+        for inside in [
+            [0, 0, 0, 1],
+            [100, 64, 0, 1],
+            [198, 18, 0, 1],
+            [192, 0, 0, 1],
+        ] {
+            let (upstream, _) =
+                answering_upstream(vec![address_of("tracker.example.com", inside)]).await;
+            let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+            let message = answer_from(
+                &service,
+                &query_for(&wire_of("tracker.example.com"), RecordType::A),
+            )
+            .await;
+
+            assert_eq!(message.rcode(), Rcode::SERVFAIL, "{inside:?} was served");
+        }
+    }
+
+    /// An IPv4 address inside an IPv6 answer is caught, in both forms.
+    #[tokio::test]
+    async fn a_mapped_private_address_is_refused() {
+        for text in ["::ffff:192.168.1.5", "::192.168.1.5"] {
+            let (upstream, _) =
+                answering_upstream(vec![address6_of("tracker.example.com", text)]).await;
+            let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+            let message = answer_from(
+                &service,
+                &query_for(&wire_of("tracker.example.com"), RecordType::AAAA),
+            )
+            .await;
+
+            assert_eq!(message.rcode(), Rcode::SERVFAIL, "{text} was served");
+        }
+    }
+
+    /// `rebind_allow` lets a named exception through, and only that name.
+    #[tokio::test]
+    async fn rebind_allow_covers_one_name() {
+        let allowed = ariadne_core::Rebinding::new(true, vec![name_of("nas.example.com")]);
+
+        let (upstream, _) =
+            answering_upstream(vec![address_of("nas.example.com", [192, 168, 1, 5])]).await;
+        let service = housed(allowed.clone(), upstream);
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("nas.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A([192, 168, 1, 5].into()),
+            "the exception is worth nothing without the address in the answer"
+        );
+
+        let (upstream, _) =
+            answering_upstream(vec![address_of("other.nas.example.com", [192, 168, 1, 5])]).await;
+        let service = housed(allowed, upstream);
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("other.nas.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(
+            message.rcode(),
+            Rcode::SERVFAIL,
+            "a name under an exception is a different name"
+        );
+    }
+
+    /// An allowed answer reaches the client that asked and reaches the cache for nobody.
+    ///
+    /// The cache is keyed by name and shared by every client, and the set at the end of a chain is
+    /// stored under its own name. So a cached exception would hand the private address to a client
+    /// asking the chain's target directly, which no exception names. Review found this open.
+    #[tokio::test]
+    async fn an_allowed_answer_is_cached_for_nobody() {
+        let allowed = ariadne_core::Rebinding::new(true, vec![name_of("nas.example.com")]);
+        let (upstream, asked) = answering_upstream(vec![
+            alias("nas.example.com", "box.example.net"),
+            address_of("box.example.net", [192, 168, 1, 5]),
+        ])
+        .await;
+        let service = housed(allowed, upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("nas.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::NOERROR, "the exception was ignored");
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("box.example.net"), RecordType::A),
+        )
+        .await;
+        assert_eq!(
+            message.rcode(),
+            Rcode::SERVFAIL,
+            "the chain's target answered from the cache, for a client with no exception"
+        );
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            2,
+            "the second question was answered out of what the first one stored"
+        );
+    }
+
+    /// A local zone answers its own private addresses, whatever the check says.
+    ///
+    /// The zone answers before the resolver, so this answer never passes the check at all. The
+    /// test is here because a private address is the whole point of a name like `nas.home.arpa`,
+    /// and a refactor that moved the check would take it away without failing anything else.
+    #[tokio::test]
+    async fn a_local_zone_answers_a_private_address() {
+        let (upstream, asked) = answering_upstream(Vec::new()).await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("nas.example.test"), RecordType::A),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(message.answers[0].rdata, RData::A([192, 168, 1, 10].into()));
+        assert_eq!(asked.load(Ordering::Relaxed), 0, "nobody was asked");
+    }
+
+    /// A chain this server cannot walk is refused, on a server that blocks nothing.
+    ///
+    /// Two aliases of one name leave the walk with no chain to follow, so the address can sit on a
+    /// name no walk reached. The cloaking test refuses such an answer already, but only where a
+    /// rule tests the question, and a fresh install has no rules. Review found this open.
+    #[tokio::test]
+    async fn a_chain_this_server_cannot_walk_is_refused() {
+        let answer = vec![
+            alias("evil.example.com", "one.example.net"),
+            alias("evil.example.com", "two.example.net"),
+            address_of("two.example.net", [10, 0, 0, 5]),
+        ];
+
+        let (upstream, _) = answering_upstream(answer.clone()).await;
+        let service = housed(ariadne_core::Rebinding::new(false, Vec::new()), upstream);
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("evil.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(
+            message.rcode(),
+            Rcode::NOERROR,
+            "with the check off this answer is served, so the refusal below is this check's"
+        );
+
+        let (upstream, _) = answering_upstream(answer).await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("evil.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::SERVFAIL);
+    }
+
+    /// A failure that carries a private record stays the failure it was.
+    ///
+    /// The records of a SERVFAIL are whatever the upstream sent beside it. Refusing one of those
+    /// would write a second failure that the failure cache never sees, so every client would ask
+    /// again. Review found it.
+    #[tokio::test]
+    async fn a_failure_that_carries_a_private_record_stays_a_failure() {
+        let (upstream, asked) = failing_upstream(
+            Rcode::SERVFAIL,
+            vec![address_of("tracker.example.com", [192, 168, 1, 1])],
+        )
+        .await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+        let query = query_for(&wire_of("tracker.example.com"), RecordType::A);
+
+        for _ in 0..2 {
+            assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::SERVFAIL);
+        }
+
+        // Three attempts for the first query, which is the retry policy, and none for the second.
+        // A refusal instead would be remembered nowhere, and the second query would spend three
+        // more.
+        assert!(
+            asked.load(Ordering::Relaxed) <= 3,
+            "the failure was refused instead of remembered: {} attempts",
+            asked.load(Ordering::Relaxed)
+        );
+    }
+
+    /// A question of another type is served, private address record and all.
+    ///
+    /// A name that publishes a private address for something else still answers a TXT question,
+    /// and a query for the alias itself is answered with the alias. Neither answer carries an
+    /// address a client connects to, and neither is stored under this question. Review found the
+    /// first refused.
+    #[tokio::test]
+    async fn a_question_of_another_type_is_served() {
+        for qtype in [RecordType::TXT, RecordType::CNAME] {
+            let (upstream, _) = answering_upstream(vec![
+                alias("nas.example.com", "box.example.net"),
+                address_of("box.example.net", [192, 168, 1, 5]),
+            ])
+            .await;
+            let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+            let message =
+                answer_from(&service, &query_for(&wire_of("nas.example.com"), qtype)).await;
+
+            assert_eq!(message.rcode(), Rcode::NOERROR, "{qtype} was refused");
+        }
+    }
+
+    /// Turning the check on leaves behind what the cache took while it was off.
+    ///
+    /// A lookup reads the cache without reading the rule, so an entry the cache already holds
+    /// would answer past the check forever. The cache generation is what moves.
+    #[tokio::test]
+    async fn turning_the_check_on_leaves_the_cache_behind() {
+        let (upstream, asked) =
+            answering_upstream(vec![address_of("tracker.example.com", [192, 168, 1, 1])]).await;
+        let off = Settings {
+            forwarding: Forwarding::to(vec![upstream]),
+            rebinding: ariadne_core::Rebinding::new(false, Vec::new()),
+            ..settings()
+        };
+        let service = service();
+        service.reload(1, off.clone());
+        let query = query_for(&wire_of("tracker.example.com"), RecordType::A);
+
+        assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::NOERROR);
+        assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the second query did not come from the cache, so this proves nothing yet"
+        );
+
+        service.reload(
+            2,
+            Settings {
+                rebinding: ariadne_core::Rebinding::default(),
+                ..off
+            },
+        );
+
+        assert_eq!(
+            answer_from(&service, &query).await.rcode(),
+            Rcode::SERVFAIL,
+            "an entry the cache took while the check was off answered past it"
+        );
+    }
+
+    /// An edit that reorders the allow list keeps the cache.
+    ///
+    /// While the check is on, nothing that points inside is stored, so a list that gains, loses or
+    /// reorders a name has nothing in the cache to hide. Throwing the cache away for such an edit
+    /// costs every client a slow answer for nothing. Review found the earlier rule did.
+    #[tokio::test]
+    async fn reordering_the_allow_list_keeps_the_cache() {
+        let (upstream, asked) =
+            answering_upstream(vec![address_of("www.example.com", [203, 0, 113, 5])]).await;
+        let first = Settings {
+            forwarding: Forwarding::to(vec![upstream]),
+            rebinding: ariadne_core::Rebinding::new(
+                true,
+                vec![name_of("nas.example.com"), name_of("printer.example.com")],
+            ),
+            ..settings()
+        };
+        let service = service();
+        service.reload(1, first.clone());
+        let query = query_for(&wire_of("www.example.com"), RecordType::A);
+
+        assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::NOERROR);
+
+        service.reload(
+            2,
+            Settings {
+                rebinding: ariadne_core::Rebinding::new(
+                    true,
+                    vec![name_of("printer.example.com"), name_of("nas.example.com")],
+                ),
+                ..first
+            },
+        );
+
+        assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the reordered list threw the cache away"
+        );
+    }
+
+    /// A rebinding refusal moves `dns_refused_total{reason="rebinding"}`.
+    ///
+    /// A plain test rather than `#[tokio::test]`, because the recorder is installed for this
+    /// thread and the runtime has to run inside it.
+    #[test]
+    fn a_rebinding_refusal_moves_the_counter() {
+        let recorder = CountOf::new(telemetry::REFUSED, telemetry::REFUSED_REBINDING);
+        let count = recorder.count();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+
+        metrics::with_local_recorder(&recorder, || {
+            runtime.block_on(async {
+                let (upstream, _) =
+                    answering_upstream(vec![address_of("tracker.example.com", [192, 168, 1, 1])])
+                        .await;
+                let service = housed(ariadne_core::Rebinding::default(), upstream);
+                let refused = answer_from(
+                    &service,
+                    &query_for(&wire_of("tracker.example.com"), RecordType::A),
+                )
+                .await;
+                assert_eq!(refused.rcode(), Rcode::SERVFAIL);
+            });
+        });
+
+        assert_eq!(count.load(Ordering::Relaxed), 1, "the counter did not move");
     }
 
     /// The rows the log holds, read the way the API reads them.

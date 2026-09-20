@@ -941,6 +941,10 @@ fn build_settings(snapshot: &config::Snapshot) -> pipeline::Settings {
             entries: std::sync::Arc::new(blocking.entries().clone()),
         },
         recursion,
+        // From `server.toml`, unlike the list above it, because it is about answers rather than
+        // about the networks this machine is plugged into. A cluster shares it
+        // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+        rebinding: settings.rebinding().clone(),
         // What each group blocks, with the source ids it named turned into keys
         // (`04-blocking-and-first-deploy/06-client-groups.md`).
         groups: std::sync::Arc::new(build_groups(snapshot)),
