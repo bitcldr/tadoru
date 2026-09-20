@@ -33,25 +33,24 @@ not understand, and the parts it did not understand are the ones that get lost.
 So the resources follow the files, with one exception: the accounts follow no file,
 because an account is not configuration (ADR-021).
 
-
-| Path                         | Holds                                    |
-| ---------------------------- | ---------------------------------------- |
-| `/api/server`                | Resolver, forwarders, cache policy       |
-| `/api/node`                  | Listen addresses, interfaces, services   |
-| `/api/blocking`              | Blocklist sources and rules              |
-| `/api/clients`               | Client identities, groups, policies      |
-| `/api/zones`                 | Zones, and `/zones/{id}/records`         |
-| `/api/accounts`              | The accounts (ADR-021), never a verifier |
-| `/api/setup`                 | The one-time token (`10-auth-tokens.md`) |
-| `/api/session`               | Log in, log out                          |
-| `/api/tokens`                | API tokens, made once and shown once     |
-| `/api/accounts/{id}/password` | A password for an account               |
-| `/api/revisions`             | The generation history and rollback      |
-| `/api/queries`               | The query log (`11-query-log.md`)        |
-| `/api/queries/redact`        | Clear a column (`12-privacy-levels.md`)  |
-| `/api/stats/hourly`          | Hour by hour (`13-stats.md`)             |
-| `/api/stats/top`             | The busiest names or clients             |
-| `/api/health`                | Liveness, the running revision, failures |
+| Path                          | Holds                                    |
+| ----------------------------- | ---------------------------------------- |
+| `/api/server`                 | Resolver, forwarders, cache policy       |
+| `/api/node`                   | Listen addresses, interfaces, services   |
+| `/api/blocking`               | Blocklist sources and rules              |
+| `/api/clients`                | Client identities, groups, policies      |
+| `/api/zones`                  | Zones, and `/zones/{id}/records`         |
+| `/api/accounts`               | The accounts (ADR-021), never a verifier |
+| `/api/setup`                  | The one-time token (`10-auth-tokens.md`) |
+| `/api/session`                | Log in, log out                          |
+| `/api/tokens`                 | API tokens, made once and shown once     |
+| `/api/accounts/{id}/password` | A password for an account                |
+| `/api/revisions`              | The generation history and rollback      |
+| `/api/queries`                | The query log (`11-query-log.md`)        |
+| `/api/queries/redact`         | Clear a column (`12-privacy-levels.md`)  |
+| `/api/stats/hourly`           | Hour by hour (`13-stats.md`)             |
+| `/api/stats/top`              | The busiest names or clients             |
+| `/api/health`                 | Liveness, the running revision, failures |
 
 ### The path carries no version
 
@@ -377,6 +376,14 @@ history must not delay a configuration change.
 - [x] A request body size limit and a request timeout, and a change that outlasts
       the write timeout answers that its outcome is unknown.
 - [x] An `ETag` on every read, carrying the revision to send back in `If-Match`.
+- [ ] An array of tables through the JSON body of a `PATCH`. `json_as_value` refuses a JSON
+      object, because a table is a group of settings rather than a value. So `[[source]]`,
+      `[[block]]`, `[[allow]]`, `[[client]]`, `[[group]]`, `[[regex]]` and `[[forward]]` are sent
+      as file text instead. The schema names every one of them, so a caller reads a field they
+      cannot set. One change covers all seven: a JSON object becomes an inline table. The cost is
+      the layout. A hand-written `[[forward]]` block comes back as `forward = [{ ... }]`, so the
+      manual page has to say so (`04-blocking-and-first-deploy/12-reverse-forwarding.md` raised
+      it).
 - [ ] Every closed vocabulary in an answer is a schema enum rather than a `String` with
       the words in a doc comment. Eight fields spell one that way today, including
       `SourceReport::state`, `Revision::state` and `ClientGroup::sources`. A caller
