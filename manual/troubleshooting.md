@@ -307,6 +307,33 @@ the three shapes. Ask the publisher of the name what their answer is for. To sen
 anyway, put `cname_blocking = false` in `blocking.toml`, which turns the second test off for every
 name. One group in `clients.toml` can carry that setting on its own.
 
+## A client this server does not resolve for
+
+A client outside `allow_recursion` gets REFUSED for every name this server does not hold
+itself. The RA bit in that answer is clear, because recursion is what this client is not
+offered.
+
+```
+;; ->>HEADER<<- opcode: QUERY, status: REFUSED, id: 4919
+;; flags: qr rd; QUERY: 1, ANSWER: 0
+```
+
+The default list is loopback and the private ranges. A client on a global address gets a
+refusal even on your own network. If your internet provider gives you IPv6, add your prefix
+to `allow_recursion` in `node.toml`, which [configuration.md](configuration.md) holds.
+
+The counter `dns_refused_total` with `reason="recursion"` counts these answers. A count that
+climbs for addresses you do not know is a scan of your server. The answer to that is a rule
+on your router, because this list holds nobody out of the machine.
+
+A name in a zone of your own is answered for any client. So an answer there, beside a refusal
+for another name, tells you that the list is the cause. Blocking does not run for such a
+client, because filtering is for the clients you resolve for.
+
+If every client on your network is refused, read the `listen` entry you wrote. The server
+refuses an IPv4 address written as an IPv6 address. A socket bound to one reports every client
+in that same form, which no IPv4 range in the list holds. Write the plain IPv4 address.
+
 ## Nothing resolves
 
 Forwarding is off by default, so every name the server does not hold itself answers

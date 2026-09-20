@@ -277,6 +277,16 @@ curl -s --unix-socket $S -H "$A" \
 
 ```json
 {
+  "allow_recursion": [
+    "127.0.0.0/8",
+    "::1",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "fe80::/10",
+    "fc00::/7"
+  ],
   "api_listen": "",
   "listen": [
     "127.0.0.1:5300"
@@ -297,6 +307,7 @@ Role: `operator` or `admin`.
 | header | `if-match` | string | no | The revision you read, as an entity tag. A change written against an older one is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `allow_recursion` | array of string | no | Which clients this server resolves for. An address or a subnet per entry, and a query from anywhere else is answered REFUSED. The default is loopback and the private ranges. An empty list resolves for nobody, which is a server that answers its own zones alone. |
 | body | `api_listen` | string | no | Where the management API listens on the network. Refused today, whatever it says: the API keeps to its socket until the transports carry TLS. |
 | body | `listen` | array of string | no | Where to answer DNS, on UDP and TCP for every entry. An address with a port after it, or without one to default to 5300. A name, a wildcard address and port zero are all refused. The default is `["127.0.0.1:5300"]`. |
 | body | `metrics_listen` | string | no | Where Prometheus reads, as one address, or an empty string to turn it off. The default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address that cannot be bound is logged rather than refused: the revision still stands. Moving it and turning it off take effect at the next start, because the exporter installs a process-wide recorder that keeps one address for the life of the process. |
@@ -1626,6 +1637,7 @@ What a new token is asked for.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `allow_recursion` | array of string | no | Which clients this server resolves for. An address or a subnet per entry, and a query from anywhere else is answered REFUSED. The default is loopback and the private ranges. An empty list resolves for nobody, which is a server that answers its own zones alone. |
 | `api_listen` | string | no | Where the management API listens on the network. Refused today, whatever it says: the API keeps to its socket until the transports carry TLS. |
 | `listen` | array of string | no | Where to answer DNS, on UDP and TCP for every entry. An address with a port after it, or without one to default to 5300. A name, a wildcard address and port zero are all refused. The default is `["127.0.0.1:5300"]`. |
 | `metrics_listen` | string | no | Where Prometheus reads, as one address, or an empty string to turn it off. The default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address that cannot be bound is logged rather than refused: the revision still stands. Moving it and turning it off take effect at the next start, because the exporter installs a process-wide recorder that keeps one address for the life of the process. |

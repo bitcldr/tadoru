@@ -65,7 +65,10 @@ fn file_name(path: &Path) -> String {
 /// The transport and the server's own UDP limit, as the fuzz target reads them.
 fn context(control: &[u8]) -> QueryContext {
     QueryContext {
-        client: SocketAddr::from(([192, 0, 2, 1], 53535)),
+        // A client the default `allow_recursion` holds, the same as the fuzz target. A client
+        // outside it is refused before the pipeline runs, and every replay would then prove
+        // nothing. Found by review.
+        client: SocketAddr::from(([192, 168, 0, 1], 53535)),
         arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
         transport: if control[0] & 1 == 0 {
             Transport::Udp

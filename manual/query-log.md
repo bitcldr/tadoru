@@ -48,8 +48,9 @@ column is left out whole, and `block_name` still says what matched. The API answ
 list of names, so `jq` reads it without a second parse.
 
 Every row also carries `policy`, which says whether the blocking test ran at all. `applied` is
-a query it ran for, whether or not a rule matched it, and it also covers a malformed query the
-test never reached. `bypassed` is a client in `bypass`, which the test skipped entirely.
+a query it ran for, whether or not a rule matched it, and it also covers a query the test never
+reached. A malformed one is that, and so is a client this server does not resolve for. Neither
+had a rule skipped for it, which is what the other three values say. `bypassed` is a client in `bypass`, which the test skipped entirely.
 `disabled` is the switch that turns blocking off for a while. `group-off` is a group with
 `blocking = false`, which tests nothing for the machines in it. The three columns above can be
 empty under `applied` too, so `policy` names only one reason among them.
