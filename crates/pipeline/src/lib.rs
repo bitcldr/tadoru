@@ -147,6 +147,16 @@ pub struct Settings {
     pub store_clients: bool,
     /// What this revision blocks.
     pub blocking: Blocking,
+    /// Which clients this server does work for
+    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    ///
+    /// Read once per query, before anything is awaited. A query that needs the cache or an
+    /// upstream is answered REFUSED for a client outside it, and a name a local zone holds is
+    /// answered anyway: this server holds that data, so answering it does no work for anybody.
+    ///
+    /// Not behind an `Arc`, unlike the three tables below. It is a handful of ranges, so a
+    /// revision copies less than a pointer's worth of indirection saves.
+    pub recursion: ariadne_core::Recursion,
     /// Who each query is, by the address it came from and the address it arrived on.
     ///
     /// One lookup per row the query log takes, and the name that comes back is what
@@ -367,6 +377,7 @@ impl Default for Settings {
             store_names: true,
             store_clients: true,
             blocking: Blocking::default(),
+            recursion: ariadne_core::Recursion::default(),
             clients: Arc::default(),
             groups: Arc::default(),
             zones: Arc::default(),
@@ -766,6 +777,12 @@ impl DnsService {
         // `decide` itself, which awaits nothing and answers from memory. Found by review.
         let deadline = tokio::time::Instant::now() + policy.settings.deadline;
 
+        // Whether this server does work on this client's behalf, read once for the whole query
+        // from the same snapshot as everything else (`11-first-deploy-safety.md`). It decides two
+        // things: whether a query that needs the cache or an upstream is answered at all, and
+        // whether the answer says recursion is available.
+        let recursion = policy.settings.recursion.allows(ctx.client.ip());
+
         // Who asked, once for the whole query. Both the policy below and the row further down
         // need it, and it used to be resolved inside the row: a group decides what a query is
         // answered, so the lookup belongs ahead of the decision rather than inside the log
@@ -782,12 +799,13 @@ impl DnsService {
         // awaited, so the timeout below can only cancel resolving the answer and never the
         // decision that was already made. Found by review, which is why `decide` is
         // synchronous and separate from the timed call.
-        let (answer, applied) = match self.decide(&request, &ctx, &policy, asker, &held) {
+        let (answer, applied) = match self.decide(&request, &ctx, &policy, asker, &held, recursion)
+        {
             (Some(answer), applied) => (answer, applied),
             (None, applied) => {
                 let answer = match tokio::time::timeout_at(
                     deadline,
-                    self.resolve_or_answer_locally(&request, &policy),
+                    self.resolve_or_answer_locally(&request, &policy, recursion),
                 )
                 .await
                 {
@@ -821,9 +839,11 @@ impl DnsService {
         response.flags = response
             .flags
             .with_authoritative(answer.authoritative)
-            // We offer recursion when a forwarder is configured, and saying so
-            // is what tells a client it can ask us for names we do not own.
-            .with_recursion_available(policy.forwarder.is_some());
+            // We offer recursion when a forwarder is configured and this client is one we
+            // resolve for. Saying so is what tells a client it can ask us for names we do not
+            // own, so a client outside the list reads a clear bit rather than an offer this
+            // server refuses a moment later (`11-first-deploy-safety.md`).
+            .with_recursion_available(policy.forwarder.is_some() && recursion);
 
         // Finalize. A message we cannot serialize is a bug on our side, so the
         // client gets SERVFAIL rather than silence.
@@ -930,10 +950,11 @@ impl DnsService {
     /// afterward must never be able to lose that decision to a timeout that cancels the
     /// future it was carried in. Found by review.
     ///
-    /// The order is the blocking test, then this server's own zones, then the cache and the
-    /// forwarder. A blocked name is blocked whoever holds it, and a name a zone holds is
-    /// answered from that zone rather than asked for outside
-    /// (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
+    /// The order is the recursion access list, then the blocking test, then this server's own
+    /// zones, then the cache and the forwarder. A blocked name is blocked whoever holds it, and a
+    /// name a zone holds is answered from that zone rather than asked for outside
+    /// (`04-blocking-and-first-deploy/10-local-zone-lite.md`). A client outside the access list
+    /// reaches the zone lookup alone, with no blocking test between.
     fn decide<'a>(
         &self,
         request: &Message<'a>,
@@ -941,6 +962,7 @@ impl DnsService {
         policy: &Arc<Policy>,
         asker: Asker<'_>,
         held: &blocklist::Sources,
+        recursion: bool,
     ) -> (Option<Answer<'a>>, state::telemetry::Policy) {
         // An EDNS version we do not implement is answered with BADVERS and
         // nothing else (RFC 6891 section 6.1.3). The response advertises
@@ -1013,6 +1035,47 @@ impl DnsService {
             );
         }
 
+        // The recursion access list, ahead of everything that answers a name
+        // (`11-first-deploy-safety.md`). A client this server does not resolve for gets one
+        // answer, REFUSED, for every name no local zone covers. A local zone is the exception,
+        // because this server holds that data and refusing it protects nothing.
+        //
+        // Here rather than in `ask_elsewhere`, which is where the first draft put it. That is
+        // the one path to the cache and to an upstream, so it looked like the one gate needed.
+        // It is not: the blocking test below answers a blocked name, the DoH canary and a
+        // Private Relay name from local data, ahead of any lookup. A stranger got those answers,
+        // uncounted, and a `block_report` TXT answer is larger than the query that asked for it.
+        // Review found it.
+        //
+        // Above the switch as well, because a switch that is off returns with no answer and
+        // leaves the query to the cache and the forwarder.
+        //
+        // A client outside the list reads the zone and nothing else. The second review found the
+        // hole the first fix left: a name a zone covers passed this gate and then met the
+        // blocking test, so an operator whose zone covers a blocked name, the canary name or a
+        // Private Relay name handed a stranger a synthesized answer, and the `block_report` TXT
+        // one is larger than the query. Filtering is what this server does for its own clients,
+        // and a stranger is not one, so the exception is the zone's own data alone.
+        //
+        // The zone lookup runs for a client outside the list only, so an ordinary query pays
+        // nothing for this. `Policy::Applied` is the row for both, the same as the protocol
+        // refusals above: no rule of the blocking policy was skipped for this client, and
+        // `manual/query-log.md` says what `applied` covers.
+        if !recursion {
+            if policy.settings.zones.covering(&question.name).is_none() {
+                counter!(
+                    telemetry::REFUSED,
+                    "reason" => telemetry::REFUSED_RECURSION,
+                )
+                .increment(1);
+                return (
+                    Some(Answer::code(Rcode::REFUSED)),
+                    state::telemetry::Policy::Applied,
+                );
+            }
+            return (None, state::telemetry::Policy::Applied);
+        }
+
         // The switch, ahead of bypass and the lists: an operator who turned blocking off for a
         // while means off for everybody, not off for everybody the file does not already name.
         if self.switch_is_off() {
@@ -1038,16 +1101,22 @@ impl DnsService {
     /// The question is `request.questions[0]` rather than a second parameter: the two cannot
     /// disagree if there is only one of them, and a caller that already checked there is
     /// exactly one question would otherwise have to pass it again and could pass the wrong one.
+    ///
+    /// `recursion` is whether this client is one this server resolves for. It reaches the zone
+    /// path below, for the chase that leaves a zone. The other path does not need it: `decide`
+    /// already refused a client outside the list for every name no zone covers, which is every
+    /// name that goes there (`11-first-deploy-safety.md`).
     async fn resolve_or_answer_locally<'a>(
         &self,
         request: &Message<'a>,
         policy: &Arc<Policy>,
+        recursion: bool,
     ) -> Answer<'a> {
         let question = &request.questions[0];
         // A transfer never arrives here: the policy step above refuses it with the other protocol
         // refusals.
         match policy.settings.zones.covering(&question.name) {
-            Some(zone) => self.answer_in_zone(request, zone, policy).await,
+            Some(zone) => self.answer_in_zone(request, zone, policy, recursion).await,
             None => self.ask_elsewhere(request, policy).await,
         }
     }
@@ -1072,6 +1141,7 @@ impl DnsService {
         request: &Message<'a>,
         zone: &'z zone::Zone,
         policy: &'z Arc<Policy>,
+        recursion: bool,
     ) -> Answer<'a> {
         let question = &request.questions[0];
         // The answer being built: each alias of the chain, and then the records the last name
@@ -1117,7 +1187,9 @@ impl DnsService {
                             name = target;
                         }
                         None => {
-                            return self.chase_outside(request, answer, target, policy).await;
+                            return self
+                                .chase_outside(request, answer, target, policy, recursion)
+                                .await;
                         }
                     }
                 }
@@ -1133,16 +1205,19 @@ impl DnsService {
     /// The chase goes through the ordinary path, which is the cache and then the forwarder. So
     /// it takes what that path takes: the deadline of the request that caused it, because this
     /// runs inside the caller's timeout, and the forwarder of the revision the query is being
-    /// answered under. The recursion access list of `11-first-deploy-safety.md` and the
-    /// forwarded suffixes of `12-reverse-forwarding.md` apply here when those features land,
-    /// for the same reason: the chase is an ordinary query and not a path beside one.
+    /// answered under. The recursion access list of `11-first-deploy-safety.md` applies here for
+    /// the same reason, and the forwarded suffixes of `12-reverse-forwarding.md` will when that
+    /// feature lands: the chase is an ordinary query and not a path beside one.
     ///
     /// One query, not a loop. The forwarder returns the whole chain it followed, so there is no
     /// hop to count here. The local hops are bounded where the revision is checked.
     ///
     /// A client that did not ask for recursion gets the aliases and no chase. So does a client
-    /// on a server with no forwarder, because there is nobody to ask. The aliases are the true
-    /// answer to what was asked either way, and AA says this server owns them.
+    /// outside the recursion access list, and a client on a server with no forwarder, because
+    /// there is nobody to ask. The aliases are the true answer to what was asked either way, and
+    /// AA says this server owns them. REFUSED would be the wrong answer to a client outside the
+    /// list here: the question's name is in a zone this server holds, and the aliases are data
+    /// rather than work done on somebody's behalf.
     ///
     /// The row this query logs is the row the chase earned. A query that went out says
     /// `forwarded`, and a target already remembered says `cache`. Two rows say `local`, and both
@@ -1157,12 +1232,13 @@ impl DnsService {
         aliases: Vec<Record<'a>>,
         target: Name<'static>,
         policy: &Arc<Policy>,
+        recursion: bool,
     ) -> Answer<'a> {
         let question = &request.questions[0];
         let Some(forwarder) = policy.forwarder.clone() else {
             return Answer::authoritative(aliases);
         };
-        if !request.flags.recursion_desired() {
+        if !request.flags.recursion_desired() || !recursion {
             return Answer::authoritative(aliases);
         }
         let Some(outside) = Request::from_query(request) else {
@@ -1194,6 +1270,12 @@ impl DnsService {
     }
 
     /// Ask somebody else for a name no local zone holds.
+    ///
+    /// The recursion access list is not tested here. `decide` refused every client outside it
+    /// before this ran, for any name no local zone covers, which is every name that reaches this
+    /// function (`11-first-deploy-safety.md`). A cached answer is guarded as much as a fetched
+    /// one: it is the same work with the cost already paid, and handing it to a stranger answers a
+    /// question they had no right to ask. Both come through here, so one gate above covers both.
     async fn ask_elsewhere<'a>(&self, request: &Message<'a>, policy: &Arc<Policy>) -> Answer<'a> {
         // Not a name we hold. Ask somebody who might, if we were given anybody to ask.
         let Some(forwarder) = policy.forwarder.clone() else {
@@ -2698,6 +2780,43 @@ mod tests {
         }
     }
 
+    /// A recursion access list that holds every client, of either family.
+    ///
+    /// Not a value an operator writes. It is what a test that is not about the list needs
+    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    ///
+    /// A range that stops reading panics rather than being dropped. `filter_map` here would
+    /// silently narrow the list, and every test that expects an answer would then fail with a
+    /// refusal that names nothing. Found by review.
+    fn everybody() -> ariadne_core::Recursion {
+        ariadne_core::Recursion::of(
+            ["0.0.0.0/0", "::/0"]
+                .iter()
+                .map(|text| {
+                    ariadne_core::IpNet::parse(text).unwrap_or_else(|| panic!("{text} is a range"))
+                })
+                .collect(),
+        )
+    }
+
+    /// The settings a test starts from: the defaults, with recursion open to every client.
+    ///
+    /// A client here is a documentation address (RFC 5737), and the default list holds loopback
+    /// and the private ranges, so the default answers REFUSED wherever a test expects a cached
+    /// or a forwarded answer. Opening it in one place keeps the client addresses of every other
+    /// test saying what they say. The tests of the list itself write the list they mean.
+    fn settings() -> Settings {
+        Settings {
+            recursion: everybody(),
+            ..Settings::default()
+        }
+    }
+
+    /// A service running [`settings`], which is where nearly every test below starts.
+    fn service() -> DnsService {
+        DnsService::new().built_with(settings())
+    }
+
     /// A table of one client, holding one exact address.
     ///
     /// Built here rather than read from a file, because `pipeline` cannot name `config`
@@ -2779,12 +2898,12 @@ mod tests {
             max_udp_payload: server_limit,
             ..context(transport)
         };
-        let service = DnsService::new();
+        let service = service();
         service.reload(
             1,
             Settings {
                 zones: zoned(),
-                ..Settings::default()
+                ..settings()
             },
         );
         let response = service.handle(query, ctx, &mut out).await;
@@ -3007,7 +3126,7 @@ mod tests {
     /// An empty upstream list is a server with no forwarder, which is what the tests of a name
     /// outside every zone need.
     fn serving(zones: Arc<zone::Zones>, upstreams: Vec<Upstream>) -> DnsService {
-        let service = DnsService::new().with_upstreams(upstreams);
+        let service = service().with_upstreams(upstreams);
         let settings = Settings {
             zones,
             ..settings_of(&service)
@@ -3017,12 +3136,12 @@ mod tests {
 
     /// The defaults with the test zone in them.
     ///
-    /// For a test that changes one field and spells the rest. `Settings::default()` holds no
+    /// For a test that changes one field and spells the rest. `settings()` holds no
     /// zone, so a test that asked for `example.test` under it lost the answer it was about.
     fn zoned_settings() -> Settings {
         Settings {
             zones: zoned(),
-            ..Settings::default()
+            ..settings()
         }
     }
 
@@ -3462,7 +3581,7 @@ mod tests {
             blocklist::Sources::empty().with(Arc::new(compiled)),
         ));
 
-        let service = DnsService::new().with_sources(held);
+        let service = service().with_sources(held);
         service.reload(
             1,
             Settings {
@@ -3492,7 +3611,7 @@ mod tests {
                 // The same zone every other test answers from, so a test can put a name this
                 // server holds against a rule that blocks it (`10-local-zone-lite.md`).
                 zones: zoned(),
-                ..Settings::default()
+                ..settings()
             },
         );
         service
@@ -3572,7 +3691,7 @@ mod tests {
         }
 
         let (entries, _) = rules_of(baseline_block, &[]);
-        let service = DnsService::new().with_sources(held);
+        let service = service().with_sources(held);
         service.reload(
             1,
             Settings {
@@ -3583,7 +3702,7 @@ mod tests {
                 clients: Arc::new(clients),
                 groups: Arc::new(Groups::new(Group::default(), written)),
                 zones: zoned(),
-                ..Settings::default()
+                ..settings()
             },
         );
         service
@@ -4821,7 +4940,7 @@ mod tests {
                     },
                     Vec::new(),
                 )),
-                ..Settings::default()
+                ..settings()
             },
         );
 
@@ -5719,7 +5838,7 @@ mod tests {
             1,
             Settings {
                 forwarding: Forwarding::to(vec![upstream.clone()]),
-                ..Settings::default()
+                ..settings()
             },
         );
         let query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
@@ -5777,7 +5896,7 @@ mod tests {
             2,
             Settings {
                 forwarding: Forwarding::to(vec![upstream]),
-                ..Settings::default()
+                ..settings()
             },
         );
         let after = answer_from(&service, &query).await;
@@ -5959,7 +6078,7 @@ mod tests {
     /// [`settings_of`] replaced (`08-cname-cloaking.md`).
     fn cloaking(block: &[&str], allow: &[&str], upstream: Upstream) -> DnsService {
         let held = Arc::new(ArcSwap::new(cloaking_sources(block, allow)));
-        let service = DnsService::new().with_sources(held);
+        let service = service().with_sources(held);
         service.reload(
             1,
             Settings {
@@ -5974,7 +6093,7 @@ mod tests {
                 // The same zone every other test answers from, so a test can put a name this
                 // server holds against a rule that blocks it (`10-local-zone-lite.md`).
                 zones: zoned(),
-                ..Settings::default()
+                ..settings()
             },
         );
         service
@@ -6260,7 +6379,7 @@ mod tests {
             2,
             Settings {
                 forwarding: Forwarding::to(vec![upstream]),
-                ..Settings::default()
+                ..settings()
             },
         );
         let after = answer_from(&service, &cloaked_query()).await;
@@ -6499,7 +6618,7 @@ mod tests {
             2,
             Settings {
                 forwarding: Forwarding::to(vec![upstream]),
-                ..Settings::default()
+                ..settings()
             },
         );
         let query = query_for(&wire_of("h0.example.com"), RecordType::A);
@@ -6635,14 +6754,14 @@ mod tests {
         for (shape, group, blocking, sources) in shapes {
             // The sets this shape holds, which is nothing for every shape but the one about a
             // source. A shape naming a key an empty map does not hold is a source no query reads.
-            let service = DnsService::new().with_sources(Arc::new(ArcSwap::new(sources)));
+            let service = service().with_sources(Arc::new(ArcSwap::new(sources)));
             service.reload(
                 1,
                 Settings {
                     forwarding: Forwarding::to(vec![upstream.clone()]),
                     blocking,
                     groups: Arc::new(Groups::new(group, Vec::new())),
-                    ..Settings::default()
+                    ..settings()
                 },
             );
 
@@ -7193,7 +7312,7 @@ mod tests {
         let query = query_for(b"\x07example\x03com\x00", RecordType::A);
 
         let mut out = Vec::new();
-        let service = DnsService::new()
+        let service = service()
             .with_upstreams(vec![dead])
             .with_deadline(Duration::from_millis(300));
         let response = service
@@ -7326,7 +7445,7 @@ mod tests {
     #[tokio::test]
     async fn a_cached_nxdomain_answers_another_type() {
         let (upstream, asked) = denying_upstream(Rcode::NXDOMAIN).await;
-        let service = DnsService::new().with_upstreams(vec![upstream]);
+        let service = service().with_upstreams(vec![upstream]);
         let mut out = Vec::new();
 
         let addresses = query_for(b"\x07missing\x03com\x00", RecordType::A);
@@ -7349,7 +7468,7 @@ mod tests {
     #[tokio::test]
     async fn a_cached_nodata_denies_one_type_only() {
         let (upstream, asked) = denying_upstream(Rcode::NOERROR).await;
-        let service = DnsService::new().with_upstreams(vec![upstream]);
+        let service = service().with_upstreams(vec![upstream]);
         let mut out = Vec::new();
 
         let six = query_for(b"\x07example\x03com\x00", RecordType::AAAA);
@@ -7415,7 +7534,7 @@ mod tests {
 
         let attempts = |max_retries| async move {
             let (upstream, asked) = denying_upstream(Rcode::SERVFAIL).await;
-            let service = DnsService::new().with_forwarding(Forwarding {
+            let service = service().with_forwarding(Forwarding {
                 upstreams: vec![upstream],
                 resolution: Resolution::new(
                     UpstreamClient::new(),
@@ -7454,7 +7573,7 @@ mod tests {
         let query = query_for(b"\x07example\x03com\x00", RecordType::A);
 
         let one_second = Ttl::new(1).expect("1 is a TTL");
-        let service = DnsService::new()
+        let service = service()
             .with_upstreams(vec![upstream])
             .with_failure_ttl(one_second);
 
@@ -7493,7 +7612,7 @@ mod tests {
     #[test]
     fn the_cache_given_is_the_cache_used() {
         let mine = Arc::new(Cache::new(TtlLimits::default(), 1 << 20));
-        let service = DnsService::new().with_cache(mine.clone());
+        let service = service().with_cache(mine.clone());
         assert!(
             Arc::ptr_eq(service.cache(), &mine),
             "the service built its own cache instead"
@@ -7507,7 +7626,7 @@ mod tests {
         let (first, asked_first) = counting_upstream([192, 0, 2, 1]).await;
         let (second, asked_second) = counting_upstream([192, 0, 2, 2]).await;
 
-        let service = DnsService::new().with_upstreams(vec![first]);
+        let service = service().with_upstreams(vec![first]);
         let mut out = Vec::new();
         service
             .handle(
@@ -7522,7 +7641,7 @@ mod tests {
             2,
             Settings {
                 forwarding: Forwarding::to(vec![second]),
-                ..Settings::default()
+                ..settings()
             },
         );
 
@@ -7550,7 +7669,7 @@ mod tests {
     #[tokio::test]
     async fn the_cache_survives_a_reload() {
         let (upstream, asked) = counting_upstream([192, 0, 2, 1]).await;
-        let service = DnsService::new().with_upstreams(vec![upstream]);
+        let service = service().with_upstreams(vec![upstream]);
         let question = query_for(b"\x04kept\x07example\x03com\x00", RecordType::A);
 
         let mut out = Vec::new();
@@ -7597,7 +7716,7 @@ mod tests {
     #[tokio::test]
     async fn a_reload_keeps_the_latency_history_unless_it_stops_being_comparable() {
         let (upstream, _) = counting_upstream([192, 0, 2, 1]).await;
-        let service = DnsService::new().with_upstreams(vec![upstream.clone()]);
+        let service = service().with_upstreams(vec![upstream.clone()]);
 
         // A real sample, so what is kept or dropped is a measurement rather than
         // an empty table.
@@ -7666,7 +7785,7 @@ mod tests {
         let (slow, asked_slow) = slow_upstream(Duration::from_millis(300), [192, 0, 2, 1]).await;
         let (fast, asked_fast) = counting_upstream([192, 0, 2, 2]).await;
 
-        let service = DnsService::new().with_upstreams(vec![slow]);
+        let service = service().with_upstreams(vec![slow]);
         let question = query_for(b"\x08inflight\x07example\x03com\x00", RecordType::A);
 
         let answering = {
@@ -7687,7 +7806,7 @@ mod tests {
             2,
             Settings {
                 forwarding: Forwarding::to(vec![fast]),
-                ..Settings::default()
+                ..settings()
             },
         );
 
@@ -7715,7 +7834,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn queries_and_reloads_at_once_answer_completely() {
         let (upstream, _) = counting_upstream([192, 0, 2, 1]).await;
-        let service = DnsService::new().with_upstreams(vec![upstream.clone()]);
+        let service = service().with_upstreams(vec![upstream.clone()]);
 
         // Both sides wait here, so the reloads certainly overlap the queries.
         // Without it the queries can all finish before the first reload, and the
@@ -7781,7 +7900,7 @@ mod tests {
     #[test]
     fn forwarding_to_nowhere_is_not_forwarding() {
         let empty = Forwarding::to(Vec::new());
-        let service = DnsService::new().with_forwarding(empty);
+        let service = service().with_forwarding(empty);
         assert!(service.policy.load().forwarder.is_none());
     }
 
@@ -7797,7 +7916,7 @@ mod tests {
             )],
         };
         let query = query_for(b"\x07example\x03com\x00", RecordType::A);
-        let service = DnsService::new().with_upstreams(vec![unreachable]);
+        let service = service().with_upstreams(vec![unreachable]);
 
         let mut out = Vec::new();
         service
@@ -7831,7 +7950,7 @@ mod tests {
     #[tokio::test]
     async fn a_remembered_failure_covers_one_question_only() {
         let (upstream, asked) = denying_upstream(Rcode::SERVFAIL).await;
-        let service = DnsService::new().with_upstreams(vec![upstream]);
+        let service = service().with_upstreams(vec![upstream]);
 
         let mut out = Vec::new();
         let addresses = query_for(b"\x07example\x03com\x00", RecordType::A);
@@ -7870,7 +7989,7 @@ mod tests {
         let (refusing, _) = denying_upstream(Rcode::SERVFAIL).await;
         let query = query_for(b"\x07example\x03com\x00", RecordType::A);
 
-        let service = DnsService::new().with_upstreams(vec![refusing]);
+        let service = service().with_upstreams(vec![refusing]);
         let mut out = Vec::new();
         service
             .handle(&query, context(Transport::Udp), &mut out)
@@ -7905,7 +8024,7 @@ mod tests {
     #[tokio::test]
     async fn identical_questions_at_once_cost_one_upstream_query() {
         let (upstream, asked) = slow_upstream(Duration::from_millis(80), [203, 0, 113, 60]).await;
-        let service = Arc::new(DnsService::new().with_upstreams(vec![upstream]));
+        let service = Arc::new(service().with_upstreams(vec![upstream]));
         let query = query_for(b"\x07example\x03com\x00", RecordType::A);
 
         let mut clients = tokio::task::JoinSet::new();
@@ -7944,7 +8063,7 @@ mod tests {
     #[tokio::test]
     async fn different_questions_do_not_coalesce() {
         let (upstream, asked) = slow_upstream(Duration::from_millis(20), [203, 0, 113, 61]).await;
-        let service = Arc::new(DnsService::new().with_upstreams(vec![upstream]));
+        let service = Arc::new(service().with_upstreams(vec![upstream]));
 
         let mut clients = tokio::task::JoinSet::new();
         for n in 0..50u8 {
@@ -7979,7 +8098,7 @@ mod tests {
     #[tokio::test]
     async fn a_failure_is_shared_with_every_waiter() {
         let (upstream, asked) = denying_upstream(Rcode::SERVFAIL).await;
-        let service = Arc::new(DnsService::new().with_upstreams(vec![upstream]));
+        let service = Arc::new(service().with_upstreams(vec![upstream]));
         let query = query_for(b"\x07example\x03com\x00", RecordType::A);
 
         let mut clients = tokio::task::JoinSet::new();
@@ -8016,7 +8135,7 @@ mod tests {
     #[tokio::test]
     async fn a_client_leaving_does_not_cancel_the_query() {
         let (upstream, asked) = slow_upstream(Duration::from_millis(60), [203, 0, 113, 62]).await;
-        let service = Arc::new(DnsService::new().with_upstreams(vec![upstream]));
+        let service = Arc::new(service().with_upstreams(vec![upstream]));
         let query = query_for(b"\x07example\x03com\x00", RecordType::A);
 
         // One client asks and then gives up before the answer arrives.
@@ -8054,7 +8173,7 @@ mod tests {
     #[tokio::test]
     async fn a_cached_answer_beats_a_query_in_flight() {
         let (upstream, _) = slow_upstream(Duration::from_secs(2), [203, 0, 113, 63]).await;
-        let service = Arc::new(DnsService::new().with_upstreams(vec![upstream]));
+        let service = Arc::new(service().with_upstreams(vec![upstream]));
         let query = query_for(b"\x07example\x03com\x00", RecordType::A);
 
         // One client asks, and its query is in flight for two seconds.
@@ -8110,7 +8229,7 @@ mod tests {
     #[tokio::test]
     async fn queries_that_bypass_the_cache_are_still_coalesced() {
         let (upstream, asked) = slow_upstream(Duration::from_millis(80), [203, 0, 113, 64]).await;
-        let service = Arc::new(DnsService::new().with_upstreams(vec![upstream]));
+        let service = Arc::new(service().with_upstreams(vec![upstream]));
         let query = query_with_dnssec(b"\x07example\x03com\x00", RecordType::A);
 
         let mut clients = tokio::task::JoinSet::new();
@@ -8147,7 +8266,7 @@ mod tests {
     #[tokio::test]
     async fn a_coalesced_bypass_answer_is_not_stored() {
         let (upstream, asked) = counting_upstream([203, 0, 113, 65]).await;
-        let service = DnsService::new().with_upstreams(vec![upstream]);
+        let service = service().with_upstreams(vec![upstream]);
         let mut out = Vec::new();
 
         let signed = query_with_dnssec(b"\x07example\x03com\x00", RecordType::A);
@@ -8193,11 +8312,11 @@ mod tests {
         let query = query_for(b"\x07example\x03com\x00", RecordType::A);
 
         let mut out = Vec::new();
-        DnsService::new()
+        service()
             .with_upstreams(vec![upstream.clone()])
             .handle(&query, context(Transport::Udp), &mut out)
             .await;
-        DnsService::new()
+        service()
             .with_upstreams(vec![upstream])
             .handle(&query, context(Transport::Udp), &mut out)
             .await;
@@ -8211,7 +8330,7 @@ mod tests {
     async fn clones_of_one_service_share_a_cache() {
         let (upstream, asked) = counting_upstream([203, 0, 113, 23]).await;
         let query = query_for(b"\x07example\x03com\x00", RecordType::A);
-        let service = DnsService::new().with_upstreams(vec![upstream]);
+        let service = service().with_upstreams(vec![upstream]);
 
         let mut out = Vec::new();
         service
@@ -8245,7 +8364,7 @@ mod tests {
         // And the records inside it are not filed under their own types. The
         // fake upstream answers every question with an address, so an ANY
         // response holds an A record; a later A query must still be forwarded.
-        let service = DnsService::new().with_upstreams(vec![upstream]);
+        let service = service().with_upstreams(vec![upstream]);
         let mut out = Vec::new();
         service
             .handle(&any, context(Transport::Udp), &mut out)
@@ -8292,7 +8411,7 @@ mod tests {
         // And the other direction: what a CD query fetched is not served to an
         // ordinary one.
         let plain = query_for(b"\x07example\x03com\x00", RecordType::A);
-        let service = DnsService::new().with_upstreams(vec![upstream]);
+        let service = service().with_upstreams(vec![upstream]);
         let mut out = Vec::new();
         service
             .handle(&query, context(Transport::Udp), &mut out)
@@ -8449,7 +8568,7 @@ mod tests {
         let query = query_for(b"\x07example\x04test\x00", RecordType::A);
         for len in 0..query.len() {
             let mut out = Vec::new();
-            let _ = DnsService::new()
+            let _ = service()
                 .handle(&query[..len], context(Transport::Udp), &mut out)
                 .await;
         }
@@ -8511,7 +8630,7 @@ mod tests {
     async fn with_names_off_the_client_is_still_there() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
-        let service = DnsService::new()
+        let service = service()
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
                 store_names: false,
@@ -8537,7 +8656,7 @@ mod tests {
     async fn with_clients_off_the_name_is_still_there() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
-        let service = DnsService::new()
+        let service = service()
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
                 store_clients: false,
@@ -8564,7 +8683,7 @@ mod tests {
     async fn with_clients_off_the_client_name_goes_too() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
-        let service = DnsService::new()
+        let service = service()
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
                 store_clients: false,
@@ -8588,7 +8707,7 @@ mod tests {
     async fn a_row_carries_the_name_of_the_client_that_asked() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
-        let service = DnsService::new()
+        let service = service()
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
                 clients: Arc::new(named("kids-tablet", "192.0.2.1")),
@@ -8611,7 +8730,7 @@ mod tests {
     async fn a_client_nothing_names_is_the_default_client() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
-        let service = DnsService::new()
+        let service = service()
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
                 clients: Arc::new(named("office", "198.51.100.7")),
@@ -8699,7 +8818,7 @@ mod tests {
     async fn what_is_not_stored_is_not_in_the_row() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
-        let service = DnsService::new()
+        let service = service()
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
                 store_names: false,
@@ -8927,6 +9046,431 @@ mod tests {
             Some(state::telemetry::Origin::Source),
             "the column under neither switch went with them"
         );
+    }
+
+    /// A server that resolves for the house and nobody else, holding the test zone.
+    ///
+    /// The list is [`ariadne_core::Recursion::default`], which is what a first start runs with:
+    /// loopback and the private ranges. So `10.0.0.5` is a client of the house and
+    /// `198.51.100.7` is a stranger on the internet
+    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    fn housebound(upstreams: Vec<Upstream>) -> DnsService {
+        let service = service().with_upstreams(upstreams);
+        let settings = Settings {
+            recursion: ariadne_core::Recursion::default(),
+            zones: zoned(),
+            ..settings_of(&service)
+        };
+        service.built_with(settings)
+    }
+
+    /// A client in the list is resolved for, and a client outside it is refused.
+    ///
+    /// The refusal carries RA clear, because recursion is the thing this client is not offered.
+    /// The upstream count is the other half: a refused query never becomes somebody else's
+    /// traffic, which is what stops this server being used to amplify (RFC 5358).
+    #[tokio::test]
+    async fn a_client_in_the_list_is_resolved_for_and_one_outside_is_refused() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 4]).await;
+        let service = housebound(vec![upstream]);
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        let inside = answer_as(&service, &query, "10.0.0.5").await;
+        assert_eq!(inside.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            inside.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(203, 0, 113, 4))
+        );
+        assert!(
+            inside.flags.recursion_available(),
+            "a client we resolve for was told we do not"
+        );
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+
+        let outside = answer_as(&service, &query, "198.51.100.7").await;
+        assert_eq!(outside.rcode(), Rcode::REFUSED);
+        assert!(
+            !outside.flags.recursion_available(),
+            "a refusal claimed recursion it then declined"
+        );
+        assert!(outside.answers.is_empty(), "a refusal carried an answer");
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "a refused query reached the upstream"
+        );
+    }
+
+    /// A cached answer needs the list as much as an upstream one does.
+    ///
+    /// The cache is work this server did for somebody else, with the cost already paid.
+    /// Answering a stranger from it answers a question they had no right to ask, and it is the
+    /// half of the rule a gate at the forwarder alone would miss.
+    #[tokio::test]
+    async fn a_cached_answer_needs_the_list_too() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 4]).await;
+        let service = housebound(vec![upstream]);
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        let first = answer_as(&service, &query, "10.0.0.5").await;
+        assert_eq!(first.rcode(), Rcode::NOERROR);
+        // The same client twice, and one upstream query. That is what proves the cache holds
+        // the name, so the refusal below is a refusal of a cached answer rather than of a name
+        // this server never had. Without it the test passes on a cold cache. Found by review.
+        let again = answer_as(&service, &query, "10.0.0.5").await;
+        assert_eq!(
+            again.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(203, 0, 113, 4))
+        );
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the second query went out, so the cache did not answer it"
+        );
+
+        let stranger = answer_as(&service, &query, "198.51.100.7").await;
+
+        assert_eq!(stranger.rcode(), Rcode::REFUSED);
+        assert!(stranger.answers.is_empty(), "a stranger read the cache");
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "a refused query reached the upstream"
+        );
+    }
+
+    /// A blocked name is refused for a client outside the list, rather than blocked.
+    ///
+    /// The blocking test answers from local data, ahead of any lookup, so the first draft's gate
+    /// at the forwarder never saw it. A stranger got a blocked answer, and `block_report` makes
+    /// that answer a TXT record larger than the query that asked for it. Review found it, and the
+    /// gate moved above the blocking test.
+    #[tokio::test]
+    async fn a_stranger_asking_a_blocked_name_is_refused() {
+        let service = blocking(&["ads.example.com"], &[], &[], &[]);
+        let settings = Settings {
+            recursion: ariadne_core::Recursion::default(),
+            ..settings_of(&service)
+        };
+        let service = service.built_with(settings);
+        let query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
+
+        let stranger = answer_as(&service, &query, "198.51.100.7").await;
+        assert_eq!(stranger.rcode(), Rcode::REFUSED);
+        assert!(stranger.answers.is_empty(), "a refusal carried an answer");
+
+        // The same name for a client of the house, which is the blocked answer. So the refusal
+        // above is the list talking and not blocking having stopped working.
+        let inside = answer_as(&service, &query, "10.0.0.5").await;
+        assert_eq!(inside.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            inside.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED)
+        );
+    }
+
+    /// A name a local zone holds is answered from the zone for a stranger, with no blocking.
+    ///
+    /// The zone exception let the query past the gate, and the blocking test then sat between the
+    /// gate and the zone lookup. So an operator whose zone covers a blocked name handed a stranger
+    /// a `block_report` TXT answer, which is larger than the query. The second review found it, and
+    /// a client outside the list now reaches the zone alone.
+    #[tokio::test]
+    async fn a_stranger_reads_the_zone_and_meets_no_blocking() {
+        let service = blocking(&["nas.example.test"], &[], &[], &[]);
+        let settings = Settings {
+            recursion: ariadne_core::Recursion::default(),
+            zones: zoned(),
+            ..settings_of(&service)
+        };
+        let service = service.built_with(settings);
+        let query = query_for(b"\x03nas\x07example\x04test\x00", RecordType::A);
+
+        let stranger = answer_as(&service, &query, "198.51.100.7").await;
+        assert_eq!(stranger.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            stranger.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(192, 168, 1, 10)),
+            "the zone answered, and not the blocklist"
+        );
+        assert!(stranger.flags.authoritative(), "the zone holds the name");
+
+        // The same name for a client of the house, which is blocked. A blocked name is blocked
+        // whoever holds it, so this half proves the list is what changed the answer above.
+        let inside = answer_as(&service, &query, "10.0.0.5").await;
+        assert_eq!(
+            inside.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "the house met the blocking test"
+        );
+    }
+
+    /// A client outside the list gets the aliases of a local zone and no chase.
+    ///
+    /// `away.example.test` is an alias whose target no zone holds. The aliases are this server's
+    /// own data, so they are answered. Following the target is work on somebody's behalf, so it
+    /// does not happen. The upstream count is how the test tells the two apart.
+    #[tokio::test]
+    async fn a_chase_out_of_a_zone_needs_the_list() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 4]).await;
+        let service = housebound(vec![upstream]);
+        let query = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
+
+        let stranger = answer_as(&service, &query, "198.51.100.7").await;
+        assert_eq!(stranger.rcode(), Rcode::NOERROR);
+        assert_eq!(stranger.answers.len(), 1, "the alias, and nothing chased");
+        assert!(
+            matches!(stranger.answers[0].rdata, RData::Cname(_)),
+            "the alias itself is the answer"
+        );
+        assert!(stranger.flags.authoritative(), "the zone holds the name");
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            0,
+            "a stranger's chase went out"
+        );
+
+        // The same query from the house, which does chase.
+        let inside = answer_as(&service, &query, "10.0.0.5").await;
+        assert_eq!(inside.answers.len(), 2, "the alias and the address");
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+    }
+
+    /// A local zone answers a client outside the list.
+    ///
+    /// This server holds the data, so answering costs it nothing and hides nothing. The answer
+    /// is the real, authoritative one, which a gate in front of the whole pipeline would have
+    /// turned into a refusal.
+    #[tokio::test]
+    async fn a_local_zone_answers_a_client_outside_the_list() {
+        let service = housebound(Vec::new());
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+
+        let message = answer_as(&service, &query, "198.51.100.7").await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::new(192, 168, 1, 1))
+        );
+        assert!(message.flags.authoritative(), "the zone's own answer");
+    }
+
+    /// A refusal carries the question back and no records, so it cannot amplify.
+    ///
+    /// That is the property that makes REFUSED safe to send to an address that did not ask. An
+    /// answer larger than its query is an amplifier, whoever the source address belongs to.
+    ///
+    /// This server holds no upstream here, and the answer is REFUSED rather than SERVFAIL. The
+    /// gate reads the list before it reads the forwarder, so a stranger learns nothing about
+    /// whether this server resolves at all.
+    #[tokio::test]
+    async fn a_refusal_is_not_larger_than_the_query() {
+        let service = housebound(Vec::new());
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+        let mut out = Vec::new();
+        let ctx = QueryContext {
+            client: "198.51.100.7:53535".parse().expect("a valid address"),
+            ..context(Transport::Udp)
+        };
+
+        service.handle(&query, ctx, &mut out).await;
+
+        assert_eq!(
+            Message::parse(&out).expect("a response").rcode(),
+            Rcode::REFUSED
+        );
+        assert!(
+            out.len() <= query.len(),
+            "a refusal of {} octets answered a query of {}",
+            out.len(),
+            query.len()
+        );
+    }
+
+    /// A question that arrived compressed grows when the refusal writes the name out.
+    ///
+    /// A query has nothing before its question to compress against except the header, so no client
+    /// sends one. These two do, and they measure how far it goes. The first points at offset 0,
+    /// where the two octets of the ID read as the one-label name `a.`: 18 octets in, 19 out. The
+    /// second gives offset 0 a length of 15, so one label runs from the ID across the rest of the
+    /// header and into the question's own bytes: 18 octets in, 33 out. Review built the second one
+    /// after the first version of this test read the header as the limit of the reach, which it is
+    /// not. A label starts inside the header and keeps going.
+    ///
+    /// So a refusal is not always smaller than its query, and both reviews were right to press the
+    /// claim. What bounds it is the refusal carrying no records: the header, one question and
+    /// nothing else. A name is 255 octets at the outside, so a refusal is 271 octets at the
+    /// outside, whatever the query was. That is below the 512 octets every DNS client accepts, so
+    /// the cap holds without a budget, and `write_within` could not enforce one here anyway: it
+    /// writes the question before it counts, and a refusal without its question tells the client
+    /// nothing.
+    #[tokio::test]
+    async fn a_compressed_question_expands_when_the_refusal_writes_it_out() {
+        let service = housebound(Vec::new());
+        let ctx = || QueryContext {
+            client: "198.51.100.7:53535".parse().expect("a valid address"),
+            ..context(Transport::Udp)
+        };
+
+        // Header: the ID reads as the name, no flags, one question. Then the question: a pointer
+        // to offset 0, type A, class IN. RD is clear, which does not matter here, because the
+        // list is read before RD is.
+        let short: Vec<u8> = vec![
+            0x01, 0x61, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00,
+            0x00, 0x01, 0x00, 0x01,
+        ];
+        let mut out = Vec::new();
+        service.handle(&short, ctx(), &mut out).await;
+        let refusal = Message::parse(&out).expect("a response");
+        assert_eq!(refusal.rcode(), Rcode::REFUSED);
+        assert_eq!(refusal.questions[0].name.to_string(), "a.");
+        assert!(refusal.answers.is_empty(), "a refusal carried an answer");
+        assert!(refusal.authorities.is_empty(), "and none in the authority");
+        assert_eq!(short.len(), 18);
+        assert_eq!(
+            out.len(),
+            19,
+            "the header, the name written out, and the type and class"
+        );
+
+        // The same 18 octets, arranged for the longest name a query this size can point at. The
+        // label is 15 octets, so it ends at offset 16, which is also the first octet of the class.
+        let long: Vec<u8> = vec![
+            0x0f, 0x61, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00,
+            0x00, 0x01, 0x00, 0x01,
+        ];
+        let mut out = Vec::new();
+        service.handle(&long, ctx(), &mut out).await;
+        let refusal = Message::parse(&out).expect("a response");
+        assert_eq!(refusal.rcode(), Rcode::REFUSED);
+        assert!(refusal.answers.is_empty(), "a refusal carried an answer");
+        assert_eq!(long.len(), 18);
+        assert_eq!(
+            out.len(),
+            33,
+            "the header, one label of 15 octets written out, and the type and class"
+        );
+        assert!(
+            out.len() <= 271,
+            "a refusal is the header, one name and the type and class, and nothing more"
+        );
+    }
+
+    /// A refusal moves `dns_refused_total{reason="recursion"}`.
+    ///
+    /// The counter is how an operator sees a scan. A resolver on a public address gets found,
+    /// and without this the server looks busy for no reason a graph can name.
+    ///
+    /// A plain test rather than `#[tokio::test]`, because the recorder is installed for this
+    /// thread and the runtime has to run inside it.
+    #[test]
+    fn a_refusal_moves_the_counter() {
+        let recorder = CountOf::new(telemetry::REFUSED, telemetry::REFUSED_RECURSION);
+        let count = recorder.count();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+
+        metrics::with_local_recorder(&recorder, || {
+            runtime.block_on(async {
+                let service = housebound(Vec::new());
+                let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+                let refused = answer_as(&service, &query, "198.51.100.7").await;
+                assert_eq!(refused.rcode(), Rcode::REFUSED);
+            });
+        });
+
+        assert_eq!(count.load(Ordering::Relaxed), 1, "the counter did not move");
+    }
+
+    /// Counts one counter with one reason label, and ignores everything else.
+    ///
+    /// `metrics` drops every measurement where no recorder is installed, so a test that asserts
+    /// a counter moved has to install one. This recorder is local to a closure rather than
+    /// global, so a test running beside it counts nothing here.
+    struct CountOf {
+        name: &'static str,
+        reason: &'static str,
+        count: Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    impl CountOf {
+        fn new(name: &'static str, reason: &'static str) -> Self {
+            Self {
+                name,
+                reason,
+                count: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            }
+        }
+
+        fn count(&self) -> Arc<std::sync::atomic::AtomicU64> {
+            Arc::clone(&self.count)
+        }
+    }
+
+    impl metrics::Recorder for CountOf {
+        fn describe_counter(
+            &self,
+            _key: metrics::KeyName,
+            _unit: Option<metrics::Unit>,
+            _description: metrics::SharedString,
+        ) {
+        }
+
+        fn describe_gauge(
+            &self,
+            _key: metrics::KeyName,
+            _unit: Option<metrics::Unit>,
+            _description: metrics::SharedString,
+        ) {
+        }
+
+        fn describe_histogram(
+            &self,
+            _key: metrics::KeyName,
+            _unit: Option<metrics::Unit>,
+            _description: metrics::SharedString,
+        ) {
+        }
+
+        fn register_counter(
+            &self,
+            key: &metrics::Key,
+            _metadata: &metrics::Metadata<'_>,
+        ) -> metrics::Counter {
+            // Exactly one label, and it is the reason asked for. `any` alone counts a counter
+            // that grew a second label, which is a label set a dashboard reads differently.
+            // Found by review.
+            let mut labels = key.labels();
+            let wanted = key.name() == self.name
+                && labels
+                    .next()
+                    .is_some_and(|label| label.key() == "reason" && label.value() == self.reason)
+                && labels.next().is_none();
+            if wanted {
+                metrics::Counter::from_arc(Arc::clone(&self.count))
+            } else {
+                metrics::Counter::noop()
+            }
+        }
+
+        fn register_gauge(
+            &self,
+            _key: &metrics::Key,
+            _metadata: &metrics::Metadata<'_>,
+        ) -> metrics::Gauge {
+            metrics::Gauge::noop()
+        }
+
+        fn register_histogram(
+            &self,
+            _key: &metrics::Key,
+            _metadata: &metrics::Metadata<'_>,
+        ) -> metrics::Histogram {
+            metrics::Histogram::noop()
+        }
     }
 
     /// The rows the log holds, read the way the API reads them.

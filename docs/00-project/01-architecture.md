@@ -89,6 +89,9 @@ Dependency rules that prevent cycles (from external review):
   once per query and cannot depend on `config`. So `ariadne_core::Clients` holds the lookup and
   its invariants. `config` holds the keys, the bounds and the refusals, because a refusal names
   a file and two clients (`04-blocking-and-first-deploy/05-client-identity.md`).
+- The recursion access list follows that same split. `ariadne_core::Recursion` answers whether a
+  client gets recursion, and `config` reads `allow_recursion` from `node.toml` and refuses what an
+  operator cannot have meant (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
 
 ## Request flow
 

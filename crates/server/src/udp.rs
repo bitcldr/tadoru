@@ -7,7 +7,7 @@
 //! See `docs/01-wire-format-and-transports/05-udp-transport.md`.
 
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -163,7 +163,15 @@ pub async fn serve_bound(
 /// and platform-specific work. Until then, refusing is honest: a startup error
 /// that names the problem beats queries that vanish.
 fn reject_wildcard(address: SocketAddr) -> io::Result<()> {
-    if !address.ip().is_unspecified() {
+    // `::ffff:0.0.0.0` is the IPv4 wildcard written as an IPv6 address, and `is_unspecified`
+    // answers no to it because it is not `::`. The configuration reader refuses all three
+    // spellings, and this is the guard at the socket, so it asks the same question. Found by
+    // review.
+    let mapped_wildcard = match address.ip() {
+        IpAddr::V4(_) => false,
+        IpAddr::V6(ip) => ip.to_ipv4_mapped().is_some_and(|ip| ip.is_unspecified()),
+    };
+    if !address.ip().is_unspecified() && !mapped_wildcard {
         return Ok(());
     }
     Err(io::Error::new(

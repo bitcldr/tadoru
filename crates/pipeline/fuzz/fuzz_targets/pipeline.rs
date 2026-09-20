@@ -55,7 +55,11 @@ fuzz_target!(|data: &[u8]| {
     let query = &data[3..];
 
     let ctx = QueryContext {
-        client: SocketAddr::from(([192, 0, 2, 1], 53535)),
+        // A client the default `allow_recursion` holds. The documentation address `192.0.2.1` is
+        // outside it, so every well-formed query stopped at the access list and the target fuzzed
+        // the refusal rather than the pipeline. Found by review
+        // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+        client: SocketAddr::from(([192, 168, 0, 1], 53535)),
         arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
         transport,
         max_udp_payload: server_limit,

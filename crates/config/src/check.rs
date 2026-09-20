@@ -113,6 +113,35 @@ pub fn address(
     })
 }
 
+/// Refuse an IPv4 address written as an IPv6 address.
+///
+/// `::ffff:192.168.1.5` is how IPv6 writes the IPv4 address `192.168.1.5`. A socket bound to it
+/// serves IPv4 traffic and reports every client in the same mapped form. An access list of IPv4
+/// ranges holds none of those clients, because a range of one family holds no client of the other,
+/// so a listener spelled this way refuses the whole network it was meant to serve. Two spellings of
+/// one address are also two names for one listener in the log.
+///
+/// Review found this through the refusal it caused. The choice is to refuse the spelling here
+/// rather than to unmap each client, which would leave the recursion list, the bypass list and the
+/// client table answering the same address differently.
+pub fn not_mapped_ipv4(file: &Path, setting: &str, address: SocketAddr) -> Result<(), ConfigError> {
+    let IpAddr::V6(ip) = address.ip() else {
+        return Ok(());
+    };
+    let Some(ipv4) = ip.to_ipv4_mapped() else {
+        return Ok(());
+    };
+    Err(ConfigError::invalid(
+        file,
+        setting,
+        format!(
+            "{address} is the IPv4 address {ipv4} written as an IPv6 address. A \
+             socket bound to it reports every client in the same form, and \
+             `allow_recursion` then holds none of them. Write {ipv4} instead"
+        ),
+    ))
+}
+
 /// Refuse a wildcard address for listening.
 ///
 /// Answering from an address the query did not arrive on makes a client discard
@@ -121,7 +150,13 @@ pub fn address(
 pub fn not_a_wildcard(file: &Path, setting: &str, address: SocketAddr) -> Result<(), ConfigError> {
     let wildcard = match address.ip() {
         IpAddr::V4(ip) => ip.is_unspecified(),
-        IpAddr::V6(ip) => ip.is_unspecified(),
+        // `::ffff:0.0.0.0` is the IPv4 wildcard written as an IPv6 address, and a socket bound to
+        // it takes every IPv4 address the way `0.0.0.0` does. `Ipv6Addr::is_unspecified` answers
+        // no to it, because it is not `::`. So the mapped form is asked separately, or one
+        // spelling of the wildcard walks through a rule written for it. Found by review.
+        IpAddr::V6(ip) => {
+            ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_unspecified())
+        }
     };
     if !wildcard {
         return Ok(());
@@ -249,17 +284,52 @@ mod tests {
         assert!(text.contains("name is not accepted"), "{text}");
     }
 
+    /// Every spelling of the wildcard is refused, and a named address is not.
+    ///
+    /// `::ffff:0.0.0.0` is the third spelling, and it is the one review found walking through.
+    /// It binds every IPv4 address, so a revision holding it is the open listener the rule
+    /// exists to stop (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
     #[test]
-    fn a_wildcard_is_refused_in_both_families() {
-        for wildcard in ["0.0.0.0:53", "[::]:53"] {
+    fn a_wildcard_is_refused_in_every_spelling() {
+        for wildcard in [
+            "0.0.0.0:53",
+            "[::]:53",
+            "[::ffff:0.0.0.0]:53",
+            "[::ffff:0:0]:53",
+        ] {
             let parsed: SocketAddr = wildcard.parse().unwrap();
             assert!(
                 not_a_wildcard(file(), "listen", parsed).is_err(),
                 "{wildcard} was permitted"
             );
         }
-        let named: SocketAddr = "127.0.0.1:53".parse().unwrap();
-        assert!(not_a_wildcard(file(), "listen", named).is_ok());
+        for named in ["127.0.0.1:53", "[::1]:53", "[::ffff:127.0.0.1]:53"] {
+            let parsed: SocketAddr = named.parse().unwrap();
+            assert!(
+                not_a_wildcard(file(), "listen", parsed).is_ok(),
+                "{named} was refused"
+            );
+        }
+    }
+
+    /// An IPv4 address written as an IPv6 address is refused, and the message names both forms.
+    ///
+    /// A socket bound to `::ffff:192.168.1.5` reports every client in the mapped form, and
+    /// `allow_recursion` holds none of them, so the listener refuses the network it was meant to
+    /// serve. Review found that refusal, and this is where the spelling stops.
+    #[test]
+    fn an_ipv4_address_written_as_ipv6_is_refused() {
+        let parsed: SocketAddr = "[::ffff:192.168.1.5]:53".parse().unwrap();
+        let error = not_mapped_ipv4(file(), "listen", parsed).expect_err("the mapped form");
+        let text = error.to_string();
+        assert!(text.contains("192.168.1.5"), "{text}");
+        for plain in ["192.168.1.5:53", "[::1]:53", "[2001:db8::1]:53"] {
+            let parsed: SocketAddr = plain.parse().unwrap();
+            assert!(
+                not_mapped_ipv4(file(), "listen", parsed).is_ok(),
+                "{plain} was refused"
+            );
+        }
     }
 
     #[test]

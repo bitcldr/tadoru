@@ -82,6 +82,13 @@ impl Bound {
 /// Synchronous, and it holds the standard library's listener for that reason:
 /// the caller is the configuration write path, which holds a lock rather than an
 /// async runtime. [`serve_bound`] hands it to tokio.
+///
+/// No wildcard refusal here, unlike the UDP side. A TCP answer leaves the
+/// connection it arrived on, and that connection carries the local address the
+/// client reached, so the wrong-source problem the UDP guard exists for cannot
+/// happen. The configuration refuses a wildcard for the UDP half, and one
+/// address serves both, so no operator reaches this path with one. Review asked
+/// for the guard here as well; this is why it is not.
 pub fn bind(address: SocketAddr) -> io::Result<Bound> {
     let listener = std::net::TcpListener::bind(address)?;
     // Tokio requires this of a listener it adopts, and a blocking accept inside
