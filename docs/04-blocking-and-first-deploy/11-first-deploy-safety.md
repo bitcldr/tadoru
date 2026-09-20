@@ -95,11 +95,11 @@ every query that needs recursion reads the whole list.
 What the list guards is work this server does on somebody's behalf. Three kinds of query, and they
 are not the same:
 
-| Query                                     | Needs the list  |
-| ----------------------------------------- | --------------- |
-| A name in a local zone                     | No              |
-| A name this server has to ask upstream     | Yes             |
-| A name already in the cache                | Yes             |
+| Query                                  | Needs the list |
+| -------------------------------------- | -------------- |
+| A name in a local zone                 | No             |
+| A name this server has to ask upstream | Yes            |
+| A name already in the cache            | Yes            |
 
 A cached answer needs the list as much as an upstream one does. It is the same work with
 the cost already paid. Answering it for a stranger answers a question they had no right to
@@ -156,17 +156,17 @@ rebind_allow = ["nas.example.com"]    # names whose private answers are expected
 An answer from outside this server's own zones is refused where a record the question reaches holds
 an address in one of these ranges:
 
-| Range                                             | What it is                    |
-| ------------------------------------------------- | ----------------------------- |
-| `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`   | Private IPv4                  |
-| `127.0.0.0/8`, `::1/128`                          | This host                     |
-| `169.254.0.0/16`, `fe80::/10`                     | Link-local                    |
-| `fc00::/7`                                        | Unique local IPv6             |
-| `100.64.0.0/10`                                   | Carrier-grade NAT, which addresses a provider's own equipment |
-| `198.18.0.0/15`                                   | Benchmarking, common inside labs and appliances |
-| `192.0.0.0/29`                                    | The locally usable part of the protocol assignments |
-| `0.0.0.0/8` except `0.0.0.0` itself               | This network                  |
-| `::ffff:0:0/96` or `::/96` holding any of the above | An IPv4 address in IPv6 clothing |
+| Range                                               | What it is                                                    |
+| --------------------------------------------------- | ------------------------------------------------------------- |
+| `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`     | Private IPv4                                                  |
+| `127.0.0.0/8`, `::1/128`                            | This host                                                     |
+| `169.254.0.0/16`, `fe80::/10`                       | Link-local                                                    |
+| `fc00::/7`                                          | Unique local IPv6                                             |
+| `100.64.0.0/10`                                     | Carrier-grade NAT, which addresses a provider's own equipment |
+| `198.18.0.0/15`                                     | Benchmarking, common inside labs and appliances               |
+| `192.0.0.0/29`                                      | The locally usable part of the protocol assignments           |
+| `0.0.0.0/8` except `0.0.0.0` itself                 | This network                                                  |
+| `::ffff:0:0/96` or `::/96` holding any of the above | An IPv4 address in IPv6 clothing                              |
 
 The three ranges review added are ranges IANA marks as non-global destinations. The second IPv6 form
 is the deprecated IPv4-compatible spelling, `::192.168.1.5`, which the mapped test alone misses.
@@ -233,19 +233,19 @@ for the check to read. A client that follows the alias reaches the local zone.
 answers locally rather than sending to the root. This server holds each one as an empty
 zone. That is a zone with a SOA and an NS record at the apex and nothing else.
 
-| Zone                                                | Covers                          |
-| --------------------------------------------------- | ------------------------------- |
-| `10.in-addr.arpa`                                   | Private IPv4                    |
-| `16.172.in-addr.arpa` to `31.172.in-addr.arpa`      | Private IPv4                    |
-| `168.192.in-addr.arpa`                              | Private IPv4                    |
-| `0.in-addr.arpa`, `127.in-addr.arpa`                | This host and the zero network  |
-| `254.169.in-addr.arpa`                              | Link-local IPv4                 |
-| `2.0.192.in-addr.arpa`, `100.51.198.in-addr.arpa`, `113.0.203.in-addr.arpa` | The documentation networks |
-| `255.255.255.255.in-addr.arpa`                      | Broadcast                       |
-| `d.f.ip6.arpa`                                      | Unique local IPv6               |
-| `8.e.f.ip6.arpa` to `b.e.f.ip6.arpa`                | Link-local IPv6                 |
-| All 32 nibbles of `::` and of `::1`, under `ip6.arpa` | The unspecified and loopback addresses |
-| `8.b.d.0.1.0.0.2.ip6.arpa`                          | The IPv6 documentation prefix   |
+| Zone                                                                        | Covers                                 |
+| --------------------------------------------------------------------------- | -------------------------------------- |
+| `10.in-addr.arpa`                                                           | Private IPv4                           |
+| `16.172.in-addr.arpa` to `31.172.in-addr.arpa`                              | Private IPv4                           |
+| `168.192.in-addr.arpa`                                                      | Private IPv4                           |
+| `0.in-addr.arpa`, `127.in-addr.arpa`                                        | This host and the zero network         |
+| `254.169.in-addr.arpa`                                                      | Link-local IPv4                        |
+| `2.0.192.in-addr.arpa`, `100.51.198.in-addr.arpa`, `113.0.203.in-addr.arpa` | The documentation networks             |
+| `255.255.255.255.in-addr.arpa`                                              | Broadcast                              |
+| `d.f.ip6.arpa`                                                              | Unique local IPv6                      |
+| `8.e.f.ip6.arpa` to `b.e.f.ip6.arpa`                                        | Link-local IPv6                        |
+| All 32 nibbles of `::` and of `::1`, under `ip6.arpa`                       | The unspecified and loopback addresses |
+| `8.b.d.0.1.0.0.2.ip6.arpa`                                                  | The IPv6 documentation prefix          |
 
 That is 33 zones. The first draft missed seven of them. A second review then found two wrong
 entries in the corrected list. `0.0.0.0.in-addr.arpa` is in no section of that document. The two
@@ -264,11 +264,11 @@ that exists.
 
 The names of [RFC 6761](https://datatracker.ietf.org/doc/html/rfc6761) are answered as well:
 
-| Name                              | Answer                                                         |
-| --------------------------------- | -------------------------------------------------------------- |
-| `localhost` and any name under it | `127.0.0.1` and `::1` for the address types, NODATA for others  |
-| `test`, `invalid`                 | The apex answers its own SOA and NS, and NODATA for other types |
-| Any name under `test` or `invalid` | NXDOMAIN with the SOA                                          |
+| Name                               | Answer                                                          |
+| ---------------------------------- | --------------------------------------------------------------- |
+| `localhost` and any name under it  | `127.0.0.1` and `::1` for the address types, NODATA for others  |
+| `test`, `invalid`                  | The apex answers its own SOA and NS, and NODATA for other types |
+| Any name under `test` or `invalid` | NXDOMAIN with the SOA                                           |
 
 Names **under** `localhost` matter: `db.localhost` is a loopback name too, and section 6.3 of that
 document says a resolver answers it the same way. Review found the first draft covering only the
@@ -420,7 +420,7 @@ The reader is the one an operator's zone goes through, so a built-in zone cannot
 format refuses.
 
 `Zones::new` takes a `Served` value and appends the built-in zones itself, after the count limit
-and the duplicate apex test. Three things follow from that order. The 37 built-in zones do not
+and the duplicate apex test. Three things follow from that order. The 103 built-in zones do not
 count against an operator's budget of 50, so `MAX_SET` rather than `MAX_ZONES` is the bound on a
 lookup. A built-in zone whose apex an operator already wrote is dropped. So the operator's zone is
 the only one with that apex, and `covering` finds it. A server with no zones directory at all still
@@ -546,7 +546,7 @@ it.
       name. No client reaches an address through this that it cannot ask for directly. Review found
       the earlier claim that an outside client was refused for both.
 - [x] The 33 RFC 6303 zones as empty zones with an apex SOA and NS, and the three RFC 6761 names.
-      37 zones in `zone::served`, appended by `Zones::new` after the limit test, so they cost an
+      103 zones in `zone::served`, appended by `Zones::new` after the limit test, so they cost an
       operator none of their 50. `local_zones` governs the reverse zones alone and gets its row in
       `manual/configuration.md` and its block in the commented `server.toml`.
 - [x] An operator's own zone taking precedence, except at `localhost` and under it, where a zone of
@@ -562,22 +562,27 @@ it.
 - [x] A zone at `localhost` refused where the name is read, in `config::zones::validate_meta`, so
       `ariadne config validate` on one zone directory refuses what the write path refuses. The
       message names `zone.toml` and the `name` setting.
-- [ ] The RFC-literal answer at the apex of `localhost` and `invalid`: NXDOMAIN for every `invalid`
-      question, and a negative answer for every non-address question at `localhost`. Sections 6.4.4
-      and 6.3.4 recommend it, and this build answers five of those questions positively instead. It
-      needs a third shape, because the zone still has to hold the SOA that a negative answer
-      carries. The paragraph above this list says why the five stay for now.
+- [ ] The RFC-literal answer at the apex of `localhost`, `invalid`, `local` and `onion`: NXDOMAIN
+      for every `invalid`, `local` and `onion` question, and a negative answer for every non-address
+      question at `localhost`. RFC 6761 sections 6.4.4 and 6.3.4 recommend it. RFC 6762 section 22.1
+      item 4 asks for it, and RFC 7686 section 2 item 4 requires it. This build answers the apex of
+      each with a SOA instead, which is NOERROR rather than NXDOMAIN. It needs a third shape,
+      because the zone still has to hold the SOA a negative answer carries. The paragraph above this
+      list says why those answers stay for now, and RFC 6303 section 3 blesses the same exception
+      for its own zones: "with the obvious exception of queries for the zone name itself".
 - [x] A way to send `test` to a forwarder. RFC 6761 section 6.2 allows it: "unless configured
       otherwise by an administrator". The same sentence is absent for `localhost` in section 6.3,
       which is why that name stays. A `[[forward]]` for `test` is that route: the suffix is accepted
       where `localhost` and `invalid` are refused, and a forward beats a zone this build serves
       (`12-reverse-forwarding.md`). The two settings are one mechanism rather than two.
-- [ ] `local` ([RFC 6762](https://datatracker.ietf.org/doc/html/rfc6762) section 22) and `onion`
-      ([RFC 7686](https://datatracker.ietf.org/doc/html/rfc7686)) as locally served names. Both need
-      a decision this file does not make: `local` belongs to multicast DNS, which this server does
-      not speak, and a flat NXDOMAIN for `onion` breaks a client that has a Tor resolver. The
-      earlier citation here said RFC 6761 section 6.4, which is `invalid`. RFC 6761 has no section
-      for `local` at all.
+- [x] `local` ([RFC 6762](https://datatracker.ietf.org/doc/html/rfc6762) section 22.1) and `onion`
+      ([RFC 7686](https://datatracker.ietf.org/doc/html/rfc7686) section 2) as locally served names,
+      both empty. The decision this file said it did not make is the one both documents already made.
+      RFC 6762 item 4 asks a caching server to answer NXDOMAIN for a name under `local` rather
+      than ask anybody. RFC 7686 item 4 is stronger: a caching server that is not adapted to Tor
+      must answer NXDOMAIN for `onion`. A client with a Tor resolver never reaches this server,
+      because Tor takes the name first. Two earlier citations here were wrong: RFC 6761 section 6.4
+      is `invalid`, and RFC 6762 section 22 is IANA considerations.
 - [x] `home.arpa` ([RFC 8375](https://datatracker.ietf.org/doc/html/rfc8375)) as a locally served
       name, empty, beside the three names of RFC 6761. Section 4 says a query for a name inside it
       must not be forwarded, and it was forwarded until now. That section carries one exception. A DS query for
@@ -585,10 +590,21 @@ it.
       `zone::ds_goes_upstream` sends that one query out. It is the one of the four an
       operator commonly holds a zone for. That zone replaces the empty one, which is the ordinary
       rule for a served name. Phase 05 no longer owes this.
-- [ ] The shared address space reverse zones, `64.100.in-addr.arpa` to `127.100.in-addr.arpa`.
-      That is 64 zones, which is more than `MAX_ZONES` alone, so the built-in list needs a cheaper
-      shape than one compiled zone per apex first. The rebinding range table covers `100.64.0.0/10`
-      in the forward direction already.
+- [x] The shared address space reverse zones of
+      [RFC 7793](https://datatracker.ietf.org/doc/html/rfc7793), `64.100.in-addr.arpa` to
+      `127.100.in-addr.arpa`. 64 zones, because the block is a `/10` and a reverse zone is a whole
+      octet. A single `100.in-addr.arpa` zone is wrong rather than cheaper, because the rest of
+      `100.0.0.0/8` is ordinary public space. The rebinding range table covered `100.64.0.0/10` in
+      the forward direction already.
+- [ ] Index the zone lookup, and measure it. The earlier note here said the 64 zones needed a cheaper
+      shape first, because 64 is more than `MAX_ZONES`. That reason was wrong: `MAX_ZONES` bounds what
+      an operator writes, and `Zones::new` appends this list after that check. The real cost is that
+      `covering_in` walks the whole set, and a query walks it two to four times. `Policy::route` scans
+      the operator class and then the built-in class, and `decide` calls `route` for the recursion
+      gate before the routing step calls it again. An alias chase adds one `route` per hop. Review
+      found the earlier claim of four every time. There are 103 served zones now. A map from an apex to its zone, probed
+      against the suffixes of the query name, walks the name rather than the set. Feature 14 measures
+      it (`14-benchmark-harness.md`), because a hot-path change without a number is a guess.
 - [x] `dns_refused_total{reason}` as a counter, so an operator sees a scan rather than guessing.
       The name is `dns_refused_total` rather than `ariadne_refused_total`: every metric here reads
       `dns_*`, because the prefix names the domain rather than this program

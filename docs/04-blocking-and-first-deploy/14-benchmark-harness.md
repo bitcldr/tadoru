@@ -38,15 +38,15 @@ numbers, and they are measured separately:
 
 Every part of the first sentence changes the answer, so every part is in it:
 
-| Part                  | Why it changes the number                                        |
-| --------------------- | ---------------------------------------------------------------- |
-| Cached                | An answer from the cache is a map read. An answer from an upstream is a network round trip |
-| UDP                   | A stream transport pays for a connection, and QUIC pays for crypto |
-| 8 cores               | The UDP path is one worker per core, so the number scales with them |
-| 512 byte responses    | Bigger answers move more bytes per query, and the network becomes the limit |
-| A second machine      | Loopback skips the driver path, which flatters the result          |
-| 60 seconds after 30    | A short run measures a cache filling rather than a server serving  |
-| No lost queries        | A run that drops packets is not a faster run                      |
+| Part                | Why it changes the number                                                                  |
+| ------------------- | ------------------------------------------------------------------------------------------ |
+| Cached              | An answer from the cache is a map read. An answer from an upstream is a network round trip |
+| UDP                 | A stream transport pays for a connection, and QUIC pays for crypto                         |
+| 8 cores             | The UDP path is one worker per core, so the number scales with them                        |
+| 512 byte responses  | Bigger answers move more bytes per query, and the network becomes the limit                |
+| A second machine    | Loopback skips the driver path, which flatters the result                                  |
+| 60 seconds after 30 | A short run measures a cache filling rather than a server serving                          |
+| No lost queries     | A run that drops packets is not a faster run                                               |
 
 The platform is part of the claim and not a footnote. A record names the processor and its
 clock policy. It names whether the worker threads were pinned, the generator's own
@@ -58,11 +58,11 @@ not a platform, which review was right about.
 `dnsperf` reads a query file and sends at a rate the run controls. Three files, and the shape of the
 load is what decides the result:
 
-| File          | Holds                                                                  |
-| ------------- | ---------------------------------------------------------------------- |
+| File          | Holds                                                                             |
+| ------------- | --------------------------------------------------------------------------------- |
 | `hot.txt`     | 1000 names, all served from a local zone through the cache, for the cached target |
-| `mixed.txt`   | 100,000 names drawn so 5 percent miss, for the mixed target             |
-| `blocked.txt` | 10,000 names from a real blocklist, for the block path                  |
+| `mixed.txt`   | 100,000 names drawn so 5 percent miss, for the mixed target                       |
+| `blocked.txt` | 10,000 names from a real blocklist, for the block path                            |
 
 The answers are a fixture rather than whatever the internet says today. `bench/config/`
 holds a local zone whose records are 512 bytes of answer. The misses in `mixed.txt` go to
@@ -101,14 +101,14 @@ response codes alone do not catch that.
 
 Queries per second is the headline and it is not the whole answer:
 
-| Number                     | Why it is in the record                                  |
-| -------------------------- | -------------------------------------------------------- |
-| Queries per second          | The headline                                              |
-| Latency at 50, 95 and 99 percent | An average hides the slow tail, which is what a person notices |
-| Lost queries                | A run that drops packets is not a faster run              |
-| Response codes seen         | A run answering SERVFAIL quickly is not answering         |
-| Memory at the end           | A number bought with a gigabyte of memory is a different trade |
-| Cache hit ratio the server reports | The server's own view, to compare with the intent   |
+| Number                             | Why it is in the record                                        |
+| ---------------------------------- | -------------------------------------------------------------- |
+| Queries per second                 | The headline                                                   |
+| Latency at 50, 95 and 99 percent   | An average hides the slow tail, which is what a person notices |
+| Lost queries                       | A run that drops packets is not a faster run                   |
+| Response codes seen                | A run answering SERVFAIL quickly is not answering              |
+| Memory at the end                  | A number bought with a gigabyte of memory is a different trade |
+| Cache hit ratio the server reports | The server's own view, to compare with the intent              |
 
 The machine is part of the record too: the processor, the core count, the memory, the kernel, and
 whether both machines were on one switch.
@@ -176,11 +176,11 @@ Each of those is written here because each of them was somebody's benchmark once
 
 A directory of scripts, and one change inside a crate.
 
-| File                        | Holds                                                       |
-| --------------------------- | ----------------------------------------------------------- |
+| File                        | Holds                                                         |
+| --------------------------- | ------------------------------------------------------------- |
 | `bench/queries.py`          | Builds the three query files from a name list and a hit ratio |
 | `bench/run.sh`              | Runs the three loads and prints one block for the record      |
-| `bench/config/`             | A configuration for the runs: three sources, two groups        |
+| `bench/config/`             | A configuration for the runs: three sources, two groups       |
 | `crates/blocklist/benches/` | The `criterion` benchmark for the matcher                     |
 
 `bench/run.sh` prints the block in the shape `docs/99-reference/benchmarks.md` already uses.
@@ -210,6 +210,12 @@ a hash table and a binary search disagree about.
 - [ ] The `criterion` benchmark for the matcher, in `01-blocklist-engine.md`'s tasks rather than here,
       with the manifest change it needs. This file holds its method.
 - [ ] The profile recipe, with the load beside it and a duration that matches the measured window.
+- [ ] Measure the zone lookup, and decide whether to index it. `Zones::covering_in` walks the whole
+      set, which is 103 built-in zones plus an operator's own, and one query walks it two to four
+      times. A map from an apex to its zone, probed against the suffixes of the query name, walks the
+      name rather than the set. The reverse load is the one that shows it, because a reverse name
+      has more labels than a forward one. `11-first-deploy-safety.md` records why this waits for a
+      number.
 
 ## Testing
 

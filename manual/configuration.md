@@ -100,7 +100,7 @@ it is about one machine.
 | `failure_ttl`            | `60`       | 1 to 300 s          | How long a resolution failure is remembered (RFC 9520)                     |
 | `rebind_protection`      | `true`     | On or off           | Whether an answer from outside that points at a private address is refused |
 | `rebind_allow`           | `[]`       | Up to 64 names      | Names whose private answers you expect, one name per entry                 |
-| `local_zones`            | `true`     | On or off           | Whether this server answers the 33 reverse names of RFC 6303 itself        |
+| `local_zones`            | `true`     | On or off           | Whether this server answers the 97 reverse names of unroutable space       |
 | `store_names`            | `true`     | On or off           | Whether the query log stores the name that was asked for                   |
 | `store_clients`          | `true`     | On or off           | Whether it stores who asked: the address, and the client name              |
 | `retention_days`         | `30`       | 1 to 3650 days      | How long a query log row is kept                                           |
@@ -196,15 +196,24 @@ A suffix you send somewhere with `[[forward]]` is not checked at all, and the se
 those says why.
 
 `local_zones` on is the default, and it stops a query about your own network from reaching the
-internet. The server answers 33 reverse names itself, with nothing in them. They cover the addresses
-that no name on the internet answers for: the private ranges, loopback, link-local, the ranges
-reserved for documentation, and the broadcast address. Turn it off and those queries go to your
+internet. The server answers 97 reverse names itself, with nothing in them. They cover the addresses
+that no name on the internet answers for: the private ranges, the shared address space a carrier
+hands out, loopback, link-local, the documentation ranges, and the broadcast address. Turn it off and those queries go to your
 forwarders instead. If something upstream holds the real answers, turn it off. A router that knows
 the names of your own addresses is the case.
 
-Four names are answered here whatever that setting says. `localhost` and every name under it
-answer `127.0.0.1` and `::1`. `test`, `invalid` and `home.arpa` resolve to nothing. No server on the
-internet holds a true answer for any of the four, so there is nothing to send such a query out for.
+Turning it off sends the reverse names of the shared address space out as well, and no public
+resolver holds an answer for those. If your provider gives you an address in `100.64.0.0/10`, leave
+this on, or the reverse lookups of your own connection leak to the internet.
+
+Six names are answered here whatever that setting says. `localhost` and every name under it
+answer `127.0.0.1` and `::1`. `test`, `invalid`, `home.arpa`, `local` and `onion` resolve to nothing.
+No server on the internet holds a true answer for any of the six, so there is nothing to send such a
+query out for.
+
+`local` belongs to the protocol your machines use to find each other on the wire, which this server
+does not speak. `onion` belongs to Tor. A client that uses either one does not ask this server,
+so answering here costs nothing and keeps the name off the internet.
 
 `home.arpa` is the name a home network uses for itself. It is the one of the four you are likely
 to hold a zone for, and your zone replaces the empty one. Until you write it, a query for a name
