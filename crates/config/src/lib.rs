@@ -127,13 +127,18 @@ pub fn write_missing_defaults(roots: &Roots) -> Result<Prepared, ConfigError> {
 /// `Manager::snapshot_of`, because the generation is the truth and the root is a copy
 /// of it (`03-generations.md`).
 pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
+    // Read before the rest, because the zones this server answers itself are part of the set and
+    // `local_zones` is what says whether the reverse ones are in it. The three names of RFC 6761
+    // are in it whatever the setting says.
+    let server = Server::read(&roots.config.path.join(server::FILE))?;
+    let zones = zones::read(&roots.config.path, server.local_zones())?;
     let config = Config {
         node: Node::read(&roots.config.path.join(node::FILE))?,
-        server: Server::read(&roots.config.path.join(server::FILE))?,
+        server,
         blocking: Blocking::read(&roots.config.path.join(blocking::FILE))?,
         clients: clients::read(&roots.config.path.join(clients::FILE))?,
         patterns: std::collections::BTreeMap::new(),
-        zones: std::sync::Arc::new(zones::read(&roots.config.path)?),
+        zones: std::sync::Arc::new(zones),
     };
     cross_file::check(&roots.config.path, &config.blocking, &config.clients)?;
     let patterns = patterns::compile(&roots.config.path, &config.blocking, &config.clients)?;
@@ -240,11 +245,20 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
 pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError> {
     let mut blocking = Blocking::default();
     let mut clients = clients::Checked::default();
+    let mut server = Server::default();
     let mut zone_parts = std::collections::BTreeMap::new();
     for (name, text) in files {
         match *name {
             blocking::FILE => blocking = Blocking::from_text(text, &root.join(name))?,
             clients::FILE => clients = clients::from_text(text, &root.join(name))?,
+            // For `local_zones` alone, which decides which zones the set holds. Every other
+            // setting in this file is checked by `check_file`, one file at a time.
+            server::FILE => {
+                let path = root.join(name);
+                let raw: raw::Server = toml::from_str(text)
+                    .map_err(|error| ConfigError::unparsable(&path, &error, text))?;
+                server = Server::validate(raw, &path)?;
+            }
             // Every other name, because a zone is a path rather than a name and the two
             // files of one are found by where they are. A path under `zones/` that is
             // neither of them is refused there.
@@ -254,7 +268,11 @@ pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError>
     // The zones of the set, built and dropped. A restore checks a staged copy rather than
     // publishing it, and what this is here for is the refusal: a master file that does not
     // read, or two zones with one name, must stop the restore rather than the start after it.
-    zones::assemble(root, zone_parts)?;
+    // `local_zones` from the set rather than the default, so a restore checks the zone set the
+    // start after it will build. Review found the hard-coded value: the two agree today, because
+    // the built-in zones add no refusal of their own, but a check that reads the setting stays
+    // right when that stops being true.
+    zones::assemble(root, zone_parts, server.local_zones())?;
     cross_file::check(root, &blocking, &clients)?;
     // The value is dropped, because a restore checks a staged copy rather than publishing it.
     // What the compile is here for is the refusal: a set the engine calls too large must stop
@@ -623,6 +641,37 @@ mod tests {
         let config = load(&roots).unwrap();
         assert_eq!(config.node, Node::default());
         assert_eq!(config.server, Server::default());
+    }
+
+    /// `local_zones` in `server.toml` decides the zone set [`load`] builds.
+    ///
+    /// The whole way from the text to the zones, because the two are read by different halves of
+    /// this function and an earlier version built the zones before it read the setting. A start
+    /// reads the generation instead, and `command::validate` has its own test for that.
+    #[test]
+    fn local_zones_in_the_file_decides_the_zone_set() {
+        let private = dns_proto::Name::from_text("5.0.0.10.in-addr.arpa").unwrap();
+        let loopback = dns_proto::Name::from_text("db.localhost").unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        prepare(&roots).unwrap();
+        let config = load(&roots).unwrap();
+        assert!(config.zones.covering(&private).is_some(), "on by default");
+        assert!(config.zones.covering(&loopback).is_some());
+
+        std::fs::write(
+            roots.config.path.join(server::FILE),
+            "local_zones = false\n",
+        )
+        .unwrap();
+        let config = load(&roots).unwrap();
+        assert!(
+            config.zones.covering(&private).is_none(),
+            "the reverse zones go upstream"
+        );
+        // The special names of RFC 6761 stay, because no upstream holds a true answer for them.
+        assert!(config.zones.covering(&loopback).is_some());
     }
 
     /// The first failure stops the read. A server running on half a

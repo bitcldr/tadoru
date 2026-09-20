@@ -282,6 +282,32 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 #: }}}
 
+#: Local zones {{{
+
+#: Whether this server answers the reverse zones of the private address ranges
+#: itself.
+#:
+#: A query for 10.0.0.5.in-addr.arpa sent to the root servers tells a stranger
+#: the shape of your network and comes back with nothing. This server answers it
+#: instead. The same for 172.16.0.0/12, 192.168.0.0/16, the link-local ranges,
+#: the documentation ranges and their IPv6 equivalents.
+#:
+#: Turning this off sends those queries to the forwarders. A router that knows
+#: the names of your own addresses is the reason to do it.
+#:
+#: Three names are answered here whatever this says. localhost answers 127.0.0.1
+#: and ::1, and so does every name under it, such as db.localhost. test and
+#: invalid answer that the name does not exist. No server on the internet holds
+#: a true answer for any of the three.
+#:
+#: Your own zone wins wherever it covers one of these names. localhost is the
+#: one exception: a zone of yours at localhost, or at any name under it, is
+#: refused, because every program on the machine reads the name as itself.
+
+# local_zones = true
+
+#: }}}
+
 #: Privacy {{{
 
 #: Whether the query log stores the name that was asked for. Turning this off
@@ -848,7 +874,7 @@ mod tests {
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 5);
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            14
+            15
         );
     }
 

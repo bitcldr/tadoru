@@ -151,6 +151,25 @@ The rest of the group refusals read `clients.toml` alone:
 | `block_v4` or `block_v6` with no `mode = "address"` | Those addresses only mean something in that mode       |
 | More than 64 groups, or more than 64 sources in one group | The counts are bounded, and the message names both numbers |
 
+## A zone of yours at `localhost`
+
+`localhost` is the one name your own zone cannot take over. A zone whose name is `localhost`, or any
+name under it, is refused whatever the records hold. The name in `zone.toml` is what is refused, so
+`ariadne config validate` reports it before you apply anything:
+
+```
+ariadne: ./data/config/zones/localhost/zone.toml, setting name: is localhost or a name under it, and this server answers those itself. Every name under localhost has to answer the loopback address, so the whole subtree stays here. Use another name for the machine
+```
+
+Loopback addresses in the file do not make it allowed. Every name under `localhost` has to answer
+`127.0.0.1` and `::1`, and a file cannot promise that: a zone with one A record answers nothing for
+AAAA, and a zone with one name answers nothing for the next one. `localhost` means the computer that
+asks, to every program on every client, and a zone that says otherwise breaks them quietly.
+
+Your own zone does take over every other name this server answers for itself: the reverse names of
+the private ranges, `test` and `invalid`. [configuration.md](configuration.md) has the `local_zones`
+setting that sends the reverse names upstream instead.
+
 ## Two rules that cannot both hold
 
 `upstream_timeout_ms` must not outlive `resolution_deadline_ms`, and `minimum_ttl` must not

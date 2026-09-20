@@ -415,6 +415,7 @@ curl -s --unix-socket $S -H "$A" \
     "9.9.9.9"
   ],
   "latency_alpha": 20,
+  "local_zones": true,
   "max_retries": 2,
   "maximum_ttl": 86400,
   "minimum_ttl": 0,
@@ -445,6 +446,7 @@ Role: `operator` or `admin`.
 | body | `failure_ttl` | integer | no | How long a resolution failure is remembered, in seconds (RFC 9520). 1 to 300, and 60 by default. |
 | body | `forwarders` | array of string | no | Where to send a question this server cannot answer. An address with a port after it, or without one to default to 53. A name is refused, because resolving one needs the resolver this list configures. Empty by default, which answers NXDOMAIN for every name this server does not hold. |
 | body | `latency_alpha` | integer | no | How far one measurement moves an upstream's average round-trip time, in hundredths. 1 to 100, and 20 by default. |
+| body | `local_zones` | boolean | no | Whether this server answers the 33 reverse zones of RFC 6303 itself. They are the reverse names of the addresses that no name on the public internet answers for: the private ranges, loopback, link-local, the documentation ranges and the broadcast address. On by default, and turning it off sends those queries to the forwarders, which is what a router that knows the names of the addresses it handed out needs. `localhost`, `test` and `invalid` are answered here whatever this is set to. |
 | body | `max_retries` | integer | no | How many attempts after the first failure. 0 to 10, and 2 by default. Every upstream is tried at least once whatever this says. |
 | body | `maximum_ttl` | integer | no | The longest, in seconds, so a week-long answer cannot pin a name that changed. 60 to 604800, and 86400 by default. |
 | body | `minimum_ttl` | integer | no | The shortest time to live an answer is stored with, in seconds. 0 to 86400, and 0 by default. It must not exceed `maximum_ttl`. |
@@ -1770,6 +1772,7 @@ One revision, as the history shows it.
 | `failure_ttl` | integer | no | How long a resolution failure is remembered, in seconds (RFC 9520). 1 to 300, and 60 by default. |
 | `forwarders` | array of string | no | Where to send a question this server cannot answer. An address with a port after it, or without one to default to 53. A name is refused, because resolving one needs the resolver this list configures. Empty by default, which answers NXDOMAIN for every name this server does not hold. |
 | `latency_alpha` | integer | no | How far one measurement moves an upstream's average round-trip time, in hundredths. 1 to 100, and 20 by default. |
+| `local_zones` | boolean | no | Whether this server answers the 33 reverse zones of RFC 6303 itself. They are the reverse names of the addresses that no name on the public internet answers for: the private ranges, loopback, link-local, the documentation ranges and the broadcast address. On by default, and turning it off sends those queries to the forwarders, which is what a router that knows the names of the addresses it handed out needs. `localhost`, `test` and `invalid` are answered here whatever this is set to. |
 | `max_retries` | integer | no | How many attempts after the first failure. 0 to 10, and 2 by default. Every upstream is tried at least once whatever this says. |
 | `maximum_ttl` | integer | no | The longest, in seconds, so a week-long answer cannot pin a name that changed. 60 to 604800, and 86400 by default. |
 | `minimum_ttl` | integer | no | The shortest time to live an answer is stored with, in seconds. 0 to 86400, and 0 by default. It must not exceed `maximum_ttl`. |
