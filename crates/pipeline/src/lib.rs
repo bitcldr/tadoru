@@ -1183,6 +1183,14 @@ impl DnsService {
                     answer.extend(records.iter().cloned());
                     return Answer::authoritative(answer);
                 }
+                // Records the zone made for the name that was asked for rather than records a
+                // file holds, which is how `db.localhost` answers loopback
+                // (`11-first-deploy-safety.md`). The same answer either way: the zone owns the
+                // name and this server holds it.
+                zone::Found::Made(records) => {
+                    answer.extend(records);
+                    return Answer::authoritative(answer);
+                }
                 // The name is here and holds nothing of this type, which is NOERROR with no
                 // records rather than NXDOMAIN. An empty non-terminal comes back this way too:
                 // `b.home.arpa` exists because `a.b.home.arpa` does, so saying the name does
@@ -3075,7 +3083,19 @@ mod tests {
     }
 
     /// One `Zones` from a master file per zone, as the directory name, the apex and the text.
+    ///
+    /// The built-in locally served zones stay out, so a test sees the zones it wrote and
+    /// nothing else. [`served_zones_from`] is the one that puts them in.
     fn zones_from(each: &[(&str, &str, &str)]) -> Arc<zone::Zones> {
+        built(each, zone::Served::Upstream)
+    }
+
+    /// One `Zones` from a master file per zone, beside the built-in locally served zones.
+    fn served_zones_from(each: &[(&str, &str, &str)]) -> Arc<zone::Zones> {
+        built(each, zone::Served::Locally)
+    }
+
+    fn built(each: &[(&str, &str, &str)], served: zone::Served) -> Arc<zone::Zones> {
         let read = each
             .iter()
             .map(|(id, apex, text)| {
@@ -3087,7 +3107,7 @@ mod tests {
                 .expect("a zone this test wrote")
             })
             .collect();
-        Arc::new(zone::Zones::new(read).expect("zones this test wrote"))
+        Arc::new(zone::Zones::new(read, served).expect("zones this test wrote"))
     }
 
     /// The observed part of an identity is the three things about the sender,
@@ -3651,6 +3671,116 @@ mod tests {
                 ),
                 "{label}: the inner zone answered, not the outer one"
             );
+        }
+    }
+
+    /// `localhost` and every name under it answer loopback, and nothing goes upstream.
+    ///
+    /// [RFC 6761](https://datatracker.ietf.org/doc/html/rfc6761) section 6.3 gives the whole
+    /// subtree the same answer, so `db.localhost` is a loopback name as much as `localhost` is.
+    /// The owner of the answer is the name that was asked for, because a client that got
+    /// `localhost. A 127.0.0.1` back from a query for `db.localhost` has an answer for another
+    /// name. A counting upstream proves the built-in zone answered rather than a forwarder.
+    #[tokio::test]
+    async fn localhost_and_a_name_under_it_answer_loopback() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 9]).await;
+        let service = serving(served_zones_from(&[]), vec![upstream]);
+
+        for (name, text) in [
+            (b"\x09localhost\x00".as_slice(), "localhost."),
+            (b"\x02db\x09localhost\x00".as_slice(), "db.localhost."),
+        ] {
+            for (qtype, expected) in [
+                (RecordType::A, std::net::IpAddr::from([127, 0, 0, 1])),
+                (
+                    RecordType::AAAA,
+                    std::net::IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+                ),
+            ] {
+                let message = answer_from(&service, &query_for(name, qtype)).await;
+
+                assert_eq!(message.rcode(), Rcode::NOERROR, "{text} {qtype:?}");
+                assert!(message.flags.authoritative(), "{text} is our own answer");
+                assert_eq!(message.answers.len(), 1, "{text} {qtype:?}");
+                let record = &message.answers[0];
+                assert_eq!(record.name.to_string(), text, "the name that was asked for");
+                assert_eq!(record.record_type(), qtype, "{text}");
+                let held = match record.rdata {
+                    RData::A(address) => std::net::IpAddr::from(address),
+                    RData::Aaaa(address) => std::net::IpAddr::from(address),
+                    ref other => panic!("{text} {qtype:?} answered {other:?}"),
+                };
+                assert_eq!(held, expected, "{text} {qtype:?}");
+            }
+
+            // NODATA is a positive answer with no records, and it carries the zone's SOA so a
+            // resolver knows how long the absence holds (RFC 2308 section 2.2).
+            let message = answer_from(&service, &query_for(name, RecordType::MX)).await;
+            assert_eq!(message.rcode(), Rcode::NOERROR, "{text} MX is NODATA");
+            assert!(message.answers.is_empty(), "{text} holds no MX");
+            assert!(message.flags.authoritative(), "{text} MX is our own answer");
+            assert_eq!(message.authorities.len(), 1, "{text} MX carries one record");
+            let soa = &message.authorities[0];
+            assert_eq!(soa.record_type(), RecordType::SOA, "{text} MX");
+            assert_eq!(soa.name.to_string(), "localhost.", "the zone's own apex");
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 0, "nothing went upstream");
+    }
+
+    /// A name under `test` is NXDOMAIN from the built-in zone, and never goes out.
+    ///
+    /// [RFC 6761](https://datatracker.ietf.org/doc/html/rfc6761) section 6.2 reserves `test` for
+    /// exactly this, so a query for it is a mistake or a test rather than a name to resolve. The
+    /// apex answers NODATA instead, because the empty zone holds its own SOA and NS.
+    #[tokio::test]
+    async fn a_name_under_test_is_nxdomain_without_going_upstream() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 9]).await;
+        let service = serving(served_zones_from(&[]), vec![upstream]);
+
+        for (name, rcode, label) in [
+            (
+                b"\x09something\x04test\x00".as_slice(),
+                Rcode::NXDOMAIN,
+                "a name under test",
+            ),
+            (
+                b"\x04test\x00".as_slice(),
+                Rcode::NOERROR,
+                "the apex itself",
+            ),
+        ] {
+            let message = answer_from(&service, &query_for(name, RecordType::A)).await;
+
+            assert_eq!(message.rcode(), rcode, "{label}");
+            assert!(message.answers.is_empty(), "{label} answers with nothing");
+            assert_eq!(message.authorities.len(), 1, "{label} carries the SOA");
+            assert_eq!(message.authorities[0].name.to_string(), "test.", "{label}");
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 0, "nothing went upstream");
+    }
+
+    /// `local_zones = false` sends a private reverse query to the forwarder.
+    ///
+    /// The setting decides whether the reverse zones are in the set at all, so the pipeline sees
+    /// the difference as a set that covers `168.192.in-addr.arpa` or a set that does not. Both
+    /// directions are asked here, because a test of one alone passes on a pipeline that ignores
+    /// the setting. `localhost`, `test` and `invalid` are in the set either way, and
+    /// `localhost_and_a_name_under_it_answer_loopback` covers them.
+    #[tokio::test]
+    async fn the_setting_decides_whether_a_private_reverse_query_goes_out() {
+        let name = b"\x0210\x011\x03168\x03192\x07in-addr\x04arpa\x00".as_slice();
+
+        for (label, zones, rcode, out) in [
+            ("on", served_zones_from(&[]), Rcode::NXDOMAIN, 0),
+            ("off", zones_from(&[]), Rcode::NOERROR, 1),
+        ] {
+            let (upstream, asked) = counting_upstream([203, 0, 113, 9]).await;
+            let service = serving(zones, vec![upstream]);
+
+            let message = answer_from(&service, &query_for(name, RecordType::PTR)).await;
+
+            assert_eq!(message.rcode(), rcode, "local_zones {label}");
+            assert_eq!(asked.load(Ordering::Relaxed), out, "local_zones {label}");
         }
     }
 
@@ -8660,9 +8790,13 @@ mod tests {
 
     /// The response must never reflect flags the client set. AA, RA, and AD are
     /// ours to decide.
+    ///
+    /// A name under `example.com`, which no zone here holds. `test` is a zone this server serves
+    /// itself (RFC 6761), so a name under it would be an authoritative answer and AA would be
+    /// ours and set.
     #[tokio::test]
     async fn the_response_does_not_reflect_client_flags() {
-        let mut query = query_for(b"\x07unknown\x04test\x00", RecordType::A);
+        let mut query = query_for(b"\x07unknown\x07example\x03com\x00", RecordType::A);
         query[2] |= 0x04; // AA
         query[3] |= 0xA0; // RA and AD
 

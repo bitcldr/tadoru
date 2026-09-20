@@ -21,5 +21,7 @@ pub(crate) fn zones() -> Arc<zone::Zones> {
          ns IN A   127.0.0.1\n",
     )
     .expect("a zone this fixture wrote");
-    Arc::new(zone::Zones::new(vec![read]).expect("one zone is one name"))
+    // Upstream, so the set holds the one zone and the built-in served ones stay out of a
+    // transport test. A transport test is about the socket rather than about which names exist.
+    Arc::new(zone::Zones::new(vec![read], zone::Served::Upstream).expect("one zone is one name"))
 }
