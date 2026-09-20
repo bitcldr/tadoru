@@ -3760,9 +3760,25 @@ const CONFIG_WAY_OUT: &str = "Use the management API while the server runs, or s
 const RESTORE_WAY_OUT: &str = "Stop the process that holds it, which is usually the \
                                server. Run this again, and start the server afterwards";
 
+/// A manager for a stopped server, with the refusals that belong to this node installed.
+///
+/// The preflight here runs `crate::node_refusals` and binds nothing. This command line has no
+/// listeners, and the server it stands in for is stopped, so there is nothing to bind. What it must
+/// still refuse is a revision this node cannot start on: an `api_listen` address, or a `[[forward]]`
+/// pointing at one of this machine's own listeners
+/// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+///
+/// Only an activation reads it. A command that reads the configuration never reaches the preflight,
+/// so `config show` and `backup` are unaffected. Review found `config apply` activating a revision
+/// the next start then refused, and reporting success.
 fn open(roots: &Roots) -> Result<ConfigManager, String> {
     config::make_roots(roots).map_err(|error| error.to_string())?;
-    ConfigManager::open(roots).map_err(|error| error.to_string())
+    let root = roots.config.path.clone();
+    Ok(ConfigManager::open(roots)
+        .map_err(|error| error.to_string())?
+        .with_preflight(Box::new(move |snapshot: &config::Snapshot| {
+            crate::node_refusals(&root, &snapshot.server, &snapshot.node)
+        })))
 }
 
 #[cfg(test)]
@@ -5397,6 +5413,45 @@ mod tests {
                 .any(|row| row.origin.label() == "api" && row.revision == 2),
             "the change is not in the audit log as an api change: {audit:?}"
         );
+    }
+
+    /// An offline apply refuses a `[[forward]]` pointing at this machine's own listener.
+    ///
+    /// The command line writes a revision while the server is stopped, so it carries the refusals
+    /// that belong to this node. Without them the revision became current and the next start refused
+    /// it, after the command line had already said the change went through. Review found that
+    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    ///
+    /// This drives `apply`, so it proves the preflight is installed rather than that the check
+    /// works. `config::cross_file` is where the check itself is tested.
+    #[test]
+    fn an_offline_apply_refuses_a_forward_that_points_at_this_node() {
+        let (dir, roots) = adopted();
+        let listener = shown(&roots, "node.listen");
+        // The default is a list of one, written the way TOML writes it.
+        let mine = listener.trim_matches(|c| c == '[' || c == ']' || c == '"');
+
+        let file = dir.path().join("server.toml");
+        std::fs::write(
+            &file,
+            format!("[[forward]]\nsuffix = \"home.lan\"\nto = [\"{mine}\"]\n"),
+        )
+        .unwrap();
+        let refused = apply(&roots, file.to_str().unwrap(), None)
+            .expect_err("that destination is this server's own listener");
+        assert!(refused.contains(mine), "{refused}");
+        assert!(refused.contains("home.lan"), "{refused}");
+
+        // Nothing was published, so the revision the pointer names has no forward in it.
+        assert_eq!(shown(&roots, "server.forward"), "[]");
+
+        // The same suffix pointed somewhere else goes through.
+        std::fs::write(
+            &file,
+            "[[forward]]\nsuffix = \"home.lan\"\nto = [\"192.168.1.1\"]\n",
+        )
+        .unwrap();
+        apply(&roots, file.to_str().unwrap(), None).expect("a destination that is not this server");
     }
 
     /// The same content twice is one change, and the second says so.

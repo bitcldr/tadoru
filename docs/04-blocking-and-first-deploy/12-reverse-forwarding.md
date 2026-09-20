@@ -96,6 +96,17 @@ What no check catches is a loop with one end elsewhere: a router that forwards `
 Ariadne, or a NAT rule that sends this server's own query back to it. The log says a forwarder timed
 out, and the manual page says to look at the router.
 
+Two spellings of one endpoint are one endpoint. `SocketAddr` equality reads a scope id and a flow
+label as well, so `[::1%7]:5300` and `[::1]:5300` compared unequal, and
+`[::ffff:127.0.0.1]:5300` reaches the socket `127.0.0.1:5300` holds. The comparison therefore reads
+the address and the port alone, with an IPv4 address written as an IPv6 one turned back. Review found
+a forward written either way walking past the check.
+
+Both preflights run it. The server installs one that binds listeners, and the command line installs
+one for a stopped server that binds nothing. A revision the command line activates has to be a
+revision this node can start on. Review found `config apply` publishing one that the next start
+refused, after reporting success. Neither belongs in shared validation, for the reason above.
+
 ### DNSSEC, and what phase 07 has to know
 
 A forwarded private zone is unsigned data from a zone that does not exist in the public tree. A
@@ -367,8 +378,9 @@ missing.
       serves. `Zones::covering_in` asks for one class, and `Zones::covering` reads the class before
       the apex length.
 - [ ] `[[forward]]` through the JSON body of `PATCH /api/server`, which needs that body to write a
-      table. Every array of tables is file text today, so this is one change for six settings and
-      not this feature's own.
+      table. Every array of tables is file text today, so this is one change for seven settings and
+      not this feature's own. `03-config-store-and-api/09-http-api.md` owns the shape of that body, and
+      the task is on its list.
 - [x] One `Forwarder` per suffix, with its own health and latency state, inside `pipeline`. A
       reload keeps the health of a suffix whose destinations did not change, matched by suffix
       rather than by place in the file.
@@ -377,8 +389,13 @@ missing.
 - [x] The two refusals: a forwarder for an apex a zone already holds, and a forwarder for a name
       inside a zone.
 - [x] The recursion list and the RD bit honored for a forwarded query.
-- [ ] The self-loop check, comparing whole endpoints, in the node-local preflight rather than in
-      shared validation.
+- [x] The self-loop check, comparing whole endpoints, in the node-local preflight rather than in
+      shared validation. `config::cross_file::no_forward_points_here` is the check.
+      `node_refusals` in the binary is where the preflight calls it, beside the `api_listen` refusal
+      that is node-local for the same reason. Both preflights run it: the one the server installs,
+      and the one the command line installs for a stopped server. Review found the second missing,
+      so `config apply` published a revision the next start refused and said the change went
+      through.
 - [x] The suffix-to-destination map in the cache identity, with `rebind_protection` in the key and
       the order of the entries out of it. The in-flight map already moves with every reload, because
       one map per policy is what that step does.
