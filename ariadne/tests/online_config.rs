@@ -850,3 +850,114 @@ fn a_restore_beside_a_running_server_says_to_stop_it() {
         "the refusal points at an API route that does not exist: {said}"
     );
 }
+
+/// `ariadne health` exits zero against a running server, and non-zero with none.
+///
+/// The exit code is the interface, because a container health check and a systemd
+/// `ExecStartPost` read a code rather than a line
+/// (`04-blocking-and-first-deploy/13-packaging-basics.md`).
+#[test]
+fn health_reads_a_running_server_and_says_so() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (_, runtime) = roots(dir.path());
+
+    // With no server, the command fails and says where it looked.
+    let (ok, said) = run(dir.path(), &runtime, &["health"]);
+    assert!(!ok, "a health check with no server must not pass: {said}");
+    assert!(said.contains("no server is answering"), "{said}");
+    assert!(said.contains(runtime.to_string_lossy().as_ref()), "{said}");
+
+    let _server = start(dir.path(), &runtime);
+
+    let (ok, said) = run(dir.path(), &runtime, &["health"]);
+    assert!(ok, "the server is serving: {said}");
+    assert!(said.starts_with("ok, revision "), "{said}");
+
+    // `--json` prints what the endpoint said, so a script reads the fields rather than the line.
+    let (ok, said) = run(dir.path(), &runtime, &["health", "--json"]);
+    assert!(ok, "{said}");
+    let answer: serde_json::Value =
+        serde_json::from_str(said.trim()).expect("the json form is json");
+    assert_eq!(
+        answer.get("live").and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+    assert!(
+        answer
+            .get("revision")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|revision| revision > 0),
+        "{said}"
+    );
+}
+
+/// A change refused in the past does not make the health check fail.
+///
+/// The endpoint carries the newest refusal and keeps carrying it after the server recovers. A
+/// check that failed on it would call a server unhealthy for ever, because of one bad edit
+/// (`04-blocking-and-first-deploy/13-packaging-basics.md`).
+#[test]
+fn a_refused_change_in_the_past_does_not_fail_the_health_check() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (config, runtime) = roots(dir.path());
+    let _server = start(dir.path(), &runtime);
+
+    // A `[[forward]]` for the name this test's own zone holds. The command line checks one file,
+    // and this file is valid on its own, so the refusal comes from the server and lands in the
+    // record the health endpoint reads. A value outside its range never reaches the server, because
+    // the command line refuses that itself.
+    let bad = dir.path().join("bad.toml");
+    std::fs::write(
+        &bad,
+        "[[forward]]\nsuffix = \"example.test\"\nto = [\"192.168.1.1\"]\n",
+    )
+    .expect("the file writes");
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &[
+            "config",
+            "apply",
+            bad.to_str().expect("a path"),
+            "--as-file",
+            "server.toml",
+        ],
+    );
+    assert!(!ok, "a zone of this server's own holds that name: {said}");
+
+    // Then a good one, so the server is serving a revision again.
+    let good = dir.path().join("good.toml");
+    std::fs::write(&good, "max_retries = 5\n").expect("the file writes");
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &[
+            "config",
+            "apply",
+            good.to_str().expect("a path"),
+            "--as-file",
+            "server.toml",
+        ],
+    );
+    assert!(ok, "{said}");
+
+    let (ok, said) = run(dir.path(), &runtime, &["health"]);
+    assert!(
+        ok,
+        "a refusal in the past is not a reason to restart: {said}"
+    );
+    assert!(said.contains("a past change was refused"), "{said}");
+
+    // And the record the line reads is the refusal this test made, which `--json` shows whole.
+    let (ok, json) = run(dir.path(), &runtime, &["health", "--json"]);
+    assert!(ok, "{json}");
+    let answer: serde_json::Value =
+        serde_json::from_str(json.trim()).expect("the json form is json");
+    let problem = answer
+        .get("last_failure")
+        .and_then(|failure| failure.get("problem"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    assert!(problem.contains("forward[0].suffix"), "{json}");
+    let _ = config;
+}
