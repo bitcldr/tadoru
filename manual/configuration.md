@@ -130,9 +130,28 @@ what is different about it.
 | AdGuard    | `94.140.14.14`, `94.140.15.15`, `2a10:50c0::ad1:ff`, `2a10:50c0::ad2:ff`         | Blocks advertising and tracking names, which is what this server's own lists do                            |
 | DNS4EU     | `86.54.11.1`, `86.54.11.201`, `2a13:1001::86:54:11:1`, `2a13:1001::86:54:11:201` | Blocks malware and phishing. Answers inside the European Union, under European Union law                   |
 
-Each row names two IPv4 addresses and then two IPv6 addresses. The second of each pair is
-the other server of that service, so name both and the list survives one of them going
-away. Name two services rather than one, and a bad day at either is still a working house.
+Each row names two IPv4 addresses and then two IPv6 addresses. The two are one service
+reached two ways, and neither of them is the main one. DNS has no primary resolver and no
+secondary. This server asks whichever answers fastest and keeps a small share going to the
+rest. So `1.1.1.1` and `1.0.0.1` hold the same data and answer the same way.
+
+Name both anyway. They are separate addresses on separate routes, so a route that breaks
+takes one of them rather than the whole service. The second address also gets past equipment
+that treats the first as special. Some routers and some firewalls swallow `1.1.1.1`, because
+an address that short reads as a test value to them.
+
+Name two services rather than one, and a bad day at either is still a working house.
+
+What each one is strongest at, and what that costs you:
+
+| Service    | Its strength                                                        | What it costs                                                                        |
+| ---------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Cloudflare | Low latency from most networks, and a privacy promise it publishes  | A download or a video can come from a server further away                            |
+| Google     | The largest network of the six, so an outage is rare                | The client subnet in every query names the network that asked                        |
+| Quad9      | Security filtering from a non-profit with no advertising business   | A name it blocks by mistake answers nothing, and your own log shows no reason        |
+| OpenDNS    | Filters by category, which you choose in a web console              | The account follows the address you sign in from, so a new address stops the filters |
+| AdGuard    | Advertising and tracking blocked before your own lists see the name | Two lists block one name, so a name that goes missing has two places to look         |
+| DNS4EU     | One jurisdiction you can name, for every answer it gives            | Its servers sit in the European Union, so a client far from there waits longer       |
 
 Cloudflare, Google, Quad9 and AdGuard validate DNSSEC. This server does not validate yet,
 so the upstream you name is what rejects a forged answer for a signed name on your behalf.
@@ -144,8 +163,23 @@ over TLS and over HTTPS, and those are names and URLs rather than addresses, so
 
 A filtering upstream blocks a second time, after this server's own lists. Then a name that
 goes missing has two places to look, and one of them is not yours. Quad9, OpenDNS, AdGuard
-and DNS4EU each filter something by default. Several of them publish other addresses that
-filter more, or that filter nothing at all.
+and DNS4EU each filter something by default.
+
+Some of the same services publish more than one pair, so you can choose how much they filter:
+
+| Service and what it blocks                     | Addresses                          | What changes                                             |
+| ---------------------------------------------- | ---------------------------------- | -------------------------------------------------------- |
+| Cloudflare, malware                            | `1.1.1.2`, `1.0.0.2`               | The names on its malware feeds answer nothing            |
+| Cloudflare, malware and adult content          | `1.1.1.3`, `1.0.0.3`               | The same, and adult sites as well                        |
+| Quad9, nothing                                 | `9.9.9.10`, `149.112.112.10`       | No malware feeds, and no DNSSEC either                   |
+| Quad9, malware, with a client subnet           | `9.9.9.11`, `149.112.112.11`       | The filters of `9.9.9.9`, and downloads come from nearer |
+| OpenDNS, adult content                         | `208.67.222.123`, `208.67.220.123` | No account to set up                                     |
+| AdGuard, nothing                               | `94.140.14.140`, `94.140.14.141`   | No advertising or tracking filters                       |
+| AdGuard, advertising, tracking and adult sites | `94.140.14.15`, `94.140.15.16`     | The filters of `94.140.14.14`, and adult sites as well   |
+
+This server holds its own lists, so an upstream that filters nothing leaves one list in
+charge of what goes missing. The two rows above that block nothing are the ones to name for
+that.
 
 Two pairs have to agree. `upstream_timeout_ms` must not outlive
 `resolution_deadline_ms`, and `minimum_ttl` must not exceed `maximum_ttl`. A floor above a
