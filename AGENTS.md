@@ -307,11 +307,18 @@ Docs are the source of truth, so stale docs are bugs. Doc updates belong in the
   are the record of where the phase actually stands, so a stale one misleads the
   next session into redoing or skipping work.
 - **RFC behavior landed?** Update the status column in
-  `docs/00-project/03-rfc-index.md` (`planned` -> `partial`/`done`).
+  `docs/00-project/03-rfc-index.md`, in the same commit as the code
+  (`planned` -> `partial`/`done`). `partial` needs an owner: the feature file says which
+  part landed, which part did not, and every deviation from the RFC. The index carries
+  the status alone. An RFC or a draft the work implements or cites gets a row where the
+  index does not list it yet: the link, the title, the phase and the status. A row that
+  claims more than the code does is worse than `planned`, because the next session trusts
+  it and skips the work.
 - **Benchmark run?** Record results in `docs/99-reference/benchmarks.md` with the
   commit hash.
 - **New term or abbreviation used across docs?** Add it to
   `docs/99-reference/glossary.md`.
 
 Before ending a work session, verify the current phase's `00-phase.md` and the
-touched feature files still match reality; fix them if not.
+touched feature files still match reality; fix them if not. The status column of
+`docs/00-project/03-rfc-index.md` is part of that check.
