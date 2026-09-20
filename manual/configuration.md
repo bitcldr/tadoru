@@ -192,6 +192,9 @@ typed. The log line for a refusal names it, so copy the name from there. A name 
 is not covered by it, and an allowed answer is served without being cached.
 [troubleshooting.md](troubleshooting.md) has the refusal and the ranges it covers.
 
+A suffix you send somewhere with `[[forward]]` is not checked at all, and the section on
+those says why.
+
 `local_zones` on is the default, and it stops a query about your own network from reaching the
 internet. The server answers 33 reverse names itself, with nothing in them. They cover the addresses
 that no name on the internet answers for: the private ranges, loopback, link-local, the ranges
@@ -220,10 +223,12 @@ machines instead of addresses.
 [[forward]]
 suffix = "home.lan"
 to = ["192.168.1.1"]
+rebind_protection = false
 
 [[forward]]
 suffix = "1.168.192.in-addr.arpa"
 to = ["192.168.1.1"]
+rebind_protection = false
 ```
 
 The first sends every name under `home.lan` to the router. The second sends the reverse
@@ -231,19 +236,17 @@ names of `192.168.1.0/24` there, so a lookup of `192.168.1.42` answers with the 
 router gave it. Without the second one, that lookup answers with nothing, because
 `local_zones` holds the reverse names of your private ranges.
 
-This release reads these entries and refuses a wrong one. It does not route a query through
-one yet. A name inside a suffix is still answered the way it was before you wrote the entry.
-Write them now and the next release uses them, or wait.
+`rebind_protection = false` is why both examples carry it, and the paragraph below the table
+says what it does.
 
-Every rule below is a rule this release enforces, because the refusals are here already.
-
-| Setting   | Default      | Range                    | What it does                                                |
-| --------- | ------------ | ------------------------ | ----------------------------------------------------------- |
-| `forward` | `[]`         | Up to 32 entries         | One `[[forward]]` per suffix, longest matching suffix first |
-| `suffix`  |              | A name                   | The name this entry is about, and every name under it       |
-| `to`      |              | 1 to 8 addresses         | Where to send a query for a name inside the suffix          |
-| `dnssec`  | `"validate"` | `validate` or `insecure` | Whether the names in the suffix are validated               |
-| `note`    |              | 255 bytes                | Why the suffix is `insecure`, in your own words             |
+| Setting             | Default      | Range                    | What it does                                                |
+| ------------------- | ------------ | ------------------------ | ----------------------------------------------------------- |
+| `forward`           | `[]`         | Up to 32 entries         | One `[[forward]]` per suffix, longest matching suffix first |
+| `suffix`            |              | A name                   | The name this entry is about, and every name under it       |
+| `to`                |              | 1 to 8 addresses         | Where to send a query for a name inside the suffix          |
+| `dnssec`            | `"validate"` | `validate` or `insecure` | Whether the names in the suffix are validated               |
+| `note`              |              | 255 bytes                | Why the suffix is `insecure`, in your own words             |
+| `rebind_protection` | `true`       | On or off                | Whether a private answer from this destination is refused   |
 
 A query whose name is inside a suffix goes to those addresses and nowhere else. The longest
 matching suffix wins, so an entry for `1.168.192.in-addr.arpa` and one for `in-addr.arpa`
@@ -253,6 +256,18 @@ one out to default to 53, the same as `forwarders`.
 A forward beats a reverse name this server answers itself, which is the point of it. A zone
 of your own beats a forward. A zone holds every name below its own name, so a forward for a
 zone of yours, or for a name inside one, is refused.
+
+`rebind_protection` on a forward is the setting of that name, for one suffix. Your router
+answers private addresses for the names it handed out. That setting refuses exactly those, so
+a forward to a router needs it off. Without that line every name under the suffix
+answers SERVFAIL, and [troubleshooting.md](troubleshooting.md) has the refusal.
+
+Off covers the names of that suffix and no others. A name outside the suffix, in the same
+answer from the same destination, is still refused. So a destination cannot answer one query
+with a private address for a name you never forwarded.
+
+Leave it on for a forward to a resolver you do not control. The names below a public suffix
+are records somebody else publishes, which is the case the check is for.
 
 Three names are refused as a suffix. The root, because `forwarders` is the list for every
 name. `localhost` and `invalid`, because this server has to answer those two itself. `test`

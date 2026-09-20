@@ -153,6 +153,43 @@ The note reaches a client, so it is published text rather than a private one. Th
 asks an operator to keep it readable and to leave private information out. A refusal
 cannot test that, so the manual page says it beside the setting.
 
+### Rebinding protection, per forward
+
+`rebind_protection` refuses an answer from outside that points at a private address
+(`11-first-deploy-safety.md`). A forward to the router answers private addresses for every name the
+router handed out. So the check refused every useful answer this feature can give. The first
+end-to-end test found it: the router answered `192.168.1.42` and the client got SERVFAIL.
+
+The first fix exempted every forwarded query. Review took that apart, and it was right on both
+counts. Naming a resolver is not the same as writing a zone. A zone holds the operator's own
+records, and a resolver relays records somebody else publishes. So forwarding a public suffix let any
+name below it point a client at a machine on this network. The exemption also covered the whole
+answer. One reply from the destination then carried a private address for any name at all, and
+`resolver::cacheable` stored it under that name. A later direct query read it with nothing forwarded
+and nothing checked.
+
+What is built has two parts. `rebind_protection` is a key per forward, `true` unless the entry says
+otherwise, so a forward is as guarded as the ordinary upstream list by default. And the exemption is
+the suffix rather than the answer: `Rebinding::inside` takes the subtree to skip, and every name
+outside it in the same answer is still read.
+
+The cost is a second line in the common case. A forward to a router needs `rebind_protection =
+false` beside it, or every name under the suffix answers SERVFAIL. That is a loud failure with a log
+line and a page in `manual/troubleshooting.md`, which is what a wrong default has to be. The
+alternative was a default that silently weakened a public suffix, and the project already made that
+call once: `dnssec` is a setting rather than an automatic rule for the same reason.
+
+Exempting only a suffix that cannot exist on the public internet was also considered. `home.lan` is
+an unregistered name rather than a reserved one, so that rule leaves the main case out. The test that
+decides it is whether the root delegates the suffix, and that needs the recursive resolver phase 05
+builds.
+
+The exempt answer is cached, unlike an answer `rebind_allow` covers. That list is a one-name
+exception, and storing the answer hands it to a client the exception was not written for. Here the
+suffix is the exception, and every client reading it gets the same answer from the same destination.
+A name outside the suffix never reaches the cache at all. The cache key
+carries the flag, so turning protection back on leaves the entries taken while it was off behind.
+
 ### The cache and the generation
 
 Answers from a forwarder go in the cache like any other answer. The cache key already
@@ -187,20 +224,23 @@ Crate `core` for the entries, crate `config` for the checks, and crate `pipeline
 routing step.
 
 ```rust
-/// The forwards of one revision, matched longest suffix first.
+/// The forwards of one revision, in the order the file wrote them.
 pub struct Forwards(Vec<Forward>);
 
 impl Forwards {
-    /// The forward for this name, or `None` for the ordinary upstream list.
-    pub fn for_name(&self, name: &Name) -> Option<&Forward>;
+    /// The forward for this name, and its place in the file, or `None` for the ordinary list.
+    pub fn for_name(&self, name: &Name) -> Option<(usize, &Forward)>;
 }
 
 /// One suffix, and where the names inside it go.
 pub struct Forward {
     suffix: Name<'static>,
-    to: Vec<SocketAddr>,
+    /// The first destination and the rest, so an entry with none cannot be built.
+    first: SocketAddr,
+    rest: Vec<SocketAddr>,
+    /// `Insecure` holds the note, so a note on a forward that validates is unrepresentable.
     dnssec: Dnssec,
-    note: Option<String>,
+    rebind_protection: bool,
 }
 ```
 
@@ -228,8 +268,33 @@ One per suffix rather than one shared, because a `Forwarder` holds the health an
 latency of its own destinations. A router that is slow must not make a public upstream
 look slow, and a shared value averages the two.
 
-The routing step asks four questions in the order above. That is two added branches in the step that
-already chooses between a zone and the resolver.
+The routing step asks four questions in the order above, and `Policy::route` is the one place that
+order is written. It answers with a `Route`: a zone, a forward with its client, or the ordinary list.
+Two readers need it, which is why it is a value rather than a branch. The routing step needs to know
+where to go. The policy step needs to know whether going there is work done for the client, and
+`Route::asks_elsewhere` is that question.
+
+The recursion list reads the same value, and that changed an answer feature 11 gave. A name a zone
+covers used to pass the gate, because answering from a zone is data on this machine. A forward for a
+reverse name takes the query off the machine, so the gate now closes for it. A client outside the
+list asking a router through this server is REFUSED.
+
+The alias walk reads the same value. A CNAME whose target a forward covers leaves the walk, even
+where a zone this build serves holds that target. The chase then goes to the destination that
+target's own suffix names, rather than to the ordinary list. The first draft asked
+`Zones::covering` there and sent such a target into an empty served zone.
+
+`Forwarder` gains two names. `suffix` is what a log line says. A router that stops answering makes
+every name under its suffix SERVFAIL, and a line without the suffix sends an operator to the wrong
+upstream. `exempt` is the subtree the rebinding check skips, and it is set only where the entry asked
+for that.
+
+Each entry is stored beside the client built for it, rather than in a second list read by the same
+index. Review found the pair able to drift apart without a sound.
+
+One `Upstream` per destination address, rather than one holding them all. The resolver budgets its
+attempts by upstream count and measures health per upstream, so a single one left every address past
+the retry budget untried. Review found that `to = [a, b, c]` never reached `c`.
 
 ### The four classes come from a marker, and one lookup per class
 
@@ -304,24 +369,34 @@ missing.
 - [ ] `[[forward]]` through the JSON body of `PATCH /api/server`, which needs that body to write a
       table. Every array of tables is file text today, so this is one change for six settings and
       not this feature's own.
-- [ ] One `Forwarder` per suffix, with its own health and latency state, inside `pipeline`.
-- [ ] The four classes in order: an operator's zone, a forwarder, a built-in empty zone, the ordinary
-      list.
+- [x] One `Forwarder` per suffix, with its own health and latency state, inside `pipeline`. A
+      reload keeps the health of a suffix whose destinations did not change, matched by suffix
+      rather than by place in the file.
+- [x] The four classes in order: an operator's zone, a forwarder, a built-in empty zone, the ordinary
+      list. `Policy::route` is the one place the order is written.
 - [x] The two refusals: a forwarder for an apex a zone already holds, and a forwarder for a name
       inside a zone.
-- [ ] The recursion list and the RD bit honored for a forwarded query.
+- [x] The recursion list and the RD bit honored for a forwarded query.
 - [ ] The self-loop check, comparing whole endpoints, in the node-local preflight rather than in
       shared validation.
-- [ ] The suffix-to-destination map in the cache identity, with the in-flight map moving with it.
+- [x] The suffix-to-destination map in the cache identity, with `rebind_protection` in the key and
+      the order of the entries out of it. The in-flight map already moves with every reload, because
+      one map per policy is what that step does.
 - [x] `dnssec` per forward, defaulting to `validate`, checked and carried in the revision.
-- [ ] `dnssec` and `note` on the policy the pipeline runs, which is where phase 07 reads them.
+- [x] `dnssec` and `note` on the policy the pipeline runs, read through `Policy::forward_for`,
+      which is where phase 07 reads them.
 - [x] `note` per forward, bounded at 255 bytes, refused for a control character, and refused on an
       entry that validates. Phase 07 publishes it as Extended DNS Error 33 (needs Extended DNS
       Errors from `07-dnssec-validation/00-phase.md`).
-- [ ] SERVFAIL for a suffix whose destinations do not answer, with the forwarder named in the log.
+- [x] SERVFAIL for a suffix whose destinations do not answer, with the suffix named in the log.
 - [x] `manual/configuration.md` gains the forward settings, and every refusal a suffix can earn.
-- [ ] `manual/troubleshooting.md` gains the timeout an operator meets where the router is the
-      problem (needs the SERVFAIL above, which is the pipeline half).
+- [x] `manual/troubleshooting.md` gains the timeout an operator meets where the router is the
+      problem.
+- [x] `rebind_protection` per forward, on unless the entry says otherwise, exempting the names of
+      that suffix alone. The first end-to-end test found the need for it, and review found the first
+      fix too wide in two ways.
+- [x] One `Upstream` per destination address, so every address is tried and each is measured.
+- [x] The RA bit set for a server that forwards a suffix and names no `forwarders`.
 
 ## Testing
 
