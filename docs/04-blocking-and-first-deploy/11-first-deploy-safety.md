@@ -562,9 +562,17 @@ it.
       same sentence is absent for `localhost` in section 6.3, which is why that name stays. This
       needs the per-name forwarding of `12-reverse-forwarding.md`, so the two settings are one
       mechanism rather than two.
-- [ ] `local` (RFC 6761 section 6.4) and `onion` (RFC 7686) as locally served names. Both need a
-      decision this file does not make: `local` belongs to multicast DNS, which this server does
-      not speak, and a flat NXDOMAIN for `onion` breaks a client that has a Tor resolver.
+- [ ] `local` ([RFC 6762](https://datatracker.ietf.org/doc/html/rfc6762) section 22) and `onion`
+      ([RFC 7686](https://datatracker.ietf.org/doc/html/rfc7686)) as locally served names. Both need
+      a decision this file does not make: `local` belongs to multicast DNS, which this server does
+      not speak, and a flat NXDOMAIN for `onion` breaks a client that has a Tor resolver. The
+      earlier citation here said RFC 6761 section 6.4, which is `invalid`. RFC 6761 has no section
+      for `local` at all.
+- [ ] `home.arpa` ([RFC 8375](https://datatracker.ietf.org/doc/html/rfc8375)) as a locally served
+      name. A query for it goes upstream today. No name there resolves on the public internet, so
+      this is the same leak the reverse zones close. Phase 05 owns it
+      (`05-recursive-resolver/00-phase.md`), and this line records that the name is served by
+      nothing until then.
 - [ ] The shared address space reverse zones, `64.100.in-addr.arpa` to `127.100.in-addr.arpa`.
       That is 64 zones, which is more than `MAX_ZONES` alone, so the built-in list needs a cheaper
       shape than one compiled zone per apex first. The rebinding range table covers `100.64.0.0/10`

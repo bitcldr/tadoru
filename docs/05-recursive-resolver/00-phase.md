@@ -26,8 +26,11 @@ are DNSSEC-aware from the start (ADR-009), even though validation lands in phase
    resilience: port randomization, UDP socket pool with excluded ports.
 5. `05-ns-selection.md` - latency-based name server selection, concurrency,
    RFC 4697 misbehavior avoidance.
-6. `06-recursion-acl.md` - deny/allow/private-only/ACL modes; locally served zones
-   (RFC 6303, RFC 6761, home.arpa RFC 8375).
+6. `06-recursion-acl.md` - deny/allow/private-only/ACL modes. The locally served zones of
+   RFC 6303 and RFC 6761 landed in phase 04
+   (`04-blocking-and-first-deploy/11-first-deploy-safety.md`). What is left here is
+   `home.arpa` (RFC 8375) and the shared address space of RFC 7793. The second one needs a
+   cheaper built-in zone shape, because 64 empty zones pass the limit on a zone set.
 7. `07-rate-limiting.md` - per-prefix QPM (queries per minute) limits, bypass list.
    Note from review: TC-truncation as a limiter response is an authoritative RRL
    technique; for recursion prefer dropping abusive prefixes, TC only for borderline
