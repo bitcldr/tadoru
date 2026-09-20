@@ -418,6 +418,10 @@ curl -s --unix-socket $S -H "$A" \
   "max_retries": 2,
   "maximum_ttl": 86400,
   "minimum_ttl": 0,
+  "rebind_allow": [
+    "nas.example.com"
+  ],
+  "rebind_protection": true,
   "resolution_deadline_ms": 3000,
   "retention_days": 30,
   "store_clients": true,
@@ -444,6 +448,8 @@ Role: `operator` or `admin`.
 | body | `max_retries` | integer | no | How many attempts after the first failure. 0 to 10, and 2 by default. Every upstream is tried at least once whatever this says. |
 | body | `maximum_ttl` | integer | no | The longest, in seconds, so a week-long answer cannot pin a name that changed. 60 to 604800, and 86400 by default. |
 | body | `minimum_ttl` | integer | no | The shortest time to live an answer is stored with, in seconds. 0 to 86400, and 0 by default. It must not exceed `maximum_ttl`. |
+| body | `rebind_allow` | array of string | no | Names whose private answers are expected, so the check lets them through. At most 64, and empty by default. One name per entry, and a name under an entry is not covered by it. |
+| body | `rebind_protection` | boolean | no | Whether an answer from outside that points at a private address is refused. On by default. It is what stops a name on the internet becoming a way to reach the router. |
 | body | `resolution_deadline_ms` | integer | no | How long one resolution takes at most, across every attempt, in milliseconds. 100 to 10000, and 3000 by default. |
 | body | `retention_days` | integer | no | How long a query log row is kept, in days. 1 to 3650, and 30 by default. |
 | body | `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
@@ -1767,6 +1773,8 @@ One revision, as the history shows it.
 | `max_retries` | integer | no | How many attempts after the first failure. 0 to 10, and 2 by default. Every upstream is tried at least once whatever this says. |
 | `maximum_ttl` | integer | no | The longest, in seconds, so a week-long answer cannot pin a name that changed. 60 to 604800, and 86400 by default. |
 | `minimum_ttl` | integer | no | The shortest time to live an answer is stored with, in seconds. 0 to 86400, and 0 by default. It must not exceed `maximum_ttl`. |
+| `rebind_allow` | array of string | no | Names whose private answers are expected, so the check lets them through. At most 64, and empty by default. One name per entry, and a name under an entry is not covered by it. |
+| `rebind_protection` | boolean | no | Whether an answer from outside that points at a private address is refused. On by default. It is what stops a name on the internet becoming a way to reach the router. |
 | `resolution_deadline_ms` | integer | no | How long one resolution takes at most, across every attempt, in milliseconds. 100 to 10000, and 3000 by default. |
 | `retention_days` | integer | no | How long a query log row is kept, in days. 1 to 3650, and 30 by default. |
 | `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |

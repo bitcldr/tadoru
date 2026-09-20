@@ -98,6 +98,8 @@ it is about one machine.
 | `minimum_ttl`            | `0`        | 0 to 86400 s        | The shortest time to live an answer is stored with                  |
 | `maximum_ttl`            | `86400`    | 60 to 604800 s      | The longest, so a week-long answer cannot pin a name that changed   |
 | `failure_ttl`            | `60`       | 1 to 300 s          | How long a resolution failure is remembered (RFC 9520)              |
+| `rebind_protection`      | `true`     | On or off           | Whether an answer from outside that points at a private address is refused |
+| `rebind_allow`           | `[]`       | Up to 64 names      | Names whose private answers you expect, one name per entry          |
 | `store_names`            | `true`     | On or off           | Whether the query log stores the name that was asked for            |
 | `store_clients`          | `true`     | On or off           | Whether it stores who asked: the address, and the client name        |
 | `retention_days`         | `30`       | 1 to 3650 days      | How long a query log row is kept                                    |
@@ -117,6 +119,12 @@ Two pairs have to agree. `upstream_timeout_ms` must not outlive
 `resolution_deadline_ms`, and `minimum_ttl` must not exceed `maximum_ttl`. A floor above a
 ceiling is two rules that cannot both hold, so the server refuses the pair rather than
 choosing one.
+
+`rebind_allow` takes whole names, and it covers the name the server asked the upstream for.
+For an alias that leaves your own zone, that is the target rather than the name your client
+typed. The log line for a refusal names it, so copy the name from there. A name under an entry
+is not covered by it, and an allowed answer is served without being cached.
+[troubleshooting.md](troubleshooting.md) has the refusal and the ranges it covers.
 
 `store_names`, `store_clients` and `retention_days` are about the query log.
 [query-log.md](query-log.md) says what they do to the rows you already have.

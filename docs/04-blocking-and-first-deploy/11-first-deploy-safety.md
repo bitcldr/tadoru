@@ -162,30 +162,70 @@ an address in one of these ranges:
 | `127.0.0.0/8`, `::1/128`                          | This host                     |
 | `169.254.0.0/16`, `fe80::/10`                     | Link-local                    |
 | `fc00::/7`                                        | Unique local IPv6             |
-| `::ffff:0:0/96` holding any of the above           | An IPv4 address in IPv6 clothing |
+| `100.64.0.0/10`                                   | Carrier-grade NAT, which addresses a provider's own equipment |
+| `198.18.0.0/15`                                   | Benchmarking, common inside labs and appliances |
+| `192.0.0.0/29`                                    | The locally usable part of the protocol assignments |
+| `0.0.0.0/8` except `0.0.0.0` itself               | This network                  |
+| `::ffff:0:0/96` or `::/96` holding any of the above | An IPv4 address in IPv6 clothing |
+
+The three ranges review added are ranges IANA marks as non-global destinations. The second IPv6 form
+is the deprecated IPv4-compatible spelling, `::192.168.1.5`, which the mapped test alone misses.
 
 `0.0.0.0` and `::` are **not** in that list, and review found the first draft refusing
 them. A filtering upstream answers `0.0.0.0` for a name it blocks, which is what this
 server's own `zero` mode does (`04-blocking-responses.md`). Refusing it turns every
-blocked answer from an upstream into SERVFAIL.
+blocked answer from an upstream into SERVFAIL. The exception is those two addresses and no
+more of the range around them. Review found the code letting the whole of `0.0.0.0/8`
+through while this table named one address. A browser reached a service on this host through
+`0.0.0.0` in an attack of this kind. So the exception is a cost this file records rather than a
+free choice.
 
-Only the records the question reaches are inspected: the addresses at the end of the chain
-the question follows, found the way `08-cname-cloaking.md` follows it. An answer can carry
-a record about an unrelated name. Refusing a whole answer for one of those is the defect
-review found in that file.
+Which records are read depends on how far the chain walk got, and the walk is the one
+`08-cname-cloaking.md` uses:
+
+- The walk finished. The records read are the ones at the question's own name and at the names
+  the chain passes through. An answer can carry a record about an unrelated name. Refusing a whole
+  answer for one of those is the defect review found in that file.
+- The walk stopped early, over the hop bound, over two aliases of one name, or over a bare DNAME.
+  Then every record of the answer is read. A walk that stopped leaves a name no rule was read
+  against, and the address can sit on exactly that name. `08-cname-cloaking.md` refuses such an
+  answer already, but only where a rule tests the question, so a server that blocks nothing serves
+  it. Review found it.
+
+Three kinds of answer are left alone whatever they carry. An answer whose response code is not
+NOERROR is a failure the resolver already recorded. A second refusal replaces it with one the
+failure cache never sees. A question for a CNAME is answered with the alias, and the chain it starts
+is not followed (RFC 1034 section 4.3.2). A record of a type the question did not ask for is not an
+address the client connects to. Review found all three read.
 
 The check runs before the answer reaches the cache. A refused answer is never stored,
 which is what "the next query tries again" needs. The pipeline's own fetch path admits
 records to the cache today. Review found that ordering. It is the difference between the
 rule working and the rule looking as if it works.
 
-Refused means the answer is dropped and the query is answered SERVFAIL, with the name and the address
-in the log.
+Refused means the answer is dropped and the query is answered SERVFAIL, with the address in the log.
+The name is in the log as well where `store_names` is on, the way `08-cname-cloaking.md` logs its own
+refusal. A refusal is uncached, so an attacker can ask for one per query. A warning that carries
+the name, once per query, is a query log nobody asked for.
 
 Three things are deliberately outside this rule. A local zone answers whatever an operator wrote,
 because a private address is the whole point of `nas.home.arpa`. A name in `rebind_allow` is an
 operator saying they know. And a reverse zone answer is a name rather than an address, so nothing
 here applies to it.
+
+An allowed answer goes to the clients that asked and no further. The cache is keyed by name and
+shared by every client. The resolver stores the set at the end of a chain under that set's own
+name. So a cached exception hands the private address to a client asking the chain's target
+directly. No exception names that target. Review found it, with `allowed.example CNAME
+target.example` and the address at `target.example`. The cost is one forwarded query per client that
+asks for an allowed name.
+
+Three gaps stay open, and each one is a task below. An SVCB or HTTPS record carries `ipv4hint` and
+`ipv6hint` values a client connects to. This server keeps both types as opaque bytes (RFC 3597),
+so the check cannot read them. A globally scoped IPv6 prefix from a provider is inside
+one house and outside the next, and so is a NAT64 prefix. Both need a setting rather than a
+constant. An upstream that answers `evil.example CNAME nas.home.arpa` and nothing else carries no address
+for the check to read. A client that follows the alias reaches the local zone.
 
 ### The zones this server answers itself
 
@@ -264,12 +304,26 @@ impl Recursion {
 /// The ranges an answer from outside must not point into.
 pub struct Rebinding {
     on: bool,
-    allowed: Names,
+    allowed: Vec<Name<'static>>,
+}
+
+/// How far the chain walk got, which decides which records the check reads.
+pub enum Reach<'a> {
+    Walked(&'a [&'a Name<'a>]),
+    Unknown,
 }
 
 impl Rebinding {
-    /// Whether this answer is one to refuse, and which record made it so.
-    pub fn refuses<'a>(&self, answer: &'a Answer<'a>) -> Option<&'a Record>;
+    /// The first record that points inside, and the address it carries.
+    pub fn inside<'a>(
+        &self,
+        question: &Question<'_>,
+        reach: Reach<'_>,
+        records: &'a [Record<'a>],
+    ) -> Option<(&'a Record<'a>, IpAddr)>;
+
+    /// Whether `rebind_allow` names this question.
+    pub fn allows(&self, question: &Name<'_>) -> bool;
 }
 ```
 
@@ -319,8 +373,40 @@ The locally served zones are compiled `Zone` values from `10-local-zone-lite.md`
 start with a synthetic SOA. So there is one lookup path for a name this server answers itself,
 whether an operator wrote the zone or this list did.
 
-`Rebinding::refuses` returns the offending record, so the log line names the address rather than
-saying an answer was refused.
+`Rebinding::inside` returns the offending record and the address it carries, so the log line names
+the address rather than saying an answer was refused. The check sits in `fetch`. That is the one
+place an upstream answer enters this server, and the check is above both the cache write and the
+`bypass` return. So one test covers the leader, every waiter behind it, the cache, and a query
+with CD or DO set.
+The chain is walked only where the check can refuse something. The setting off returns before the
+walk rather than after it.
+
+The check has three outcomes rather than two, and the third is what review made necessary. An
+ordinary answer goes on to the cache. A refused answer becomes SERVFAIL. An answer `rebind_allow`
+covers returns to the client from inside the check, above the cache write, so nothing it carries is
+stored for anybody else. The question `allows` reads is the question this server asked the upstream.
+For an alias in a local zone that is the alias target rather than the name the client typed. The log
+line names that target, so an operator writes the name the log shows.
+
+A change from off to on moves the cache generation. A lookup reads the cache without reading the
+rule, so an entry the cache took while the check was off keeps answering past the check. Turning the
+check on has to leave those entries behind. Nothing else about the setting moves it. While the check
+is on, an answer that points inside is refused or served uncached. So the cache holds nothing a
+narrower `rebind_allow` has to refuse later. So an edit to the list keeps the cache, and an operator who
+reorders two names does not cost every client a slow answer. Review found the first rule flushing for
+a reordered list, and it found the reason written here false: a rebinding refusal never reaches
+`Cache::fail`. The generation is read once per reload rather than per answer, so the rule costs the
+hot path nothing.
+
+Four rebinding findings were rejected. The first asked the check to read the record's class as well
+as its type. An address record outside class IN is useless to every resolver, and no client connects
+to one. The second asked for the next upstream after a private answer, rather than a refusal. A
+refusal is the fail-closed choice, and SERVFAIL leaves the client free to ask again. The third asked
+the reload to set the cache limits before it publishes the policy. That window is `commit` in
+`ariadne/src/main.rs`, it predates this rule, and it belongs to whoever changes that order. The
+fourth asked the configuration reader to reject a duplicate name in `rebind_allow` and to sort the
+list. Both are harmless now the generation reads the meaning of the change rather than the text of
+it.
 
 ## Tasks
 
@@ -334,12 +420,27 @@ saying an answer was refused.
 - [x] An IPv4 address written as an IPv6 address refused as a `listen` entry, with its rows in
       `manual/configuration.md` and `manual/troubleshooting.md`. A socket bound to one reports
       every client in the mapped form, which no IPv4 range in the list holds.
-- [ ] `rebind_protection` and `rebind_allow` in `server.toml`, with the range table above and the
-      IPv4-in-IPv6 form.
-- [ ] The rebinding check running before the answer reaches the cache, over the records the question
-      reaches rather than every record in the answer.
-- [ ] A refused answer dropped rather than cached, and the query answered SERVFAIL with the name and
-      the address in the log.
+- [x] `rebind_protection` and `rebind_allow` in `server.toml`, with the range table above and both
+      IPv4-in-IPv6 forms.
+- [x] The rebinding check running before the answer reaches the cache, over the records the question
+      reaches rather than every record in the answer. Ahead of the `bypass` return as well, so a
+      query with CD or DO set does not walk past the rule.
+- [x] Every record of the answer read where the chain walk stopped early, so a server that blocks
+      nothing does not serve what the cloaking test catches on a server that blocks something.
+- [x] A non-NOERROR answer, a CNAME question and a record of another type left to the ordinary path,
+      so a refusal does not replace a failure the resolver recorded.
+- [x] An answer `rebind_allow` covers served to the clients that asked and stored nowhere, because
+      the cache is shared and the chain's target is stored under its own name.
+- [x] A refused answer dropped rather than cached, and the query answered SERVFAIL with the address
+      in the log. Where `store_names` is on, the log line carries the name as well.
+- [x] The cache generation moved by the change from off to on, so an entry the cache took while the
+      check was off does not answer past it. An edit to `rebind_allow` alone keeps the cache.
+- [ ] `ipv4hint` and `ipv6hint` in an SVCB or HTTPS record read by the check. It needs those two
+      types parsed in `dns-proto` first, because they are opaque bytes there today.
+- [ ] A setting for the prefixes this house calls inside: a routed IPv6 prefix from a provider, and a
+      NAT64 prefix. Both are global addresses that reach the inside of one network only.
+- [ ] An external alias into a local zone refused or chased, so `evil.example CNAME nas.home.arpa`
+      does not hand a client the private answer through the cache.
 - [ ] The RFC 6303 zones as empty zones with an apex SOA and NS, and the RFC 6761 names including
       those under `localhost`, behind `local_zones`.
 - [ ] An operator's own zone taking precedence, except for a zone that answers `localhost` as
@@ -347,13 +448,13 @@ saying an answer was refused.
 - [x] `dns_refused_total{reason}` as a counter, so an operator sees a scan rather than guessing.
       The name is `dns_refused_total` rather than `ariadne_refused_total`: every metric here reads
       `dns_*`, because the prefix names the domain rather than this program
-      (`01-wire-format-and-transports/09-observability-skeleton.md`). One reason so far,
-      `recursion`. The rebinding check adds the second.
+      (`01-wire-format-and-transports/09-observability-skeleton.md`). Two reasons: `recursion`
+      and `rebinding`. One counter covers both, although the second answers SERVFAIL rather than
+      REFUSED, because an operator reading it wants the queries this server refused to serve.
 - [x] `manual/install.md` gains the safety paragraph: the defaults, what opening the LAN address
       means, the IPv6 prefix an operator adds, and the firewall rule this does not replace.
-- [ ] `manual/troubleshooting.md` gains the two refusals an operator meets: REFUSED for a client
-      outside the list, and SERVFAIL for a rebinding answer. (The REFUSED half is written. The
-      SERVFAIL half needs the rebinding check.)
+- [x] `manual/troubleshooting.md` gains the two refusals an operator meets: REFUSED for a client
+      outside the list, and SERVFAIL for a rebinding answer.
 
 ## Testing
 
@@ -379,16 +480,29 @@ saying an answer was refused.
 - **A compressed question expands by what the pointer saved.** Measure the two cases where a refusal
   is larger than its query, so the bound is a number rather than a claim. The larger is an 18-octet
   query answered in 33 octets, and the test holds every refusal under 271 octets.
-- **A private address in an answer for a public name is refused**, with SERVFAIL and a log line
-  naming the record.
-- **A refused answer never reaches the cache.** Ask twice and assert the upstream was asked twice,
-  and assert the cache holds nothing for that name.
+- **A private address in an answer for a public name is refused**, with SERVFAIL, no records, and a
+  log line naming the address.
+- **A refused answer never reaches the cache.** Ask twice and assert the upstream was asked twice.
 - **An unrelated private record in an answer is not refused.** An answer whose chain ends at a public
-  address is served, even where another record in it holds a private one.
+  address is served, even where another record in it holds a private one. Assert both records are
+  still there, because an answer with one quietly dropped passes a response code test.
 - **An upstream answering `0.0.0.0` is not refused**, which is what a filtering upstream does for a
-  name it blocks.
-- **An IPv4 address inside an IPv6 answer is caught**, in the `::ffff:` form.
-- **`rebind_allow` lets a named exception through**, and only that name.
+  name it blocks. `0.0.0.1`, `100.64.0.1`, `198.18.0.1` and `192.0.0.1` are refused, so the
+  exception is one address rather than a range.
+- **An IPv4 address inside an IPv6 answer is caught**, in the `::ffff:` form and the `::` form.
+- **`rebind_allow` lets a named exception through**, and only that name. The address is in the
+  answer, and a name under the exception is refused.
+- **An allowed answer is cached for nobody.** Ask an allowed name whose answer is a CNAME to an
+  outside target, then ask that target directly. The second query reaches the upstream and is
+  refused, because a cached exception serves every client.
+- **A chain this server cannot walk is refused on a server that blocks nothing.** Two aliases of one
+  name with the address on the second, refused with the check on and served with it off.
+- **A failure carrying a private record stays a failure.** A SERVFAIL with a private address in it is
+  remembered, so the second query spends no attempts.
+- **A question of another type is served.** A TXT question and a CNAME question both answer NOERROR,
+  although the answer holds a private address record.
+- **A reordered `rebind_allow` keeps the cache.** Warm a public answer, reload with the two names
+  swapped, and assert the second query still comes from the cache.
 - **A local zone's private addresses are never refused**, whatever the rebinding setting says.
 - **Each empty zone answers as a zone.** Its apex answers a SOA, a name inside it answers NXDOMAIN
   with the SOA, and the apex asked for A answers NODATA.

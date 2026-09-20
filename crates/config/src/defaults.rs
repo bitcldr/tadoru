@@ -254,6 +254,34 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 #: }}}
 
+#: Rebinding {{{
+
+#: Whether an answer from outside that points at a private address is refused.
+#: DNS rebinding turns a name on the internet into a way to reach a machine on
+#: this network. A page loads from a public site. The site's name answers
+#: 192.168.1.1, and the browser then treats the router as that site's server.
+#:
+#: The refused ranges are 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
+#: 127.0.0.0/8, 169.254.0.0/16, ::1, fe80::/10 and fc00::/7. An IPv4 address
+#: written as an IPv6 one counts as the IPv4 address it is. 0.0.0.0 and :: are
+#: not refused, because a filtering upstream answers 0.0.0.0 for a name it
+#: blocks.
+#:
+#: Your own zone data is not read by this. The check reads what an upstream
+#: answered, so a name this server is authoritative for is never refused by it.
+
+# rebind_protection = true
+
+#: Names whose private answers you expect, so the check lets them through. One
+#: name per entry, and a name under an entry is not covered by it. Write the name
+#: your clients ask for, and the chain behind it is covered too.
+#:
+#: At most 64 names.
+
+# rebind_allow = []
+
+#: }}}
+
 #: Privacy {{{
 
 #: Whether the query log stores the name that was asked for. Turning this off
@@ -820,7 +848,7 @@ mod tests {
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 5);
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            12
+            14
         );
     }
 
