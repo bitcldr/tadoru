@@ -836,9 +836,9 @@ binary crate.
      applied rather than changed.
 - **Consequences:**
   - One more crate to build, and one more manifest to keep honest. That is the cost, and it is
-     paid once.
+    paid once.
   - The binary keeps its own dependency list smaller: rustls, tokio-rustls, the certificate store
-     and flate2 left it with the code that used them.
+    and flate2 left it with the code that used them.
   - `blocklist-sources` depends on `config`, which is a dependency the pure crate does not have.
     That is what makes the task's values already checked, which was the point of `config` turning
     raw TOML into checked types in the first place.
@@ -1070,3 +1070,51 @@ Decided 2026-09-19, with the size limit of the pattern rules.
     private and the search answer is private with them, so every rule reads the answer of its own
     pattern. Common origin is what the check does not prove: parts of three revisions whose
     positions agree pass, and each rule there still reads its own pattern.
+
+## ADR-035: The platform grants the port, and a container names its listener with one setting
+
+Decided 2026-09-20, with the packaging of phase 04.
+
+- **Context:** port 53 is privileged, and phase 04's exit criterion said the binary drops
+  privileges after binding it. Writing the unit showed that criterion is the wrong shape. Dropping
+  privileges well is a list of steps in a strict order: the supplementary groups, then the group,
+  then the user, then a check that none of it can be undone. The wrong order leaves a process that
+  can return to root, and the mistake is invisible until somebody looks for it. Doing it after a
+  tokio runtime starts its threads adds a second problem. On some systems a thread made before the
+  change keeps the old credentials. The platform already solved this, and it solved it
+  once for every service on the machine.
+- **Decision:**
+  1. The binary never runs as root and never drops privileges. There is no privilege-dropping
+     code, and this is the record that says not to add any.
+  2. The platform grants `CAP_NET_BIND_SERVICE`, whose whole meaning is the right to bind a
+     privileged port. systemd does it with `AmbientCapabilities`, a container with
+     `--cap-add=NET_BIND_SERVICE`, and a manual run uses the unprivileged default port or
+     `setcap` on the binary.
+  3. A wildcard listener stays refused, and no setting turns it on. This reverses what the draft
+     of this decision said, and the reason is in the transport rather than in policy.
+  4. The exit criterion in `00-phase.md` is amended to say the platform grants the capability, and
+     the sentence in `11-first-deploy-safety.md` about dropping privileges goes with it.
+  5. How a container names its listener stays open. `13-packaging-basics.md` holds the three ways
+     out, so it is written down rather than left as a surprise.
+- **Why no wildcard setting:** the draft added `listen_wildcard = true` to `node.toml`, and review
+  found that `server::udp::bind_all` refuses a wildcard as well. That refusal is not policy. Without
+  `IP_PKTINFO` the kernel picks the source address of a reply by route. On a host with several
+  addresses the reply then leaves from an address the client did not ask. The client drops it, so
+  queries vanish with nothing in a log. A setting the transport rejects is a setting that cannot
+  work, and a setting that hides dropped queries is worse than one that cannot work.
+- **Why not read the container's own address:** that needs a dependency, because the standard
+  library enumerates no interfaces. Where a runtime gives two addresses, it also needs a rule for which
+  one to take. It is the safe shape, though, because it names a real address and a reply from one is
+  correct. Review pointed out that a restart enumerates again, so the stale binding the draft
+  worried about was not a real cost. It stays the leading option.
+- **Consequences:**
+  - The image ships no seed `node.toml` yet, because there is no address to put in one. Host
+    networking is the deployment that works today: the container shares the host namespace, so the
+    host's own named addresses are the ones to listen on.
+  - A container on a bridge network needs `IP_PKTINFO` or the address lookup first. That is the open
+    task of `01-wire-format-and-transports/05-udp-transport.md`, and this is a second reason to want
+    it.
+  - A container needs no capability where the host publishes `53:5300` and the container listens on
+    an unprivileged port. Review found the draft implying otherwise. The capability is for a bare
+    systemd install, and for a container an operator runs on port 53 itself.
+  - Nothing in the crates changes for the unit or the image, which is the point of both.

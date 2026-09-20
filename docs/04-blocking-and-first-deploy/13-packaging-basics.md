@@ -154,21 +154,25 @@ management socket needs somewhere it can write. Review found that, and it also f
 matters: the socket is what `ariadne health` reads, so the health check depends on this line rather
 than on anything distroless does or does not hold.
 
-The image ships a `node.toml` for the container's own listener, because the default is
-`127.0.0.1:5300` and a published port cannot reach that. The seed file listens on `0.0.0.0`... which
-this server refuses (`11-first-deploy-safety.md`), so it names the container's own address instead:
+The image ships no seed `node.toml`, because there is no address to put in one. That is the open
+question of this file, and it is written here rather than left as a surprise.
 
-```toml
-# packaging/container-node.toml, copied into the config root on a first start.
-listen = ["0.0.0.0:53"]
-```
+The default is `127.0.0.1:5300`, and a published port cannot reach loopback inside the container. A
+container gets its address from the runtime, so a fixed address in a seed file is wrong. And a
+wildcard is refused twice: once by the configuration reader (`11-first-deploy-safety.md`) and once by
+`server::udp::bind_all`. ADR-035 first added a setting to lift the configuration half, and review
+found the second half. That refusal is not policy. Without `IP_PKTINFO` the kernel picks the source
+address of a reply by route. A reply can then leave from an address the client did not ask, and the
+client drops it.
 
-That line is the one open question in this file, and it is written here rather than left as a
-surprise. A container gets its address from the runtime, so a fixed address in a seed file is wrong
-and a wildcard is refused. Two ways out: teach the refusal to accept a wildcard where an operator
-sets `listen_wildcard = true`, or read the container's own address at start. The second needs code in
-the binary and the first is one setting with a paragraph about what it costs. The ADR that covers the
-capability decides this one as well, because both are about how this server starts.
+Three ways out, and the task below names them. Read the container's own address at start, which is
+the safe shape because it names a real address. Land `IP_PKTINFO`, which makes a wildcard answer
+correctly and lifts both refusals together. Or run the container with host networking, which works
+today and gives up the network namespace.
+
+The capability is a separate question from this one, and review found the first draft tying them
+together. A container needs no capability where the host publishes `53:5300` and the container
+listens on an unprivileged port.
 
 `distroless/cc` rather than `scratch`, because the binary links against the system C library for name
 resolution and time. A static musl build fits `scratch` and it changes how the allocator behaves.
@@ -186,10 +190,15 @@ A new command, and the smallest one in the tool:
 
 ```bash
 $ ariadne health
-ok, revision 12, 3 blocklists current, oldest fetch 2 hours ago
+ok, revision 12, 3 of 3 blocklists serving
 $ ariadne health --json
-{"status":"ok","revision":12,...}
+{"live":true,"revision":12,"listen":["127.0.0.1:5300"],"upstreams":2,...}
 ```
+
+The line is built from what the endpoint holds. An earlier draft of this file showed an oldest
+fetch time, which the answer does not carry. So the line says the counts it does carry. A refusal
+in the past and the disable switch each add a clause, because both are things to read and neither
+changes the exit code.
 
 It reads `GET /api/health` over the management socket and exits zero where the answer says the server
 is serving. So a container health check is a command in the image rather than a shell pipeline with
@@ -199,8 +208,21 @@ What counts as healthy is narrower than the endpoint's whole answer. The endpoin
 `last_failure`, which is the last revision that was refused, and that stays there after
 the server recovers (`03-config-store-and-api/09-http-api.md`). A health command that
 failed on it reports a server as unhealthy for ever, because of one bad edit last week.
-Review found that. So the exit code is about now: the socket answers, a revision is
-current, and the server is serving it.
+Review found that.
+
+So the exit code is liveness and nothing else: the socket answered. Review of the
+implementation showed the second half of the first draft was already implied. The socket is
+bound after the first generation is current. So a server that answers this at all is serving one,
+and a revision of zero is a guard on an answer no build produces.
+
+Readiness is a different question and the endpoint answers it. `blocking.ok` is false while a
+source is serving no rules, and that is a thing to read rather than a reason to restart. The
+list comes back from a fetch, so a supervisor that restarts on it restarts for ever. The
+command puts both that and a past refusal in its line, where the exit code stays zero.
+
+What neither answers is whether a client can reach the DNS port. A wrong published port and a
+listener nobody routes to both leave this answering zero. `dig` against the address a client uses
+is the test for that. Review found the first draft implying the command proved more.
 
 It is also the answer for a systemd `ExecStartPost` check and for an operator who wants one line
 rather than JSON. `--json` prints what the endpoint said, for a script.
@@ -249,12 +271,12 @@ revision failed. A supervisor reads the code and an operator reads the line.
 
 The files themselves live in the repository:
 
-| File                          | Holds                                            |
-| ----------------------------- | ------------------------------------------------ |
-| `packaging/ariadne.service`   | The unit above                                    |
-| `packaging/Dockerfile`        | The image above                                   |
-| `packaging/install.sh`        | The draft script                                  |
-| `packaging/compose.yaml`      | An example with the capability and the volumes     |
+| File                        | Holds                                          |
+| --------------------------- | ---------------------------------------------- |
+| `packaging/ariadne.service` | The unit above                                 |
+| `packaging/Dockerfile`      | The image above                                |
+| `packaging/install.sh`      | The draft script                               |
+| `packaging/compose.yaml`    | An example with the capability and the volumes |
 
 They are tested rather than only written. A test builds the image and runs `ariadne
 health` inside it. That is the smallest thing that proves the image holds a working binary
@@ -262,18 +284,25 @@ and the command that reads it.
 
 ## Tasks
 
-- [ ] An ADR: the binary never runs as root and never drops privileges, and the platform grants
-      `CAP_NET_BIND_SERVICE`. The same ADR settles how a container names its listener. Amend the exit
-      criterion in `00-phase.md` in the same commit, which is done, and remove the privilege-dropping
-      sentence from `11-first-deploy-safety.md`.
-- [ ] `ariadne health`, with `--json`, its exit codes, and its row in `manual/cli.md`. A refused
-      revision in the past does not make it fail.
+- [x] An ADR: the binary never runs as root and never drops privileges, and the platform grants
+      `CAP_NET_BIND_SERVICE`. The same ADR settles how a container names its listener. ADR-035 is
+      that record, and it chose a setting over reading the container's own address. Both the exit
+      criterion in `00-phase.md` and the sentence in `11-first-deploy-safety.md` already said the
+      right thing, because the design was written before the ADR.
+- [x] `ariadne health`, with `--json`, its exit codes, and its row in `manual/cli.md`. A refused
+      revision in the past does not make it fail, and neither does a blocklist serving no rules.
+      Both add a clause to the line instead.
 - [ ] `packaging/ariadne.service`, with both roots in `ReadWritePaths`, the platform defaults on the
       command line, and `RuntimeDirectory`.
 - [ ] `packaging/Dockerfile`, multi-stage, distroless, numbered user, one `/data` volume, a runtime
       directory inside it, and the health check.
-- [ ] The container's listener, once the ADR decides between a wildcard setting and reading the
-      container's own address.
+- [ ] The container's listener. ADR-035 tried a `listen_wildcard` setting and review took it apart:
+      `server::udp::bind_all` refuses a wildcard too, for a correctness reason rather than a policy
+      one. So the setting cannot work. Three ways out, and the first is the one to build. Read the
+      container's own address at start, which needs a dependency and a rule for two addresses. Or
+      land `IP_PKTINFO` (`01-wire-format-and-transports/05-udp-transport.md`), which makes a wildcard
+      answer correctly and lifts both refusals at once. Or document host networking, which works
+      today and gives up the network namespace.
 - [ ] A multi-architecture build for amd64 and arm64, wired into `.github/workflows/`.
 - [ ] `packaging/compose.yaml` with the capability, the one volume and the ports.
 - [ ] `packaging/install.sh` as a draft: the user, the two roots and their modes, the unit, and the
