@@ -29,12 +29,58 @@ because every setting in it is about this machine's own network.
 | `api_listen`     | `""`                 | One address | Refused today, whatever it says. The API keeps to its socket  |
 | `udp_workers`    | `0`                  | 0 to 256    | UDP workers, each with its own socket. Zero means one per core |
 
-An entry is an IP address, with a port after it or left out to default to 5300. Five
+An entry is an IP address, with a port after it or left out to default to 5300. Six
 kinds of entry are refused, each for its own reason. A name needs the resolver this file
 configures. A wildcard address answers from an address the query did not arrive on, and a
-client discards that reply. Port zero gives every worker a different port, and a client
+client discards that reply. An IPv4 address written as an IPv6 address is refused as well.
+`::ffff:192.168.1.5` is one, and a socket bound to it reports every client in that form, so
+`allow_recursion` holds none of them. Port zero gives every worker a different port, and a client
 none of them. The same address twice can be bound once, and the second failure names the
 wrong listener. An empty list is a server that answers nothing.
+
+### Who gets recursion
+
+One setting, in its own table because its default is a list of eight ranges.
+
+| Setting           | Default | Range | What it does |
+| ----------------- | ------- | ----- | ------------ |
+| `allow_recursion` | `["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]` | Up to 64 entries | Which clients this server resolves for |
+
+A query from anywhere else is answered REFUSED, with the recursion available bit clear. The
+default is loopback and the private ranges, so a box behind a router answers the house and
+nothing beyond it. A resolver that answers the whole internet is found within hours, and
+used to send large answers to somebody else's address.
+
+Two kinds of query need this list and one does not. A name this server holds a zone for is
+answered whatever the list says, because that answer is data on this machine. A name it has
+to ask an upstream about needs the list. So does a name already in the cache, because a
+cached answer is the same work with the cost already paid.
+
+If your provider gives you IPv6, add your own prefix. A house with a routed prefix has
+global addresses on the inside, and no default can guess which prefix yours is:
+
+```toml
+allow_recursion = [
+  "127.0.0.0/8", "::1",
+  "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+  "169.254.0.0/16", "fe80::/10", "fc00::/7",
+  "2001:db8:1234::/48",             # the prefix your provider routes to you
+]
+```
+
+A written list replaces the default rather than adding to it, so keep the ranges you still
+want. An entry is an address or a subnet, and a subnet whose address holds a bit outside
+its own prefix is refused: write `192.168.1.0/24` rather than `192.168.1.42/24`. One range
+named twice is refused as well. An empty list resolves for nobody, which leaves a server
+that answers its own zones alone.
+
+Do not write `0.0.0.0/0` or `::/0`. Each one opens this server to every client on the
+internet, and both together open it to every client of either kind. The server accepts them,
+because a list of ranges cannot tell a big network from the whole internet. Nothing else
+in this file makes a server easier to abuse.
+
+This list is not a firewall rule. A client that sends its queries somewhere else ignores
+it, and the answer to that is a rule on the router.
 
 ## `server.toml`: how this server resolves
 

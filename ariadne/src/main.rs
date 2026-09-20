@@ -923,6 +923,10 @@ fn build_groups(snapshot: &config::Snapshot) -> pipeline::Groups {
 /// a group whose rules were never checked together.
 fn build_settings(snapshot: &config::Snapshot) -> pipeline::Settings {
     let (settings, blocking, clients) = (&snapshot.server, &snapshot.blocking, &snapshot.clients);
+    // From `node.toml` rather than from the shared file, because it is about the networks this
+    // machine is plugged into. A cluster does not share it
+    // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    let recursion = snapshot.node.recursion().clone();
     pipeline::Settings {
         // What this revision blocks. The operator's own entries travel here compiled, and the
         // sources are named with the fingerprint of the settings they were named under, so a
@@ -936,6 +940,7 @@ fn build_settings(snapshot: &config::Snapshot) -> pipeline::Settings {
             bypass: blocking.bypass().to_vec(),
             entries: std::sync::Arc::new(blocking.entries().clone()),
         },
+        recursion,
         // What each group blocks, with the source ids it named turned into keys
         // (`04-blocking-and-first-deploy/06-client-groups.md`).
         groups: std::sync::Arc::new(build_groups(snapshot)),
@@ -1058,6 +1063,13 @@ impl Reload {
         let (limits, bytes) = cache_policy(settings);
         self.cache.reload(limits, bytes);
 
+        // The settings before the listeners, which also decides which way a reload can leak. A
+        // revision that narrows `allow_recursion` takes effect before any new socket serves, so no
+        // listener ever answers a client the new list drops. The other order is worse: a socket
+        // bound by this revision would serve the old, wider list for a moment. A revision that
+        // widens the list and drops a listener in one step leaves that listener serving the wider
+        // list until the abort below, which is the operator asking for both. Review raised it, and
+        // this is the order that protects the direction worth protecting.
         self.listeners.commit(snapshot, &self.service);
 
         // Installed before the gauge below is set, or the first value of it goes
