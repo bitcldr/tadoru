@@ -333,6 +333,64 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 # store_clients = true
 
 #: }}}
+
+#: Suffix forwarding {{{
+
+#: Keep this section last in the file, and put every [[forward]] you write at the
+#: end of it. In TOML, a setting written after a [[table]] belongs to that table,
+#: so a store_names below a [[forward]] is a key of the forward and the server
+#: refuses the file.
+
+#: Which names go to a resolver you choose, rather than to the forwarders above.
+#: Each one is a table with a suffix and one or more addresses:
+#:
+#:     [[forward]]
+#:     suffix = "home.lan"
+#:     to = ["192.168.1.1"]
+#:
+#:     [[forward]]
+#:     suffix = "1.168.192.in-addr.arpa"
+#:     to = ["192.168.1.1"]
+#:
+#: The first sends every name under home.lan to the router. The second sends the
+#: reverse names of 192.168.1.0/24 there, so a lookup of 192.168.1.42 answers
+#: with the name the router handed out. Until this server runs DHCP itself, the
+#: router is the machine that knows those names.
+#:
+#: This release reads these entries and checks them. Routing a query through one
+#: arrives in a later release, the same as the api_listen address of node.toml.
+#:
+#: A query whose name is inside a suffix goes to those addresses and nowhere else.
+#: The longest matching suffix wins, so an entry for 1.168.192.in-addr.arpa and
+#: one for in-addr.arpa can both exist, and the specific one decides.
+#:
+#: A forward beats a reverse zone this server answers itself, which is the point
+#: of it. A zone of your own beats a forward. A zone holds every name below its
+#: name, so a forward for a zone of yours, or for a name inside one, is refused.
+#:
+#: Two more keys are optional per forward:
+#:
+#:     dnssec = "insecure"
+#:     note = "the vendor's chain is broken, and they expect a fix in March"
+#:
+#: Whether the suffix is validated. "validate" is the default, and it keeps the
+#: guarantees a signed public suffix carries. "insecure" is for a local zone with
+#: no chain to the root. A validating resolver reads unsigned data from a zone the
+#: public tree does not hold as bogus, and answers SERVFAIL for every name in it.
+#:
+#: The note says why validation is off. A later release sends it to whoever asks
+#: about a name in the suffix, so write it for a stranger and leave private
+#: information out. 255 bytes at most, no control characters, and only on a
+#: forward that says "insecure". Use a # comment for anything else you want to
+#: write down.
+#:
+#: The root is refused as a suffix, because forwarders above is the list for every
+#: name. localhost and invalid are refused as well, because this server has to
+#: answer those two itself. test is allowed.
+#:
+#: This file carries 32 forwards, each with 8 addresses at most.
+
+#: }}}
 "#;
 
 const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
@@ -800,9 +858,16 @@ mod tests {
             Server::default(),
             "a default written in server.toml is not the default the code uses"
         );
+        // `forward` is left out of the comparison. It is an array of tables rather than a setting,
+        // the same as `[[source]]` in `blocking.toml`, so the default file documents it in prose
+        // and writes no key for it. The type still writes the key, because `GET /api/server` names
+        // every setting and an operator reads `[]` there. `raw::forward_keys` is what holds the
+        // manual page to its four keys, so leaving it out here hides nothing.
+        let mut named = keys(&to_text(&raw::Server::from(&Server::default())));
+        named.retain(|key| key != "forward");
         assert_eq!(
             keys(&text),
-            keys(&to_text(&raw::Server::from(&Server::default()))),
+            named,
             "server.toml and the Server type do not name the same settings"
         );
 
@@ -876,6 +941,45 @@ mod tests {
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
             15
         );
+    }
+
+    /// A `[[forward]]` written where the file documents it does not eat the settings below it.
+    ///
+    /// In TOML a bare key after a `[[table]]` belongs to that table. So a `[[forward]]` section in
+    /// the middle of the file would make `store_names` a key of the forward, and
+    /// `deny_unknown_fields` would refuse the whole file. Review found that, and the section moved
+    /// to the end.
+    ///
+    /// Two checks. No setting line comes after the section that documents the entry, so an entry
+    /// written inside that section has no setting below it to take. And the file with every setting
+    /// written out, plus that entry, is a file the server reads.
+    #[test]
+    fn a_forward_added_where_the_file_says_leaves_the_settings_alone() {
+        use crate::{Server, raw, server};
+
+        let file = ConfigFile::Server.default_text();
+        let header = file
+            .find("#: Suffix forwarding")
+            .expect("the file documents the entry");
+        let below: Vec<&str> = file[header..]
+            .lines()
+            .filter(|line| is_setting(line))
+            .collect();
+        assert!(
+            below.is_empty(),
+            "server.toml documents [[forward]] above {below:?}, which a forward would swallow"
+        );
+
+        let text = format!(
+            "{}\n[[forward]]\nsuffix = \"home.lan\"\nto = [\"192.168.1.1\"]\n",
+            uncomment(file)
+        );
+        let written: raw::Server = toml::from_str(&text)
+            .unwrap_or_else(|error| panic!("a forward at the end of the file: {error}"));
+        let server = Server::validate(written, Path::new(server::FILE)).expect("valid server.toml");
+        assert_eq!(server.forwards().len(), 1);
+        assert!(server.store_names(), "the settings kept their own values");
+        assert_eq!(server.retention_days(), 30);
     }
 
     /// The settings a piece of TOML names, sorted, so two files can be compared
