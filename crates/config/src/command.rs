@@ -1417,16 +1417,20 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
             "was in the file set and did not reach the reader",
         ))
     };
+    let server = server.ok_or_else(|| missing_file(crate::server::FILE))?;
+    // The zones of this set, built here because building them can fail and the commit
+    // path cannot. Two zones with one name, a master file that does not read, and each of
+    // the three limits refuse the revision rather than the start after it. `local_zones` says
+    // whether the reverse zones this server answers itself are in the set, so the settings are
+    // read first. The three names of RFC 6761 are in it whatever that setting says.
+    let zones = crate::zones::assemble(&roots.config.path, zone_parts, server.local_zones())?;
     let mut config = crate::Config {
         node: node.ok_or_else(|| missing_file(crate::node::FILE))?,
-        server: server.ok_or_else(|| missing_file(crate::server::FILE))?,
+        server,
         blocking,
         clients,
         patterns: std::collections::BTreeMap::new(),
-        // The zones of this set, built here because building them can fail and the commit
-        // path cannot. Two zones with one name, a master file that does not read, and each of
-        // the three limits refuse the revision rather than the start after it.
-        zones: std::sync::Arc::new(crate::zones::assemble(&roots.config.path, zone_parts)?),
+        zones: std::sync::Arc::new(zones),
     };
 
     // The files against each other, last, because each one has to be a file before it can
@@ -2558,6 +2562,59 @@ mod tests {
             7,
             "the published snapshot is not what the command wrote"
         );
+    }
+
+    /// `local_zones` in the committed files decides the zone set the server runs on.
+    ///
+    /// Both paths that build a set from a generation. A commit publishes what it validated, and a
+    /// restart reads the generation again through [`Manager::snapshot_of`]. Review found the
+    /// `load` test alone, which reads the editable checkout, so a `validate` that read the default
+    /// here went unseen. Review then found the published snapshot alone, which a `snapshot_of`
+    /// that built no zones at all still passed.
+    #[test]
+    fn local_zones_in_a_command_decides_the_published_zone_set() {
+        let private = dns_proto::Name::from_text("5.0.0.10.in-addr.arpa").unwrap();
+        let loopback = dns_proto::Name::from_text("db.localhost").unwrap();
+        let (_dir, manager) = manager();
+        let live = Arc::new(Live::starting());
+        let manager = manager.with_live(Arc::clone(&live));
+
+        manager
+            .submit(command("c1", replace("server.toml", "# nothing\n")), 100)
+            .unwrap();
+        let published = live.snapshot();
+        assert!(
+            published.zones.covering(&private).is_some(),
+            "on by default"
+        );
+        assert!(published.zones.covering(&loopback).is_some());
+        // The restart path, which reads the generation rather than what the commit published.
+        let restarted = manager.snapshot_of(published.revision).unwrap();
+        assert!(
+            restarted.zones.covering(&private).is_some(),
+            "on by default"
+        );
+        assert!(restarted.zones.covering(&loopback).is_some());
+
+        manager
+            .submit(
+                command("c2", replace("server.toml", "local_zones = false\n")),
+                200,
+            )
+            .unwrap();
+        let published = live.snapshot();
+        assert!(
+            published.zones.covering(&private).is_none(),
+            "the reverse zones go upstream"
+        );
+        let restarted = manager.snapshot_of(published.revision).unwrap();
+        assert!(
+            restarted.zones.covering(&private).is_none(),
+            "a restart reads the setting too"
+        );
+        assert!(restarted.zones.covering(&loopback).is_some());
+        // The special names of RFC 6761 stay, because no upstream holds a true answer for them.
+        assert!(published.zones.covering(&loopback).is_some());
     }
 
     /// A preflight that refuses stops the change before anything moves.

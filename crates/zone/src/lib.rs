@@ -37,6 +37,7 @@
 //! See `docs/04-blocking-and-first-deploy/10-local-zone-lite.md`.
 
 mod master;
+mod served;
 
 pub use master::Problem;
 
@@ -44,10 +45,16 @@ use std::collections::{HashMap, HashSet};
 
 use dns_proto::{Name, RData, Record, RecordType, Soa, Ttl};
 
-/// How many zones one server holds.
+/// How many zones an operator writes.
 ///
-/// A homelab has one or two. Fifty is room, not a plan.
+/// A homelab has one or two. Fifty is room, not a plan. This is the limit on the files, and the
+/// zones this build serves itself are added after it, so [`MAX_SET`] is the bound on a lookup.
 pub const MAX_ZONES: usize = 50;
+
+/// How many zones one set holds, which is the bound on a lookup.
+///
+/// An operator's own, and the zones of `served`. [`Zones::covering`] walks them all.
+pub const MAX_SET: usize = MAX_ZONES + served::SERVED_ZONES;
 
 /// How many records one zone holds.
 ///
@@ -262,6 +269,41 @@ pub enum ZoneError {
     /// More zones than this build holds.
     #[error("{zones} zones, and this build holds {limit}")]
     TooManyZones { zones: usize, limit: usize },
+
+    /// An address under `localhost` that is not a loopback address.
+    ///
+    /// Every program on the machine reads `localhost` as itself, so a zone that answers it with
+    /// another address sends a program that trusts the name to a stranger. The refusal stops the
+    /// revision that holds the zone (`11-first-deploy-safety.md`).
+    #[error("zone {id} answers {name} with {address}, and every name under localhost is loopback")]
+    NotLoopback {
+        id: ZoneId,
+        name: Name<'static>,
+        address: std::net::IpAddr,
+    },
+
+    /// An alias under `localhost`, which sends the client to a name somewhere else.
+    #[error("zone {id} makes {name} an alias, and every name under localhost is loopback")]
+    LoopbackAlias { id: ZoneId, name: Name<'static> },
+
+    /// A zone of an operator's own at `localhost` or under it.
+    ///
+    /// This server answers that name itself, and a zone that replaces it has to answer every name
+    /// under it in both address families. A file cannot promise that: a zone with one A record
+    /// answers NODATA for AAAA, and a zone with one name answers NXDOMAIN for the next one. So the
+    /// apex is refused rather than read (`11-first-deploy-safety.md`).
+    #[error(
+        "zone {id} is {apex}, and this server answers localhost itself. Use another name for the \
+         machine"
+    )]
+    LoopbackZone { id: ZoneId, apex: Name<'static> },
+
+    /// A name in this build's own list of served zones that did not read.
+    ///
+    /// A defect in this build rather than in anything an operator wrote. It refuses the revision,
+    /// because the alternative is a private reverse query walking to the root servers in silence.
+    #[error("the built-in zone name {apex} did not read, which is a defect in this build")]
+    BuiltIn { apex: String },
 }
 
 /// What the lookup found.
@@ -273,12 +315,32 @@ pub enum ZoneError {
 pub enum Found<'a> {
     /// Records of the type asked for.
     Data(&'a [Record<'static>]),
+    /// Records this zone made for the name that was asked for, rather than records its file
+    /// holds. A [`Shape::Addresses`] zone answers this way for a name below its apex.
+    Made(Vec<Record<'static>>),
     /// A CNAME to follow, and its record.
     Alias(&'a Record<'static>),
     /// The name is here, with records of another type or with none at all.
     NoData,
     /// The name is not in this zone.
     Missing,
+}
+
+/// What a zone answers for a name below its apex that its file does not hold.
+///
+/// Two shapes rather than a flag on the lookup, because the shape is a property of the zone and
+/// the query path asks the same question of every zone it reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Shape {
+    /// The names the file holds, and nothing else. Every zone an operator writes is this shape.
+    #[default]
+    Written,
+    /// The apex's addresses, under the name that was asked for.
+    ///
+    /// `localhost` is this shape: `db.localhost` is a loopback name too, and a resolver answers it
+    /// the same way (RFC 6761 section 6.3). A question for another type answers NODATA, because
+    /// the name exists and the file holds the other records for the apex alone.
+    Addresses,
 }
 
 /// A name as a map key: the wire bytes of its labels, folded to lower case.
@@ -307,6 +369,21 @@ fn key_in<'b>(name: &Name<'_>, buffer: &'b mut [u8; KEY]) -> &'b [u8] {
         at += 1 + label.len();
     }
     buffer.get(..at).unwrap_or_default()
+}
+
+/// Whether this name is `localhost` or a name under it.
+///
+/// The last label, rather than a parsed name to compare against, because a name built here has
+/// nowhere to report a failure. `localhost` is the last label of `localhost` and of every name
+/// under it, and of no other name.
+///
+/// Public because a zone at such a name is refused, and the config crate refuses it while it reads
+/// `zone.toml`. Review found `ariadne config validate` passing a zone that the write path then
+/// refused, because [`Zones::new`] was the only place that asked this.
+pub fn under_localhost(name: &Name<'_>) -> bool {
+    name.labels()
+        .last()
+        .is_some_and(|label| label.eq_ignore_ascii_case(b"localhost"))
 }
 
 /// The same key, owned, for the map to hold.
@@ -366,6 +443,9 @@ pub struct Zone {
     /// records cannot tell the two apart. Built once, from the names above every record's
     /// owner.
     empty: HashSet<Vec<u8>>,
+    /// What the zone answers below its apex for a name its file does not hold. [`Shape::Written`]
+    /// for every zone an operator wrote, and [`served`] sets the other one.
+    shape: Shape,
 }
 
 impl Zone {
@@ -400,6 +480,13 @@ impl Zone {
         let mut found_soa = 0usize;
         let mut names: HashMap<Vec<u8>, Held> = HashMap::new();
         for record in records {
+            // Whether this record answers `localhost` or a name under it, where the only answer a
+            // program on the machine can take is a loopback address (`11-first-deploy-safety.md`).
+            //
+            // The owner rather than the apex. Review found the apex test missing a zone higher up
+            // that holds a `localhost` name: the root zone is the clear case, and `Zones::new`
+            // refuses a zone at `localhost` itself but not one above it.
+            let loopback_only = under_localhost(&record.name);
             if !record.name.is_subdomain_of(&apex) {
                 return Err(ZoneError::Outside {
                     id,
@@ -430,6 +517,31 @@ impl Zone {
                     return Err(ZoneError::NsBelowApex {
                         id,
                         apex,
+                        name: record.name.clone(),
+                    });
+                }
+                // `localhost` is the one name an operator's own zone cannot answer its own way.
+                // A program that connects to `localhost` connects to this machine, and a zone
+                // that says otherwise breaks that for every program at once.
+                RData::A(address) if loopback_only && !address.is_loopback() => {
+                    return Err(ZoneError::NotLoopback {
+                        id,
+                        name: record.name.clone(),
+                        address: (*address).into(),
+                    });
+                }
+                RData::Aaaa(address) if loopback_only && !address.is_loopback() => {
+                    return Err(ZoneError::NotLoopback {
+                        id,
+                        name: record.name.clone(),
+                        address: (*address).into(),
+                    });
+                }
+                // An alias is an address by another route, and the route ends somewhere this
+                // zone does not hold.
+                RData::Cname(_) if loopback_only => {
+                    return Err(ZoneError::LoopbackAlias {
+                        id,
                         name: record.name.clone(),
                     });
                 }
@@ -518,6 +630,7 @@ impl Zone {
             soa_ttl,
             names,
             empty,
+            shape: Shape::Written,
         };
         zone.check_chains()?;
         Ok(zone)
@@ -664,6 +777,15 @@ impl Zone {
         let mut buffer = [0u8; KEY];
         let key = key_in(name, &mut buffer);
         let Some(held) = self.names.get(key) else {
+            // A zone whose names run all the way down answers below the apex for a name no file
+            // holds. The apex itself is in the map, so a name under it reaches here.
+            //
+            // The name has to be under the apex. `Zones::covering` only asks a zone about its own
+            // names, but this method is public, and review found a direct call answering
+            // `example.com` with the loopback addresses of `localhost`.
+            if self.shape == Shape::Addresses && name.is_subdomain_of(&self.apex) {
+                return self.addresses_under(name, rtype);
+            }
             return match self.empty.contains(key) {
                 true => Found::NoData,
                 false => Found::Missing,
@@ -688,6 +810,57 @@ impl Zone {
             None => Found::NoData,
         }
     }
+
+    /// What a [`Shape::Addresses`] zone answers for a name below its apex.
+    ///
+    /// The apex's own addresses, with the name that was asked for as the owner. A client asking
+    /// for `db.localhost` needs a record for `db.localhost`, and a record owned by `localhost`
+    /// answers a question it did not ask.
+    ///
+    /// Every other type answers NODATA. The name exists, and the SOA and the NS of the zone
+    /// belong to the apex alone.
+    fn addresses_under<'z>(&'z self, name: &Name<'_>, rtype: RecordType) -> Found<'z> {
+        let Some(apex) = self.held(&self.apex) else {
+            // A zone with nothing at its apex does not compile, so this is unreachable. NODATA
+            // rather than a panic, because the query path runs here.
+            return Found::NoData;
+        };
+        let owner = name.clone().into_owned();
+        let mut made: Vec<Record<'static>> = Vec::new();
+        for family in [RecordType::A, RecordType::AAAA] {
+            if rtype != RecordType::ANY && rtype != family {
+                continue;
+            }
+            for record in apex.of(family) {
+                let mut copy = record.clone();
+                copy.name = owner.clone();
+                made.push(copy);
+            }
+        }
+        match made.is_empty() {
+            true => Found::NoData,
+            false => Found::Made(made),
+        }
+    }
+}
+
+/// Whether this server answers the reverse zones of RFC 6303 itself.
+///
+/// `local_zones` in `server.toml` chooses it. [`Served::Upstream`] sends a query for a private
+/// reverse name to the forwarder, which is a choice an operator makes with a reason: a router
+/// that knows the names of the addresses it handed out holds a better answer than an empty zone.
+///
+/// The special names of RFC 6761 are not in this choice. `localhost`, `test` and `invalid` are
+/// answered here whichever value this is, because no upstream holds a true answer for them.
+/// Review found the first draft sending `localhost` to the forwarder, which lets whatever answers
+/// decide what the name of the machine itself means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Served {
+    /// This server answers the reverse zones.
+    #[default]
+    Locally,
+    /// They go the way every other name goes.
+    Upstream,
 }
 
 /// The zones of one revision, matched longest suffix first.
@@ -695,15 +868,35 @@ impl Zone {
 pub struct Zones(Vec<Zone>);
 
 impl Zones {
-    /// Take the zones of one generation.
+    /// Take the zones of one generation, and the zones this server answers itself.
     ///
     /// Refuses two zones with one name, and more zones than this build holds. Both are
     /// refusals about the set rather than about one zone, so they belong here.
-    pub fn new(zones: Vec<Zone>) -> Result<Self, ZoneError> {
+    ///
+    /// The served zones are added after both refusals, so they do not count against
+    /// [`MAX_ZONES`]: the limit is what an operator wrote, and this build chose the rest. A served
+    /// zone whose apex an operator's own zone already holds is left out, which is how an
+    /// operator's file wins (`11-first-deploy-safety.md`).
+    ///
+    /// `localhost` is the exception, and a zone of an operator's own at it or under it is refused.
+    /// A zone that takes the name has to keep the whole promise: both address families, and every
+    /// name in the subtree. Review found that an all-loopback zone with no AAAA record, or one
+    /// with a single name in it, passed and then answered NODATA for `db.localhost`. Refusing the
+    /// apex is the rule that cannot be half kept.
+    pub fn new(zones: Vec<Zone>, served: Served) -> Result<Self, ZoneError> {
         if zones.len() > MAX_ZONES {
             return Err(ZoneError::TooManyZones {
                 zones: zones.len(),
                 limit: MAX_ZONES,
+            });
+        }
+        // `localhost` first, as its own pass. Two zones at `db.localhost` are both refusals, and
+        // the one that names the reason an operator can act on is the better message. Review found
+        // these two checks interleaved, where the file order decided which came out.
+        if let Some(zone) = zones.iter().find(|zone| under_localhost(&zone.apex)) {
+            return Err(ZoneError::LoopbackZone {
+                id: zone.id.clone(),
+                apex: zone.apex.clone(),
             });
         }
         for (at, zone) in zones.iter().enumerate() {
@@ -720,6 +913,13 @@ impl Zones {
                 });
             }
         }
+        let mut zones = zones;
+        let held: Vec<Name<'static>> = zones.iter().map(|zone| zone.apex.clone()).collect();
+        let mut adding = served::special()?;
+        if served == Served::Locally {
+            adding.extend(served::reverse_zones()?);
+        }
+        zones.extend(adding.into_iter().filter(|zone| !held.contains(&zone.apex)));
         let zones = Self(zones);
         zones.check_chains()?;
         Ok(zones)
@@ -798,8 +998,8 @@ impl Zones {
     /// The zone that holds this name, or `None`.
     ///
     /// The longest apex that is a suffix of the name wins, so a zone for `home.arpa` and one
-    /// for `iot.home.arpa` both work and the more specific one answers. A linear walk, because
-    /// a server holds [`MAX_ZONES`] zones at most.
+    /// for `iot.home.arpa` both work and the more specific one answers. A linear walk, because a
+    /// server holds [`MAX_SET`] zones at most.
     pub fn covering(&self, name: &Name<'_>) -> Option<&Zone> {
         self.0
             .iter()
@@ -1309,7 +1509,8 @@ files   IN CNAME nas
             "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\nlight IN A 192.168.1.80\n",
         )
         .expect("a zone below the other one");
-        let zones = Zones::new(vec![home(), inner]).expect("two zones with two names");
+        let zones =
+            Zones::new(vec![home(), inner], Served::Upstream).expect("two zones with two names");
 
         let found = zones
             .covering(&name("light.iot.home.arpa"))
@@ -1322,7 +1523,9 @@ files   IN CNAME nas
         assert_eq!(found.apex(), &name("home.arpa"));
 
         assert!(zones.covering(&name("example.com")).is_none());
-        assert_eq!(zones.len(), 2);
+        // The special names of RFC 6761 are in every set, so the count is those plus these two.
+        let bare = Zones::new(Vec::new(), Served::Upstream).expect("the special names alone");
+        assert_eq!(zones.len(), bare.len() + 2);
     }
 
     /// A zone below `home.arpa`, with the lines this test needs added to it.
@@ -1341,7 +1544,8 @@ files   IN CNAME nas
         let outer = read(&format!("{HOME}here IN CNAME there.iot.home.arpa.\n"))
             .expect("one link, which this zone cannot see the end of");
         let inner = iot("there IN CNAME here.home.arpa.\n");
-        let refused = Zones::new(vec![outer, inner]).expect_err("a loop between the two");
+        let refused =
+            Zones::new(vec![outer, inner], Served::Upstream).expect_err("a loop between the two");
         assert!(matches!(refused, ZoneError::ChainLoops { .. }), "{refused}");
     }
 
@@ -1360,10 +1564,13 @@ files   IN CNAME nas
         inner.push_str("x4 IN A 192.168.1.90\n");
 
         // Five links in one zone and four in the other, which is nine across the set.
-        let refused = Zones::new(vec![
-            read(&outer).expect("five links, under the budget on its own"),
-            iot(&inner),
-        ])
+        let refused = Zones::new(
+            vec![
+                read(&outer).expect("five links, under the budget on its own"),
+                iot(&inner),
+            ],
+            Served::Upstream,
+        )
         .expect_err("nine links across two zones");
         let ZoneError::ChainTooLong {
             name: at, limit, ..
@@ -1398,10 +1605,10 @@ files   IN CNAME nas
             // The inner zone comes first, because the walk takes the zones in order. Every name
             // of the chain below the crossing is in the memory by the time `hop0` is walked, so
             // the sum of the three links and the memory is the only thing that can refuse this.
-            Zones::new(vec![
-                iot(&inner),
-                read(&outer).expect("a zone under the budget"),
-            ])
+            Zones::new(
+                vec![iot(&inner), read(&outer).expect("a zone under the budget")],
+                Served::Upstream,
+            )
         };
 
         build(MAX_CHAIN).expect("eight links across the two zones, which is the budget");
@@ -1418,7 +1625,8 @@ files   IN CNAME nas
         // The message names both, or they read it and go looking for the other one.
         let second =
             Zone::read(id("home-arpa-copy"), name("home.arpa"), HOME).expect("a second copy");
-        let refused = Zones::new(vec![home(), second]).expect_err("one name, two answers");
+        let refused =
+            Zones::new(vec![home(), second], Served::Upstream).expect_err("one name, two answers");
         let ZoneError::TwoZones {
             id: first, twin, ..
         } = &refused
@@ -1441,7 +1649,7 @@ files   IN CNAME nas
                 .expect("a zone with its SOA and its NS")
             })
             .collect();
-        let refused = Zones::new(zones).expect_err("one zone past the limit");
+        let refused = Zones::new(zones, Served::Upstream).expect_err("one zone past the limit");
         let ZoneError::TooManyZones { zones, limit } = refused else {
             panic!("{refused}");
         };
@@ -1470,6 +1678,216 @@ files   IN CNAME nas
         let zones = Zones::default();
         assert!(zones.is_empty());
         assert!(zones.covering(&name("home.arpa")).is_none());
+    }
+
+    /// A server with no zone of its own still answers the private reverse names and `localhost`.
+    #[test]
+    fn a_set_with_no_zone_in_it_serves_the_built_in_ones() {
+        let zones = Zones::new(Vec::new(), Served::Locally).expect("the built-in zones alone");
+        assert_eq!(
+            zones.covering(&name("5.0.0.10.in-addr.arpa")).map(Zone::id),
+            Some(&id("served-10-in-addr-arpa"))
+        );
+        assert!(zones.covering(&name("localhost")).is_some());
+        assert!(zones.covering(&name("db.localhost")).is_some());
+        // A name nothing serves is still nobody's, which is what sends it to the resolver.
+        assert!(zones.covering(&name("example.com")).is_none());
+    }
+
+    /// [`Served::Upstream`] drops the reverse zones and keeps the special names.
+    ///
+    /// A router holds a true answer for a private reverse name, so that setting sends it there.
+    /// No server holds a true answer for `localhost`, `test` or `invalid`, so those stay here.
+    #[test]
+    fn a_set_that_sends_them_upstream_keeps_the_special_names() {
+        let zones = Zones::new(Vec::new(), Served::Upstream).expect("the special names alone");
+        assert!(zones.covering(&name("5.0.0.10.in-addr.arpa")).is_none());
+        for apex in ["localhost", "db.localhost", "test", "invalid"] {
+            assert!(zones.covering(&name(apex)).is_some(), "{apex} is served");
+        }
+        assert_eq!(zones.len(), 3, "localhost, test and invalid");
+    }
+
+    /// The `localhost` zone answers loopback for its own names and for no others.
+    ///
+    /// [`Zones::covering`] only asks a zone about the names it holds, but [`Zone::look_up`] is
+    /// public. Review found a direct call answering `example.com` with the loopback addresses,
+    /// because the fold ran on every name the map missed.
+    #[test]
+    fn loopback_addresses_stop_at_the_edge_of_the_zone() {
+        let zones = Zones::new(Vec::new(), Served::Upstream).expect("the special names alone");
+        let zone = zones
+            .covering(&name("localhost"))
+            .expect("localhost is served");
+        assert!(matches!(
+            zone.look_up(&name("db.localhost"), RecordType::A),
+            Found::Made(_)
+        ));
+        for outside in ["example.com", "localhost.example.com", "test", "."] {
+            assert_eq!(
+                zone.look_up(&name(outside), RecordType::A),
+                Found::Missing,
+                "{outside} is not under localhost"
+            );
+        }
+    }
+
+    /// An operator's own zone answers a name the built-in list also names.
+    #[test]
+    fn an_operator_zone_takes_over_a_served_one() {
+        let mine = Zone::read(
+            id("ten-in-addr-arpa"),
+            name("10.in-addr.arpa"),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n5.0.0 IN PTR nas.home.arpa.\n",
+        )
+        .expect("a reverse zone of my own");
+        let zones = Zones::new(vec![mine], Served::Locally).expect("mine and the built-in ones");
+        let found = zones
+            .covering(&name("5.0.0.10.in-addr.arpa"))
+            .expect("a zone holds it");
+        assert_eq!(
+            found.id(),
+            &id("ten-in-addr-arpa"),
+            "mine, not the built-in"
+        );
+        assert!(matches!(
+            found.look_up(&name("5.0.0.10.in-addr.arpa"), RecordType::PTR),
+            Found::Data(_)
+        ));
+        // The built-in zone is left out rather than refused, so the set is one zone shorter than
+        // the list plus mine.
+        let twins = zones
+            .iter()
+            .filter(|zone| *zone.apex() == name("10.in-addr.arpa"))
+            .count();
+        assert_eq!(twins, 1);
+    }
+
+    /// The built-in zones are added after the limit is checked, so they do not use up an
+    /// operator's room.
+    #[test]
+    fn the_served_zones_do_not_count_against_the_limit() {
+        let mine: Vec<Zone> = (0..MAX_ZONES)
+            .map(|step| {
+                Zone::read(
+                    id(&format!("z{step}")),
+                    name(&format!("z{step}.home.arpa")),
+                    "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n",
+                )
+                .expect("a zone with its SOA and its NS")
+            })
+            .collect();
+        let zones = Zones::new(mine, Served::Locally).expect("the limit is what an operator wrote");
+        assert!(zones.len() > MAX_ZONES);
+        assert!(zones.covering(&name("localhost")).is_some());
+    }
+
+    /// `localhost` is the one name an operator's own zone cannot answer its own way.
+    #[test]
+    fn a_zone_that_answers_localhost_with_another_address_is_refused() {
+        let refused = Zone::read(
+            id("localhost"),
+            name("localhost"),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n@ IN A 192.168.1.5\n",
+        )
+        .expect_err("an address that is not loopback");
+        let ZoneError::NotLoopback {
+            name: at, address, ..
+        } = &refused
+        else {
+            panic!("{refused}");
+        };
+        assert_eq!(at, &name("localhost"));
+        assert_eq!(address.to_string(), "192.168.1.5");
+
+        // The same for IPv6, and for a name under the apex.
+        let refused = Zone::read(
+            id("localhost"),
+            name("localhost"),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\ndb IN AAAA 2001:db8::5\n",
+        )
+        .expect_err("an IPv6 address that is not loopback");
+        assert!(
+            matches!(refused, ZoneError::NotLoopback { .. }),
+            "{refused}"
+        );
+
+        // A zone under `localhost` is the same rule. The apex is what the last label decides.
+        let refused = Zone::read(
+            id("db-localhost"),
+            name("db.localhost"),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n@ IN A 10.0.0.1\n",
+        )
+        .expect_err("a zone under localhost");
+        assert!(
+            matches!(refused, ZoneError::NotLoopback { .. }),
+            "{refused}"
+        );
+
+        // An alias is an address by another route.
+        let refused = Zone::read(
+            id("localhost"),
+            name("localhost"),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\ndb IN CNAME nas.home.arpa.\n",
+        )
+        .expect_err("an alias out of localhost");
+        let ZoneError::LoopbackAlias { name: at, .. } = &refused else {
+            panic!("{refused}");
+        };
+        assert_eq!(at, &name("db.localhost"));
+    }
+
+    /// An operator's own zone at or under `localhost` is refused, loopback addresses and all.
+    ///
+    /// An earlier version took the zone over and left the built-in one out. Review found that
+    /// this breaks the promise RFC 6761 section 6.3 makes: every name under `localhost` resolves
+    /// to loopback. A file with one address family, or with the apex alone, keeps the promise for
+    /// some names and drops it for the rest, and no program on a client expects that.
+    #[test]
+    fn a_zone_of_an_operators_own_at_localhost_is_refused() {
+        for (which, apex) in [
+            ("the name itself", "localhost"),
+            ("under it", "db.localhost"),
+        ] {
+            let mine = Zone::read(
+                id("my-localhost"),
+                name(apex),
+                "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n@ IN A 127.0.0.2\n",
+            )
+            .expect("every address in it is loopback");
+            for served in [Served::Locally, Served::Upstream] {
+                let refused = Zones::new(vec![mine.clone()], served)
+                    .expect_err("localhost is not an operator's");
+                let ZoneError::LoopbackZone { apex: at, .. } = &refused else {
+                    panic!("{which}: {refused}");
+                };
+                assert_eq!(at, &name(apex));
+            }
+        }
+    }
+
+    /// Two zones at `db.localhost` break two rules, and `localhost` is the one reported.
+    ///
+    /// A zone at `localhost` is a mistake an operator can act on. Two zones with one name is the
+    /// same mistake said less usefully here, because the name is the reason both are refused.
+    /// Review found the two checks in one loop, where the file order decided which came out.
+    #[test]
+    fn a_pair_of_localhost_zones_is_refused_for_the_name_first() {
+        let text = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                    @ IN A 127.0.0.1\n";
+        let zones: Vec<Zone> = ["first", "second"]
+            .into_iter()
+            .map(|which| {
+                Zone::read(id(which), name("db.localhost"), text)
+                    .expect("every address is loopback")
+            })
+            .collect();
+        let refused =
+            Zones::new(zones, Served::Locally).expect_err("localhost is not an operator's");
+        assert!(
+            matches!(refused, ZoneError::LoopbackZone { .. }),
+            "{refused}"
+        );
     }
 
     /// The manual page names every limit this file sets, with the number this file sets it to.

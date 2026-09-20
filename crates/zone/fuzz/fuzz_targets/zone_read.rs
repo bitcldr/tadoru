@@ -25,7 +25,7 @@ use std::collections::HashMap;
 
 use dns_proto::{Name, RData, Record, RecordType};
 use libfuzzer_sys::fuzz_target;
-use zone::{Found, MAX_RECORDS, Zone, ZoneError, ZoneId, Zones};
+use zone::{Found, MAX_RECORDS, Served, Zone, ZoneError, ZoneId, Zones};
 
 /// How many names above an owner get looked up, across the whole file.
 ///
@@ -142,6 +142,11 @@ fuzz_target!(|data: &[u8]| {
                     assert!(!aliased, "{rtype} at {owner} answered NODATA past a CNAME");
                 }
                 Found::Missing => panic!("{owner} holds records and went missing"),
+                // Only a zone this build serves itself makes records for a name, and this one
+                // came from a file.
+                Found::Made(made) => {
+                    panic!("{rtype} at {owner} made {made:?} in a zone read from a file")
+                }
             }
         }
 
@@ -186,9 +191,21 @@ fuzz_target!(|data: &[u8]| {
     }
 
     // One zone is a set of one, and it covers the name it is authoritative for.
-    let zones = Zones::new(vec![zone]).expect("one zone is inside every set limit");
+    let mine = zone.id().clone();
+    let zones = Zones::new(vec![zone.clone()], Served::Upstream)
+        .expect("one zone is inside every set limit");
     assert!(
         zones.covering(&apex).is_some(),
         "a zone does not cover its own apex"
+    );
+
+    // And the zones this server answers itself never take the apex of a zone an operator wrote,
+    // whatever that apex is. A served zone with the same apex is left out, and one above it loses
+    // the longest-suffix match.
+    let zones = Zones::new(vec![zone], Served::Locally).expect("one zone beside the served ones");
+    assert_eq!(
+        zones.covering(&apex).map(Zone::id),
+        Some(&mine),
+        "a served zone took {apex} from the zone that holds it"
     );
 });

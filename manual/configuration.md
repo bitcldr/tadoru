@@ -22,11 +22,11 @@ replaced. [cli.md](cli.md) has it, and it works whether or not the server is run
 This file stays on the machine. Nothing in it travels to another server in a cluster,
 because every setting in it is about this machine's own network.
 
-| Setting          | Default              | Range       | What it does                                                  |
-| ---------------- | -------------------- | ----------- | ------------------------------------------------------------- |
-| `listen`         | `["127.0.0.1:5300"]` | Addresses   | Where to answer DNS, on UDP and TCP for every entry           |
-| `metrics_listen` | `"127.0.0.1:9153"`   | One address | Where Prometheus reads, or an empty string for off            |
-| `api_listen`     | `""`                 | One address | Refused today, whatever it says. The API keeps to its socket  |
+| Setting          | Default              | Range       | What it does                                                   |
+| ---------------- | -------------------- | ----------- | -------------------------------------------------------------- |
+| `listen`         | `["127.0.0.1:5300"]` | Addresses   | Where to answer DNS, on UDP and TCP for every entry            |
+| `metrics_listen` | `"127.0.0.1:9153"`   | One address | Where Prometheus reads, or an empty string for off             |
+| `api_listen`     | `""`                 | One address | Refused today, whatever it says. The API keeps to its socket   |
 | `udp_workers`    | `0`                  | 0 to 256    | UDP workers, each with its own socket. Zero means one per core |
 
 An entry is an IP address, with a port after it or left out to default to 5300. Six
@@ -42,8 +42,8 @@ wrong listener. An empty list is a server that answers nothing.
 
 One setting, in its own table because its default is a list of eight ranges.
 
-| Setting           | Default | Range | What it does |
-| ----------------- | ------- | ----- | ------------ |
+| Setting           | Default                                                                                                              | Range            | What it does                           |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------- | -------------------------------------- |
 | `allow_recursion` | `["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]` | Up to 64 entries | Which clients this server resolves for |
 
 A query from anywhere else is answered REFUSED, with the recursion available bit clear. The
@@ -87,22 +87,23 @@ it, and the answer to that is a rule on the router.
 This file is shared. In a cluster every node runs the same copy of it, because nothing in
 it is about one machine.
 
-| Setting                  | Default    | Range               | What it does                                                        |
-| ------------------------ | ---------- | ------------------- | ------------------------------------------------------------------- |
-| `forwarders`             | `[]`       | Addresses           | Where to send a question this server cannot answer                  |
-| `resolution_deadline_ms` | `3000`     | 100 to 10000 ms     | How long one resolution takes at most, across every attempt         |
-| `upstream_timeout_ms`    | `2000`     | 100 to 10000 ms     | How long to wait for one upstream before trying elsewhere           |
-| `max_retries`            | `2`        | 0 to 10             | Attempts after the first failure. Every upstream is tried at least once |
-| `latency_alpha`          | `20`       | 1 to 100 hundredths | How far one measurement moves an upstream's average round-trip time |
-| `cache_bytes`            | `67108864` | 32768 or more       | How much memory the cache accounts for, divided between its shards  |
-| `minimum_ttl`            | `0`        | 0 to 86400 s        | The shortest time to live an answer is stored with                  |
-| `maximum_ttl`            | `86400`    | 60 to 604800 s      | The longest, so a week-long answer cannot pin a name that changed   |
-| `failure_ttl`            | `60`       | 1 to 300 s          | How long a resolution failure is remembered (RFC 9520)              |
+| Setting                  | Default    | Range               | What it does                                                               |
+| ------------------------ | ---------- | ------------------- | -------------------------------------------------------------------------- |
+| `forwarders`             | `[]`       | Addresses           | Where to send a question this server cannot answer                         |
+| `resolution_deadline_ms` | `3000`     | 100 to 10000 ms     | How long one resolution takes at most, across every attempt                |
+| `upstream_timeout_ms`    | `2000`     | 100 to 10000 ms     | How long to wait for one upstream before trying elsewhere                  |
+| `max_retries`            | `2`        | 0 to 10             | Attempts after the first failure. Every upstream is tried at least once    |
+| `latency_alpha`          | `20`       | 1 to 100 hundredths | How far one measurement moves an upstream's average round-trip time        |
+| `cache_bytes`            | `67108864` | 32768 or more       | How much memory the cache accounts for, divided between its shards         |
+| `minimum_ttl`            | `0`        | 0 to 86400 s        | The shortest time to live an answer is stored with                         |
+| `maximum_ttl`            | `86400`    | 60 to 604800 s      | The longest, so a week-long answer cannot pin a name that changed          |
+| `failure_ttl`            | `60`       | 1 to 300 s          | How long a resolution failure is remembered (RFC 9520)                     |
 | `rebind_protection`      | `true`     | On or off           | Whether an answer from outside that points at a private address is refused |
-| `rebind_allow`           | `[]`       | Up to 64 names      | Names whose private answers you expect, one name per entry          |
-| `store_names`            | `true`     | On or off           | Whether the query log stores the name that was asked for            |
-| `store_clients`          | `true`     | On or off           | Whether it stores who asked: the address, and the client name        |
-| `retention_days`         | `30`       | 1 to 3650 days      | How long a query log row is kept                                    |
+| `rebind_allow`           | `[]`       | Up to 64 names      | Names whose private answers you expect, one name per entry                 |
+| `local_zones`            | `true`     | On or off           | Whether this server answers the 33 reverse names of RFC 6303 itself        |
+| `store_names`            | `true`     | On or off           | Whether the query log stores the name that was asked for                   |
+| `store_clients`          | `true`     | On or off           | Whether it stores who asked: the address, and the client name              |
+| `retention_days`         | `30`       | 1 to 3650 days      | How long a query log row is kept                                           |
 
 To forward, name some upstreams:
 
@@ -126,6 +127,24 @@ typed. The log line for a refusal names it, so copy the name from there. A name 
 is not covered by it, and an allowed answer is served without being cached.
 [troubleshooting.md](troubleshooting.md) has the refusal and the ranges it covers.
 
+`local_zones` on is the default, and it stops a query about your own network from reaching the
+internet. The server answers 33 reverse names itself, with nothing in them. They cover the addresses
+that no name on the internet answers for: the private ranges, loopback, link-local, the ranges
+reserved for documentation, and the broadcast address. Turn it off and those queries go to your
+forwarders instead. If something upstream holds the real answers, turn it off. A router that knows
+the names of your own addresses is the case.
+
+Three names are answered here whatever that setting says. `localhost` and every name under it
+answer `127.0.0.1` and `::1`. `test` and `invalid` resolve to nothing. No server on the internet
+holds a true answer for any of the three, so there is nothing to send such a query out for.
+
+Your own zone wins wherever the two meet, so a zone of yours for `168.192.in-addr.arpa` replaces
+the built-in one. `localhost` is the exception. A zone of yours at `localhost`, or at any name
+under it, is refused, and loopback addresses do not make it allowed. `ariadne config validate` says
+so before you apply anything. Every program on every client takes that name as itself, and it takes
+every name under it the same way.
+[troubleshooting.md](troubleshooting.md) has the refusal a `localhost` zone gets.
+
 `store_names`, `store_clients` and `retention_days` are about the query log.
 [query-log.md](query-log.md) says what they do to the rows you already have.
 
@@ -142,9 +161,9 @@ refresh_hours = 24
 min_refresh_minutes = 60
 ```
 
-| Key                   | Default | Range      | What it does                                          |
-| --------------------- | ------- | ---------- | ----------------------------------------------------- |
-| `refresh_hours`       | `24`    | 1 to 8760  | How often to read a list that names no number of its own |
+| Key                   | Default | Range                       | What it does                                                              |
+| --------------------- | ------- | --------------------------- | ------------------------------------------------------------------------- |
+| `refresh_hours`       | `24`    | 1 to 8760                   | How often to read a list that names no number of its own                  |
 | `min_refresh_minutes` | `60`    | 1 minute to `refresh_hours` | The shortest interval this server will use, whatever a publisher declares |
 
 A publisher declares how long their file stays current, and both of the lists this server is
@@ -163,13 +182,13 @@ answer_ttl_seconds = 2
 block_report = true
 ```
 
-| Key                   | Default   | Range                    | What it does                                             |
-| --------------------- | --------- | ------------------------ | --------------------------------------------------------- |
-| `mode`                | `"zero"`  | `zero`, `nodata`, `nxdomain`, `address` | What to answer for a name a rule blocks       |
-| `block_v4`            |           | An IPv4 address          | The address to answer for A, where `mode` is `address`    |
-| `block_v6`            |           | An IPv6 address          | The address to answer for AAAA, where `mode` is `address` |
-| `answer_ttl_seconds`  | `2`       | 0 to 86400               | How long an address answer or a TXT report lives           |
-| `block_report`        | `true`    | On or off                | Whether a TXT question about a blocked name explains it   |
+| Key                  | Default  | Range                                   | What it does                                              |
+| -------------------- | -------- | --------------------------------------- | --------------------------------------------------------- |
+| `mode`               | `"zero"` | `zero`, `nodata`, `nxdomain`, `address` | What to answer for a name a rule blocks                   |
+| `block_v4`           |          | An IPv4 address                         | The address to answer for A, where `mode` is `address`    |
+| `block_v6`           |          | An IPv6 address                         | The address to answer for AAAA, where `mode` is `address` |
+| `answer_ttl_seconds` | `2`      | 0 to 86400                              | How long an address answer or a TXT report lives          |
+| `block_report`       | `true`   | On or off                               | Whether a TXT question about a blocked name explains it   |
 
 `zero` answers `0.0.0.0` for A and `::` for AAAA, and an empty answer for anything else. It is
 the default because it keeps a client talking to this server. A browser with its own resolver
@@ -197,9 +216,9 @@ gets whatever `mode` says for a type it has no answer of its own for.
 bypass = ["192.168.1.10", "192.168.10.0/24"]
 ```
 
-| Key      | Default | Range                                        | What it does                  |
-| -------- | ------- | --------------------------------------------- | ------------------------------ |
-| `bypass` | Empty   | Up to 64 addresses or subnets, either family  | A client no rule ever blocks   |
+| Key      | Default | Range                                        | What it does                 |
+| -------- | ------- | -------------------------------------------- | ---------------------------- |
+| `bypass` | Empty   | Up to 64 addresses or subnets, either family | A client no rule ever blocks |
 
 An address in `bypass` is answered as though no rule matched it. A subnet does the same for
 every address inside it. It is written as the address of the range, then `/` and the bits that
@@ -214,8 +233,8 @@ which is rarely what "one machine" means.
 cname_blocking = true
 ```
 
-| Key              | Default | Range     | What it does                                      |
-| ---------------- | ------- | --------- | -------------------------------------------------- |
+| Key              | Default | Range     | What it does                                                 |
+| ---------------- | ------- | --------- | ------------------------------------------------------------ |
 | `cname_blocking` | `true`  | On or off | Test the names inside an answer, not only the name asked for |
 
 A site can publish `metrics.example.com` as an alias for `tracker.adtech.test`. The name a browser
@@ -236,10 +255,10 @@ canary = true
 private_relay = "allow"
 ```
 
-| Key             | Default   | Range                | What it does                                           |
-| --------------- | --------- | -------------------- | ------------------------------------------------------ |
-| `canary`        | `true`    | On or off            | Tell Firefox that this network filters DNS             |
-| `private_relay` | `"allow"` | `"allow"`, `"block"` | Let an Apple device start Private Relay, or refuse it  |
+| Key             | Default   | Range                | What it does                                          |
+| --------------- | --------- | -------------------- | ----------------------------------------------------- |
+| `canary`        | `true`    | On or off            | Tell Firefox that this network filters DNS            |
+| `private_relay` | `"allow"` | `"allow"`, `"block"` | Let an Apple device start Private Relay, or refuse it |
 
 Two settings decide the names this server answers about itself. Neither name comes from a list, so
 no allow entry changes either answer. Everything that stops filtering does stop them: a `bypass`
@@ -268,14 +287,14 @@ Six more settings decide whether a body that arrived is worth serving. A body th
 not served and the source keeps what it had, so these are what stop a maintenance page or a
 download a proxy cut short from becoming a list that blocks almost nothing.
 
-| Key                       | Default     | Range                 | What it refuses                                     |
-| ------------------------- | ----------- | --------------------- | --------------------------------------------------- |
-| `max_source_bytes`        | `67108864`  | 1024 to 134217728     | A body holding more decoded bytes than this         |
-| `max_invalid_percent`     | `20`        | 0 to 100              | A body with more of its rule lines than this holding no usable name |
-| `min_rules`               | `100`       | 1 to 10000000         | A published list compiling to fewer block rules than this |
-| `min_share_percent`       | `50`        | 0 to 100              | A body keeping less of what the source held before  |
-| `max_compiled_bytes`      | `268435456` | 1024 to 268435456     | A compiled set bigger than this                     |
-| `max_count_drift_percent` | `5`         | 0 to 100              | A body reading further below its own declared count than this |
+| Key                       | Default     | Range             | What it refuses                                                     |
+| ------------------------- | ----------- | ----------------- | ------------------------------------------------------------------- |
+| `max_source_bytes`        | `67108864`  | 1024 to 134217728 | A body holding more decoded bytes than this                         |
+| `max_invalid_percent`     | `20`        | 0 to 100          | A body with more of its rule lines than this holding no usable name |
+| `min_rules`               | `100`       | 1 to 10000000     | A published list compiling to fewer block rules than this           |
+| `min_share_percent`       | `50`        | 0 to 100          | A body keeping less of what the source held before                  |
+| `max_compiled_bytes`      | `268435456` | 1024 to 268435456 | A compiled set bigger than this                                     |
+| `max_count_drift_percent` | `5`         | 0 to 100          | A body reading further below its own declared count than this       |
 
 Every one of those six is also a key on a source, and a source's own number wins. A publisher
 who lists forty names is real, and their `min_rules` is their own business. Three of the six turn
@@ -351,22 +370,22 @@ subtree = false
 exceptions = "global"
 ```
 
-| Key            | Default    | Range                   | What it does                                          |
-| -------------- | ---------- | ----------------------- | ----------------------------------------------------- |
-| `source`       |            | Up to 64 entries        | One `[[source]]` per list, tried in the order written  |
-| `id`           |            | Lower case, digits, `-` | What to call it, 40 bytes at most                     |
-| `url`          |            | An `https` address      | Where to fetch it. Plain `http` is refused            |
-| `path`         |            | Inside the config root  | A file to read instead of a URL                       |
-| `subtree`      | `true`     | On or off               | Whether a plain name in it covers the names under it  |
-| `format`       | `"auto"`   | `auto` or `abp`         | Which dialect to read it as                           |
-| `exceptions`   | `"source"` | `source` or `global`    | Whose blocks this list's own allow rules cancel       |
-| `refresh_hours` |           | 1 to 8760               | How often to read this one list. It wins over the file's number and over the publisher's own expiry |
-| `max_source_bytes` |        | 1024 to 134217728       | The most decoded bytes this one list may hold        |
-| `max_invalid_percent` |     | 0 to 100                | How much of this one list may hold no usable name   |
-| `min_rules`     |           | 1 to 10000000           | The fewest block rules this one list may compile to |
-| `min_share_percent` |       | 0 to 100                | How much of what this one list held before it must keep |
-| `max_compiled_bytes` |      | 1024 to 268435456       | The most bytes this one list's compiled set may take |
-| `max_count_drift_percent` | | 0 to 100                | How far below its own declared count this one list may read |
+| Key                       | Default    | Range                   | What it does                                                                                        |
+| ------------------------- | ---------- | ----------------------- | --------------------------------------------------------------------------------------------------- |
+| `source`                  |            | Up to 64 entries        | One `[[source]]` per list, tried in the order written                                               |
+| `id`                      |            | Lower case, digits, `-` | What to call it, 40 bytes at most                                                                   |
+| `url`                     |            | An `https` address      | Where to fetch it. Plain `http` is refused                                                          |
+| `path`                    |            | Inside the config root  | A file to read instead of a URL                                                                     |
+| `subtree`                 | `true`     | On or off               | Whether a plain name in it covers the names under it                                                |
+| `format`                  | `"auto"`   | `auto` or `abp`         | Which dialect to read it as                                                                         |
+| `exceptions`              | `"source"` | `source` or `global`    | Whose blocks this list's own allow rules cancel                                                     |
+| `refresh_hours`           |            | 1 to 8760               | How often to read this one list. It wins over the file's number and over the publisher's own expiry |
+| `max_source_bytes`        |            | 1024 to 134217728       | The most decoded bytes this one list may hold                                                       |
+| `max_invalid_percent`     |            | 0 to 100                | How much of this one list may hold no usable name                                                   |
+| `min_rules`               |            | 1 to 10000000           | The fewest block rules this one list may compile to                                                 |
+| `min_share_percent`       |            | 0 to 100                | How much of what this one list held before it must keep                                             |
+| `max_compiled_bytes`      |            | 1024 to 268435456       | The most bytes this one list's compiled set may take                                                |
+| `max_count_drift_percent` |            | 0 to 100                | How far below its own declared count this one list may read                                         |
 
 An id names three things: the files this server writes the compiled list to, and the column a
 blocked query's row carries. It also names the list an operator hears back over a TXT
@@ -403,12 +422,12 @@ name = "clicks.example.com"
 note = "the shop we buy from sends order mail through this"
 ```
 
-| Key      | Default | Range                 | What it does                                            |
-| -------- | ------- | --------------------- | ------------------------------------------------------- |
-| `block`  |         | Up to 10000 entries   | Names you block whatever the lists say                  |
-| `allow`  |         | Up to 10000 entries   | Names you allow whatever the lists say                  |
-| `name`   |         | A name                | The name, which covers the names under it               |
-| `note`   |         | Text                  | Why, for whoever reads the file in a year               |
+| Key     | Default | Range               | What it does                              |
+| ------- | ------- | ------------------- | ----------------------------------------- |
+| `block` |         | Up to 10000 entries | Names you block whatever the lists say    |
+| `allow` |         | Up to 10000 entries | Names you allow whatever the lists say    |
+| `name`  |         | A name              | The name, which covers the names under it |
+| `note`  |         | Text                | Why, for whoever reads the file in a year |
 
 An allow entry of yours cancels every block, from every list. You looked at the name and
 decided. Nothing reads a note. The audit trail keeps the change that added it, so the note is
@@ -428,18 +447,18 @@ qtype = ["A", "AAAA"]
 groups = ["work"]
 ```
 
-| Key        | Default   | Range                                   | What it does                                          |
-| ---------- | --------- | --------------------------------------- | ----------------------------------------------------- |
-| `regex`    |           | Up to 200 rules                         | One `[[regex]]` per pattern rule                      |
-| `pattern`  |           | An expression, 1024 bytes at most       | What to match the name against. It is required        |
-| `action`   | `"block"` | `block` or `allow`                      | What a match does                                     |
-| `qtype`    |           | Up to 16 query types                    | The types this rule is about, and every type where the key is absent |
-| `invert`   | `false`   | On or off                               | Whether the rule fires for the names the pattern does not match |
-| `mode`     |           | `zero`, `nodata`, `nxdomain`, `address` | What to answer for this one rule, instead of the group's answer |
-| `block_v4` |           | An IPv4 address                         | The address this rule answers for A, where its `mode` is `address` |
-| `block_v6` |           | An IPv6 address                         | The address this rule answers for AAAA, where its `mode` is `address` |
+| Key        | Default   | Range                                   | What it does                                                           |
+| ---------- | --------- | --------------------------------------- | ---------------------------------------------------------------------- |
+| `regex`    |           | Up to 200 rules                         | One `[[regex]]` per pattern rule                                       |
+| `pattern`  |           | An expression, 1024 bytes at most       | What to match the name against. It is required                         |
+| `action`   | `"block"` | `block` or `allow`                      | What a match does                                                      |
+| `qtype`    |           | Up to 16 query types                    | The types this rule is about, and every type where the key is absent   |
+| `invert`   | `false`   | On or off                               | Whether the rule fires for the names the pattern does not match        |
+| `mode`     |           | `zero`, `nodata`, `nxdomain`, `address` | What to answer for this one rule, instead of the group's answer        |
+| `block_v4` |           | An IPv4 address                         | The address this rule answers for A, where its `mode` is `address`     |
+| `block_v6` |           | An IPv6 address                         | The address this rule answers for AAAA, where its `mode` is `address`  |
 | `groups`   |           | Names `clients.toml` declares           | The groups this rule is about, and every group where the key is absent |
-| `note`     |           | Text                                    | Why, for whoever reads the file in a year                            |
+| `note`     |           | Text                                    | Why, for whoever reads the file in a year                              |
 
 A pattern rule is the last thing tested, after your own entries and after the lists. So an allow
 entry of yours answers before any pattern runs. An allow pattern still cancels a block that a
@@ -508,14 +527,14 @@ name = "iot"
 arrived_on = ["10.0.5.53"]
 ```
 
-| Key          | Default | Range                    | What it does                                          |
-| ------------ | ------- | ------------------------ | ----------------------------------------------------- |
-| `client`     |         | Up to 256 entries        | One `[[client]]` per client you name                  |
-| `name`       |         | Lower case, digits, `-`  | What to call it, 40 bytes at most                     |
-| `addresses`  |         | Addresses, either family | Clients at these addresses                            |
-| `subnets`    |         | Subnets, either family   | Clients inside these ranges                           |
-| `arrived_on` |         | Addresses of this server | Clients that asked one of these listen addresses      |
-| `group`      |         | A group this file writes | Which group this client is in                         |
+| Key          | Default | Range                    | What it does                                     |
+| ------------ | ------- | ------------------------ | ------------------------------------------------ |
+| `client`     |         | Up to 256 entries        | One `[[client]]` per client you name             |
+| `name`       |         | Lower case, digits, `-`  | What to call it, 40 bytes at most                |
+| `addresses`  |         | Addresses, either family | Clients at these addresses                       |
+| `subnets`    |         | Subnets, either family   | Clients inside these ranges                      |
+| `arrived_on` |         | Addresses of this server | Clients that asked one of these listen addresses |
+| `group`      |         | A group this file writes | Which group this client is in                    |
 
 The file is optional. A server without it names no client, and every query is `default`.
 
@@ -578,20 +597,20 @@ addresses = ["192.168.1.42"]
 group = "kids"
 ```
 
-| Key         | Default  | Range                                   | What it does                                    |
-| ----------- | -------- | --------------------------------------- | ----------------------------------------------- |
-| `group`     |          | Up to 64, counting `default`            | One `[[group]]` per policy you write            |
-| `name`      |          | Lower case, digits, `-`                 | What to call it, 40 bytes at most               |
-| `sources`   |          | `"all"`, or up to 64 source ids         | Which lists this group uses. Required           |
-| `blocking`  | `true`   | `true` or `false`                       | Whether this group is tested at all             |
-| `block`     |          | Up to 1000 names                        | Names this group blocks, and the names under them |
-| `allow`     |          | Up to 1000 names                        | Names this group allows, and the names under them |
-| `cname_blocking` |     | `true` or `false`                       | Whether the names inside an answer are tested for this group |
-| `canary`    |          | `true` or `false`                       | Whether Firefox is told that this network filters DNS, for this group |
-| `private_relay` |      | `"allow"`, `"block"`                    | Whether this group's devices can start Private Relay |
-| `mode`      |          | `zero`, `nodata`, `nxdomain`, `address` | What to answer this group for a blocked name    |
-| `block_v4`  |          | An IPv4 address                         | The address to answer for A, where `mode` is `address` |
-| `block_v6`  |          | An IPv6 address                         | The address to answer for AAAA, where `mode` is `address` |
+| Key              | Default | Range                                   | What it does                                                          |
+| ---------------- | ------- | --------------------------------------- | --------------------------------------------------------------------- |
+| `group`          |         | Up to 64, counting `default`            | One `[[group]]` per policy you write                                  |
+| `name`           |         | Lower case, digits, `-`                 | What to call it, 40 bytes at most                                     |
+| `sources`        |         | `"all"`, or up to 64 source ids         | Which lists this group uses. Required                                 |
+| `blocking`       | `true`  | `true` or `false`                       | Whether this group is tested at all                                   |
+| `block`          |         | Up to 1000 names                        | Names this group blocks, and the names under them                     |
+| `allow`          |         | Up to 1000 names                        | Names this group allows, and the names under them                     |
+| `cname_blocking` |         | `true` or `false`                       | Whether the names inside an answer are tested for this group          |
+| `canary`         |         | `true` or `false`                       | Whether Firefox is told that this network filters DNS, for this group |
+| `private_relay`  |         | `"allow"`, `"block"`                    | Whether this group's devices can start Private Relay                  |
+| `mode`           |         | `zero`, `nodata`, `nxdomain`, `address` | What to answer this group for a blocked name                          |
+| `block_v4`       |         | An IPv4 address                         | The address to answer for A, where `mode` is `address`                |
+| `block_v6`       |         | An IPv6 address                         | The address to answer for AAAA, where `mode` is `address`             |
 
 `sources = "all"` means every source that is enabled, including one you add tomorrow. A list
 names the ids you want and nothing else. The key has no default, because "every list" and "no
@@ -678,10 +697,10 @@ name = "home.arpa"
 kind = "primary"
 ```
 
-| Key      | Default     | Range                          | What it does                          |
-| -------- | ----------- | ------------------------------ | ------------------------------------- |
-| `name`   |             | A domain name, not the root    | What this zone answers for. Required  |
-| `kind`   | `"primary"` | `primary`                      | Where the records are. Here, for now  |
+| Key    | Default     | Range                       | What it does                         |
+| ------ | ----------- | --------------------------- | ------------------------------------ |
+| `name` |             | A domain name, not the root | What this zone answers for. Required |
+| `kind` | `"primary"` | `primary`                   | Where the records are. Here, for now |
 
 The directory name is the zone's identity, and `name` is what the zone answers for. They are
 not the same string. `home-arpa` holds `home.arpa` above, and the directory is what a rollback
