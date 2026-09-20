@@ -439,9 +439,11 @@ that task is ticked a zone is checked and answers nothing.
       in `04-blocking-responses.md` and in `manual/blocking.md`. Once the policy step refuses a
       transfer, that branch was unreachable, and the column read as a mode decision. Its unit test
       asserted the row named the rule that refused the transfer, which no rule did. Found by review.
-- [ ] The chase reading the recursion access list and the rebinding check (both need
-      `11-first-deploy-safety.md`) and the forwarded suffixes (needs `12-reverse-forwarding.md`).
-      All three apply to the chase, because the chase is an ordinary query.
+- [x] The chase reading the recursion access list and the rebinding check (both from
+      `11-first-deploy-safety.md`) and the forwarded suffixes (from `12-reverse-forwarding.md`).
+      All three apply to the chase, because the chase is an ordinary query. A client outside the
+      list gets the aliases and no chase. The answer goes through `rebound`, and the destination is
+      the one the target's own suffix names.
 - [x] The three limits, checked while validating, each naming its number.
 - [x] A fuzz target for the master file parser, with seeds from real zone files.
 - [x] `manual/zones.md`: the two files, `home.arpa`, the names to avoid, and what this build does

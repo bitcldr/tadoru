@@ -142,8 +142,8 @@ local address.
 - [ ] Metrics per worker: datagrams received and dropped, and the kernel's own
       drop counter. Tracked in `09-observability-skeleton.md`, which owns the
       whole metric set.
-- [ ] Socket buffer sizes (`SO_RCVBUF` and `SO_SNDBUF`) from configuration.
-      Needs phase 03.
+- [ ] Socket buffer sizes (`SO_RCVBUF` and `SO_SNDBUF`) from configuration. Phase 03 built the
+      configuration, so this waits on nothing but a reason to set them.
 
 ## Testing
 

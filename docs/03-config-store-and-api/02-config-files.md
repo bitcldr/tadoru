@@ -319,10 +319,10 @@ that can be called to write, however convenient it would be.
 - [x] The server runs on these files. `ARIADNE_UPSTREAMS` and the listen
       argument are gone, and the four constants phase 02 left behind take their
       value from `server.toml`.
-- [ ] `blocking.toml`, `clients.toml`, `dhcp.toml`: the shapes only. **Phase 04**
-      brings `blocking.toml` and `clients.toml` with the blocking engine, and **phase
-      13** brings `dhcp.toml` with the DHCP server. Writing a shape before the code
-      that reads it is how a file gets a field nobody needs.
+- [ ] `dhcp.toml`: the shape only, and **phase 13** brings it with the DHCP server, which is
+      deferred (`13-dhcp/00-phase.md`). Writing a shape before the code that reads it is how a file
+      gets a field nobody needs. Phase 04 brought `blocking.toml` and `clients.toml` as real files
+      rather than shapes, for the same reason `zone.toml` below came that way.
 - [x] `zones/<id>/zone.toml`. Phase 04 brought the real file rather than a shape, because
       feature `04-blocking-and-first-deploy/10-local-zone-lite.md` needs a zone that answers.
       It holds `name` and `kind`. The access lists, the update policy and the DNSSEC policy
