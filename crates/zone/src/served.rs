@@ -8,10 +8,14 @@
 //! [RFC 6761](https://datatracker.ietf.org/doc/html/rfc6761) adds the special names, of which
 //! `localhost` is the one every program on the machine depends on.
 //!
+//! [RFC 7793](https://datatracker.ietf.org/doc/html/rfc7793) adds the shared address space,
+//! `100.64.0.0/10`, to that list. A carrier hands those addresses to its own customers, so no name
+//! on the public internet answers for one either.
+//!
 //! The two lists are separate here, because `local_zones` governs one of them and not the other.
 //! A reverse zone has a legitimate upstream answer: a router that knows the names of the
-//! addresses it handed out. A special name has none, so `localhost`, `test`, `invalid` and
-//! `home.arpa` are answered here whatever the setting says.
+//! addresses it handed out. A special name has none, so the six of them are answered here whatever
+//! the setting says.
 //!
 //! [RFC 8375](https://datatracker.ietf.org/doc/html/rfc8375) adds `home.arpa`, and section 4 says a
 //! query for a name inside it must not be forwarded. A home network that writes no zone there gets
@@ -89,15 +93,23 @@ pub(crate) const DELEGATED_GLOBALLY: [&str; 1] = ["home.arpa"];
 
 /// How many zones this build can add to an operator's own.
 ///
-/// For the bound on a lookup, which walks every zone in the set. The 33 reverse zones plus the four
-/// special names. `the_count_is_the_list` holds it to what [`reverse`] and [`special`] build.
-pub(crate) const SERVED_ZONES: usize = 33 + 4;
+/// For the bound on a lookup, which walks every zone in the set. 33 reverse zones of RFC 6303, the
+/// 64 of RFC 7793, and six special names. `the_count_is_the_list` holds it to what [`reverse`] and
+/// [`special`] build.
+pub(crate) const SERVED_ZONES: usize = 33 + 64 + 6;
 
 /// The reverse zones of RFC 6303, as an apex and the id that names it.
 fn reverse() -> Vec<(String, ZoneId)> {
     let mut apexes = vec![String::from("10.in-addr.arpa")];
     // Section 4.1, the second RFC 1918 block. Sixteen networks, and each second octet is a zone.
     apexes.extend((16..=31u8).map(|second| format!("{second}.172.in-addr.arpa")));
+    // The shared address space of [RFC 7793](https://datatracker.ietf.org/doc/html/rfc7793), which
+    // adds `100.64.0.0/10` to this list. A carrier hands those addresses to its own customers, so
+    // no name on the public internet answers for one. Sixty-four zones, because the block is a /10
+    // and a reverse zone is a whole octet: the second octet runs from 64 to 127. A single
+    // `100.in-addr.arpa` zone would be wrong rather than cheaper, because the rest of `100.0.0.0/8`
+    // is ordinary public space.
+    apexes.extend((64..=127u8).map(|second| format!("{second}.100.in-addr.arpa")));
     apexes.extend(REVERSE.iter().map(|apex| String::from(*apex)));
     let mut list: Vec<(String, ZoneId)> = apexes
         .into_iter()
@@ -152,11 +164,18 @@ pub(crate) fn reverse_zones() -> Result<Vec<Zone>, ZoneError> {
 ///
 /// `localhost` is loopback to every program on every client, and `test` and `invalid` resolve
 /// nowhere by definition (RFC 6761). `home.arpa` is the name a home network uses for itself, and
-/// RFC 8375 section 4 says a query inside it must not be forwarded. No upstream holds a true
-/// answer for any of the four, so the setting that sends a reverse query to a router has nothing to
+/// RFC 8375 section 4 says a query inside it must not be forwarded. `local` belongs to multicast DNS
+/// and `onion` to Tor, and neither is a name this server can resolve. No upstream holds a true
+/// answer for any of the six, so the setting that sends a reverse query to a router has nothing to
 /// say about them.
 ///
-/// `home.arpa` is the one of the four an operator commonly writes a zone for, and that zone wins.
+/// `local` and `onion` are the other two, and both RFCs say what to answer. RFC 6762 section 22.1
+/// item 4 says a caching server should answer NXDOMAIN for a name under `local` rather than ask
+/// anybody, because multicast DNS resolves those names and this server does not speak it. RFC 7686
+/// section 2 item 4 is stronger for `onion`: a caching server that is not adapted to Tor must answer
+/// NXDOMAIN. A client with a Tor resolver never asks this server, because Tor takes the name first.
+///
+/// `home.arpa` is the one of the six an operator commonly writes a zone for, and that zone wins.
 /// The empty one here is what a network that wrote none gets, in place of a query walking to the
 /// root servers.
 pub(crate) fn special() -> Result<Vec<Zone>, ZoneError> {
@@ -165,6 +184,8 @@ pub(crate) fn special() -> Result<Vec<Zone>, ZoneError> {
         one("test", id_of("test"), EMPTY, Shape::Written)?,
         one("invalid", id_of("invalid"), EMPTY, Shape::Written)?,
         one("home.arpa", id_of("home.arpa"), EMPTY, Shape::Written)?,
+        one("local", id_of("local"), EMPTY, Shape::Written)?,
+        one("onion", id_of("onion"), EMPTY, Shape::Written)?,
     ])
 }
 
@@ -226,6 +247,10 @@ mod tests {
             "29.172.in-addr.arpa.",
             "30.172.in-addr.arpa.",
             "31.172.in-addr.arpa.",
+            // The 64 of RFC 7793 sit here, and the assertions below cover them. They are written as
+            // a range rather than one line each, because they are one contiguous octet run from one
+            // document. The irregular list around them is written out, because a count passes on a
+            // list with the wrong zone in it.
             "168.192.in-addr.arpa.",
             "0.in-addr.arpa.",
             "127.in-addr.arpa.",
@@ -247,7 +272,30 @@ mod tests {
             .iter()
             .map(|zone| zone.apex().to_string())
             .collect();
+
+        // The shared address space, checked on its own terms: both ends, the count, and that the
+        // run has no gap. A wrong end or a missing zone fails here, which a list generated the same
+        // way the code generates it would not.
+        let shared: Vec<&String> = reverse
+            .iter()
+            .filter(|apex| apex.ends_with(".100.in-addr.arpa."))
+            .collect();
+        assert_eq!(shared.len(), 64, "a /10 is 64 whole octets");
+        assert_eq!(shared[0], "64.100.in-addr.arpa.");
+        assert_eq!(shared[63], "127.100.in-addr.arpa.");
+        for (step, apex) in shared.iter().enumerate() {
+            let second = 64 + u8::try_from(step).expect("64 fits");
+            assert_eq!(*apex, &format!("{second}.100.in-addr.arpa."));
+        }
+
         let mut wanted: Vec<String> = expected.iter().map(|apex| String::from(*apex)).collect();
+        let at = wanted
+            .iter()
+            .position(|apex| apex == "168.192.in-addr.arpa.")
+            .expect("the list holds it");
+        for (step, apex) in shared.iter().enumerate() {
+            wanted.insert(at + step, String::from(*apex));
+        }
         wanted.push(format!("{ZERO}."));
         wanted.push(format!("{ONE}."));
         assert_eq!(reverse, wanted, "the reverse list is not the registry");
@@ -259,7 +307,14 @@ mod tests {
             .collect();
         assert_eq!(
             special,
-            vec!["localhost.", "test.", "invalid.", "home.arpa."]
+            vec![
+                "localhost.",
+                "test.",
+                "invalid.",
+                "home.arpa.",
+                "local.",
+                "onion."
+            ]
         );
     }
 
@@ -316,11 +371,35 @@ mod tests {
         }
     }
 
-    /// The list is smaller than the limit an operator's own zones are held to, which is what lets
-    /// it be appended to them.
+    /// The list is bigger than the limit an operator's own zones are held to, and that is fine.
+    ///
+    /// It was smaller until RFC 7793 brought 64 more. `Zones::new` appends this list after the count
+    /// check, so the limit is what an operator wrote and `MAX_SET` is the bound on a lookup. This
+    /// test reads that way round on purpose: a reader who assumes the served list has to fit inside
+    /// `MAX_ZONES` would find the wrong reason for the order of those two steps.
     #[test]
-    fn the_list_is_smaller_than_the_limit() {
-        assert!(built().len() < MAX_ZONES);
+    fn the_list_is_bigger_than_an_operator_s_own_limit() {
+        assert!(built().len() > MAX_ZONES);
+
+        // The invariant itself, rather than the constant repeated: a full set of an operator's own
+        // zones is accepted, and what comes out is every one of them beside this whole list. Review
+        // found the earlier version asserting the definition of `MAX_SET` back to itself.
+        let mine: Vec<Zone> = (0..MAX_ZONES)
+            .map(|at| {
+                let id = ZoneId::new(&format!("mine-{at}")).expect("an id this test wrote");
+                let apex = Name::from_text(&format!("z{at}.example")).expect("a name");
+                one_at(id, apex)
+            })
+            .collect();
+        let full = crate::Zones::new(mine, crate::Served::Locally)
+            .expect("fifty of an operator's own is the limit rather than past it");
+        assert_eq!(full.len(), crate::MAX_SET);
+        assert_eq!(full.len(), MAX_ZONES + built().len());
+    }
+
+    /// An empty zone at this apex, for a test that needs a zone rather than a particular one.
+    fn one_at(id: ZoneId, apex: Name<'static>) -> Zone {
+        Zone::read(id, apex, EMPTY).expect("the empty zone compiles at any apex")
     }
 
     #[test]

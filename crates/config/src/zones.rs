@@ -312,17 +312,31 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<Name<'static>, Conf
              resolved. Name the zone you serve, such as home.arpa",
         ));
     }
-    // `localhost` is refused here as well as in `Zones::new`, because this is where the name is
+    // A reserved name is refused here as well as in `Zones::new`, because this is where the name is
     // read. Review found `ariadne config validate zones/localhost` passing a zone that the write
     // path then refused, and a refusal an operator meets twice must come from the earlier place.
     // The message names `zone.toml`, which is the file that holds the mistake.
-    if zone::under_localhost(&apex) {
+    if let Some(reserved) = zone::reserved_apex(&apex) {
+        let because = match reserved {
+            // Every name under it has to answer the loopback address, so the whole subtree stays
+            // here and a file cannot promise half of it.
+            "localhost" => {
+                "Every name under it answers the loopback address, so the whole subtree stays \
+                 here. Use another name for the machine"
+            }
+            // RFC 7686 section 2 item 6: an operator must not configure a server as authoritative
+            // for this name, and item 5 says such a server answers that the name does not exist.
+            _ => {
+                "A name there belongs to Tor, and this server answers that it does not exist. A \
+                 [[forward]] for the suffix is how to reach a resolver that speaks Tor"
+            }
+        };
         return Err(ConfigError::invalid(
             meta,
             "name",
-            "is localhost or a name under it, and this server answers those itself. Every name \
-             under localhost has to answer the loopback address, so the whole subtree stays \
-             here. Use another name for the machine",
+            format!(
+                "is {reserved} or a name under it, and this server answers those itself. {because}"
+            ),
         ));
     }
 
@@ -733,6 +747,32 @@ mod tests {
     }
 
     /// The same refusal reaches `ariadne config validate <directory>`, which builds no set.
+    /// A zone at `onion` is refused, and the message says where a Tor resolver goes instead.
+    ///
+    /// RFC 7686 section 2 item 6 says an operator must not configure a server as authoritative for
+    /// that name. A `[[forward]]` is the way to reach a resolver that speaks Tor, which is what item
+    /// 4 calls being adapted to it, so the refusal names that instead of leaving the operator stuck.
+    #[test]
+    fn a_zone_at_onion_is_refused_and_names_the_forward() {
+        for text in ["onion", "shop.onion", "ONION"] {
+            let raw = raw::Zone {
+                name: Some(String::from(text)),
+                kind: None,
+            };
+            let refused = validate_meta(&raw, Path::new(META)).expect_err("onion is not a zone");
+            assert_eq!(refused.setting.as_deref(), Some("name"), "{text}");
+            let said = refused.to_string();
+            assert!(said.contains("onion"), "{said}");
+            assert!(said.contains("[[forward]]"), "{said}");
+        }
+        // `local` is not refused, because RFC 6762 offers the override a zone there is.
+        let raw = raw::Zone {
+            name: Some(String::from("printer.local")),
+            kind: None,
+        };
+        assert!(validate_meta(&raw, Path::new(META)).is_ok());
+    }
+
     #[test]
     fn check_one_refuses_a_zone_at_localhost() {
         let dir = tempfile::tempdir().unwrap();

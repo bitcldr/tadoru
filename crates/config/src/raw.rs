@@ -97,12 +97,13 @@ pub struct Server {
     /// Names whose private answers are expected, so the check lets them through. At most 64,
     /// and empty by default. One name per entry, and a name under an entry is not covered by it.
     pub rebind_allow: Option<Vec<String>>,
-    /// Whether this server answers the 33 reverse zones of RFC 6303 itself. They are the reverse
-    /// names of the addresses that no name on the public internet answers for: the private ranges,
-    /// loopback, link-local, the documentation ranges and the broadcast address. On by default, and
-    /// turning it off sends those queries to the forwarders, which is what a router that knows the
-    /// names of the addresses it handed out needs. `localhost`, `test`, `invalid` and `home.arpa`
-    /// are answered here whatever this is set to.
+    /// Whether this server answers the 97 reverse zones of RFC 6303 and RFC 7793 itself. They are
+    /// the reverse names of the addresses that no name on the public internet answers for: the
+    /// private ranges, the shared address space a carrier hands out, loopback, link-local, the
+    /// documentation ranges and the broadcast address. On by default, and turning it off sends those
+    /// queries to the forwarders, which is what a router that knows the names of the addresses it
+    /// handed out needs. `localhost`, `test`, `invalid`, `home.arpa`, `local` and `onion` are
+    /// answered here whatever this is set to.
     pub local_zones: Option<bool>,
     /// Whether the query log stores the name that was asked for. On by default, and
     /// turning it off stops new rows carrying it.
