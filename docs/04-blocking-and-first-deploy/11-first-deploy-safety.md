@@ -242,13 +242,20 @@ zone. That is a zone with a SOA and an NS record at the apex and nothing else.
 | `254.169.in-addr.arpa`                              | Link-local IPv4                 |
 | `2.0.192.in-addr.arpa`, `100.51.198.in-addr.arpa`, `113.0.203.in-addr.arpa` | The documentation networks |
 | `255.255.255.255.in-addr.arpa`                      | Broadcast                       |
-| `0.0.0.0.in-addr.arpa`                              | The unspecified address         |
 | `d.f.ip6.arpa`                                      | Unique local IPv6               |
 | `8.e.f.ip6.arpa` to `b.e.f.ip6.arpa`                | Link-local IPv6                 |
-| `0.ip6.arpa` for `::` and `::1`                     | The unspecified and loopback addresses |
+| All 32 nibbles of `::` and of `::1`, under `ip6.arpa` | The unspecified and loopback addresses |
 | `8.b.d.0.1.0.0.2.ip6.arpa`                          | The IPv6 documentation prefix   |
 
-Review found the first draft missing seven of those, and it also found the answer wrong.
+That is 33 zones. The first draft missed seven of them. A second review then found two wrong
+entries in the corrected list. `0.0.0.0.in-addr.arpa` is in no section of that document. The two
+IPv6 zones of section 4.3 spell out all 32 nibbles, and `0.ip6.arpa` is not the same thing. The
+short form is wrong rather than generous: `0.ip6.arpa` covers all of `0000::/4`, which holds the
+IPv4-mapped addresses. A server that answers NXDOMAIN for those breaks the reverse lookup of every
+mapped address. A count passes on a list with the wrong zone in it. So the list in
+`crates/zone/src/served.rs` is written out, and a test reads it name by name.
+
+Review also found the answer wrong.
 An empty zone is a zone, so a query inside it answers the way `10-local-zone-lite.md`
 says: A name that is not there answers NXDOMAIN with the SOA. The apex asked for a type it
 does not hold answers NODATA with the SOA. The apex asked for its SOA or its NS answers
@@ -257,23 +264,60 @@ that exists.
 
 The names of [RFC 6761](https://datatracker.ietf.org/doc/html/rfc6761) are answered as well:
 
-| Name                        | Answer                                                    |
-| --------------------------- | --------------------------------------------------------- |
-| `localhost` and any name under it | `127.0.0.1` and `::1` for the address types, NODATA for others |
-| `test` and any name under it | NXDOMAIN                                                  |
-| `invalid` and any name under it | NXDOMAIN                                                 |
+| Name                              | Answer                                                         |
+| --------------------------------- | -------------------------------------------------------------- |
+| `localhost` and any name under it | `127.0.0.1` and `::1` for the address types, NODATA for others  |
+| `test`, `invalid`                 | The apex answers its own SOA and NS, and NODATA for other types |
+| Any name under `test` or `invalid` | NXDOMAIN with the SOA                                          |
 
 Names **under** `localhost` matter: `db.localhost` is a loopback name too, and section 6.3 of that
 document says a resolver answers it the same way. Review found the first draft covering only the
 apex.
 
-`localhost` is the one name an operator's own zone cannot take over. A zone answering it
-with anything but a loopback address breaks what every program assumes. A revision holding
-one is refused. Everything else in both tables is an operator's to override, and
-`12-reverse-forwarding.md` is how the reverse zones go to a router instead.
+`test` and `invalid` are empty zones, so the row above them applies to them too. The first draft
+said NXDOMAIN for the whole subtree, including the apex, and implementation found that wrong for
+the same reason: the apex of a zone is a name that exists, and it holds a SOA.
 
-`local_zones = true` in `server.toml` is the default. Turning it off sends these queries upstream,
-which is a choice an operator makes with a reason and not by accident.
+The apex of `localhost` and `invalid` is a recorded deviation from RFC 6761. An earlier note here
+called the finding a misreading, and that note was wrong. Section 6.4.4 recommends an immediate
+NXDOMAIN response to every `invalid` query. Section 6.3.4 recommends loopback for an address query
+for `localhost`, and an immediate negative response for every other query type. Five questions here
+answer positively against that text: `invalid. SOA`, `invalid. NS`, `invalid. ANY`, `localhost. SOA`
+and `localhost. NS`. Every other question matches the document.
+
+The five stay positive, for two reasons. A server that serves a zone and then denies that zone's own
+SOA contradicts itself. Every negative answer it sends carries that same SOA in the authority
+section.
+
+The shipped resolvers answer the same way. Unbound's `services/localzone.c` lists `test.` and
+`invalid.` in `default_zones_special_array` and enters each one through `add_empty_default`. That
+function makes a `static` local zone with a SOA and an NS at the apex. For `localhost.` it enters a
+`redirect` zone with a SOA, an NS, `127.0.0.1` and `::1`. Those are this build's two shapes. A public
+resolver answers NXDOMAIN for all of these names, which says nothing about the question. It answers
+from the root, and it serves no locally served zone at all.
+
+Two reviews asked for NXDOMAIN for every type at these names. That is stronger than either section
+asks for `localhost`. The checklist carries the RFC-literal variant as an open task.
+
+`localhost` is the one name an operator's own zone cannot take over at all. A revision with a zone
+at `localhost`, or at any name under it, is refused. The first version allowed a zone whose every
+address was loopback, and review found the hole. RFC 6761 section 6.3 promises that every name
+under `localhost` answers loopback. A file with one address family, or with the apex alone, keeps
+that promise for some names and drops it for the rest. No program on a client expects the
+difference, so the whole subtree stays this build's.
+
+Everything else in both tables is an operator's to override, and `12-reverse-forwarding.md` is how
+the reverse zones go to a router instead.
+
+`local_zones = true` in `server.toml` is the default, and it governs the RFC 6303 reverse zones
+alone. Turning it off sends a private reverse query upstream, which is a choice an operator makes
+with a reason and not by accident. A router holds a true answer for such a name, because it handed
+the address out.
+
+The three names of RFC 6761 are answered whatever that setting says. No upstream holds a true
+answer for `localhost`, `test` or `invalid`, so there is nothing to send a query there for. Review
+found the first version sending all three upstream with the reverse zones. That lets a resolver
+outside the network decide what `localhost` means.
 
 ### What this cannot do
 
@@ -371,7 +415,56 @@ bool. A client outside the list gets the aliases this server holds, and no looku
 
 The locally served zones are compiled `Zone` values from `10-local-zone-lite.md`, built once at
 start with a synthetic SOA. So there is one lookup path for a name this server answers itself,
-whether an operator wrote the zone or this list did.
+whether an operator wrote the zone or this list did. Each one is a master file in `zone::served`.
+The reader is the one an operator's zone goes through, so a built-in zone cannot hold a record the
+format refuses.
+
+`Zones::new` takes a `Served` value and appends the built-in zones itself, after the count limit
+and the duplicate apex test. Three things follow from that order. The 36 built-in zones do not
+count against an operator's budget of 50, so `MAX_SET` rather than `MAX_ZONES` is the bound on a
+lookup. A built-in zone whose apex an operator already wrote is dropped. So the operator's zone is
+the only one with that apex, and `covering` finds it. A server with no zones directory at all still
+answers them. That is why `config::zones::read` returns through the same assembly rather than an
+empty set.
+
+The `Served` value reaches that call from `server.toml`, and two callers read it. `config::load`
+reads the file before it reads the zones, and `check_set` reads it out of the staged file set.
+Review found `check_set` hard-coding `Served::Locally`, which made a restore check a zone set the
+start after it does not build.
+
+`localhost` needs every name under it to answer loopback, and this build has no wildcard. So the
+zone carries a shape: `Shape::Addresses` folds the apex's A and AAAA records down to the name that
+was asked for. The fold makes records rather than lending them, because the map holds one entry per
+owner and the owner here is the question. `Found::Made` is that case.
+
+The fold runs only for a name under the apex. `Zones::covering` picks the zone, so the query path
+never asks a zone about a name that is not its own. `Zone::look_up` is public. Review found a direct
+call answering `example.com` with the loopback addresses of `localhost`, because the fold ran on
+every name the map missed.
+
+Three refusals guard `localhost`, at three levels, and an operator meets the outermost one.
+`config::zones::validate_meta` refuses a `name` in `zone.toml` that is `localhost` or a name under
+it. That is where the name is read, so `ariadne config validate` on one directory refuses it as well
+as the write path does. Review found that call passing a zone the write path then refused, because
+the set was the only place that asked.
+
+Below it, `Zone::compile` refuses a non-loopback address and an alias at any name under `localhost`,
+whatever the zone's own apex is. The first version read the apex once before the record loop, and
+review found the hole: a zone whose apex sits above `localhost` holds a `db.localhost.` record inside
+its own apex and keeps it. `Zones::new` then refuses a zone whose apex is `localhost` or under it,
+which holds the subtree promise of RFC 6761 section 6.3. All three read the last label rather than a
+parsed name to compare against, because a name built there has nowhere to report a failure.
+
+The two inner refusals are now unreachable from a configuration an operator writes, and they stay. An apex above
+`localhost` means the root, and `validate_meta` already refuses the root for its own reason. The zone
+crate is a library with its own invariants, and its fuzz target reads master files that no operator
+wrote. Review found the manual showing the inner message as the one an operator reads. That is fixed:
+`manual/troubleshooting.md` shows the `zone.toml` refusal, which is the one that happens.
+
+The `localhost` pass in `Zones::new` runs before the duplicate-apex pass rather than beside it. Two
+zones at `db.localhost` break both rules, and the message that names `localhost` is the one an
+operator can act on. Review found the two checks interleaved, where the file order decided which
+came out.
 
 `Rebinding::inside` returns the offending record and the address it carries, so the log line names
 the address rather than saying an answer was refused. The check sits in `fetch`. That is the one
@@ -441,10 +534,41 @@ it.
       NAT64 prefix. Both are global addresses that reach the inside of one network only.
 - [ ] An external alias into a local zone refused or chased, so `evil.example CNAME nas.home.arpa`
       does not hand a client the private answer through the cache.
-- [ ] The RFC 6303 zones as empty zones with an apex SOA and NS, and the RFC 6761 names including
-      those under `localhost`, behind `local_zones`.
-- [ ] An operator's own zone taking precedence, except for a zone that answers `localhost` as
-      anything other than loopback, which is refused.
+- [x] The 33 RFC 6303 zones as empty zones with an apex SOA and NS, and the three RFC 6761 names.
+      36 zones in `zone::served`, appended by `Zones::new` after the limit test, so they cost an
+      operator none of their 50. `local_zones` governs the reverse zones alone and gets its row in
+      `manual/configuration.md` and its block in the commented `server.toml`.
+- [x] An operator's own zone taking precedence, except at `localhost` and under it, where a zone of
+      an operator's own is refused whatever addresses it holds. `Zone::compile` refuses a
+      non-loopback address or an alias at any such name, and `Zones::new` refuses the zone itself.
+      `manual/troubleshooting.md` carries both, with the message an operator reads.
+- [x] `local_zones` read from `server.toml` on both paths: `config::load` for a start, and
+      `check_set` for a restore of a staged file set. The command write path is the third, and it
+      already read the setting, so a test holds the published snapshot to it.
+- [x] The loopback fold held to the names of the zone. `Zone::look_up` answers `Missing` for a name
+      outside the apex, whatever the shape is, so a caller that reaches past `Zones::covering` gets
+      the same answer the query path gets.
+- [x] A zone at `localhost` refused where the name is read, in `config::zones::validate_meta`, so
+      `ariadne config validate` on one zone directory refuses what the write path refuses. The
+      message names `zone.toml` and the `name` setting.
+- [ ] The RFC-literal answer at the apex of `localhost` and `invalid`: NXDOMAIN for every `invalid`
+      question, and a negative answer for every non-address question at `localhost`. Sections 6.4.4
+      and 6.3.4 recommend it, and this build answers five of those questions positively instead. It
+      needs a third shape, because the zone still has to hold the SOA that a negative answer
+      carries. The paragraph above this list says why the five stay for now.
+- [ ] A way to send `test` to a forwarder. An operator running a lab under `.test` on a second
+      server has no route to it today, because this build answers the name whatever `local_zones`
+      says. RFC 6761 section 6.2 allows it: "unless configured otherwise by an administrator". The
+      same sentence is absent for `localhost` in section 6.3, which is why that name stays. This
+      needs the per-name forwarding of `12-reverse-forwarding.md`, so the two settings are one
+      mechanism rather than two.
+- [ ] `local` (RFC 6761 section 6.4) and `onion` (RFC 7686) as locally served names. Both need a
+      decision this file does not make: `local` belongs to multicast DNS, which this server does
+      not speak, and a flat NXDOMAIN for `onion` breaks a client that has a Tor resolver.
+- [ ] The shared address space reverse zones, `64.100.in-addr.arpa` to `127.100.in-addr.arpa`.
+      That is 64 zones, which is more than `MAX_ZONES` alone, so the built-in list needs a cheaper
+      shape than one compiled zone per apex first. The rebinding range table covers `100.64.0.0/10`
+      in the forward direction already.
 - [x] `dns_refused_total{reason}` as a counter, so an operator sees a scan rather than guessing.
       The name is `dns_refused_total` rather than `ariadne_refused_total`: every metric here reads
       `dns_*`, because the prefix names the domain rather than this program
@@ -507,9 +631,11 @@ it.
 - **Each empty zone answers as a zone.** Its apex answers a SOA, a name inside it answers NXDOMAIN
   with the SOA, and the apex asked for A answers NODATA.
 - **`localhost` and `db.localhost` both answer loopback**, and `something.test` answers NXDOMAIN.
-- **A zone that answers `localhost` as a non-loopback address is refused.**
+- **A zone that answers `localhost` as a non-loopback address is refused**, and so is a zone at
+  `localhost` or under it with loopback addresses alone.
 - **An operator's own reverse zone wins** over the built-in one for the same name.
 - **`local_zones = false` sends a private reverse query upstream**, which is the escape hatch.
+- **`local_zones = false` still answers `localhost`, `test` and `invalid` here.**
 - **The counter counts.** A scan from outside the list moves `dns_refused_total`.
 - **`dig` against a running server:**
 

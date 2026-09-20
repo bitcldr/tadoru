@@ -43,6 +43,7 @@ pub struct Server {
     maximum_ttl: u32,
     failure_ttl: u32,
     rebinding: ariadne_core::Rebinding,
+    local_zones: zone::Served,
     store_names: bool,
     store_clients: bool,
     retention_days: u32,
@@ -105,6 +106,12 @@ impl Server {
     /// Whether an answer from outside may point at a private address, and which names may.
     pub fn rebinding(&self) -> &ariadne_core::Rebinding {
         &self.rebinding
+    }
+
+    /// Whether this server answers the reverse zones of RFC 6303 itself. The three names of
+    /// RFC 6761 are answered here whatever this is.
+    pub fn local_zones(&self) -> zone::Served {
+        self.local_zones
     }
 
     /// Whether the query log stores the name that was asked for.
@@ -359,6 +366,13 @@ impl Server {
                     .unwrap_or_else(|| defaults.rebinding.is_on()),
                 allowed,
             ),
+            local_zones: match raw.local_zones {
+                None => defaults.local_zones,
+                // A setting an operator turns off with a reason, so there is nothing to check
+                // beyond the two values TOML gives.
+                Some(true) => zone::Served::Locally,
+                Some(false) => zone::Served::Upstream,
+            },
             store_names: raw.store_names.unwrap_or(defaults.store_names),
             store_clients: raw.store_clients.unwrap_or(defaults.store_clients),
             retention_days: match raw.retention_days {
@@ -397,6 +411,7 @@ impl Default for Server {
             maximum_ttl: 86_400,
             failure_ttl: 60,
             rebinding: ariadne_core::Rebinding::default(),
+            local_zones: zone::Served::Locally,
             store_names: true,
             store_clients: true,
             retention_days: 30,
@@ -429,6 +444,7 @@ impl From<&Server> for raw::Server {
                     .map(ToString::to_string)
                     .collect(),
             ),
+            local_zones: Some(server.local_zones == zone::Served::Locally),
             store_names: Some(server.store_names),
             store_clients: Some(server.store_clients),
             retention_days: Some(server.retention_days),
@@ -468,6 +484,7 @@ mod tests {
             store_clients = false
             rebind_protection = false
             rebind_allow = ["nas.example.com"]
+            local_zones = false
             "#,
         )
         .unwrap();
@@ -489,6 +506,7 @@ mod tests {
             server.rebinding.allowed(),
             [dns_proto::Name::from_text("nas.example.com").unwrap()]
         );
+        assert_eq!(server.local_zones(), zone::Served::Upstream);
     }
 
     /// An entry that is not a name is refused, naming the setting and the entry.

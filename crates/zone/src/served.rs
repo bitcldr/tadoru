@@ -1,0 +1,402 @@
+//! The zones this server answers itself, whatever is upstream.
+//!
+//! [RFC 6303](https://datatracker.ietf.org/doc/html/rfc6303) lists the reverse zones of the
+//! addresses that no name on the public internet answers for: the private ranges, loopback,
+//! link-local, the documentation ranges and the broadcast address. A query for
+//! `10.0.0.5.in-addr.arpa` sent to the root servers tells a stranger the shape of a private network
+//! and comes back with nothing, so this server answers it.
+//! [RFC 6761](https://datatracker.ietf.org/doc/html/rfc6761) adds the special names, of which
+//! `localhost` is the one every program on the machine depends on.
+//!
+//! The two lists are separate here, because `local_zones` governs one of them and not the other.
+//! A reverse zone has a legitimate upstream answer: a router that knows the names of the
+//! addresses it handed out. A special name has none, so `localhost`, `test` and `invalid` are
+//! answered here whatever the setting says.
+//!
+//! Each zone is a compiled [`Zone`], the same type an operator's own master file becomes. So the
+//! query path has one lookup for a name this server holds, and it does not ask which list the
+//! zone came from. See `docs/04-blocking-and-first-deploy/11-first-deploy-safety.md`.
+
+use dns_proto::Name;
+
+use crate::{Shape, Zone, ZoneError, ZoneId};
+
+/// The master file of an empty zone: a start-of-authority record and a name server record at the
+/// apex, and nothing else.
+///
+/// `@` is the apex, so one text builds every zone in the list. The lifetime is an hour, which is
+/// long for an answer that never changes and short enough that an operator who turns
+/// `local_zones` off sees the difference the same afternoon.
+///
+/// The mail address is under `invalid`, which resolves nowhere (RFC 6761 section 6.4). Nobody
+/// reads mail about a zone this build wrote, and a real address here would be a lie.
+const EMPTY: &str = "\
+$TTL 3600
+@ IN SOA @ nobody.invalid. 1 3600 600 604800 3600
+@ IN NS @
+";
+
+/// The master file of `localhost`: the two loopback addresses beside the empty zone's records.
+///
+/// Every name under the apex answers these addresses as well, which [`Shape::Addresses`] does.
+const LOOPBACK: &str = "\
+$TTL 3600
+@ IN SOA @ nobody.invalid. 1 3600 600 604800 3600
+@ IN NS @
+@ IN A 127.0.0.1
+@ IN AAAA ::1
+";
+
+/// The reverse zones of RFC 6303, less the ones this file builds from a count.
+///
+/// The order is the order of the sections of that document, so a reader compares the two lists
+/// line by line. `zones_are_the_registry` holds the whole list to it.
+const REVERSE: [&str; 14] = [
+    // Section 4.1, the third RFC 1918 block.
+    "168.192.in-addr.arpa",
+    // Section 4.2, the ranges that do not appear on the public internet.
+    "0.in-addr.arpa",
+    "127.in-addr.arpa",
+    "254.169.in-addr.arpa",
+    "2.0.192.in-addr.arpa",
+    "100.51.198.in-addr.arpa",
+    "113.0.203.in-addr.arpa",
+    "255.255.255.255.in-addr.arpa",
+    // Section 4.4, unique local IPv6.
+    "d.f.ip6.arpa",
+    // Section 4.5, link-local IPv6.
+    "8.e.f.ip6.arpa",
+    "9.e.f.ip6.arpa",
+    "a.e.f.ip6.arpa",
+    "b.e.f.ip6.arpa",
+    // Section 4.6, the IPv6 documentation prefix.
+    "8.b.d.0.1.0.0.2.ip6.arpa",
+];
+
+/// How many zones this build can add to an operator's own.
+///
+/// For the bound on a lookup, which walks every zone in the set. The reverse list plus the three
+/// special names. `the_count_is_the_list` holds it to what [`reverse`] and [`special`] build.
+pub(crate) const SERVED_ZONES: usize = 33 + 3;
+
+/// The reverse zones of RFC 6303, as an apex and the id that names it.
+fn reverse() -> Vec<(String, ZoneId)> {
+    let mut apexes = vec![String::from("10.in-addr.arpa")];
+    // Section 4.1, the second RFC 1918 block. Sixteen networks, and each second octet is a zone.
+    apexes.extend((16..=31u8).map(|second| format!("{second}.172.in-addr.arpa")));
+    apexes.extend(REVERSE.iter().map(|apex| String::from(*apex)));
+    let mut list: Vec<(String, ZoneId)> = apexes
+        .into_iter()
+        .map(|apex| {
+            let id = id_of(&apex);
+            (apex, id)
+        })
+        .collect();
+    // Section 4.3 spells out all 32 nibbles of `::` and `::1`. Neither apex fits in
+    // `ZoneId::MAX`, so each id says which address it is rather than repeating the apex.
+    list.push((nibbles('0'), ZoneId(String::from("served-ip6-unspecified"))));
+    list.push((nibbles('1'), ZoneId(String::from("served-ip6-loopback"))));
+    list
+}
+
+/// One of the two IPv6 reverse zones of RFC 6303 section 4.3: `first`, 31 zeros, then `ip6.arpa`.
+///
+/// The nibbles are written least significant first, so `1` and 31 zeros is the reverse name of
+/// `::1`. A broader zone here would be wrong rather than generous: `0.ip6.arpa` covers all of
+/// `0000::/4`, which holds the IPv4-mapped addresses and whatever else that quarter grows.
+fn nibbles(first: char) -> String {
+    let mut text = String::from(first);
+    for _ in 0..31 {
+        text.push_str(".0");
+    }
+    text.push_str(".ip6.arpa");
+    text
+}
+
+/// The id of a served zone: `served-` and its apex with the dots turned into dashes.
+///
+/// The id names the zone in a refusal, and nothing else reads it. The private constructor is used
+/// because every one of these names comes from this file, so there is no operator mistake for
+/// [`ZoneId::new`] to report. The test `every_id_reads` holds the whole list to that rule.
+fn id_of(apex: &str) -> ZoneId {
+    ZoneId(format!("served-{}", apex.replace('.', "-")))
+}
+
+/// The reverse zones of RFC 6303, which `local_zones` turns off.
+///
+/// A failure here is a defect in this build rather than in anything an operator wrote, and it
+/// refuses the revision. That is loud, which is what a broken built-in list deserves: dropping the
+/// zone instead would send private reverse queries to the root servers and say nothing.
+pub(crate) fn reverse_zones() -> Result<Vec<Zone>, ZoneError> {
+    reverse()
+        .into_iter()
+        .map(|(apex, id)| one(&apex, id, EMPTY, Shape::Written))
+        .collect()
+}
+
+/// The special names of RFC 6761, which this server answers whatever `local_zones` says.
+///
+/// `localhost` is loopback to every program on every client, and `test` and `invalid` resolve
+/// nowhere by definition. No upstream holds a true answer for any of the three, so the setting
+/// that sends a reverse query to a router has nothing to say about them.
+pub(crate) fn special() -> Result<Vec<Zone>, ZoneError> {
+    Ok(vec![
+        one("localhost", id_of("localhost"), LOOPBACK, Shape::Addresses)?,
+        one("test", id_of("test"), EMPTY, Shape::Written)?,
+        one("invalid", id_of("invalid"), EMPTY, Shape::Written)?,
+    ])
+}
+
+/// One served zone, compiled from its apex and its text.
+fn one(apex: &str, id: ZoneId, text: &str, shape: Shape) -> Result<Zone, ZoneError> {
+    let name = Name::from_text(apex).ok_or_else(|| ZoneError::BuiltIn {
+        apex: String::from(apex),
+    })?;
+    let mut zone = Zone::read(id, name, text)?;
+    zone.shape = shape;
+    Ok(zone)
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::{Found, MAX_ZONES};
+    use dns_proto::{RData, RecordType};
+
+    /// Every served zone, both lists, for a test that reads one of them.
+    fn built() -> Vec<Zone> {
+        let mut zones = reverse_zones().expect("the reverse zones compile");
+        zones.extend(special().expect("the special names compile"));
+        zones
+    }
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).expect("a name this test wrote")
+    }
+
+    /// The apexes are the registry of RFC 6303 section 4 and the names of RFC 6761 section 6.
+    ///
+    /// Written out rather than counted. A count passes on a list with the wrong zone in it, and
+    /// review found two of those: `0.0.0.0.in-addr.arpa`, which is in no section of that
+    /// document, and `0.ip6.arpa` in place of the two zones of section 4.3.
+    #[test]
+    fn zones_are_the_registry() {
+        const ZERO: &str = "0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0\
+                            .ip6.arpa";
+        const ONE: &str = "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0\
+                           .ip6.arpa";
+        let expected = [
+            "10.in-addr.arpa.",
+            "16.172.in-addr.arpa.",
+            "17.172.in-addr.arpa.",
+            "18.172.in-addr.arpa.",
+            "19.172.in-addr.arpa.",
+            "20.172.in-addr.arpa.",
+            "21.172.in-addr.arpa.",
+            "22.172.in-addr.arpa.",
+            "23.172.in-addr.arpa.",
+            "24.172.in-addr.arpa.",
+            "25.172.in-addr.arpa.",
+            "26.172.in-addr.arpa.",
+            "27.172.in-addr.arpa.",
+            "28.172.in-addr.arpa.",
+            "29.172.in-addr.arpa.",
+            "30.172.in-addr.arpa.",
+            "31.172.in-addr.arpa.",
+            "168.192.in-addr.arpa.",
+            "0.in-addr.arpa.",
+            "127.in-addr.arpa.",
+            "254.169.in-addr.arpa.",
+            "2.0.192.in-addr.arpa.",
+            "100.51.198.in-addr.arpa.",
+            "113.0.203.in-addr.arpa.",
+            "255.255.255.255.in-addr.arpa.",
+            "d.f.ip6.arpa.",
+            "8.e.f.ip6.arpa.",
+            "9.e.f.ip6.arpa.",
+            "a.e.f.ip6.arpa.",
+            "b.e.f.ip6.arpa.",
+            "8.b.d.0.1.0.0.2.ip6.arpa.",
+        ];
+
+        let reverse: Vec<String> = reverse_zones()
+            .expect("the reverse zones compile")
+            .iter()
+            .map(|zone| zone.apex().to_string())
+            .collect();
+        let mut wanted: Vec<String> = expected.iter().map(|apex| String::from(*apex)).collect();
+        wanted.push(format!("{ZERO}."));
+        wanted.push(format!("{ONE}."));
+        assert_eq!(reverse, wanted, "the reverse list is not the registry");
+
+        let special: Vec<String> = special()
+            .expect("the special names compile")
+            .iter()
+            .map(|zone| zone.apex().to_string())
+            .collect();
+        assert_eq!(special, vec!["localhost.", "test.", "invalid."]);
+    }
+
+    /// [`SERVED_ZONES`] is what the two lists build, because a lookup bound reads it.
+    #[test]
+    fn the_count_is_the_list() {
+        assert_eq!(built().len(), SERVED_ZONES);
+    }
+
+    /// Every id is one [`ZoneId::new`] accepts, which the built list does not check for itself.
+    #[test]
+    fn every_id_reads() {
+        for zone in built() {
+            let text = zone.id().as_str();
+            ZoneId::new(text).unwrap_or_else(|problem| panic!("id {text}: {problem}"));
+        }
+    }
+
+    /// No two served zones share an apex, which [`crate::Zones::new`] would refuse.
+    #[test]
+    fn every_apex_is_its_own() {
+        let zones = built();
+        for (at, zone) in zones.iter().enumerate() {
+            let twin = zones
+                .get(at + 1..)
+                .unwrap_or_default()
+                .iter()
+                .find(|other| other.apex() == zone.apex());
+            assert!(twin.is_none(), "{} is in the list twice", zone.apex());
+        }
+    }
+
+    /// The list is smaller than the limit an operator's own zones are held to, which is what lets
+    /// it be appended to them.
+    #[test]
+    fn the_list_is_smaller_than_the_limit() {
+        assert!(built().len() < MAX_ZONES);
+    }
+
+    #[test]
+    fn an_empty_zone_answers_its_own_soa() {
+        let zones = built();
+        let zone = zones
+            .iter()
+            .find(|zone| *zone.apex() == name("10.in-addr.arpa"))
+            .expect("the private IPv4 zone");
+        let Found::Data(records) = zone.look_up(zone.apex(), RecordType::SOA) else {
+            panic!("the apex holds its own SOA");
+        };
+        assert_eq!(records.len(), 1);
+        assert!(matches!(
+            zone.look_up(zone.apex(), RecordType::NS),
+            Found::Data(_)
+        ));
+        // A name inside it is not there, which is the answer that keeps the query at home.
+        let inside = name("5.0.0.10.in-addr.arpa");
+        assert_eq!(zone.look_up(&inside, RecordType::PTR), Found::Missing);
+        // The apex itself holds no PTR, and the name exists.
+        assert_eq!(zone.look_up(zone.apex(), RecordType::PTR), Found::NoData);
+    }
+
+    /// The reverse zone of `::1` is the 32-nibble one, so it covers that address and nothing more.
+    #[test]
+    fn the_ipv6_loopback_zone_is_one_address() {
+        let zones = built();
+        let apex = name("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa");
+        let zone = zones
+            .iter()
+            .find(|zone| *zone.apex() == apex)
+            .expect("the IPv6 loopback zone");
+        assert!(matches!(
+            zone.look_up(&apex, RecordType::SOA),
+            Found::Data(_)
+        ));
+        // An IPv4-mapped address is under `0.ip6.arpa` and outside this zone, which is the point
+        // of spelling every nibble.
+        let mapped =
+            name("1.0.0.7.f.f.f.f.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa");
+        assert!(
+            !mapped.is_subdomain_of(&apex),
+            "the loopback zone swallowed another address"
+        );
+    }
+
+    #[test]
+    fn localhost_answers_loopback_at_every_name() {
+        let zones = built();
+        let zone = zones
+            .iter()
+            .find(|zone| *zone.apex() == name("localhost"))
+            .expect("the localhost zone");
+
+        let Found::Data(records) = zone.look_up(zone.apex(), RecordType::A) else {
+            panic!("the apex holds its own address");
+        };
+        assert_eq!(
+            records.first().map(|record| &record.rdata),
+            Some(&RData::A([127, 0, 0, 1].into()))
+        );
+
+        let under = name("db.localhost");
+        let Found::Made(records) = zone.look_up(&under, RecordType::A) else {
+            panic!("a name under the apex answers the apex's address");
+        };
+        assert_eq!(records.len(), 1);
+        let record = records.first().expect("the one record");
+        assert_eq!(
+            record.name, under,
+            "the owner is the name that was asked for"
+        );
+        assert_eq!(record.rdata, RData::A([127, 0, 0, 1].into()));
+
+        let Found::Made(records) = zone.look_up(&under, RecordType::AAAA) else {
+            panic!("and the apex's IPv6 address");
+        };
+        assert_eq!(
+            records.first().map(|record| &record.rdata),
+            Some(&RData::Aaaa("::1".parse().expect("a literal address")))
+        );
+
+        // Another type at a name under the apex is NODATA rather than NXDOMAIN. The name exists,
+        // and the zone holds the SOA and the NS for the apex alone.
+        assert_eq!(zone.look_up(&under, RecordType::MX), Found::NoData);
+        assert_eq!(zone.look_up(&under, RecordType::NS), Found::NoData);
+        // Two labels down is a loopback name too.
+        let deeper = name("a.b.localhost");
+        assert!(matches!(
+            zone.look_up(&deeper, RecordType::A),
+            Found::Made(_)
+        ));
+    }
+
+    /// ANY at a name under `localhost` answers both addresses, which is what the apex holds of
+    /// the types that fold down.
+    #[test]
+    fn any_under_localhost_answers_both_addresses() {
+        let zones = built();
+        let zone = zones
+            .iter()
+            .find(|zone| *zone.apex() == name("localhost"))
+            .expect("the localhost zone");
+        let Found::Made(records) = zone.look_up(&name("db.localhost"), RecordType::ANY) else {
+            panic!("ANY answers what is there");
+        };
+        assert_eq!(records.len(), 2, "one address of each family");
+    }
+
+    /// `test` and `invalid` are empty zones, so a name under them does not exist.
+    #[test]
+    fn a_name_under_test_is_missing() {
+        let zones = built();
+        for apex in ["test", "invalid"] {
+            let zone = zones
+                .iter()
+                .find(|zone| *zone.apex() == name(apex))
+                .unwrap_or_else(|| panic!("the {apex} zone"));
+            let inside = name(&format!("something.{apex}"));
+            assert_eq!(
+                zone.look_up(&inside, RecordType::A),
+                Found::Missing,
+                "{apex} resolves nowhere"
+            );
+        }
+    }
+}
