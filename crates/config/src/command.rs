@@ -331,6 +331,7 @@ impl ConfigManager {
             checked.blocking,
             checked.clients,
             checked.patterns,
+            checked.zones,
         ))
     }
 
@@ -897,6 +898,7 @@ impl ConfigManager {
             checked.blocking,
             checked.clients,
             checked.patterns,
+            checked.zones,
         );
 
         // What cannot be published, checked before anything moves. A listener
@@ -2387,6 +2389,7 @@ impl ConfigManager {
                 checked.blocking,
                 checked.clients,
                 checked.patterns,
+                checked.zones,
             );
             if let Err(problem) = preflight(&snapshot) {
                 return Ok(Finished::Unservable(problem));

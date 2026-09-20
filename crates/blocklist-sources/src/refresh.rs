@@ -2567,6 +2567,7 @@ mod tests {
             blocking,
             config::clients::Checked::default(),
             std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
         )));
         let held = Arc::new(ArcSwap::from_pointee(Sources::empty()));
         let reported = Arc::new(ArcSwap::from_pointee(record::Records::new()));

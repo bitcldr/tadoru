@@ -313,5 +313,6 @@ Forwarding is off by default, so every name the server does not hold itself answ
 NXDOMAIN. Name some upstreams in `forwarders`, which
 [configuration.md](configuration.md) shows.
 
-`example.test` and `big.example.test` are compiled in and answer with no upstream, which is
-the quickest way to tell a resolution problem from a listener problem.
+To tell a resolution problem from a listener problem, ask for a name one of your zones holds.
+A zone answers with no upstream at all, so an answer there means the listener is fine.
+[zones.md](zones.md) has the two files a zone needs.
