@@ -102,8 +102,8 @@ impl DnsService {
       amplification of 1.7 for a spoofed source address. When even the failure
       does not fit, the query gets silence.
 - [ ] Golden tests: byte-exact expected responses for a matrix of queries.
-- [ ] Build a `Name` from text. The test zone parses its own wire bytes because
-      no other way exists yet. Phase 09 needs this for zone files.
+- [x] Build a `Name` from text. `Name::from_text` landed with the master file reader of phase 04
+      (`04-blocking-and-first-deploy/10-local-zone-lite.md`), which needed it before phase 09.
 - [ ] Decide whether response assembly wants a `Message` builder (ADR-017). This is
       the first caller that sets many optional fields at once - answers, the AA bit,
       a response code, an echoed EDNS payload size, truncation - so judge it against
