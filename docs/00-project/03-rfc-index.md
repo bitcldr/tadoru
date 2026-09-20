@@ -35,6 +35,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [4635](https://datatracker.ietf.org/doc/html/rfc4635)                                             | HMAC SHA TSIG Algorithm Identifiers                    | 10     | planned |
 | [4697](https://datatracker.ietf.org/doc/html/rfc4697)                                             | Observed DNS Resolution Misbehavior                    | 05     | planned |
 | [5155](https://datatracker.ietf.org/doc/html/rfc5155)                                             | NSEC3 Hashed Authenticated Denial of Existence         | 07, 11 | planned |
+| [5358](https://datatracker.ietf.org/doc/html/rfc5358)                                             | Preventing Use of Recursive Nameservers in Attacks     | 04, 05 | partial |
 | [5452](https://datatracker.ietf.org/doc/html/rfc5452)                                             | Resilience against Forged Answers                      | 02, 05 | planned |
 | [5702](https://datatracker.ietf.org/doc/html/rfc5702)                                             | SHA-2 with RSA in DNSKEY and RRSIG                     | 07     | planned |
 | [5782](https://datatracker.ietf.org/doc/html/rfc5782)                                             | DNS Blacklists and Whitelists (DNSBL)                  | 16     | planned |
@@ -42,12 +43,12 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [5936](https://datatracker.ietf.org/doc/html/rfc5936)                                             | AXFR Zone Transfer Protocol                            | 10     | planned |
 | [5966](https://datatracker.ietf.org/doc/html/rfc5966)                                             | DNS Transport over TCP (obsoleted by 7766)             | 01     | planned |
 | [6147](https://datatracker.ietf.org/doc/html/rfc6147)                                             | DNS64                                                  | 15     | planned |
-| [6303](https://datatracker.ietf.org/doc/html/rfc6303)                                             | Locally Served DNS Zones                               | 05     | planned |
+| [6303](https://datatracker.ietf.org/doc/html/rfc6303)                                             | Locally Served DNS Zones                               | 04     | planned |
 | [6594](https://datatracker.ietf.org/doc/html/rfc6594)                                             | SHA-256/ECDSA in SSHFP                                 | 09     | planned |
 | [6605](https://datatracker.ietf.org/doc/html/rfc6605)                                             | ECDSA for DNSSEC                                       | 07, 11 | planned |
 | [6672](https://datatracker.ietf.org/doc/html/rfc6672)                                             | DNAME Redirection                                      | 09     | planned |
 | [6698](https://datatracker.ietf.org/doc/html/rfc6698)                                             | DANE TLSA                                              | 09     | planned |
-| [6761](https://datatracker.ietf.org/doc/html/rfc6761)                                             | Special-Use Domain Names                               | 05     | planned |
+| [6761](https://datatracker.ietf.org/doc/html/rfc6761)                                             | Special-Use Domain Names                               | 04     | planned |
 | [6781](https://datatracker.ietf.org/doc/html/rfc6781)                                             | DNSSEC Operational Practices                           | 11     | planned |
 | [6840](https://datatracker.ietf.org/doc/html/rfc6840)                                             | DNSSEC Clarifications and Implementation Notes         | 07     | planned |
 | [6844](https://datatracker.ietf.org/doc/html/rfc6844)                                             | CAA record                                             | 09     | planned |

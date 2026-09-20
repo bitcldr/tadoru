@@ -51,6 +51,30 @@ long as those are kept. [accounts.md](accounts.md) says what to do with it.
 cat ./data/state/setup-token
 ```
 
+## Who the server resolves for
+
+The server resolves names for the machine it runs on and for the private ranges. Every other
+client gets REFUSED. The list is `allow_recursion` in `node.toml`, and
+[configuration.md](configuration.md) holds it.
+
+Where it listens is the other half, and it is a separate setting. A new install listens on
+`127.0.0.1:5300`, which no other machine can reach. To answer the rest of your network, add this
+machine's own address to `listen` in `node.toml`. Name each address you mean. A wildcard such as
+`0.0.0.0` is refused, because an answer can then leave from an address the client never asked.
+
+Open the range your own network uses, and open nothing else. A server that resolves for the
+whole internet is found within hours. An attacker then sends a query with a forged source
+address, and this server sends the answer to the victim.
+
+If your internet provider gives you IPv6, add your own prefix. The default list holds the
+private IPv6 ranges, and a provider gives you global addresses that no default can guess.
+
+A name in a zone of your own is answered for any client, because that answer needs no
+recursion.
+
+This list is not a firewall rule. A client that asks another resolver never reaches this
+server, and the rule that stops that client belongs on your router.
+
 ## Ask it something
 
 A new install holds no name and forwards to nobody, so every name answers NXDOMAIN. Give it

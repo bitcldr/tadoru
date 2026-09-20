@@ -28,6 +28,14 @@ const METRICS_PORT: u16 = 9153;
 /// Where the management API listens when an address names no port.
 const API_PORT: u16 = 8053;
 
+/// How many addresses and subnets `allow_recursion` can hold.
+///
+/// The same number as `bypass` in `blocking.toml`, and for the same reason: every query that
+/// needs recursion reads the whole list, so it stays small. A home network is a handful of
+/// ranges, and an operator who needs more than this is describing something other than one
+/// house (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+pub const MAX_ALLOW_RECURSION: usize = 64;
+
 /// How many UDP workers to run.
 ///
 /// An enum rather than a number with a magic zero in it. The file writes zero
@@ -61,6 +69,7 @@ impl Workers {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     listen: Vec<SocketAddr>,
+    recursion: ariadne_core::Recursion,
     metrics_listen: Option<SocketAddr>,
     api_listen: Option<SocketAddr>,
     udp_workers: Workers,
@@ -72,6 +81,16 @@ impl Node {
     /// TCP and expects the same server to be there.
     pub fn listen(&self) -> &[SocketAddr] {
         &self.listen
+    }
+
+    /// Which clients this server resolves for.
+    ///
+    /// Node-local, the same as `listen`, because it is about the networks this machine is
+    /// plugged into. A query that needs work done on a client's behalf, from the cache or from
+    /// upstream, is answered REFUSED for a client outside this list
+    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    pub fn recursion(&self) -> &ariadne_core::Recursion {
+        &self.recursion
     }
 
     /// Where the metrics endpoint listens, or `None` when it is turned off.
@@ -134,6 +153,8 @@ impl Node {
                 for entry in &entries {
                     let address = check::address(file, "listen", entry, DEVELOPMENT_PORT)?;
                     check::not_a_wildcard(file, "listen", address)?;
+                    // After the wildcard rule, so `::ffff:0.0.0.0` reads as the wildcard it is.
+                    check::not_mapped_ipv4(file, "listen", address)?;
                     check::not_port_zero(file, "listen", address)?;
                     // Binding the same address twice fails at startup, and the
                     // second failure is the one reported, which sends somebody
@@ -155,6 +176,47 @@ impl Node {
                      setting to use the default, or name an address",
                 )?;
                 listen
+            }
+        };
+
+        // An empty list is a decision and a missing line is not, the same rule the two
+        // endpoints below follow. `allow_recursion = []` resolves for nobody, which is a server
+        // an operator still uses for its own zones.
+        let recursion = match raw.allow_recursion {
+            None => defaults.recursion,
+            Some(entries) => {
+                if entries.len() > MAX_ALLOW_RECURSION {
+                    return Err(ConfigError::invalid(
+                        file,
+                        "allow_recursion",
+                        format!(
+                            "holds {} entries, and this file carries {MAX_ALLOW_RECURSION}",
+                            entries.len()
+                        ),
+                    ));
+                }
+                let mut allowed: Vec<ariadne_core::IpNet> = Vec::with_capacity(entries.len());
+                for entry in &entries {
+                    let range = ariadne_core::IpNet::parse(entry).ok_or_else(|| {
+                        ConfigError::invalid(
+                            file,
+                            "allow_recursion",
+                            format!("{entry} is not an address or a subnet"),
+                        )
+                    })?;
+                    // The same rule `listen` above follows. A range named twice is read twice
+                    // and means once, so it is a typo in one of the two rather than a list an
+                    // operator meant to write.
+                    if allowed.contains(&range) {
+                        return Err(ConfigError::invalid(
+                            file,
+                            "allow_recursion",
+                            format!("{range} is named twice, and one range holds a client once"),
+                        ));
+                    }
+                    allowed.push(range);
+                }
+                ariadne_core::Recursion::of(allowed)
             }
         };
 
@@ -222,6 +284,7 @@ impl Node {
 
         Ok(Self {
             listen,
+            recursion,
             metrics_listen,
             api_listen,
             udp_workers,
@@ -237,6 +300,8 @@ impl Default for Node {
     fn default() -> Self {
         Self {
             listen: vec![SocketAddr::from(([127, 0, 0, 1], DEVELOPMENT_PORT))],
+            // Loopback and the private ranges, which is the house and nothing outside it.
+            recursion: ariadne_core::Recursion::default(),
             metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 9153))),
             // The socket alone. An address here is the operator's decision and it
             // needs authentication to be one this server will act on.
@@ -254,6 +319,13 @@ impl From<&Node> for raw::Node {
     fn from(node: &Node) -> Self {
         Self {
             listen: Some(node.listen.iter().map(ToString::to_string).collect()),
+            allow_recursion: Some(
+                node.recursion
+                    .allowed()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
             // Off is written as the empty string, which is how the file says it.
             metrics_listen: Some(
                 node.metrics_listen
@@ -327,6 +399,68 @@ mod tests {
     fn the_worker_range_is_tested_at_both_ends() {
         assert!(parse("udp_workers = 256").is_ok());
         assert!(parse("udp_workers = 257").is_err());
+    }
+
+    /// A first start resolves for the house, and for nobody on the internet.
+    #[test]
+    fn recursion_defaults_to_loopback_and_the_private_ranges() {
+        let node = parse("").unwrap();
+        assert_eq!(
+            node.recursion().allowed().len(),
+            ariadne_core::Recursion::DEFAULTS.len()
+        );
+        assert!(node.recursion().allows("192.168.1.10".parse().unwrap()));
+        assert!(node.recursion().allows("127.0.0.1".parse().unwrap()));
+        assert!(!node.recursion().allows("203.0.113.5".parse().unwrap()));
+    }
+
+    /// A written list replaces the default rather than adding to it, and it reads a subnet of
+    /// either family.
+    #[test]
+    fn a_written_recursion_list_is_the_whole_list() {
+        let node = parse(r#"allow_recursion = ["192.168.5.0/24", "2001:db8:20::/64"]"#).unwrap();
+        assert_eq!(node.recursion().allowed().len(), 2);
+        assert!(node.recursion().allows("192.168.5.7".parse().unwrap()));
+        assert!(node.recursion().allows("2001:db8:20::1".parse().unwrap()));
+        assert!(
+            !node.recursion().allows("127.0.0.1".parse().unwrap()),
+            "a list that names no loopback range does not hold loopback"
+        );
+    }
+
+    /// An empty list is a decision. It resolves for nobody, which is a server an operator still
+    /// uses for its own zones.
+    #[test]
+    fn an_empty_recursion_list_is_accepted_and_holds_nobody() {
+        let node = parse("allow_recursion = []").unwrap();
+        assert!(node.recursion().allowed().is_empty());
+        assert!(!node.recursion().allows("127.0.0.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn what_a_recursion_list_refuses() {
+        let error = parse(r#"allow_recursion = ["not an address"]"#)
+            .expect_err("text that is not a range is refused");
+        assert!(error.to_string().contains("allow_recursion"), "{error}");
+
+        let error = parse(r#"allow_recursion = ["192.168.1.42/24"]"#)
+            .expect_err("a bit outside the prefix is refused");
+        assert!(error.to_string().contains("192.168.1.42/24"), "{error}");
+
+        // Two spellings of one range are one range, so this pair is a typo in one of the two.
+        let error = parse(r#"allow_recursion = ["10.0.0.1", "10.0.0.1/32"]"#)
+            .expect_err("one range named twice is refused");
+        assert!(error.to_string().contains("named twice"), "{error}");
+
+        let many: Vec<String> = (0..=MAX_ALLOW_RECURSION)
+            .map(|n| format!("\"10.{}.{}.0/24\"", n / 256, n % 256))
+            .collect();
+        let error = parse(&format!("allow_recursion = [{}]", many.join(", ")))
+            .expect_err("a list past the cap is refused");
+        assert!(
+            error.to_string().contains(&MAX_ALLOW_RECURSION.to_string()),
+            "{error}"
+        );
     }
 
     /// An empty string is a decision, and a missing line is not.

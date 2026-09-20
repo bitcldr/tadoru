@@ -98,6 +98,36 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # listen = ["127.0.0.1:5300"]
 
+#: Which clients this server resolves for. An address or a subnet per entry, and
+#: a query from anywhere else is answered REFUSED with the RA bit clear.
+#:
+#: The default is loopback and the private ranges, so a box plugged in behind a
+#: router answers the house and nothing beyond it. A resolver that answers the
+#: internet is found and used to amplify an attack within hours.
+#:
+#: A name this server holds a zone for is answered whatever this list says,
+#: because that answer is data on this machine rather than work done for a
+#: stranger. A cached answer is not: it is the same work with the cost already
+#: paid, so it needs the list.
+#:
+#: These ranges are not every address a home network uses. A house with a routed
+#: IPv6 prefix from its provider has global addresses on the inside, and no
+#: default can guess the prefix. Add your own /56 or /64 to this list.
+#:
+#: Up to 64 entries. An empty list resolves for nobody, which is a server that
+#: answers its own zones alone.
+
+# allow_recursion = [
+#   "127.0.0.0/8",
+#   "::1",
+#   "10.0.0.0/8",
+#   "172.16.0.0/12",
+#   "192.168.0.0/16",
+#   "169.254.0.0/16",
+#   "fe80::/10",
+#   "fc00::/7",
+# ]
+
 #: Where the metrics endpoint listens, or empty to turn it off.
 #:
 #: On the loopback address by default: these numbers describe the inside of the
@@ -787,7 +817,7 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 4);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 5);
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
             12
@@ -898,6 +928,18 @@ mod tests {
             );
             assert!(opened > 0, "{} has no sections", file.name());
         }
+    }
+
+    /// `node.toml`'s prose states the one count the code enforces.
+    ///
+    /// The range test above works on a setting that holds a number, and `allow_recursion` holds
+    /// a list. The cap is still a number somebody plans against, so a cap changed in the code
+    /// and left alone here fails the build. The sentence is matched rather than the bare number.
+    #[test]
+    fn the_node_prose_states_its_limit() {
+        let text = ConfigFile::Node.default_text();
+        let said = format!("Up to {} entries", crate::node::MAX_ALLOW_RECURSION);
+        assert!(text.contains(&said), "node.toml never says \"{said}\"");
     }
 
     /// `blocking.toml`'s prose states the two counts the code enforces, each beside the thing

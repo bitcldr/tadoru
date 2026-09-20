@@ -38,6 +38,10 @@ pub struct Node {
     /// after it, or without one to default to 5300. A name, a wildcard address and
     /// port zero are all refused. The default is `["127.0.0.1:5300"]`.
     pub listen: Option<Vec<String>>,
+    /// Which clients this server resolves for. An address or a subnet per entry, and a query
+    /// from anywhere else is answered REFUSED. The default is loopback and the private ranges.
+    /// An empty list resolves for nobody, which is a server that answers its own zones alone.
+    pub allow_recursion: Option<Vec<String>>,
     /// Where Prometheus reads, as one address, or an empty string to turn it off. The
     /// default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address
     /// that cannot be bound is logged rather than refused: the revision still stands.

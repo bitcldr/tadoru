@@ -37,6 +37,19 @@ pub const TRUNCATED: &str = "dns_truncated_responses_total";
 /// REFUSED, and the error's own label when nobody answered at all.
 pub const FORWARD_FAILURES: &str = "dns_forward_failures_total";
 
+/// Queries answered REFUSED, labelled by the reason.
+///
+/// One label today, `recursion`, for a client outside `allow_recursion`
+/// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`). It makes a scan visible: a
+/// resolver on a public address gets found, and without this an operator reads a busy server
+/// and cannot tell whose queries those are. The response counter beside it says REFUSED without
+/// saying why, and a refusal that is a protocol rule is a different event from a refusal that is
+/// somebody probing.
+pub const REFUSED: &str = "dns_refused_total";
+
+/// The reason label of [`REFUSED`] for a client outside the recursion access list.
+pub const REFUSED_RECURSION: &str = "recursion";
+
 /// TCP connections open right now.
 pub const TCP_CONNECTIONS: &str = "dns_tcp_connections_open";
 
@@ -81,6 +94,7 @@ mod tests {
         TRUNCATED,
         TCP_CONNECTIONS,
         TCP_REFUSED,
+        REFUSED,
         FORWARD_FAILURES,
         RUNNING_REVISION,
         BLOCKING_DISABLED,
@@ -93,6 +107,7 @@ mod tests {
         MALFORMED,
         TRUNCATED,
         TCP_REFUSED,
+        REFUSED,
         FORWARD_FAILURES,
     ];
 
