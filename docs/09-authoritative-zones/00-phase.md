@@ -33,6 +33,10 @@ authoritative engine.
    Updates append to a per-zone journal (`updates.jnl`) with checksums and transaction
    boundaries; an incomplete tail is discarded, never half-applied. The master file is
    checkpointed before the journal is truncated - the BIND journal model.
+   A security policy names a TSIG key, and under it the names and record types that key
+   can write, which is what the reference server offers. TSIG itself arrives in phase 10. So this
+   feature lands with address policies first. Once phase 10 makes a key real, the key-name
+   policies follow (`10-zone-replication/00-phase.md`).
 6. `06-freeze-thaw.md` - hand-editing a zone whose journal has unapplied transactions
    creates ambiguous history. `ariadne zone freeze <zone>` flushes the journal and
    marks the master editable; `thaw` validates, requires the SOA serial to have moved
