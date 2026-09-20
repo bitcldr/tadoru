@@ -1,0 +1,224 @@
+# Local Zones
+
+Write a zone, and this server answers those names itself. `nas.home.arpa` becomes the machine
+in the cupboard, and nothing about it leaves your house.
+
+A zone is a directory under `zones/` holding two files. `zone.toml` says what the zone is
+called. `records.zone` holds the records, as a master file of the kind BIND reads. Give the
+directory mode 750 and each file mode 640, which is what the other configuration files have.
+
+```
+zones/
+  home-arpa/
+    zone.toml
+    records.zone
+```
+
+```toml
+# ./data/config/zones/home-arpa/zone.toml
+name = "home.arpa"
+kind = "primary"
+```
+
+```
+; ./data/config/zones/home-arpa/records.zone
+$TTL 300
+@       IN SOA  ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )
+@       IN NS   ns.home.arpa.
+ns      IN A    192.168.1.1
+nas     IN A    192.168.1.10
+nas     IN AAAA 2001:db8::10
+printer IN A    192.168.1.20
+files   IN CNAME nas
+```
+
+Save both files. Write both before you save either, because a directory with one of the two
+files is a refused revision. The server notices the change and applies it, usually at once. If
+the file notification is lost, a check every 30 seconds finds the change instead.
+Then `dig @127.0.0.1 -p 5300 nas.home.arpa A +short` answers `192.168.1.10`, with no restart.
+[configuration.md](configuration.md) has the two keys of `zone.toml` with their ranges, and the
+port this server listens on.
+
+## A record line
+
+An owner, a lifetime, a class, a type, and the data. The lifetime and the class are optional.
+
+```
+nas  300  IN  A  192.168.1.10
+```
+
+A name with no trailing dot is relative to the current origin, so `nas` means `nas.home.arpa`.
+A name with a trailing dot is whole, so `ns.home.arpa.` means exactly that. `@` is the current
+origin, which is the zone's own name until an `$ORIGIN` line moves it. A line that starts with
+a space or a tab takes the owner of the line above it.
+
+```
+nas  IN A    192.168.1.10
+     IN AAAA 2001:db8::10
+```
+
+`$TTL 300` sets the lifetime for every line below it. A line with a lifetime of its own uses
+that one. Without a `$TTL` line, a line with no lifetime takes the last one another line
+stated, and the first such line is refused.
+
+`$ORIGIN iot` changes what a relative name below it means, to `iot.home.arpa` here. Write the
+name relative to the new origin after it. `$TTL` and `$ORIGIN` are the two directives this
+build reads, and each takes one value.
+
+A `;` starts a comment, to the end of the line. Inside a quoted string a `;` is part of the
+string. Parentheses join a record across lines, which is what the SOA above uses. The class is
+`IN`, or `CLASS1` which means the same, or nothing at all.
+
+## The types you can write
+
+Seven: SOA, NS, A, AAAA, CNAME, PTR and TXT.
+
+| Type  | Holds                                     | Example data                       |
+| ----- | ----------------------------------------- | ---------------------------------- |
+| SOA   | What the zone is, at the apex             | `ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )` |
+| NS    | The name server, at the apex              | `ns.home.arpa.`                    |
+| A     | An IPv4 address                           | `192.168.1.10`                     |
+| AAAA  | An IPv6 address                           | `2001:db8::10`                     |
+| CNAME | Another name this name is an alias for    | `nas`                              |
+| PTR   | A name, for a reverse lookup              | `nas.home.arpa.`                   |
+| TXT   | One or more strings                       | `"v=spf1 -all"`                    |
+
+The SOA numbers are the serial, the refresh, the retry, the expiry, and the minimum, in that
+order. Nothing transfers a zone in this build, so the refresh, the retry and the expiry change
+no behavior. The minimum is one of the two numbers that set how long a resolver remembers that
+a name is not there. The other is the lifetime of the SOA record itself.
+
+The serial travels to clients, inside the SOA of every negative answer. Nothing here compares it
+with anything, so raising it is for your own record of the zone.
+
+A TXT string holds 255 bytes at most. Write more than one string on the line for a longer
+value. Quotes hold a string with a space, a `;`, a `(` or a `)` in it, and an empty string needs
+them too. A backslash in front of one of those characters does the same work as quotes. Inside
+quotes, write `\"` for a quotation mark. A word with none of those characters needs nothing.
+
+A type this build does not hold, such as MX or SRV, is a refused revision. The message names the
+type and the line, so no record sits in a zone that nothing answers.
+
+## What an answer looks like
+
+An answer from a zone sets the AA bit. That bit tells the client this server holds the name
+itself, rather than the name of somebody it asked.
+
+A name the zone holds without the type you asked for answers NOERROR with no records, and the
+SOA in the authority section. A name the zone does not hold at all answers NXDOMAIN, with the
+same SOA. The two are different answers, and a resolver caches them differently.
+
+```bash
+dig @127.0.0.1 -p 5300 nas.home.arpa MX +noall +authority   # NOERROR, the SOA
+dig @127.0.0.1 -p 5300 nothing.home.arpa A                  # NXDOMAIN, the SOA
+```
+
+A name that exists only because something below it does answers NOERROR with no records. With
+`a.b.home.arpa` in the zone, `b.home.arpa` is such a name.
+
+How long a resolver remembers a denial is the smaller of the SOA's own lifetime and its
+minimum. Lower the minimum while you are changing the zone, and raise it afterwards.
+
+## An alias
+
+A CNAME record makes one name an alias for another, and this server follows it.
+
+```bash
+dig @127.0.0.1 -p 5300 files.home.arpa A +noall +answer
+# files.home.arpa. 300 IN CNAME nas.home.arpa.
+# nas.home.arpa.   300 IN A     192.168.1.10
+```
+
+Both records arrive in one answer, so the client asks once. Ask for the CNAME itself and you
+get the alias alone, because that is the question you asked:
+
+```bash
+dig @127.0.0.1 -p 5300 files.home.arpa CNAME +short   # nas.home.arpa.
+```
+
+An alias can point out of the zone. Then this server answers the alias and resolves the
+target, and the answer holds both with the AA bit still set. Two cases stop at the alias: a
+client that cleared the recursion bit, and a server with no upstream configured. Both get the
+CNAME and no target records, which is a true answer rather than a failure.
+
+A chain of aliases inside your zones follows 8 links. A longer chain is a refused revision, and
+so is a chain that arrives back where it started. The count crosses zones, so five links in one
+zone and four in another are nine. A chain that leaves your zones is not counted here. The
+answer to that part comes from the upstream in one message, whatever length it is.
+
+## `home.arpa` is the name to use
+
+[RFC 8375](https://datatracker.ietf.org/doc/html/rfc8375) reserves `home.arpa` for exactly
+this. Nothing on the internet can ever hold it, so a zone for it collides with nothing and
+leaks nothing.
+
+Avoid a name somebody else owns. A zone for `example.com` cuts your house off from the real
+`example.com`, and from every part of it you did not think about. Avoid a made-up top level
+such as `.lan`, `.home` or `.local` as well. Those are not reserved, `.local` belongs to
+multicast DNS, and a new top level domain can take any of the others.
+
+If you own a name, use that. A subdomain of it, such as `h.example.org`, leaves the rest of the
+domain to the internet.
+
+## A blocked name stays blocked
+
+The blocking test runs before the zone lookup, so a name your lists block is blocked even
+where a zone holds it. The query log row names the rule, as long as the log stores names.
+[blocking.md](blocking.md) has the lists and the allow entries, and an allow entry for that
+name gives the zone its answer back.
+
+## What this build does not do
+
+- No zone transfers, in or out. A query of type AXFR or IXFR is refused.
+- No secondary zones. `kind` takes `primary` only, so every record is here.
+- No dynamic updates. A record arrives by an edit to the file.
+- No wildcards. A `*` in an owner name is a label spelled `*` and matches nothing else.
+- No DNSSEC. A zone is not signed, and nothing sets the AD bit.
+- No delegation. An NS record below the apex is a refused revision, because answering one
+  needs a referral this build does not send.
+- Nothing acts on the serial. This server reads it and sends it in a negative answer, and no
+  other behavior depends on the number.
+
+## Checking a zone
+
+Read both files before the server does. The argument is the directory, because neither file
+means anything alone:
+
+```bash
+ariadne config validate zones/home-arpa
+```
+
+A zone with one of the two files is refused, and so is a file under `zones/` that is neither
+`zone.toml` nor `records.zone`. What your editor leaves behind is the exception: a name
+starting with `.`, or ending with `~` or `.tmp`, is skipped.
+
+The server checks a revision whole. So one zone that does not read refuses every other change
+in that revision, and the last good configuration keeps serving. Fix that zone, or move it out
+of `zones/`.
+
+## What is refused
+
+A zone this server cannot use is refused whole, and the last good configuration keeps serving.
+The message names the zone. It names the line as well where the fault is on one line, and the
+number of any limit the zone passed.
+
+The apex needs a SOA record and an NS record. Two SOA records, or a SOA anywhere but the apex,
+is refused. A record for a name outside the zone is refused. An NS record below the apex is
+refused.
+
+One name is one alias, so two CNAME records at one name are refused. Other data at the owner
+of a CNAME is refused as well, because a name is an alias or it is data. Records of one name
+and one type with different lifetimes are refused. They travel in one answer, and one answer
+carries one lifetime. Two types at one name keep their own lifetimes.
+
+Two zones cannot have one apex, and that refusal names both directories. One zone under another
+is allowed. With zones for `home.arpa` and `iot.home.arpa`, the longer apex answers every name
+below it.
+
+The limits: 50 zones, 10,000 records in one zone, 50,000 names in one zone, and a chain of 8
+aliases. A `records.zone` file holds 4 MiB at most, and one record's data holds 65,535 bytes.
+The name limit is the one to know about, because a zone names more than it lists. A record for
+`a.b.c.home.arpa` names `b.c.home.arpa` and `c.home.arpa` as well.
+
+[troubleshooting.md](troubleshooting.md) has the refusals you meet most, with what to do about
+them.

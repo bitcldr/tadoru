@@ -161,6 +161,13 @@ pub struct Settings {
     ///
     /// Behind an `Arc` for the reason the table is: a query reads it and copies nothing.
     pub groups: Arc<Groups>,
+    /// The names this server answers for itself
+    /// (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
+    ///
+    /// Compiled where the revision was validated, so a lookup here is a map read and has no
+    /// error case. Behind an `Arc` for the reason the two above are: every clone of the service
+    /// and every query under this revision read one copy of the table.
+    pub zones: Arc<zone::Zones>,
 }
 
 impl Settings {
@@ -362,6 +369,7 @@ impl Default for Settings {
             blocking: Blocking::default(),
             clients: Arc::default(),
             groups: Arc::default(),
+            zones: Arc::default(),
         }
     }
 }
@@ -573,6 +581,22 @@ impl DnsService {
     pub fn with_forwarding(self, forwarding: Forwarding) -> Self {
         let mut settings = self.settings();
         settings.forwarding = forwarding;
+        self.built_with(settings)
+    }
+
+    /// Answer these zones from this server, and forward the rest.
+    ///
+    /// The zones arrive compiled, because the config manager reads the two files of a zone while
+    /// it checks a generation (`04-blocking-and-first-deploy/10-local-zone-lite.md`). A caller
+    /// with no zone leaves this alone: an empty set covers no name, so a name that reaches the
+    /// lookup goes down the path for a name this server does not hold. With no forwarder that is
+    /// NXDOMAIN. With one it is a forwarded query, or REFUSED for a client that cleared RD. The
+    /// blocking test and the two built-in answers run first, so they answer whatever the zones
+    /// hold and whatever they do not.
+    #[must_use]
+    pub fn with_zones(self, zones: Arc<zone::Zones>) -> Self {
+        let mut settings = self.settings();
+        settings.zones = zones;
         self.built_with(settings)
     }
 
@@ -906,11 +930,10 @@ impl DnsService {
     /// afterward must never be able to lose that decision to a timeout that cancels the
     /// future it was carried in. Found by review.
     ///
-    /// Phase 01 answers from two compiled-in names so the transports have
-    /// something to prove themselves against: `example.test`, which holds one
-    /// address, and `big.example.test`, whose answer is too large for a UDP
-    /// datagram. Phase 02 puts the cache and the forwarder here; phase 04 puts
-    /// the zone lookup here.
+    /// The order is the blocking test, then this server's own zones, then the cache and the
+    /// forwarder. A blocked name is blocked whoever holds it, and a name a zone holds is
+    /// answered from that zone rather than asked for outside
+    /// (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
     fn decide<'a>(
         &self,
         request: &Message<'a>,
@@ -965,6 +988,31 @@ impl DnsService {
             );
         }
 
+        // A transfer is refused, whatever the name is. This build serves none, so it declines the
+        // operation as policy, which is what REFUSED means (RFC 1035 section 4.1.1).
+        //
+        // [RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936) section 2.2 recommends
+        // NotAuth(9) instead for a zone the server does not hold. One code for every name is the
+        // choice here, for two reasons. This server holds no transfer of any zone, so "ask the
+        // server that has it" is not the reason it says no. And two codes tell an unauthenticated
+        // client which zones exist, which one code does not. Phase 10 builds transfers, and that
+        // is where the two codes earn their difference.
+        //
+        // It sits with the other protocol refusals above rather than with the zone lookup below,
+        // because review walked the three places it was tried.
+        // Inside the zone lookup, a zone answered NOERROR with its SOA, which reads as "the zone
+        // is here and empty". Above that lookup, a name outside every zone was forwarded, which
+        // sends a transfer request to a forwarder that did not ask for one. Above the zones but
+        // below the blocking test, the canary name and a blocked name answered a transfer request
+        // with an address. A transfer is not a question about a name, so nothing about the name
+        // decides it.
+        if matches!(question.qtype, RecordType::AXFR | RecordType::IXFR) {
+            return (
+                Some(Answer::code(Rcode::REFUSED)),
+                state::telemetry::Policy::Applied,
+            );
+        }
+
         // The switch, ahead of bypass and the lists: an operator who turned blocking off for a
         // while means off for everybody, not off for everybody the file does not already name.
         if self.switch_is_off() {
@@ -996,48 +1044,173 @@ impl DnsService {
         policy: &Arc<Policy>,
     ) -> Answer<'a> {
         let question = &request.questions[0];
-        let (Some(name), Some(big)) = (test_zone_name(), big_zone_name()) else {
-            return Answer::code(Rcode::SERVFAIL);
-        };
-        // A name, not a measurement: whether the answer fits is the writer's
-        // business, not this function's.
-        let is_big_name = question.name == big;
-        if question.name != name && !is_big_name {
-            // Not a name we hold. Ask somebody who might, if we were given
-            // anybody to ask.
-            let Some(forwarder) = policy.forwarder.clone() else {
-                return Answer::code(Rcode::NXDOMAIN);
-            };
+        // A transfer never arrives here: the policy step above refuses it with the other protocol
+        // refusals.
+        match policy.settings.zones.covering(&question.name) {
+            Some(zone) => self.answer_in_zone(request, zone, policy).await,
+            None => self.ask_elsewhere(request, policy).await,
+        }
+    }
 
-            // RD clear means the client wants an answer only from our own data,
-            // and we have none for this name. Forwarding anyway would recurse
-            // on behalf of a client that asked us not to.
-            if !request.flags.recursion_desired() {
-                return Answer::code(Rcode::REFUSED);
+    /// The answer a local zone gives, with a chain of aliases followed.
+    ///
+    /// Every answer here sets AA, the negative ones included. This server holds the zone, so
+    /// the claim is true. It stays set where an alias was chased outside the zone, because AA
+    /// is a claim about the question's name and that name is inside the zone
+    /// (RFC 1035 section 4.1.1).
+    ///
+    /// A negative answer carries a SOA in the authority section, which is what lets a client
+    /// remember it (RFC 2308 section 5). The SOA belongs to the zone that said no, which is not
+    /// always the zone the walk started in: an alias can cross into a second local zone, and
+    /// the second zone is the one that holds the name with nothing on it.
+    ///
+    /// A chain that ends at a name no zone holds answers NXDOMAIN with the aliases still in the
+    /// answer section. The code is about the last name of the chain, and the aliases are true
+    /// whatever the code is.
+    async fn answer_in_zone<'a, 'z>(
+        &self,
+        request: &Message<'a>,
+        zone: &'z zone::Zone,
+        policy: &'z Arc<Policy>,
+    ) -> Answer<'a> {
+        let question = &request.questions[0];
+        // The answer being built: each alias of the chain, and then the records the last name
+        // holds. Empty for the answers with no alias in them, which are most of them.
+        let mut answer: Vec<Record<'a>> = Vec::new();
+        let mut name = question.name.clone();
+        // The zone that holds the name being looked up, which moves when an alias crosses into
+        // another local zone.
+        let mut holder = zone;
+        // One turn per link of the longest chain a revision can hold, plus the turn that finds
+        // the data at the end of it. `config` refuses a longer chain and a loop while it checks
+        // the revision, so the loop below cannot run out inside a published snapshot. It is
+        // bounded anyway, because a query path with an unbounded walk in it is one bad
+        // validation away from a hang.
+        for _ in 0..=zone::MAX_CHAIN {
+            match holder.look_up(&name, question.qtype) {
+                zone::Found::Data(records) => {
+                    answer.extend(records.iter().cloned());
+                    return Answer::authoritative(answer);
+                }
+                // The name is here and holds nothing of this type, which is NOERROR with no
+                // records rather than NXDOMAIN. An empty non-terminal comes back this way too:
+                // `b.home.arpa` exists because `a.b.home.arpa` does, so saying the name does
+                // not exist would deny the name under it as well (RFC 8020).
+                zone::Found::NoData => {
+                    return Answer::denied_locally(Rcode::NOERROR, holder, answer);
+                }
+                zone::Found::Missing => {
+                    return Answer::denied_locally(Rcode::NXDOMAIN, holder, answer);
+                }
+                zone::Found::Alias(alias) => {
+                    let RData::Cname(target) = &alias.rdata else {
+                        // `Found::Alias` is a CNAME record by construction, so this arm is
+                        // unreachable. SERVFAIL rather than a panic, because a query path that
+                        // can panic is a query path a bug can stop.
+                        return Answer::code(Rcode::SERVFAIL);
+                    };
+                    let target = target.clone();
+                    answer.push(alias.clone());
+                    match policy.settings.zones.covering(&target) {
+                        Some(next) => {
+                            holder = next;
+                            name = target;
+                        }
+                        None => {
+                            return self.chase_outside(request, answer, target, policy).await;
+                        }
+                    }
+                }
             }
+        }
+        // A chain longer than the budget, which a checked revision does not hold. SERVFAIL says
+        // this server could not answer, which is true and is what an operator can act on.
+        Answer::code(Rcode::SERVFAIL)
+    }
 
-            let Some(forward) = Request::from_query(request) else {
-                return Answer::code(Rcode::FORMERR);
-            };
-            return self.resolve(&forwarder, &forward, policy).await;
+    /// Follow a local alias whose target no local zone holds.
+    ///
+    /// The chase goes through the ordinary path, which is the cache and then the forwarder. So
+    /// it takes what that path takes: the deadline of the request that caused it, because this
+    /// runs inside the caller's timeout, and the forwarder of the revision the query is being
+    /// answered under. The recursion access list of `11-first-deploy-safety.md` and the
+    /// forwarded suffixes of `12-reverse-forwarding.md` apply here when those features land,
+    /// for the same reason: the chase is an ordinary query and not a path beside one.
+    ///
+    /// One query, not a loop. The forwarder returns the whole chain it followed, so there is no
+    /// hop to count here. The local hops are bounded where the revision is checked.
+    ///
+    /// A client that did not ask for recursion gets the aliases and no chase. So does a client
+    /// on a server with no forwarder, because there is nobody to ask. The aliases are the true
+    /// answer to what was asked either way, and AA says this server owns them.
+    ///
+    /// The row this query logs is the row the chase earned. A query that went out says
+    /// `forwarded`, and a target already remembered says `cache`. Two rows say `local`, and both
+    /// are honest: a chase that nobody answered, because the SERVFAIL was written here, and a
+    /// target the lists block, which carries the blocked policy beside it. A row saying `local`
+    /// for a query that did go out would hide the query. The upstream column stays empty, because
+    /// the resolver returns a message and not the address that gave it (`11-query-log.md` holds
+    /// that task).
+    async fn chase_outside<'a>(
+        &self,
+        request: &Message<'a>,
+        aliases: Vec<Record<'a>>,
+        target: Name<'static>,
+        policy: &Arc<Policy>,
+    ) -> Answer<'a> {
+        let question = &request.questions[0];
+        let Some(forwarder) = policy.forwarder.clone() else {
+            return Answer::authoritative(aliases);
+        };
+        if !request.flags.recursion_desired() {
+            return Answer::authoritative(aliases);
+        }
+        let Some(outside) = Request::from_query(request) else {
+            return Answer::code(Rcode::FORMERR);
+        };
+        // The target's name, and everything else the client asked for: the type, the class and
+        // both DNSSEC bits. A chase that dropped them would ask a different question from the
+        // one it is answering.
+        let outside = Request {
+            question: Question {
+                name: target,
+                qtype: question.qtype,
+                qclass: question.qclass,
+            },
+            ..outside
+        };
+        let chased = self.resolve(&forwarder, &outside, policy).await;
+        Answer {
+            rcode: chased.rcode,
+            records: aliases.into_iter().chain(chased.records).collect(),
+            // The authority section of the chased answer, so a negative one stays worth
+            // remembering downstream. It is the external zone's SOA and not this server's,
+            // which is what the name in it says.
+            authorities: chased.authorities,
+            // Still true about the question's name, whoever answered for the target.
+            authoritative: true,
+            ..chased
+        }
+    }
+
+    /// Ask somebody else for a name no local zone holds.
+    async fn ask_elsewhere<'a>(&self, request: &Message<'a>, policy: &Arc<Policy>) -> Answer<'a> {
+        // Not a name we hold. Ask somebody who might, if we were given anybody to ask.
+        let Some(forwarder) = policy.forwarder.clone() else {
+            return Answer::code(Rcode::NXDOMAIN);
+        };
+
+        // RD clear means the client wants an answer only from our own data, and we have none
+        // for this name. Forwarding anyway would recurse on behalf of a client that asked us
+        // not to.
+        if !request.flags.recursion_desired() {
+            return Answer::code(Rcode::REFUSED);
         }
 
-        if question.qtype != RecordType::A {
-            // The name exists but holds no record of this type. That is NOERROR
-            // with no answers, not NXDOMAIN.
-            return Answer::authoritative(Vec::new());
-        }
-
-        if is_big_name {
-            return Answer::authoritative(big_answer(big));
-        }
-
-        Answer::authoritative(vec![Record {
-            name,
-            class: Class::IN,
-            ttl: Ttl::new(300).unwrap_or(Ttl::ZERO),
-            rdata: RData::A([127, 0, 0, 1].into()),
-        }])
+        let Some(forward) = Request::from_query(request) else {
+            return Answer::code(Rcode::FORMERR);
+        };
+        self.resolve(&forwarder, &forward, policy).await
     }
 
     /// Whether blocking is off right now.
@@ -2399,18 +2572,11 @@ impl<'a> Answer<'a> {
         // here rather than by the caller, so no caller can forget the override
         // (`07-regex-rules.md`).
         let answer = hit.answer(group_answer);
-        // A transfer is refused whatever the mode says. This server holds no zone for the name, so
-        // it has nothing to transfer, and REFUSED is what a server says about a transfer it does not
-        // serve.
-        if matches!(question.qtype, RecordType::AXFR | RecordType::IXFR) {
-            return Self {
-                source: Source::Blocked,
-                // A refused transfer is still a blocked query, so its row says which rule refused
-                // it. The early return used to drop that. Found by review.
-                blocked,
-                ..Self::code(Rcode::REFUSED)
-            };
-        }
+        // No transfer arrives here. The policy step refuses one above the blocking test, for every
+        // name, so nothing about the lists decides it. A branch here used to answer the refusal and
+        // attribute it to the rule, which said the lists refused the transfer. They did not.
+        // Found by review.
+
         // A TXT question about a blocked name explains itself, whatever the mode says for every
         // other type. This runs ahead of the mode below, so `nxdomain` does not hide the report
         // (`04-blocking-responses.md`).
@@ -2479,6 +2645,24 @@ impl<'a> Answer<'a> {
         }
     }
 
+    /// A negative answer out of a local zone: NODATA or NXDOMAIN, with the zone's SOA.
+    ///
+    /// The SOA is what lets a client remember the answer (RFC 2308 section 5), and its lifetime
+    /// is the smaller of the record's own TTL and the SOA's minimum field, which the zone
+    /// decides. `records` is the alias chain that led here. It is empty for most negative
+    /// answers, and it is not for one that followed an alias to a name with nothing on it.
+    ///
+    /// Nothing is cacheable, for the reason a positive local answer is not: the zone is in
+    /// memory, so the cache has nothing to save.
+    fn denied_locally(rcode: Rcode, zone: &zone::Zone, records: Vec<Record<'a>>) -> Self {
+        Self {
+            records,
+            authorities: vec![zone.negative_soa()],
+            authoritative: true,
+            ..Self::code(rcode)
+        }
+    }
+
     fn authoritative(records: Vec<Record<'a>>) -> Self {
         Self {
             rcode: Rcode::NOERROR,
@@ -2495,48 +2679,6 @@ impl<'a> Answer<'a> {
             blocked: None,
         }
     }
-}
-
-/// The name this phase answers for: `example.test`.
-///
-/// Built by parsing its wire form, because `Name` has no way to be built from
-/// text yet. Phase 09 needs that for zone files and will add it.
-fn test_zone_name() -> Option<Name<'static>> {
-    const WIRE: &[u8] = b"\x07example\x04test\x00";
-    Name::parse(WIRE, 0).ok().map(|(name, _)| name.into_owned())
-}
-
-/// A name whose answer does not fit a UDP datagram: `big.example.test`.
-///
-/// The phase has to show a truncated answer on the wire, and one A record
-/// cannot do it: at about fifty bytes it is far inside the 512 byte floor that
-/// RFC 6891 section 6.2.5 sets. So this name exists purely to be too large.
-///
-/// Phase 02 replaces the whole routing stub with a cache and a forwarder, and
-/// this goes with it.
-fn big_zone_name() -> Option<Name<'static>> {
-    const WIRE: &[u8] = b"\x03big\x07example\x04test\x00";
-    Name::parse(WIRE, 0).ok().map(|(name, _)| name.into_owned())
-}
-
-/// How many addresses `big.example.test` holds.
-///
-/// Each record costs sixteen bytes once its owner name is a pointer, so this is
-/// about two kilobytes: over the 1232 byte default, and well over the 512 byte
-/// floor. One name, one type, one class, so it is a single record set, and the
-/// writer drops a set whole rather than in part.
-const BIG_ANSWER_RECORDS: u8 = 120;
-
-/// The addresses of `big.example.test`, all in 10.0.0.0/24.
-fn big_answer(owner: Name<'static>) -> Vec<Record<'static>> {
-    (1..=BIG_ANSWER_RECORDS)
-        .map(|last| Record {
-            name: owner.clone(),
-            class: Class::IN,
-            ttl: Ttl::new(300).unwrap_or(Ttl::ZERO),
-            rdata: RData::A([10, 0, 0, last].into()),
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -2637,8 +2779,72 @@ mod tests {
             max_udp_payload: server_limit,
             ..context(transport)
         };
-        let response = DnsService::new().handle(query, ctx, &mut out).await;
+        let service = DnsService::new();
+        service.reload(
+            1,
+            Settings {
+                zones: zoned(),
+                ..Settings::default()
+            },
+        );
+        let response = service.handle(query, ctx, &mut out).await;
         (response, out)
+    }
+
+    /// How many addresses `big.example.test` holds.
+    ///
+    /// Each record costs sixteen bytes once its owner name is a pointer, so this is about two
+    /// kilobytes: over the 1232 byte default, and well over the 512 byte floor. One name, one
+    /// type, one class, so it is a single record set, and the writer drops a set whole rather
+    /// than in part.
+    const BIG_ANSWER_RECORDS: u8 = 120;
+
+    /// The zone the tests answer from: `example.test`.
+    ///
+    /// A real zone, read from a master file the way a revision reads one. Phase 01 held two
+    /// compiled-in names here instead, because there was no zone to read them out of.
+    ///
+    /// It holds what the tests need. The apex has one address. `big` has enough of them that
+    /// the answer does not fit a UDP datagram, which is what the truncation tests are about.
+    /// `files` is an alias inside the zone, `away` is one that leaves it, and `a.b` makes
+    /// `b.example.test` a name that exists with nothing on it.
+    ///
+    /// The apex address is not `127.0.0.1`, which is what the deleted phase-01 stub answered
+    /// with. A test asserting that address passes on a server that grew a compiled-in answer
+    /// back, and it is the zone being read that these tests are about. Found by review.
+    fn zoned() -> Arc<zone::Zones> {
+        let mut text = String::from(
+            "$TTL 300\n\
+             @     IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+             @     IN NS  ns.example.test.\n\
+             @     IN A   192.168.1.1\n\
+             ns    IN A   192.168.1.1\n\
+             nas   IN A   192.168.1.10\n\
+             nas   IN AAAA 2001:db8::10\n\
+             files IN CNAME nas\n\
+             away  IN CNAME outside.example.com.\n\
+             a.b   IN TXT \"so b.example.test is a name with nothing on it\"\n",
+        );
+        for last in 1..=BIG_ANSWER_RECORDS {
+            text.push_str(&format!("big IN A 10.0.0.{last}\n"));
+        }
+        zones_from(&[("example-test", "example.test.", &text)])
+    }
+
+    /// One `Zones` from a master file per zone, as the directory name, the apex and the text.
+    fn zones_from(each: &[(&str, &str, &str)]) -> Arc<zone::Zones> {
+        let read = each
+            .iter()
+            .map(|(id, apex, text)| {
+                zone::Zone::read(
+                    zone::ZoneId::new(id).expect("an id this test wrote"),
+                    Name::from_text(apex).expect("a name this test wrote"),
+                    text,
+                )
+                .expect("a zone this test wrote")
+            })
+            .collect();
+        Arc::new(zone::Zones::new(read).expect("zones this test wrote"))
     }
 
     /// The observed part of an identity is the three things about the sender,
@@ -2786,7 +2992,423 @@ mod tests {
         assert!(message.flags.authoritative());
         assert_eq!(message.rcode(), Rcode::NOERROR);
         assert_eq!(message.answers.len(), 1);
+        assert!(
+            matches!(
+                message.answers[0].rdata,
+                RData::A(address) if address == std::net::Ipv4Addr::new(192, 168, 1, 1)
+            ),
+            "the apex address the master file states"
+        );
         assert_eq!(message.questions, Message::parse(&query).unwrap().questions);
+    }
+
+    /// A service answering from these zones, and forwarding to these upstreams.
+    ///
+    /// An empty upstream list is a server with no forwarder, which is what the tests of a name
+    /// outside every zone need.
+    fn serving(zones: Arc<zone::Zones>, upstreams: Vec<Upstream>) -> DnsService {
+        let service = DnsService::new().with_upstreams(upstreams);
+        let settings = Settings {
+            zones,
+            ..settings_of(&service)
+        };
+        service.built_with(settings)
+    }
+
+    /// The defaults with the test zone in them.
+    ///
+    /// For a test that changes one field and spells the rest. `Settings::default()` holds no
+    /// zone, so a test that asked for `example.test` under it lost the answer it was about.
+    fn zoned_settings() -> Settings {
+        Settings {
+            zones: zoned(),
+            ..Settings::default()
+        }
+    }
+
+    /// The SOA of the zone that said no, with the negative lifetime rather than its own TTL.
+    ///
+    /// [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 3 puts it in the
+    /// authority section of both negative answers, which is what a resolver caches the denial
+    /// against. This zone states a TTL of 300 and a minimum of 60, so 60 is the number that
+    /// proves the pipeline sends the smaller of the two.
+    #[tokio::test]
+    async fn a_negative_answer_carries_the_soa_of_the_zone_that_denied_it() {
+        let zones = zones_from(&[(
+            "example-test",
+            "example.test.",
+            "$TTL 300\n\
+             @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 60 )\n\
+             @   IN NS  ns.example.test.\n\
+             nas IN A   192.168.1.10\n",
+        )]);
+        let service = serving(zones, Vec::new());
+
+        for (name, qtype, rcode) in [
+            (
+                b"\x07nothing\x07example\x04test\x00".as_slice(),
+                RecordType::A,
+                Rcode::NXDOMAIN,
+            ),
+            (
+                b"\x03nas\x07example\x04test\x00".as_slice(),
+                RecordType::MX,
+                Rcode::NOERROR,
+            ),
+        ] {
+            let message = answer_from(&service, &query_for(name, qtype)).await;
+
+            assert_eq!(message.rcode(), rcode);
+            assert!(message.answers.is_empty(), "{rcode:?} answers with nothing");
+            assert!(message.flags.authoritative(), "{rcode:?} is our own answer");
+            assert_eq!(message.authorities.len(), 1, "{rcode:?} carries one record");
+            let soa = &message.authorities[0];
+            assert_eq!(soa.name.to_string(), "example.test.", "{rcode:?}");
+            assert!(matches!(soa.rdata, RData::Soa(_)), "{rcode:?}");
+            assert_eq!(soa.ttl.seconds(), 60, "{rcode:?} takes the smaller number");
+        }
+    }
+
+    /// A name that exists because something is under it is NODATA, not NXDOMAIN.
+    ///
+    /// `a.b.example.test` makes `b.example.test` a name with no records on it, which [RFC
+    /// 1034](https://datatracker.ietf.org/doc/html/rfc1034) section 4.3.2 answers NOERROR. A
+    /// resolver told NXDOMAIN caches the denial for the whole subtree and stops asking for
+    /// `a.b.example.test` as well.
+    #[tokio::test]
+    async fn an_empty_non_terminal_is_nodata_rather_than_nxdomain() {
+        let service = serving(zoned(), Vec::new());
+        let query = query_for(b"\x01b\x07example\x04test\x00", RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert!(message.answers.is_empty());
+        assert_eq!(message.authorities.len(), 1, "the SOA is still there");
+        assert_eq!(message.authorities[0].name.to_string(), "example.test.");
+        assert!(matches!(message.authorities[0].rdata, RData::Soa(_)));
+    }
+
+    /// A question for the alias itself is answered with the alias and nothing else.
+    ///
+    /// Chasing it would answer a question the client did not ask: `dig files.example.test
+    /// CNAME` wants the alias, and the target's address belongs to the question for the target.
+    #[tokio::test]
+    async fn a_cname_question_at_a_local_alias_is_answered_with_the_alias() {
+        let service = serving(zoned(), Vec::new());
+        let query = query_for(b"\x05files\x07example\x04test\x00", RecordType::CNAME);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(message.answers.len(), 1, "the alias, and no target record");
+        assert_eq!(message.answers[0].record_type(), RecordType::CNAME);
+        assert!(matches!(
+            &message.answers[0].rdata,
+            RData::Cname(target) if target.to_string() == "nas.example.test."
+        ));
+        assert!(message.flags.authoritative());
+    }
+
+    /// An alias inside the zone is followed here, and both records are in one answer.
+    ///
+    /// A client that got the CNAME alone would ask again for the target, which doubles the
+    /// queries for every alias an operator writes.
+    #[tokio::test]
+    async fn a_local_alias_is_chased_inside_the_zone() {
+        let service = serving(zoned(), Vec::new());
+        let query = query_for(b"\x05files\x07example\x04test\x00", RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(message.answers.len(), 2, "the alias, then the address");
+        assert_eq!(message.answers[0].record_type(), RecordType::CNAME);
+        assert_eq!(message.answers[0].name.to_string(), "files.example.test.");
+        assert_eq!(message.answers[1].name.to_string(), "nas.example.test.");
+        assert!(matches!(
+            message.answers[1].rdata,
+            RData::A(address) if address == std::net::Ipv4Addr::new(192, 168, 1, 10)
+        ));
+        assert!(message.flags.authoritative());
+    }
+
+    /// An alias leaving the zone is resolved, and the answer stays authoritative.
+    ///
+    /// The AA bit is about the question, and the question named a name this server holds. A
+    /// server that cleared it would make every alias out of the zone look like a forwarded
+    /// answer to the client.
+    #[tokio::test]
+    async fn an_alias_that_leaves_the_zone_is_chased_with_aa_still_set() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 7]).await;
+        let service = serving(zoned(), vec![upstream]);
+        let query = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "the target was asked for");
+        assert_eq!(message.answers.len(), 2, "the local alias, then the answer");
+        assert_eq!(message.answers[0].record_type(), RecordType::CNAME);
+        assert_eq!(message.answers[1].name.to_string(), "outside.example.com.");
+        assert!(
+            matches!(
+                message.answers[1].rdata,
+                RData::A(address) if address == std::net::Ipv4Addr::new(203, 0, 113, 7)
+            ),
+            "the address the forwarder answered with"
+        );
+        assert!(message.flags.authoritative(), "the question was ours");
+    }
+
+    /// A client that cleared RD gets the alias and no chase.
+    ///
+    /// RD clear asks for this server's own data. Following the alias off the zone would
+    /// recurse for a client that asked us not to, so the answer stops at the CNAME.
+    #[tokio::test]
+    async fn an_alias_that_leaves_the_zone_is_not_chased_without_rd() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 7]).await;
+        let service = serving(zoned(), vec![upstream]);
+        let mut query = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
+        query[2] &= !0x01; // clear RD
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(asked.load(Ordering::Relaxed), 0, "nothing went out");
+        assert_eq!(message.answers.len(), 1);
+        assert_eq!(message.answers[0].record_type(), RecordType::CNAME);
+        assert!(message.flags.authoritative());
+    }
+
+    /// With no forwarder, an alias out of the zone answers the alias alone.
+    ///
+    /// The alternative is SERVFAIL, which throws away a record this server does hold. A client
+    /// that wants the target can ask another server for it.
+    #[tokio::test]
+    async fn with_no_forwarder_an_alias_that_leaves_the_zone_answers_the_alias() {
+        let service = serving(zoned(), Vec::new());
+        let query = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(message.answers.len(), 1);
+        assert_eq!(message.answers[0].record_type(), RecordType::CNAME);
+        assert!(matches!(
+            &message.answers[0].rdata,
+            RData::Cname(target) if target.to_string() == "outside.example.com."
+        ));
+    }
+
+    /// A chase does not let a query outlive the deadline of the query that caused it.
+    ///
+    /// The chase runs inside the caller's timeout, so a target that never answers costs the
+    /// deadline and not more. A chase that took a timeout of its own would double the wait a
+    /// client sees, and a client that gave up already is a client this server answers into
+    /// nowhere.
+    ///
+    /// The silent upstream counts what it is asked. Without that count, a chase that never
+    /// started would pass this test by being fast. What is measured is the wait the client
+    /// sees. The forward task behind it is detached and outlives the answer by design, which
+    /// is how a late reply still reaches the cache.
+    #[tokio::test]
+    async fn a_chase_inherits_the_deadline() {
+        // A bound socket that reads and never replies, so the chase spends the whole deadline.
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let dead = Upstream::udp([socket.local_addr().unwrap()]);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while socket.recv_from(&mut buffer).await.is_ok() {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        let deadline = Duration::from_millis(200);
+        let service = serving(zoned(), vec![dead]).with_deadline(deadline);
+        // Every other timer far above the window below, so the window proves which one fired.
+        // Review pointed out that a SERVFAIL from any timer between one deadline and three passes
+        // the assertions, and the resolver carries two of its own: the attempt timeout and the
+        // resolution deadline. Both are five seconds here.
+        let mut settings = service.settings();
+        settings.forwarding.resolution = Resolution::new(
+            resolver::UpstreamClient::new().with_timeout(Duration::from_secs(5)),
+            resolver::RetryPolicy {
+                deadline: Duration::from_secs(5),
+                ..resolver::RetryPolicy::default()
+            },
+        );
+        let service = service.built_with(settings);
+        let query = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
+
+        let started = std::time::Instant::now();
+        let message = answer_from(&service, &query).await;
+        let spent = started.elapsed();
+
+        assert_eq!(
+            message.rcode(),
+            Rcode::SERVFAIL,
+            "nobody answered the target"
+        );
+        assert!(asked.load(Ordering::Relaxed) > 0, "the chase did go out");
+        assert!(
+            spent >= deadline,
+            "the chase spent {spent:?}, so it did not wait for the target at all"
+        );
+        assert!(
+            spent < deadline * 3,
+            "the chase spent {spent:?} against a {deadline:?} deadline"
+        );
+    }
+
+    /// A transfer is refused, inside a local zone, outside every one of them, and at a name this
+    /// server answers from a table.
+    ///
+    /// This build serves no transfer, and [RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936)
+    /// section 6.1 tells a server in that position to say REFUSED. All three names are here
+    /// because each had its own wrong answer while the test moved up the pipeline. Inside a zone,
+    /// `AXFR` found no record of that type and answered NOERROR with the zone's SOA, which reads
+    /// as an empty zone. Outside every zone it went to the forwarder, which is a transfer request
+    /// sent to a server that did not ask for one. The canary answered NXDOMAIN, because the
+    /// built-in answers sit inside the blocking test and ran first. The upstream counts what it is
+    /// asked, so a forwarded transfer fails this test.
+    #[tokio::test]
+    async fn a_transfer_is_refused_wherever_the_name_is() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 7]).await;
+        let service = serving(zoned(), vec![upstream]);
+
+        for name in [
+            b"\x07example\x04test\x00".as_slice(),
+            b"\x07example\x03com\x00".as_slice(),
+            // Mozilla's canary domain, which the blocking test answers from a table.
+            b"\x13use-application-dns\x03net\x00".as_slice(),
+        ] {
+            for qtype in [RecordType::AXFR, RecordType::IXFR] {
+                let query = query_for(name, qtype);
+
+                let message = answer_from(&service, &query).await;
+
+                assert_eq!(message.rcode(), Rcode::REFUSED, "{qtype:?}");
+                assert!(message.answers.is_empty(), "{qtype:?} answers nothing");
+                assert!(
+                    message.authorities.is_empty(),
+                    "{qtype:?} carries no SOA either, because it is not a denial"
+                );
+            }
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 0, "nothing went upstream");
+    }
+
+    /// A chain that ends in a second local zone carries that zone's SOA, not the first one's.
+    ///
+    /// The walk started in `example.test` and the name that does not exist is in
+    /// `iot.example.test`. A resolver caches the denial against the SOA it is given, so the
+    /// wrong SOA makes it remember the denial under the wrong zone. The two minimums differ
+    /// here, so the lifetime alone says which zone answered.
+    #[tokio::test]
+    async fn a_chain_into_a_second_zone_carries_that_zones_soa() {
+        let zones = zones_from(&[
+            (
+                "example-test",
+                "example.test.",
+                "$TTL 300\n\
+                 @    IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                 @    IN NS  ns.example.test.\n\
+                 lamp IN CNAME bulb.iot.example.test.\n",
+            ),
+            (
+                "iot-example-test",
+                "iot.example.test.",
+                "$TTL 300\n\
+                 @   IN SOA ns.iot.example.test. admin.example.test. ( 1 3600 600 604800 45 )\n\
+                 @   IN NS  ns.example.test.\n\
+                 hub IN A   10.0.0.3\n",
+            ),
+        ]);
+        let service = serving(zones, Vec::new());
+        let query = query_for(b"\x04lamp\x07example\x04test\x00", RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+        assert_eq!(message.answers.len(), 1, "the alias the walk collected");
+        assert_eq!(message.authorities.len(), 1);
+        let soa = &message.authorities[0];
+        assert_eq!(soa.name.to_string(), "iot.example.test.", "the inner zone");
+        assert_eq!(soa.ttl.seconds(), 45, "and its own negative lifetime");
+    }
+
+    /// A chain that ends at a name the zone does not hold is NXDOMAIN, with the aliases kept.
+    ///
+    /// [RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034) section 4.3.2 keeps what the
+    /// walk collected: the client learns the alias, and the code says the target is not there.
+    #[tokio::test]
+    async fn a_chain_that_ends_at_a_missing_name_is_nxdomain_with_the_aliases() {
+        let zones = zones_from(&[(
+            "example-test",
+            "example.test.",
+            "$TTL 300\n\
+             @    IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+             @    IN NS  ns.example.test.\n\
+             gone IN CNAME nowhere\n",
+        )]);
+        let service = serving(zones, Vec::new());
+        let query = query_for(b"\x04gone\x07example\x04test\x00", RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+        assert_eq!(message.answers.len(), 1, "the alias the walk collected");
+        assert_eq!(message.answers[0].record_type(), RecordType::CNAME);
+        assert_eq!(message.authorities.len(), 1, "and the SOA that denied it");
+    }
+
+    /// Two zones, one under the other, and the longer apex answers.
+    ///
+    /// An operator who carves `iot.example.test` out of `example.test` means the carved zone to
+    /// own its names. The shorter apex answering would make the inner zone unreachable.
+    ///
+    /// Both orders of the list are asked, because a lookup that took the first covering zone it
+    /// met would pass one order and fail the other. Nothing promises which order a directory
+    /// walk gives a revision.
+    #[tokio::test]
+    async fn the_longest_apex_answers() {
+        const OUTER: (&str, &str, &str) = (
+            "example-test",
+            "example.test.",
+            "$TTL 300\n\
+             @      IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+             @      IN NS  ns.example.test.\n\
+             lamp.iot IN A 10.0.0.1\n",
+        );
+        const INNER: (&str, &str, &str) = (
+            "iot-example-test",
+            "iot.example.test.",
+            "$TTL 300\n\
+             @    IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+             @    IN NS  ns.example.test.\n\
+             lamp IN A 10.0.0.2\n",
+        );
+
+        for (label, each) in [
+            ("outer first", [OUTER, INNER]),
+            ("inner first", [INNER, OUTER]),
+        ] {
+            let service = serving(zones_from(&each), Vec::new());
+            let query = query_for(b"\x04lamp\x03iot\x07example\x04test\x00", RecordType::A);
+
+            let message = answer_from(&service, &query).await;
+
+            assert_eq!(message.answers.len(), 1, "{label}");
+            assert!(
+                matches!(
+                    message.answers[0].rdata,
+                    RData::A(address) if address == std::net::Ipv4Addr::new(10, 0, 0, 2)
+                ),
+                "{label}: the inner zone answered, not the outer one"
+            );
+        }
     }
 
     /// One set of rules, from the names it blocks and the names it allows.
@@ -2867,6 +3489,9 @@ mod tests {
                     },
                     Vec::new(),
                 )),
+                // The same zone every other test answers from, so a test can put a name this
+                // server holds against a rule that blocks it (`10-local-zone-lite.md`).
+                zones: zoned(),
                 ..Settings::default()
             },
         );
@@ -2957,6 +3582,7 @@ mod tests {
                 },
                 clients: Arc::new(clients),
                 groups: Arc::new(Groups::new(Group::default(), written)),
+                zones: zoned(),
                 ..Settings::default()
             },
         );
@@ -3193,7 +3819,7 @@ mod tests {
             assert_eq!(reached.rcode(), Rcode::NOERROR, "{client}");
             assert_eq!(
                 reached.answers[0].rdata,
-                RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+                RData::A(std::net::Ipv4Addr::new(192, 168, 1, 1)),
                 "{client}"
             );
         }
@@ -3896,79 +4522,11 @@ mod tests {
         assert_eq!(rows[0].policy, state::telemetry::Policy::Applied);
     }
 
-    /// A refused transfer is still a blocked query, so its row names the rule.
-    ///
-    /// The response code alone cannot see this. The early return that writes the refusal
-    /// dropped the row metadata once, and every assertion on the message still passed.
-    /// Found by review, which is why this test reads the answer rather than the bytes.
-    #[test]
-    fn a_refused_transfer_names_the_rule_it_broke_on() {
-        let id = blocklist::SourceId::new("ours").expect("an id");
-        for qtype in [RecordType::AXFR, RecordType::IXFR] {
-            let query = query_for(b"\x03ads\x07example\x03com\x00", qtype);
-            let message = Message::parse(&query).expect("a query").into_owned();
-            let matched = Hit::Name(blocklist::Matched {
-                origin: blocklist::Origin::Source(&id),
-                name: b"\x03com\x07example\x03ads",
-                subtree: true,
-            });
-
-            let answer = Answer::blocked(
-                &message.questions[0],
-                &matched,
-                true,
-                true,
-                ariadne_core::Blocked::default(),
-                BLOCKED_TTL,
-                true,
-            );
-            assert_eq!(answer.rcode, Rcode::REFUSED);
-            assert_eq!(
-                answer.source,
-                Source::Blocked,
-                "the row says what decided it"
-            );
-            assert_eq!(
-                answer.blocked,
-                Some(Blocked {
-                    origin: state::telemetry::Origin::Source,
-                    list: Some("ours".to_string()),
-                    rule: Some("*.ads.example.com".to_string()),
-                    // The question's own name matched, so there is no chain to report.
-                    name: None,
-                    chain: None,
-                }),
-                "a refused transfer's row names the list and the rule"
-            );
-
-            // And with names off, the rule goes and the list stays.
-            let quiet = Answer::blocked(
-                &message.questions[0],
-                &matched,
-                true,
-                false,
-                ariadne_core::Blocked::default(),
-                BLOCKED_TTL,
-                true,
-            );
-            assert_eq!(
-                quiet.blocked,
-                Some(Blocked {
-                    origin: state::telemetry::Origin::Source,
-                    list: Some("ours".to_string()),
-                    rule: None,
-                    name: None,
-                    chain: None,
-                })
-            );
-        }
-    }
-
     /// Each of the four modes answers the way `04-blocking-responses.md` says.
     ///
     /// `Answer::blocked` is a pure function of its arguments, so this holds it to the per-type
-    /// table directly rather than through the whole pipeline. A zone transfer stays refused
-    /// whatever the mode is, because this server holds no zone to transfer either way. The report
+    /// table directly rather than through the whole pipeline. A transfer is not in the table,
+    /// because the policy step refuses one before the blocking test reads a list. The report
     /// is off throughout, because `the_txt_report_explains_the_block` is where that is tested,
     /// and this table is what a TXT question falls through to where it is.
     #[test]
@@ -4080,19 +4638,6 @@ mod tests {
             any.records.iter().map(|r| &r.rdata).collect::<Vec<_>>(),
             vec![&RData::A(four), &RData::Aaaa(six)]
         );
-
-        // A transfer is refused whatever the mode is, because there is no zone either way.
-        for qtype in [RecordType::AXFR, RecordType::IXFR] {
-            for mode in [
-                ariadne_core::Blocked::Zero,
-                ariadne_core::Blocked::NoData,
-                ariadne_core::Blocked::NxDomain,
-                ariadne_core::Blocked::Both(four, six),
-            ] {
-                let answer = query_of(name, qtype, mode);
-                assert_eq!(answer.rcode, Rcode::REFUSED, "{qtype:?} {mode:?}");
-            }
-        }
     }
 
     /// The TXT report explains a block, and it does so ahead of the mode below it.
@@ -4324,7 +4869,7 @@ mod tests {
         let trusted = answer_as(&service, &query, "192.0.2.11").await;
         assert_eq!(
             trusted.answers[0].rdata,
-            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            RData::A(std::net::Ipv4Addr::new(192, 168, 1, 1)),
             "a group that names no source was blocked by another group's source"
         );
     }
@@ -4355,7 +4900,7 @@ mod tests {
         .await;
         assert_eq!(
             message.answers[0].rdata,
-            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            RData::A(std::net::Ipv4Addr::new(192, 168, 1, 1)),
             "three rules blocked a name for a group that tests nothing"
         );
 
@@ -4388,7 +4933,7 @@ mod tests {
         .await;
         assert_eq!(
             allowed.answers[0].rdata,
-            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            RData::A(std::net::Ipv4Addr::new(192, 168, 1, 1)),
             "a baseline block beat the group's allow entry"
         );
 
@@ -4575,7 +5120,7 @@ mod tests {
         .await;
         assert_eq!(
             allowed.answers[0].rdata,
-            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            RData::A(std::net::Ipv4Addr::new(192, 168, 1, 1)),
             "the list block beat the allow pattern"
         );
 
@@ -4620,7 +5165,7 @@ mod tests {
         let four = answer_as(&service, &query_for(name, RecordType::A), "192.0.2.10").await;
         assert_eq!(
             four.answers[0].rdata,
-            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            RData::A(std::net::Ipv4Addr::new(192, 168, 1, 1)),
             "a rule for AAAA blocked an A query"
         );
     }
@@ -4649,7 +5194,7 @@ mod tests {
         .await;
         assert_eq!(
             inside.answers[0].rdata,
-            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            RData::A(std::net::Ipv4Addr::new(192, 168, 1, 1)),
             "the one name the garden allows was blocked"
         );
 
@@ -4780,7 +5325,7 @@ mod tests {
         .await;
         assert_eq!(
             allowed.answers[0].rdata,
-            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            RData::A(std::net::Ipv4Addr::new(192, 168, 1, 1)),
             "the baseline block beat the allow pattern"
         );
     }
@@ -4860,7 +5405,7 @@ mod tests {
         let global = answer_as(&of(blocklist::Exceptions::Global), &query, "192.0.2.10").await;
         assert_eq!(
             global.answers[0].rdata,
-            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            RData::A(std::net::Ipv4Addr::new(192, 168, 1, 1)),
             "a global exception did not stop the pattern"
         );
 
@@ -5006,7 +5551,7 @@ mod tests {
         let off = answer_as(&service, &query, "192.0.2.10").await;
         assert_eq!(
             off.answers[0].rdata,
-            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            RData::A(std::net::Ipv4Addr::new(192, 168, 1, 1)),
             "a group that tests nothing tested a pattern"
         );
         let rows = wait_for_rows(&telemetry.store, 1);
@@ -5039,7 +5584,7 @@ mod tests {
         let bypassed = answer_as(&service, &query, "192.0.2.10").await;
         assert_eq!(
             bypassed.answers[0].rdata,
-            RData::A(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            RData::A(std::net::Ipv4Addr::new(192, 168, 1, 1)),
             "a bypassed client was blocked by a pattern"
         );
         let rows = wait_for_rows(&telemetry.store, 2);
@@ -5426,6 +5971,9 @@ mod tests {
                     },
                     Vec::new(),
                 )),
+                // The same zone every other test answers from, so a test can put a name this
+                // server holds against a rule that blocks it (`10-local-zone-lite.md`).
+                zones: zoned(),
                 ..Settings::default()
             },
         );
@@ -6515,8 +7063,11 @@ mod tests {
     }
 
     /// Answer twice through one service, so the second query meets the cache.
+    ///
+    /// Holding the test zone, because the tests here divide into names this server owns and
+    /// names it forwards, and a helper without the zone can only test the second kind.
     async fn answer_twice(query: &[u8], upstreams: Vec<Upstream>) -> (Vec<u8>, Vec<u8>) {
-        let service = DnsService::new().with_upstreams(upstreams);
+        let service = serving(zoned(), upstreams);
         let mut first = Vec::new();
         service
             .handle(query, context(Transport::Udp), &mut first)
@@ -6550,10 +7101,10 @@ mod tests {
         Upstream::udp([local])
     }
 
+    /// One answer from a server that holds the test zone and forwards the rest.
     async fn answer_forwarding(query: &[u8], upstreams: Vec<Upstream>) -> (Response, Vec<u8>) {
         let mut out = Vec::new();
-        let response = DnsService::new()
-            .with_upstreams(upstreams)
+        let response = serving(zoned(), upstreams)
             .handle(query, context(Transport::Udp), &mut out)
             .await;
         (response, out)
@@ -6614,7 +7165,7 @@ mod tests {
 
         let message = Message::parse(&out).unwrap();
         assert!(message.flags.authoritative(), "this one is ours");
-        assert_eq!(message.answers[0].rdata, RData::A([127, 0, 0, 1].into()));
+        assert_eq!(message.answers[0].rdata, RData::A([192, 168, 1, 1].into()));
     }
 
     /// RD clear asks for an answer from our own data only. Forwarding anyway
@@ -7909,7 +8460,7 @@ mod tests {
     async fn an_answered_query_becomes_a_row() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
-        let service = DnsService::new().with_query_log(telemetry.log.clone());
+        let service = serving(zoned(), Vec::new()).with_query_log(telemetry.log.clone());
 
         let query = query_for(b"\x07example\x04test\x00", RecordType::A);
         let mut out = Vec::new();
@@ -7941,7 +8492,7 @@ mod tests {
     async fn a_query_that_is_dropped_becomes_no_row() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
-        let service = DnsService::new().with_query_log(telemetry.log.clone());
+        let service = serving(zoned(), Vec::new()).with_query_log(telemetry.log.clone());
 
         let mut out = Vec::new();
         let response = service
@@ -7964,7 +8515,7 @@ mod tests {
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
                 store_names: false,
-                ..Settings::default()
+                ..zoned_settings()
             });
 
         let query = query_for(b"\x07example\x04test\x00", RecordType::A);
@@ -7990,7 +8541,7 @@ mod tests {
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
                 store_clients: false,
-                ..Settings::default()
+                ..zoned_settings()
             });
 
         let query = query_for(b"\x07example\x04test\x00", RecordType::A);
@@ -8018,7 +8569,7 @@ mod tests {
             .built_with(Settings {
                 store_clients: false,
                 clients: Arc::new(named("kids-tablet", "192.0.2.1")),
-                ..Settings::default()
+                ..zoned_settings()
             });
 
         let query = query_for(b"\x07example\x04test\x00", RecordType::A);
@@ -8041,7 +8592,7 @@ mod tests {
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
                 clients: Arc::new(named("kids-tablet", "192.0.2.1")),
-                ..Settings::default()
+                ..zoned_settings()
             });
 
         let query = query_for(b"\x07example\x04test\x00", RecordType::A);
@@ -8064,7 +8615,7 @@ mod tests {
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
                 clients: Arc::new(named("office", "198.51.100.7")),
-                ..Settings::default()
+                ..zoned_settings()
             });
 
         let query = query_for(b"\x07example\x04test\x00", RecordType::A);
@@ -8083,7 +8634,7 @@ mod tests {
     async fn turning_a_switch_off_applies_to_the_next_query() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
-        let service = DnsService::new().with_query_log(telemetry.log.clone());
+        let service = serving(zoned(), Vec::new()).with_query_log(telemetry.log.clone());
 
         let query = query_for(b"\x07example\x04test\x00", RecordType::A);
         let mut out = Vec::new();
@@ -8099,7 +8650,7 @@ mod tests {
             2,
             Settings {
                 store_names: false,
-                ..Settings::default()
+                ..zoned_settings()
             },
         );
         out.clear();
@@ -8119,7 +8670,7 @@ mod tests {
     async fn the_row_says_when_the_query_arrived() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
-        let service = DnsService::new().with_query_log(telemetry.log.clone());
+        let service = serving(zoned(), Vec::new()).with_query_log(telemetry.log.clone());
 
         // A context that says the query arrived a second ago, which is what a slow
         // resolution looks like from here.
@@ -8153,7 +8704,7 @@ mod tests {
             .built_with(Settings {
                 store_names: false,
                 store_clients: false,
-                ..Settings::default()
+                ..zoned_settings()
             });
 
         let query = query_for(b"\x07example\x04test\x00", RecordType::A);
@@ -8192,8 +8743,10 @@ mod tests {
     ///
     /// The unit test above reads the answer. This reads what an operator reads, which is a row
     /// the writer put on disk, so it covers the row builder and the privacy filter as well.
-    /// A refused transfer is in it because that answer takes its own path out of the blocking
-    /// code and dropped the metadata once. Found by review.
+    ///
+    /// A transfer request for the same blocked name is in it for the opposite reason. The refusal
+    /// happens above the blocking test, for every name, so its row names no rule. A row that
+    /// named one would say the lists refused the transfer, which is false.
     #[tokio::test]
     async fn a_blocked_query_becomes_a_row_naming_the_rule() {
         let dir = tempfile::tempdir().unwrap();
@@ -8212,22 +8765,24 @@ mod tests {
 
         let rows = wait_for_rows(&telemetry.store, 2);
         assert_eq!(rows.len(), 2);
-        for row in &rows {
-            assert_eq!(row.source, state::telemetry::Source::Blocked);
-            assert_eq!(row.policy, state::telemetry::Policy::Applied);
-            assert_eq!(row.block_group.as_deref(), Some("default"));
-            assert_eq!(row.block_list.as_deref(), Some("ours"));
-            assert_eq!(
-                row.block_rule.as_deref(),
-                Some("*.ads.example.com"),
-                "the row of a {} question does not name the rule",
-                row.qtype
-            );
-        }
-        assert!(
-            rows.iter().any(|row| row.qtype == RecordType::AXFR.value()),
-            "the refused transfer wrote no row"
-        );
+        let blocked = rows
+            .iter()
+            .find(|row| row.qtype == RecordType::A.value())
+            .expect("the blocked question wrote no row");
+        assert_eq!(blocked.source, state::telemetry::Source::Blocked);
+        assert_eq!(blocked.policy, state::telemetry::Policy::Applied);
+        assert_eq!(blocked.block_group.as_deref(), Some("default"));
+        assert_eq!(blocked.block_list.as_deref(), Some("ours"));
+        assert_eq!(blocked.block_rule.as_deref(), Some("*.ads.example.com"));
+
+        let refused = rows
+            .iter()
+            .find(|row| row.qtype == RecordType::AXFR.value())
+            .expect("the refused transfer wrote no row");
+        assert_eq!(refused.source, state::telemetry::Source::Local);
+        assert_eq!(refused.block_group, None);
+        assert_eq!(refused.block_list, None);
+        assert_eq!(refused.block_rule, None);
 
         // With names off, the rule goes and the list and the group stay: neither is a name.
         telemetry

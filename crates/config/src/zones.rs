@@ -1089,4 +1089,188 @@ mod tests {
             "{refused}"
         );
     }
+
+    /// The whole manual page for zones.
+    fn manual() -> String {
+        let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("the workspace root is two directories up")
+            .join("manual/zones.md");
+        std::fs::read_to_string(&page).expect("manual/zones.md is there")
+    }
+
+    /// The manual page names the size a `records.zone` file holds, which this crate sets.
+    ///
+    /// The lists about a record live in the `zone` crate, and the tests for them live beside them.
+    /// This one is here because the limit is here.
+    #[test]
+    fn the_manual_names_the_file_limit() {
+        let said = format!(
+            "holds {} MiB at most",
+            crate::MAX_FILE_BYTES / (1024 * 1024)
+        );
+        assert!(
+            flowed().contains(&said),
+            "manual/zones.md does not say {said:?}"
+        );
+    }
+
+    /// The prose of the page as one line, with every run of spaces and line breaks as one space.
+    ///
+    /// A sentence of the page wraps where the line ends, so a phrase read from the page as it is
+    /// written breaks on that wrap. The fenced examples are dropped, because a line inside one is
+    /// not a claim about the server. Review put the skip rule in a shell comment, changed the
+    /// prose, and the test passed.
+    ///
+    /// The `zone` crate reads the same page and does the same two things to it. The two readers
+    /// stay apart because both are test code, and test code of one crate is not visible from
+    /// another. A change to the rules here belongs in `crates/zone/src/lib.rs` as well.
+    fn flowed() -> String {
+        let page = manual();
+        for shape in ["~~~", "<!--"] {
+            assert!(
+                !page.contains(shape),
+                "manual/zones.md holds {shape:?}, which this test cannot read"
+            );
+        }
+        let mut prose = Vec::new();
+        let mut fenced = false;
+        for line in page.lines() {
+            if line.starts_with("```") {
+                fenced = !fenced;
+                continue;
+            }
+            if fenced {
+                continue;
+            }
+            // A link reference definition renders as nothing, so a claim written as one is a claim
+            // no reader sees. Refused rather than read, the same as the shapes above. Found by
+            // review.
+            assert!(
+                !(line.starts_with('[') && line.contains("]: ")),
+                "manual/zones.md hides {line:?} from the reader, so this test refuses to read it"
+            );
+            prose.push(line);
+        }
+        assert!(!fenced, "manual/zones.md leaves a fence open");
+        prose
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<&str>>()
+            .join(" ")
+    }
+
+    /// Each fenced example of the page, without its fence lines.
+    ///
+    /// The examples are what an operator copies. A name that appears in the prose alone is not an
+    /// instruction, so the layout test below reads the examples instead of the whole page. Review
+    /// found that a page-wide search passes an example which contradicts it.
+    fn examples() -> Vec<String> {
+        let mut out = Vec::new();
+        let mut open: Option<String> = None;
+        for line in manual().lines() {
+            if line.starts_with("```") {
+                match open.take() {
+                    Some(body) => out.push(body),
+                    None => open = Some(String::new()),
+                }
+                continue;
+            }
+            if let Some(body) = open.as_mut() {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        assert!(open.is_none(), "manual/zones.md leaves a fence open");
+        assert!(!out.is_empty(), "manual/zones.md has no example");
+        out
+    }
+
+    /// The backtick spans of one piece of the page, in the order they are written.
+    fn spans(text: &str) -> Vec<String> {
+        assert!(
+            !text.contains("``") && !text.contains("\\`"),
+            "manual/zones.md holds a backtick span this test cannot read: {text:?}"
+        );
+        let parts = text.split('`').collect::<Vec<&str>>();
+        assert!(
+            parts.len() % 2 == 1,
+            "manual/zones.md leaves a backtick span open: {text:?}"
+        );
+        parts
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .map(|span| String::from(*span))
+            .collect()
+    }
+
+    /// The example an operator copies draws the directory, both file names, and the one kind, as
+    /// this crate spells them.
+    ///
+    /// Renaming one of the four would leave the page telling an operator to write a file the
+    /// server ignores. Review found this list unheld, then found the first test for it too loose:
+    /// it read the whole page, so an example saying something else still passed.
+    #[test]
+    fn the_manual_names_the_layout() {
+        let examples = examples();
+        let tree = examples
+            .iter()
+            .find(|body| body.contains(DIR))
+            .unwrap_or_else(|| panic!("no example of manual/zones.md draws {DIR:?}"));
+        for name in [META, RECORDS] {
+            assert!(
+                tree.contains(name),
+                "the layout example of manual/zones.md does not name {name:?}"
+            );
+        }
+        // Every line that sets the kind, in every example, and a commented-out line is not one. An
+        // example that sets a second kind and names the right one in a comment reads as correct to
+        // this test and wrong to whoever copies it. Review wrote that example.
+        // The key is `kind` as it is written here, because serde takes it from the field name of
+        // `raw::Zone`. `the_manual_names_every_setting` holds the key itself to the page that lists
+        // the settings, so this test holds the value the one kind takes.
+        let set: Vec<&str> = examples
+            .iter()
+            .flat_map(|body| body.lines())
+            .map(str::trim)
+            .filter(|line| line.starts_with("kind"))
+            .collect();
+        assert_eq!(
+            set,
+            [format!("kind = \"{KIND}\"")],
+            "the examples of manual/zones.md set the kind wrong"
+        );
+    }
+
+    /// The manual page names every name shape the server skips, and which end each one matches.
+    ///
+    /// The page tells an operator that the leftovers of their editor are safe to leave in place. A
+    /// rule that grew a shape, or lost one, makes that promise wrong in the direction that costs
+    /// them a refused revision. Review asked for this twice.
+    #[test]
+    fn the_manual_names_what_is_skipped() {
+        let page = flowed();
+        let end = page
+            .find("is skipped")
+            .expect("manual/zones.md does not say that a name is skipped");
+        let claim = &page[..end];
+        let at = claim
+            .rfind("starting with")
+            .expect("manual/zones.md does not say which name start is skipped");
+        let (starts, ends) = claim[at..]
+            .split_once("ending with")
+            .expect("manual/zones.md does not say which name ending is skipped");
+        assert_eq!(
+            spans(starts),
+            crate::watcher::IGNORED_STARTS,
+            "manual/zones.md names the wrong name starts"
+        );
+        assert_eq!(
+            spans(ends),
+            crate::watcher::IGNORED_ENDS,
+            "manual/zones.md names the wrong name endings"
+        );
+    }
 }
