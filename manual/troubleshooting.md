@@ -167,7 +167,7 @@ AAAA, and a zone with one name answers nothing for the next one. `localhost` mea
 asks, to every program on every client, and a zone that says otherwise breaks them quietly.
 
 Your own zone does take over every other name this server answers for itself: the reverse names of
-the private ranges, `test` and `invalid`. [configuration.md](configuration.md) has the `local_zones`
+the private ranges, `test`, `invalid` and `home.arpa`. [configuration.md](configuration.md) has the `local_zones`
 setting that sends the reverse names upstream instead.
 
 ## A `[[forward]]` the server will not take

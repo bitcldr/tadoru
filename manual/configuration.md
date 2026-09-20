@@ -202,9 +202,13 @@ reserved for documentation, and the broadcast address. Turn it off and those que
 forwarders instead. If something upstream holds the real answers, turn it off. A router that knows
 the names of your own addresses is the case.
 
-Three names are answered here whatever that setting says. `localhost` and every name under it
-answer `127.0.0.1` and `::1`. `test` and `invalid` resolve to nothing. No server on the internet
-holds a true answer for any of the three, so there is nothing to send such a query out for.
+Four names are answered here whatever that setting says. `localhost` and every name under it
+answer `127.0.0.1` and `::1`. `test`, `invalid` and `home.arpa` resolve to nothing. No server on the
+internet holds a true answer for any of the four, so there is nothing to send such a query out for.
+
+`home.arpa` is the name a home network uses for itself. It is the one of the four you are likely
+to hold a zone for, and your zone replaces the empty one. Until you write it, a query for a name
+there answers that the name does not exist rather than reaching the root servers.
 
 Your own zone wins wherever the two meet, so a zone of yours for `168.192.in-addr.arpa` replaces
 the built-in one. `localhost` is the exception. A zone of yours at `localhost`, or at any name

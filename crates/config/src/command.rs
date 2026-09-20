@@ -1422,7 +1422,7 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     // path cannot. Two zones with one name, a master file that does not read, and each of
     // the three limits refuse the revision rather than the start after it. `local_zones` says
     // whether the reverse zones this server answers itself are in the set, so the settings are
-    // read first. The three names of RFC 6761 are in it whatever that setting says.
+    // read first. The four special names are in it whatever that setting says.
     let zones = crate::zones::assemble(&roots.config.path, zone_parts, server.local_zones())?;
     let mut config = crate::Config {
         node: node.ok_or_else(|| missing_file(crate::node::FILE))?,

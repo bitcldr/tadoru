@@ -301,7 +301,8 @@ pub enum ZoneError {
     /// A zone of an operator's own at the root.
     ///
     /// A zone at the root holds every name, so nothing is forwarded and nothing outside resolves.
-    /// It also takes `localhost`, `test` and `invalid` from this server, because an operator's zone
+    /// It also takes `localhost`, `test`, `invalid` and `home.arpa` from this server, because a
+    /// zone of an operator's own
     /// beats a zone this build serves ([`Zones::covering`]).
     ///
     /// `config` refuses the root as a zone name while it reads `zone.toml`, so an operator never
@@ -356,6 +357,26 @@ pub enum Shape {
     /// the same way (RFC 6761 section 6.3). A question for another type answers NODATA, because
     /// the name exists and the file holds the other records for the apex alone.
     Addresses,
+}
+
+/// Whether a DS query for this name goes to the resolver rather than to a zone this build serves.
+///
+/// `home.arpa` alone, and only for that name rather than the names under it. RFC 8375 section 4
+/// item B says a query for its DS record with the DNSSEC OK bit set must return the real answer,
+/// with the authority records that prove no DS record exists. That proof lives in the `arpa` zone,
+/// so a zone this build wrote cannot carry it, and the question has to leave the machine.
+///
+/// RFC 6303 section 3 asks for no such exception, so the reverse zones and the names of RFC 6761
+/// answer their own apex whatever the question is.
+///
+/// Here rather than in `pipeline` for the reason [`under_localhost`] is here: it is knowledge about
+/// a name, and this crate is where the served names live. The caller adds the question type and the
+/// bit, which are the parts a zone cannot see.
+pub fn ds_goes_upstream(name: &Name<'_>) -> bool {
+    served::DELEGATED_GLOBALLY
+        .iter()
+        .filter_map(|text| Name::from_text(text))
+        .any(|special| name == &special)
 }
 
 /// Who put a zone in the set.
@@ -891,7 +912,7 @@ impl Zone {
 /// reverse name to the forwarder, which is a choice an operator makes with a reason: a router
 /// that knows the names of the addresses it handed out holds a better answer than an empty zone.
 ///
-/// The special names of RFC 6761 are not in this choice. `localhost`, `test` and `invalid` are
+/// The four special names are not in this choice. `localhost`, `test`, `invalid` and `home.arpa` are
 /// answered here whichever value this is, because no upstream holds a true answer for them.
 /// Review found the first draft sending `localhost` to the forwarder, which lets whatever answers
 /// decide what the name of the machine itself means.
@@ -1592,9 +1613,15 @@ files   IN CNAME nas
         assert_eq!(found.apex(), &name("home.arpa"));
 
         assert!(zones.covering(&name("example.com")).is_none());
-        // The special names of RFC 6761 are in every set, so the count is those plus these two.
+        // The special names are in every set, so the count is those plus these two, less the
+        // built-in `home.arpa` that this operator's own zone replaces.
         let bare = Zones::new(Vec::new(), Served::Upstream).expect("the special names alone");
-        assert_eq!(zones.len(), bare.len() + 2);
+        assert_eq!(zones.len(), bare.len() + 1);
+        assert_eq!(
+            zones.covering(&name("nas.home.arpa")).map(Zone::origin),
+            Some(Origin::Operator),
+            "the operator's zone took the name from the built-in one"
+        );
     }
 
     /// A zone below `home.arpa`, with the lines this test needs added to it.
@@ -1827,15 +1854,23 @@ files   IN CNAME nas
     /// [`Served::Upstream`] drops the reverse zones and keeps the special names.
     ///
     /// A router holds a true answer for a private reverse name, so that setting sends it there.
-    /// No server holds a true answer for `localhost`, `test` or `invalid`, so those stay here.
+    /// No server holds a true answer for `localhost`, `test`, `invalid` or `home.arpa`, so those
+    /// four stay here.
     #[test]
     fn a_set_that_sends_them_upstream_keeps_the_special_names() {
         let zones = Zones::new(Vec::new(), Served::Upstream).expect("the special names alone");
         assert!(zones.covering(&name("5.0.0.10.in-addr.arpa")).is_none());
-        for apex in ["localhost", "db.localhost", "test", "invalid"] {
+        for apex in [
+            "localhost",
+            "db.localhost",
+            "test",
+            "invalid",
+            "home.arpa",
+            "nas.home.arpa",
+        ] {
             assert!(zones.covering(&name(apex)).is_some(), "{apex} is served");
         }
-        assert_eq!(zones.len(), 3, "localhost, test and invalid");
+        assert_eq!(zones.len(), 4, "localhost, test, invalid and home.arpa");
     }
 
     /// The `localhost` zone answers loopback for its own names and for no others.
