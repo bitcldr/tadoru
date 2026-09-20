@@ -1,5 +1,32 @@
 # Phase 13: DHCP Server
 
+## Skipped for now
+
+This phase is deferred. The project stays on DNS, and the work order goes past this
+directory to phase 14. Nothing below is cancelled, and nothing below is being built.
+
+So this build ships no `dhcp-proto` crate, no `dhcpd`, no `leases.sqlite` and no raw
+sockets. A reader who wants to know what this server does today can stop here.
+
+Three things stay undone while this phase waits, and each one belongs to another phase's
+checklist:
+
+- `LeaseStore` and the lease store's schema, which phase 03 lists as an open task in
+  `03-config-store-and-api/08-state-stores.md`. The backup list carries a row for
+  `leases.sqlite` that stays empty.
+- The derived half of the client model, which is a MAC address out of the lease table
+  (`04-blocking-and-first-deploy/05-client-identity.md`). A group selects a device by
+  address, by subnet or by the listener it reached, and not by its MAC address.
+- Lease replication, which `16-ops-polish/00-phase.md` already lists as deferred.
+
+Nothing runs the other way. No DNS phase waits for this one, so skipping it costs
+features rather than progress. The one an operator notices is names for the machines in
+the house. The router hands those out and knows them, so
+`04-blocking-and-first-deploy/12-reverse-forwarding.md` sends the router's suffixes to
+the router. That is the answer for as long as this phase waits, rather than a stopgap.
+
+To start this phase, delete this section and read the rest as written.
+
 ## Goal
 
 Ariadne hands out IPv4 addresses for multiple networks and registers client names in
