@@ -347,10 +347,12 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #:     [[forward]]
 #:     suffix = "home.lan"
 #:     to = ["192.168.1.1"]
+#:     rebind_protection = false
 #:
 #:     [[forward]]
 #:     suffix = "1.168.192.in-addr.arpa"
 #:     to = ["192.168.1.1"]
+#:     rebind_protection = false
 #:
 #: The first sends every name under home.lan to the router. The second sends the
 #: reverse names of 192.168.1.0/24 there, so a lookup of 192.168.1.42 answers
@@ -367,6 +369,11 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: A forward beats a reverse zone this server answers itself, which is the point
 #: of it. A zone of your own beats a forward. A zone holds every name below its
 #: name, so a forward for a zone of yours, or for a name inside one, is refused.
+#:
+#: Both examples turn rebind_protection off. Your router answers private addresses for
+#: the names it handed out, and the setting of that name refuses exactly those. Leave it
+#: on for a forward to a resolver you do not control. Off covers the names of that
+#: suffix alone, so a name outside it in the same answer is still refused.
 #:
 #: Two more keys are optional per forward:
 #:

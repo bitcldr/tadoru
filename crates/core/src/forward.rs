@@ -86,18 +86,40 @@ impl Dnssec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Forward {
     suffix: Name<'static>,
-    to: Vec<SocketAddr>,
+    first: SocketAddr,
+    rest: Vec<SocketAddr>,
     dnssec: Dnssec,
+    rebind_protection: bool,
 }
 
 impl Forward {
     /// The names under this suffix go to these addresses.
     ///
+    /// The first destination is its own argument, so an entry with none cannot be built. A forward
+    /// with nowhere to send a query is not a forward, and a `Vec` a caller has to keep non-empty is
+    /// an invariant written in a comment (ADR-011). Review asked for this twice.
+    ///
     /// The note, where there is one, is inside `dnssec`. `config` bounds its length and refuses a
     /// control character in it, because the text reaches a log line and later a client.
+    ///
+    /// `rebind_protection` is whether an answer from this destination is held to the rebinding
+    /// check. An operator gets `true`, and a forward to a router on this network is what `false` is
+    /// for.
     #[must_use]
-    pub fn new(suffix: Name<'static>, to: Vec<SocketAddr>, dnssec: Dnssec) -> Self {
-        Self { suffix, to, dnssec }
+    pub fn new(
+        suffix: Name<'static>,
+        first: SocketAddr,
+        rest: Vec<SocketAddr>,
+        dnssec: Dnssec,
+        rebind_protection: bool,
+    ) -> Self {
+        Self {
+            suffix,
+            first,
+            rest,
+            dnssec,
+            rebind_protection,
+        }
     }
 
     /// The suffix, which is the name this forward is about and every name under it.
@@ -106,13 +128,30 @@ impl Forward {
         &self.suffix
     }
 
-    /// Where to send a query for a name inside the suffix.
-    ///
-    /// Empty in nothing a revision holds, because `config` refuses an entry with no destination.
-    /// This type does not refuse it, so a caller that builds one by hand can.
+    /// Where to send a query for a name inside the suffix. Never empty.
     #[must_use]
-    pub fn to(&self) -> &[SocketAddr] {
-        &self.to
+    pub fn to(&self) -> Vec<SocketAddr> {
+        let mut to = Vec::with_capacity(1 + self.rest.len());
+        to.push(self.first);
+        to.extend_from_slice(&self.rest);
+        to
+    }
+
+    /// The first destination, for a caller that wants one without building the list.
+    #[must_use]
+    pub fn first(&self) -> SocketAddr {
+        self.first
+    }
+
+    /// Whether an answer from this destination is held to the rebinding check.
+    ///
+    /// `true` by default, so a forward is as guarded as the ordinary upstream list. A forward to a
+    /// resolver on this network answers private addresses for the names it handed out, which is
+    /// what the check refuses, so that case sets it `false`
+    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    #[must_use]
+    pub fn rebind_protection(&self) -> bool {
+        self.rebind_protection
     }
 
     /// Whether this suffix is validated, and the note where it is not.
@@ -157,7 +196,8 @@ impl Forwards {
         Self(entries)
     }
 
-    /// The forward for this name, or `None` for the ordinary upstream list.
+    /// The forward for this name, and its place in the file, or `None` for the ordinary upstream
+    /// list.
     ///
     /// The longest matching suffix wins, so a forward for `1.168.192.in-addr.arpa` and one for
     /// `in-addr.arpa` can both exist and the specific one decides. The same walk
@@ -166,12 +206,17 @@ impl Forwards {
     /// The set is not sorted by suffix length, and the walk takes the longest match instead.
     /// Review found the sort moving an entry away from its place in the file, which is the only
     /// thing a refusal about an entry can name.
+    ///
+    /// The place comes back with the entry, because `pipeline` builds one client per entry and
+    /// finds it by the same number. The alternative was a second walk there, over the same list,
+    /// under a rule written twice.
     #[must_use]
-    pub fn for_name(&self, name: &Name<'_>) -> Option<&Forward> {
+    pub fn for_name(&self, name: &Name<'_>) -> Option<(usize, &Forward)> {
         self.0
             .iter()
-            .filter(|forward| name.is_subdomain_of(&forward.suffix))
-            .max_by_key(|forward| forward.suffix.label_count())
+            .enumerate()
+            .filter(|(_, forward)| name.is_subdomain_of(&forward.suffix))
+            .max_by_key(|(_, forward)| forward.suffix.label_count())
     }
 
     /// The entries, in the order the file wrote them.
@@ -199,15 +244,19 @@ mod tests {
         Name::from_text(text).unwrap_or_else(|| panic!("{text} is a name"))
     }
 
-    fn to(text: &str) -> Vec<SocketAddr> {
-        vec![
-            text.parse()
-                .unwrap_or_else(|_| panic!("{text} is an address")),
-        ]
+    fn to(text: &str) -> SocketAddr {
+        text.parse()
+            .unwrap_or_else(|_| panic!("{text} is an address"))
     }
 
     fn forward(suffix: &str, destination: &str) -> Forward {
-        Forward::new(name(suffix), to(destination), Dnssec::default())
+        Forward::new(
+            name(suffix),
+            to(destination),
+            Vec::new(),
+            Dnssec::default(),
+            true,
+        )
     }
 
     /// A name inside a suffix finds it, and a name outside every suffix finds nothing.
@@ -215,9 +264,10 @@ mod tests {
     fn a_name_inside_a_suffix_finds_its_forward() {
         let forwards = Forwards::of(vec![forward("home.lan", "192.168.1.1:53")]);
         for inside in ["home.lan", "tablet.home.lan", "a.b.home.lan"] {
-            let found = forwards
+            let (at, found) = forwards
                 .for_name(&name(inside))
                 .unwrap_or_else(|| panic!("{inside} is inside home.lan"));
+            assert_eq!(at, 0, "the only entry, and the first one");
             assert_eq!(found.suffix(), &name("home.lan"));
         }
         for outside in ["example.com", "lan", "home.lan.example.com", "."] {
@@ -246,12 +296,18 @@ mod tests {
                 forwards.iter().map(Forward::suffix).collect::<Vec<_>>(),
                 entries.iter().map(Forward::suffix).collect::<Vec<_>>()
             );
-            let found = forwards
+            let (at, found) = forwards
                 .for_name(&name("42.1.168.192.in-addr.arpa"))
                 .expect("a reverse name inside both suffixes");
             assert_eq!(found.suffix(), &name("1.168.192.in-addr.arpa"));
+            // The place is the place in the file, which is what the client is found by.
+            assert_eq!(
+                forwards.iter().nth(at).map(Forward::suffix),
+                Some(found.suffix()),
+                "the place names the entry it came with"
+            );
             // A name inside the general suffix alone still finds it.
-            let found = forwards
+            let (_, found) = forwards
                 .for_name(&name("42.2.168.192.in-addr.arpa"))
                 .expect("a reverse name inside the general suffix");
             assert_eq!(found.suffix(), &name("in-addr.arpa"));

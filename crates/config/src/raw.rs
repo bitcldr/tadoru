@@ -141,6 +141,12 @@ pub struct Forward {
     /// about a name here, so write it for a stranger and leave private information out. 255 bytes
     /// at most, no control characters, and only on an entry whose `dnssec` is `insecure`.
     pub note: Option<String>,
+    /// Whether an answer from this destination that points at a private address is refused. On by
+    /// default, the same as the setting of that name. Turn it off for a forward to a resolver on
+    /// your own network, which answers private addresses for the names it handed out. It then
+    /// applies to the names of this suffix alone, and a name outside the suffix in the same answer
+    /// is still refused.
+    pub rebind_protection: Option<bool>,
 }
 
 /// `blocking.toml`: the lists this server blocks from, and the names an operator decided
@@ -581,6 +587,7 @@ mod tests {
             to: Some(vec![String::from("192.168.1.1")]),
             dnssec: Some(String::from("validate")),
             note: Some(String::from("why")),
+            rebind_protection: Some(true),
         };
         let mut out = vec![String::from("forward")];
         out.extend(settings(&example));

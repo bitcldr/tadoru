@@ -515,6 +515,17 @@ fn forwards(
         for text in destinations {
             to.push(check::address(file, &setting, text, DNS_PORT)?);
         }
+        // The first destination on its own, because `Forward::new` takes it that way and an entry
+        // with none cannot be built. The refusal above is what makes this `Some`.
+        let mut to = to.into_iter();
+        let Some(first) = to.next() else {
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                "holds no address, which the check above refuses",
+            ));
+        };
+        let rest: Vec<std::net::SocketAddr> = to.collect();
 
         let dnssec = match entry.dnssec.as_deref() {
             None => ariadne_core::Dnssec::default(),
@@ -531,7 +542,16 @@ fn forwards(
         };
 
         let dnssec = with_note(entry, at, file, dnssec)?;
-        forwards.push(ariadne_core::Forward::new(suffix, to, dnssec));
+        // On unless the entry says otherwise, so a forward is as guarded as the ordinary upstream
+        // list until an operator turns it off for one suffix.
+        let rebind_protection = entry.rebind_protection.unwrap_or(true);
+        forwards.push(ariadne_core::Forward::new(
+            suffix,
+            first,
+            rest,
+            dnssec,
+            rebind_protection,
+        ));
     }
     Ok(ariadne_core::Forwards::of(forwards))
 }
@@ -719,6 +739,7 @@ impl From<&ariadne_core::Forward> for raw::Forward {
             to: Some(forward.to().iter().map(ToString::to_string).collect()),
             dnssec: Some(String::from(forward.dnssec().as_str())),
             note: forward.note().map(String::from),
+            rebind_protection: Some(forward.rebind_protection()),
         }
     }
 }
@@ -965,13 +986,14 @@ mod tests {
         assert_eq!(forwards[1].to()[1].port(), 5353);
         assert_eq!(forwards[1].dnssec().as_str(), "insecure");
         assert_eq!(forwards[1].note(), Some("the router holds these names"));
-        // The deeper suffix answers for a name inside both, whichever order the file used.
+        // The deeper suffix answers for a name inside both, whichever order the file used, and it
+        // comes back with its place in the file.
         assert_eq!(
             server
                 .forwards()
                 .for_name(&name("tablet.home.lan"))
-                .map(ariadne_core::Forward::suffix),
-            Some(&name("home.lan"))
+                .map(|(at, forward)| (at, forward.suffix().clone())),
+            Some((1, name("home.lan")))
         );
     }
 
