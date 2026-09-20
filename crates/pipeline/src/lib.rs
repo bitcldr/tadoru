@@ -546,7 +546,17 @@ impl Policy {
     /// where to go, and the policy step needs to know whether going there is work done for the
     /// client. A second copy of the order in one of the two is a server that refuses a client for a
     /// name it would have answered locally, or the reverse.
-    fn route(&self, name: &Name<'_>) -> Route<'_> {
+    fn route(&self, question: &Question<'_>, dnssec_ok: bool) -> Route<'_> {
+        // One name leaves the machine whatever the zones hold. RFC 8375 section 4 item B says a DS
+        // query for `home.arpa` with the DNSSEC OK bit set must return the real answer, with the
+        // records that prove no DS record exists. That proof lives in the `arpa` zone, so this
+        // server cannot write it. The rule sits here rather than in the routing step, so the
+        // recursion list sees it too: the query leaves the machine, which is work done for whoever
+        // asked.
+        if question.qtype == RecordType::DS && dnssec_ok && zone::ds_goes_upstream(&question.name) {
+            return Route::Upstream;
+        }
+        let name = &question.name;
         if let Some(zone) = self
             .settings
             .zones
@@ -1316,7 +1326,7 @@ impl DnsService {
         // asking a router on a stranger's behalf is work done for them
         // (`12-reverse-forwarding.md`). `Policy::route` is the one place that order is written.
         if !recursion {
-            if policy.route(&question.name).asks_elsewhere() {
+            if policy.route(question, dnssec_ok(request)).asks_elsewhere() {
                 counter!(
                     telemetry::REFUSED,
                     "reason" => telemetry::REFUSED_RECURSION,
@@ -1369,7 +1379,7 @@ impl DnsService {
         let question = &request.questions[0];
         // A transfer never arrives here: the policy step above refuses it with the other protocol
         // refusals.
-        match policy.route(&question.name) {
+        match policy.route(question, dnssec_ok(request)) {
             Route::Zone(zone) => self.answer_in_zone(request, zone, policy, recursion).await,
             Route::Forwarded(forwarder) => {
                 let forwarder = Arc::clone(forwarder);
@@ -1452,7 +1462,13 @@ impl DnsService {
                     // it, because a forward beats that zone (`12-reverse-forwarding.md`). Review
                     // of the first draft found `Zones::covering` here, which sent such a target
                     // into the empty served zone instead of to the destination the operator named.
-                    match policy.route(&target) {
+                    // The chase asks about the target with the question's own type and bits.
+                    let chased = Question {
+                        name: target.clone(),
+                        qtype: question.qtype,
+                        qclass: question.qclass,
+                    };
+                    match policy.route(&chased, dnssec_ok(request)) {
                         Route::Zone(next) => {
                             holder = next;
                             name = target;
@@ -2238,6 +2254,15 @@ impl Forwarder {
             }
         }
     }
+}
+
+/// Whether the client set the DNSSEC OK bit.
+///
+/// It travels in the EDNS record, so a query with no EDNS record has it clear. One function, because
+/// two readers of [`Policy::route`] ask it and reaching into the record twice is how the two come to
+/// disagree.
+fn dnssec_ok(request: &Message<'_>) -> bool {
+    request.edns.as_ref().is_some_and(|edns| edns.dnssec_ok)
 }
 
 /// What the log needs from an answer, taken before the answer is taken apart.
@@ -3270,6 +3295,89 @@ mod tests {
         bytes.extend_from_slice(&0u32.to_be_bytes()); // version, flags
         bytes.extend_from_slice(&0u16.to_be_bytes()); // no options
         bytes
+    }
+
+    /// A query with the DNSSEC OK bit set, which is the top bit of the OPT record's flags.
+    ///
+    /// The TTL field of an OPT record carries the extended response code, the version and then the
+    /// flags, so the bit sits in the last two of those four bytes.
+    fn query_with_dnssec_ok(name: &[u8], qtype: RecordType) -> Vec<u8> {
+        let mut bytes = query_with_edns(name, qtype, 1232);
+        let ttl = bytes.len() - 6;
+        bytes[ttl..ttl + 4].copy_from_slice(&0x0000_8000u32.to_be_bytes());
+        bytes
+    }
+
+    /// A DS query for `home.arpa` with the DNSSEC OK bit set leaves this server.
+    ///
+    /// RFC 8375 section 4 item B: that question must get the real answer, with the records that
+    /// prove no DS record exists. The proof lives in the `arpa` zone, so the served zone cannot
+    /// write it (`11-first-deploy-safety.md`). Every other question for the name stays here, which
+    /// the second half asserts.
+    #[tokio::test]
+    async fn a_ds_query_for_home_arpa_with_dnssec_ok_goes_upstream() {
+        let upstream = fake_upstream([198, 51, 100, 7]).await;
+        let service = forwarding_suffixes(served_zones_from(&[]), Vec::new(), vec![upstream]);
+
+        // With the bit, it reaches the upstream, which answers this test's address.
+        let query = query_with_dnssec_ok(b"\x04home\x04arpa\x00", RecordType::DS);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.rcode(), Rcode::NOERROR, "{message:?}");
+        assert!(
+            !message.flags.authoritative(),
+            "the answer came from the upstream"
+        );
+
+        // Without the bit, the served zone answers, and it holds no DS record.
+        let query = query_for(b"\x04home\x04arpa\x00", RecordType::DS);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.rcode(), Rcode::NOERROR, "the apex exists");
+        assert!(message.answers.is_empty(), "and holds no DS record");
+        assert!(message.flags.authoritative(), "this server holds the zone");
+
+        // And a name under it keeps its own answer, bit or no bit. The exception is the one name.
+        let query = query_with_dnssec_ok(b"\x03nas\x04home\x04arpa\x00", RecordType::DS);
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+        assert!(message.flags.authoritative());
+    }
+
+    /// The recursion list applies to that DS query, because it leaves the machine.
+    #[tokio::test]
+    async fn a_client_outside_the_list_is_refused_for_the_home_arpa_ds_query() {
+        let upstream = fake_upstream([198, 51, 100, 7]).await;
+        let service = service().with_upstreams(vec![upstream]);
+        let settings = Settings {
+            zones: served_zones_from(&[]),
+            recursion: ariadne_core::Recursion::default(),
+            ..settings_of(&service)
+        };
+        let service = service.built_with(settings);
+        let query = query_with_dnssec_ok(b"\x04home\x04arpa\x00", RecordType::DS);
+
+        let outside = QueryContext {
+            client: "198.51.100.9:53535".parse().expect("valid address"),
+            ..context(Transport::Udp)
+        };
+        let mut out = Vec::new();
+        service.handle(&query, outside, &mut out).await;
+        assert_eq!(
+            Message::parse(&out).unwrap().rcode(),
+            Rcode::REFUSED,
+            "a stranger does not get this server to ask the arpa zone for them"
+        );
     }
 
     /// The same, with an EDNS version number the caller chooses. The OPT
@@ -8022,6 +8130,48 @@ mod tests {
                 "the deeper suffix answered"
             );
         }
+    }
+
+    /// A `[[forward]]` for `test` reaches the destination, which is the one RFC 6761 name it can.
+    ///
+    /// Section 6.2 allows it: "unless configured otherwise by an administrator". An operator running
+    /// a lab under `.test` on a second server had no route to it, because this build answers the
+    /// name whatever `local_zones` says (`11-first-deploy-safety.md`). A forward is that route, and
+    /// this is the test that shows the built-in zone losing to it.
+    #[tokio::test]
+    async fn a_forward_for_the_test_name_beats_the_zone_this_build_serves() {
+        let (lab, _keep) = fake_router([198, 51, 100, 42]).await;
+        let mine = "$TTL 300\n\
+                    @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                    @   IN NS  ns.example.test.\n";
+        let served = served_zones_from(&[("example-test", "example.test.", mine)]);
+        let query = query_for(b"\x03www\x04test\x00", RecordType::A);
+
+        // Without the forward, the zone this build serves answers that the name does not exist.
+        let service = forwarding_suffixes(Arc::clone(&served), Vec::new(), Vec::new());
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+        // From the zone this build serves, rather than from a name nothing covers. A served zone
+        // carries its own SOA in the authority section, and the flag says this server holds it.
+        assert!(message.flags.authoritative(), "the served zone answered");
+        assert_eq!(message.authorities.len(), 1, "with its own SOA");
+
+        // With it, the lab answers.
+        let service = forwarding_suffixes(served, vec![forward_to("test", lab)], Vec::new());
+        let mut out = Vec::new();
+        service
+            .handle(&query, context(Transport::Udp), &mut out)
+            .await;
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.rcode(), Rcode::NOERROR, "{message:?}");
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::A([198, 51, 100, 42].into())
+        );
     }
 
     /// An alias out of a local zone into a forwarded suffix goes to that suffix's destination.

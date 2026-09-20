@@ -618,6 +618,15 @@ mod tests {
             .len()
     }
 
+    /// The size of a set holding the one zone these tests write, which is at `home.arpa`.
+    ///
+    /// The same as the built-in count, because this build serves `home.arpa` itself and an
+    /// operator's zone at that name replaces the built-in one rather than joining it
+    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    fn with_one_zone(served: Served) -> usize {
+        built_in(served)
+    }
+
     fn pair(id: &str) -> [(String, &'static str); 2] {
         [
             (format!("{DIR}/{id}/{META}"), META_TEXT),
@@ -632,7 +641,7 @@ mod tests {
             (&format!("{DIR}/home-arpa/{RECORDS}"), RECORDS_TEXT),
         ])
         .expect("a zone of two files");
-        assert_eq!(zones.len(), built_in(Served::Upstream) + 1);
+        assert_eq!(zones.len(), with_one_zone(Served::Upstream));
         let zone = zones.iter().next().expect("the one zone");
         assert_eq!(zone.id().as_str(), "home-arpa");
         assert_eq!(zone.apex().to_string(), "home.arpa.");
@@ -922,7 +931,7 @@ mod tests {
         std::fs::write(directory.join(RECORDS), RECORDS_TEXT).expect("the records");
 
         let zones = read(root.path(), Served::Upstream).expect("one zone on disk");
-        assert_eq!(zones.len(), built_in(Served::Upstream) + 1);
+        assert_eq!(zones.len(), with_one_zone(Served::Upstream));
         assert_eq!(
             zones
                 .iter()
@@ -1108,9 +1117,17 @@ mod tests {
         let zones = read(root.path(), Served::Upstream).expect("an empty directory is not a zone");
         assert_eq!(
             zones.len(),
-            built_in(Served::Upstream) + 1,
+            with_one_zone(Served::Upstream),
             "only the zone with files in it"
         );
+        // The count alone passes if the zone with files in it disappeared too, because this build
+        // serves `home.arpa` and the two counts are the same. Review asked for the zone itself.
+        let mine = zones
+            .iter()
+            .find(|zone| zone.origin() == zone::Origin::Operator)
+            .expect("the zone with files in it");
+        assert_eq!(mine.id().as_str(), "home-arpa");
+        assert!(mine.records() > 0, "and it holds what its file holds");
         written(root.path()).expect("an empty directory is not a zone");
 
         // And one file in it is still half a zone, on both paths.

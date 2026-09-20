@@ -3,6 +3,11 @@
 Write a zone, and this server answers those names itself. `nas.home.arpa` becomes the machine
 in the cupboard, and nothing about it leaves your house.
 
+`home.arpa` is the name to use, and this server answers it whether or not you write a zone there.
+Without one, every name under it answers that the name does not exist. That is the answer the
+standard asks for, because no name under `home.arpa` resolves on the internet. Your zone replaces
+that empty answer for the names you write.
+
 A zone is a directory under `zones/` holding two files. `zone.toml` says what the zone is
 called. `records.zone` holds the records, as a master file of the kind BIND reads. Give the
 directory mode 750 and each file mode 640, which is what the other configuration files have.

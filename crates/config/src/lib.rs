@@ -128,7 +128,7 @@ pub fn write_missing_defaults(roots: &Roots) -> Result<Prepared, ConfigError> {
 /// of it (`03-generations.md`).
 pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
     // Read before the rest, because the zones this server answers itself are part of the set and
-    // `local_zones` is what says whether the reverse ones are in it. The three names of RFC 6761
+    // `local_zones` is what says whether the reverse ones are in it. The four special names
     // are in it whatever the setting says.
     let server = Server::read(&roots.config.path.join(server::FILE))?;
     let zones = zones::read(&roots.config.path, server.local_zones())?;

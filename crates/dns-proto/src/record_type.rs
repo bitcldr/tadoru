@@ -58,6 +58,13 @@ impl RecordType {
     pub const DNAME: Self = Self(39);
     /// EDNS pseudo-record (RFC 6891). Never stored in a zone.
     pub const OPT: Self = Self(41);
+    /// Delegation signer ([RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034)). Phase 07 holds
+    /// the payload, and this constant is the type number.
+    ///
+    /// A question rather than a record, for now. A query for the DS record of a locally served name
+    /// asks about a delegation in the global tree, which a zone this build serves cannot answer
+    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    pub const DS: Self = Self(43);
 
     // Query-only types (QTYPE values, RFC 1035 section 3.2.3). They can appear
     // in a question but never as the type of a stored record.
