@@ -335,17 +335,18 @@ history must not delay a configuration change.
 - [x] Optional TCP listener, refused. Authentication was the first reason and TLS is
       the one that stands: a token on plain HTTP is a token any machine on the path
       can reuse (ADR-018).
-- [ ] The resource groups above, `GET` for each. `server`, `node`, `accounts`,
-      `revisions`, `queries` and `health` are served, with `setup`, `session` and
-      `tokens` from `10-auth-tokens.md`. **Phase 04** brings `blocking` and `clients`,
-      and **phase 09** brings `zones`. A route for a file that does not exist would
-      answer about nothing.
-- [ ] `POST` to a collection to create, `DELETE` to remove, both as commands
-      (needs a collection, and the first is `/zones` in phase 04).
-- [ ] A multi-file change becomes one `Batch` and one revision. The write path
-      carries `Batch` already, and no endpoint changes two files. **Phase 04** brings
-      the first one: `POST /api/zones` writes a `zone.toml` and a records file together
-      or not at all.
+- [ ] `GET /api/zones`, which **phase 09** brings with the authoritative zones. A route for a
+      file that does not exist answers about nothing. Every other group is served: `server`,
+      `node`, `accounts`, `revisions`, `queries` and `health` here, `setup`, `session` and `tokens`
+      from `10-auth-tokens.md`, and `blocking` and `clients` from phase 04.
+- [ ] `POST` to a collection to create, `DELETE` to remove, both as commands. It needs a
+      collection, and the first is `/zones` in **phase 09**. Phase 04 brought zones as files an
+      operator edits, with no route of their own. So this waits for the phase that owns the API for
+      them.
+- [ ] A multi-file change becomes one `Batch` and one revision. The write path carries `Batch`
+      already, and no endpoint changes two files. **Phase 09** brings the first one:
+      `POST /api/zones` writes a `zone.toml` and a records file together or not at all. The command
+      line already sends such a batch, so the shape is proven and the route is what is missing.
 - [x] `PUT` and `PATCH` turning into `Set` and `ReplaceFile` commands.
 - [x] `If-Match` as the revision, and 409 with the current one on a conflict.
 - [x] `Idempotency-Key` as the command identifier.
