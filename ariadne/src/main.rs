@@ -444,6 +444,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         listeners::Listeners::new(MAX_UDP_PAYLOAD, runtime.handle().clone());
     let reload = Arc::new(Reload {
         listeners: Arc::clone(&listeners),
+        config_root: roots.config.path.clone(),
         service: service.clone(),
         cache: Arc::clone(&cache),
         queries: queries.clone(),
@@ -1007,8 +1008,38 @@ fn cache_policy(settings: &config::Server) -> (TtlLimits, usize) {
 /// [`Reload::commit`] after, both with its lock held (`07-hot-reload.md`). So
 /// the two never interleave with another command, and what is bound is what is
 /// served a moment later.
+/// The refusals that belong to this node rather than to a generation.
+///
+/// Two of them, and both read a node-local setting. `api_listen` is refused whatever it says, until
+/// the transports carry TLS (ADR-018). And a `[[forward]]` whose destination is one of this machine's
+/// own listeners is refused, because a query for that suffix would come back here and wait for
+/// itself (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+///
+/// Neither can refuse a generation. `server.toml` is shared and every node runs the same copy, while
+/// `listen` and `api_listen` are node-local (`00-project/05-storage-layout.md`). So the next node's
+/// answer to both questions is a different answer, and this runs in the preflight instead: after the
+/// generation is validated, before it becomes current here.
+///
+/// A free function rather than a method, so a test can call it with two checked values instead of a
+/// whole snapshot and a bound listener. `cli` calls it as well: the command line activates a
+/// revision while the server is stopped, and a revision this node cannot start on must not become
+/// current by that route either. Review found that hole.
+pub(crate) fn node_refusals(
+    config_root: &std::path::Path,
+    server: &config::Server,
+    node: &config::Node,
+) -> Result<(), String> {
+    if let Some(address) = node.api_listen() {
+        return Err(api::refuse_tcp_without_authentication(address));
+    }
+    config::cross_file::no_forward_points_here(config_root, server, node)
+        .map_err(|refused| refused.to_string())
+}
+
 struct Reload {
     listeners: Arc<listeners::Listeners>,
+    /// The config root, for a refusal that names the file the mistake is in.
+    config_root: std::path::PathBuf,
     service: DnsService,
     cache: Arc<cache::Cache>,
     /// The query log, for the retention a generation asks for.
@@ -1029,9 +1060,7 @@ impl Reload {
         // Refusing here rather than at startup alone is deliberate: an operator
         // who sets it gets the message when they apply the change, instead of
         // months later when a restart will not come back up.
-        if let Some(address) = snapshot.node.api_listen() {
-            return Err(api::refuse_tcp_without_authentication(address));
-        }
+        node_refusals(&self.config_root, &snapshot.server, &snapshot.node)?;
         self.listeners.bind_for(snapshot)
     }
 
@@ -1379,6 +1408,52 @@ fn install_metrics(address: SocketAddr) -> Result<(), Box<dyn std::error::Error>
 mod tests {
     use super::*;
 
+    /// The two node-local refusals, which are what the preflight adds to a validated generation.
+    ///
+    /// A `[[forward]]` pointing at this machine's own listener cannot be refused while the
+    /// generation is checked, because `server.toml` is shared and `listen` is not. So this asserts
+    /// the preflight is the place that catches it, through the one function `bind_for` calls.
+    #[test]
+    fn the_preflight_refuses_a_forward_that_points_at_this_node() {
+        let checked = |listen: &str, forwards: &str| {
+            let node: config::raw::Node = toml::from_str(listen).expect("valid TOML");
+            let node = config::Node::validate(node, std::path::Path::new("node.toml"))
+                .expect("valid node.toml");
+            let server: config::raw::Server = toml::from_str(forwards).expect("valid TOML");
+            let server = config::Server::validate(server, std::path::Path::new("server.toml"))
+                .expect("valid server.toml");
+            (node, server)
+        };
+        let root = std::path::Path::new("/etc/ariadne");
+
+        let (node, server) = checked(
+            "listen = [\"127.0.0.1:5300\"]\n",
+            "[[forward]]\nsuffix = \"home.lan\"\nto = [\"127.0.0.1:5300\"]\n",
+        );
+        let refused =
+            node_refusals(root, &server, &node).expect_err("that destination is this server");
+        assert!(refused.contains("127.0.0.1:5300"), "{refused}");
+        assert!(refused.contains("home.lan"), "{refused}");
+        assert!(refused.contains("server.toml"), "{refused}");
+
+        // The same suffix pointed at the router is fine.
+        let (node, server) = checked(
+            "listen = [\"127.0.0.1:5300\"]\n",
+            "[[forward]]\nsuffix = \"home.lan\"\nto = [\"192.168.1.1\"]\n",
+        );
+        assert!(node_refusals(root, &server, &node).is_ok());
+
+        // And the other refusal of this function still fires.
+        let (node, server) = checked(
+            "listen = [\"127.0.0.1:5300\"]\napi_listen = \"127.0.0.1:8053\"\n",
+            "# nothing\n",
+        );
+        assert!(
+            node_refusals(root, &server, &node).is_err(),
+            "api_listen is refused whatever it says"
+        );
+    }
+
     /// The manual names every command and every flag.
     ///
     /// `manual/cli.md` is written rather than generated, because a page of `--help`
@@ -1648,6 +1723,7 @@ mod tests {
         let _dir = tempfile::tempdir().unwrap();
         let reload = Reload {
             listeners,
+            config_root: _dir.path().to_path_buf(),
             service: DnsService::new().with_cache(Arc::clone(&cache)),
             cache,
             queries: None,
