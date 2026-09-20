@@ -334,6 +334,45 @@ If every client on your network is refused, read the `listen` entry you wrote. T
 refuses an IPv4 address written as an IPv6 address. A socket bound to one reports every client
 in that same form, which no IPv4 range in the list holds. Write the plain IPv4 address.
 
+## SERVFAIL, and the log says the answer points inside
+
+The server refused an answer that pointed at an address on your own network.
+That is DNS rebinding: a name on the internet becomes a way to reach your router or your
+printer from a web page. The answer is dropped and the client gets SERVFAIL.
+
+```
+WARN refused an answer that points at a private address question=tracker.example.com owner=tracker.example.com address=192.168.1.1
+```
+
+With `store_names = false` the line carries the address alone, because the name is what that
+setting keeps out of the logs.
+
+The refused IPv4 ranges are `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `127.0.0.0/8`,
+`169.254.0.0/16`, `100.64.0.0/10`, `198.18.0.0/15`, `192.0.0.0/29` and `0.0.0.0/8`. The refused
+IPv6 ranges are `::1`, `fe80::/10` and `fc00::/7`. An IPv4 address written as an IPv6 address counts as the IPv4 address
+it is. The two addresses `0.0.0.0` and `::` are the exception: an upstream that filters a name
+answers with one of them, and that answer is served.
+
+`owner` is the name that carried the address, which is the last hop of an alias chain rather than
+the name you asked for. `question` is the name the server asked the upstream for.
+
+Nothing is remembered, so the next query for that name asks the upstream again. A fix takes
+effect at once.
+
+If the answer is one you expect, name it in `rebind_allow` in `server.toml`. Use the name from
+`question` in the log line, which is the name the server asked for. One name per entry, and a name
+under an entry is not covered by it. An allowed answer goes to the client that asked and is not
+cached, so each client that asks costs one query to the upstream. To turn the check off for every
+name, set `rebind_protection = false`. [configuration.md](configuration.md) holds both settings.
+
+A name your own zone answers is never refused this way. A private address is the point of a name
+like `nas.home.arpa`. Write the name in a zone rather than allow it as an exception.
+[zones.md](zones.md) has the two files a zone needs. An alias in your zone that points outside is
+different. The server asks the upstream for the target, so the check reads that answer. `question` in the log
+line names the target rather than your own name.
+
+The counter `dns_refused_total` with `reason="rebinding"` counts these answers.
+
 ## Nothing resolves
 
 Forwarding is off by default, so every name the server does not hold itself answers
