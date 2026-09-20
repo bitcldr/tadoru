@@ -15,6 +15,9 @@ metrics.workspace = true
 
 [dev-dependencies]
 dns-proto.workspace = true
+# For the test zone alone (`testing.rs`). A transport test needs a name that answers with no
+# socket to anywhere else, and a zone is where a name comes from.
+zone.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "io-util", "test-util"] }
 
 [lints]

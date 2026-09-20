@@ -16,15 +16,30 @@ use dns_proto::{Class, Name, RData, Record, RecordType, Soa, Ttl, TxtData};
 ///
 /// The ones a homelab writes by hand. A file holding another type is refused rather than read
 /// as opaque data, so nobody discovers the gap from a missing answer
-/// (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
-const HELD: [RecordType; 6] = [
+/// (`04-blocking-and-first-deploy/10-local-zone-lite.md`). TXT is in the list rather than beside
+/// it, so the reader and `manual/zones.md` read one list.
+const HELD: [RecordType; 7] = [
     RecordType::SOA,
     RecordType::NS,
     RecordType::A,
     RecordType::AAAA,
     RecordType::CNAME,
     RecordType::PTR,
+    RecordType::TXT,
 ];
+
+/// The directives a master file of this build carries, each taking one value.
+///
+/// One list, because the reader and the manual page have to agree about it.
+const DIRECTIVES: [&str; 2] = ["$TTL", "$ORIGIN"];
+
+/// The class words a record line can carry. Both mean the internet class.
+///
+/// `CLASS1` is the numbered spelling of IN (RFC 3597 section 5), so it is the same class and not a
+/// refusal. Review found it refused. Both words are matched without case, the way `IN` already
+/// was, because `is_class` below reads every class word without case as well. One list, because
+/// `manual/zones.md` publishes it.
+const ACCEPTED_CLASSES: [&str; 2] = ["IN", "CLASS1"];
 
 /// The longest character string a TXT record holds (RFC 1035 section 3.3).
 const MAX_STRING: usize = 255;
@@ -239,7 +254,7 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
                     word: first.text.clone(),
                 }));
             };
-            if !matches!(first.text.as_str(), "$TTL" | "$ORIGIN") {
+            if !DIRECTIVES.contains(&first.text.as_str()) {
                 return Err(refuse(Problem::UnknownDirective {
                     word: first.text.clone(),
                 }));
@@ -284,9 +299,10 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
                 continue;
             }
             if is_class(&word.text) {
-                // `CLASS1` is the numbered spelling of IN (RFC 3597 section 5), so it is the
-                // same class and not a refusal. Review found it refused.
-                if !word.text.eq_ignore_ascii_case("IN") && word.text != "CLASS1" {
+                if !ACCEPTED_CLASSES
+                    .iter()
+                    .any(|name| word.text.eq_ignore_ascii_case(name))
+                {
                     return Err(refuse(Problem::Class {
                         word: word.text.clone(),
                     }));
@@ -319,7 +335,7 @@ pub fn read(text: &str, apex: &Name<'_>) -> Result<Vec<Record<'static>>, Refused
                 word: word.text.clone(),
             })
         })?;
-        if !HELD.contains(&rtype) && rtype != RecordType::TXT {
+        if !HELD.contains(&rtype) {
             return Err(refuse(Problem::TypeNotHeld { rtype }));
         }
 
@@ -938,6 +954,13 @@ mod tests {
             Class::IN,
             "the numbered spelling of IN"
         );
+        // Every other class word is read without case, so this one is too. Review asked for the
+        // test, because the accepted list is matched without case and nothing exercised it.
+        assert_eq!(
+            one("nas class1 A 192.168.1.10").class,
+            Class::IN,
+            "the numbered spelling in lower case"
+        );
     }
 
     #[test]
@@ -1284,6 +1307,169 @@ mod tests {
             "$ORIGIN .\nnas IN A 1.2.3.4\n",
         ] {
             let _ = records(text);
+        }
+    }
+
+    /// The heading the type table sits under. The scan reads that table and no other.
+    const TYPES: &str = "## The types you can write";
+
+    /// The count words, by how many. The page opens its types section with one of them.
+    const COUNTS: [&str; 11] = [
+        "None", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+    ];
+
+    /// The manual page names every type this reader holds, in its table and in its sentence.
+    ///
+    /// Three ways the page goes wrong, and one assertion each. A type missing from the table. A
+    /// row for a type this build refuses, which sends somebody to write one. A sentence that
+    /// disagrees with the table it introduces, count included.
+    ///
+    /// The rows come from the one table of the types section rather than from a search of the
+    /// page, so another table cannot add a type or hide one.
+    #[test]
+    fn the_manual_names_every_type() {
+        let page = crate::manual::section(TYPES);
+
+        let mut rows = Vec::new();
+        for line in page
+            .lines()
+            .skip_while(|line| !line.starts_with("| ---"))
+            .skip(1)
+            .take_while(|line| line.starts_with('|'))
+        {
+            let cell = line.split('|').nth(1).unwrap_or_default().trim();
+            let rtype = RecordType::parse(cell).unwrap_or_else(|| {
+                panic!("the type table of manual/zones.md has a row for {cell}")
+            });
+            rows.push(rtype);
+        }
+        assert!(
+            !rows.is_empty(),
+            "the types section of manual/zones.md has no table"
+        );
+        assert_eq!(rows, HELD, "the type table of manual/zones.md");
+
+        // The sentence the table sits under, count and names. `Six: SOA, ... TXT` passed while
+        // the count was thrown away, which review found.
+        let sentence = page
+            .lines()
+            .find(|line| line.contains(": "))
+            .expect("the types section opens with a sentence naming them");
+        let (count, names) = sentence
+            .trim_end_matches('.')
+            .split_once(": ")
+            .expect("a count, then the names");
+        let named: Vec<&str> = names
+            .split(',')
+            .flat_map(|part| part.split(" and "))
+            .map(str::trim)
+            .collect();
+        let want: Vec<String> = HELD.iter().map(RecordType::to_string).collect();
+        assert_eq!(named, want, "the sentence above the type table");
+        assert_eq!(
+            count,
+            COUNTS
+                .get(HELD.len())
+                .copied()
+                .unwrap_or("a count this test cannot spell"),
+            "the count the sentence opens with"
+        );
+    }
+
+    /// The manual page names both directives, and nothing this reader refuses.
+    ///
+    /// Read from the code spans of the prose, because an example carries a directive as well.
+    #[test]
+    fn the_manual_names_every_directive() {
+        let prose = crate::manual::prose();
+        let mut said: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        // The scan below is a parity count of one character, which two of them in a row break. A
+        // double-backtick span would then hide a directive from this test, so refuse one instead
+        // of reading it wrong. The page has no need of one.
+        assert!(
+            !prose.contains("``"),
+            "manual/zones.md holds a double-backtick span, which this test cannot read"
+        );
+        // A backslash in front of one hides it from the parity count the same way.
+        assert!(
+            !prose.contains("\\`"),
+            "manual/zones.md escapes a backtick, which this test cannot read"
+        );
+        // Every span this counts is between two of them, so an odd number means the parity below
+        // reads prose as code from that point on.
+        assert!(
+            prose.matches('`').count().is_multiple_of(2),
+            "manual/zones.md leaves a code span open"
+        );
+        for (index, span) in prose.split('`').enumerate() {
+            if index % 2 == 0 {
+                continue; // Outside a code span.
+            }
+            match span.split_whitespace().next() {
+                Some(word) if word.starts_with('$') => said.insert(word),
+                _ => continue,
+            };
+        }
+        let want: std::collections::BTreeSet<&str> = DIRECTIVES.iter().copied().collect();
+        assert_eq!(said, want, "the directives of manual/zones.md");
+
+        // And the count the page states beside them, which a third directive leaves stale.
+        let count = COUNTS
+            .get(DIRECTIVES.len())
+            .copied()
+            .expect("a count this test can spell")
+            .to_lowercase();
+        let said = format!("{count} directives this build reads");
+        assert!(
+            crate::manual::flowed().contains(&said),
+            "manual/zones.md does not say {said:?}"
+        );
+    }
+
+    /// The manual page names every class word a record line can carry, and no other.
+    ///
+    /// Read from the class sentence rather than from the whole page, because `IN` is in an example
+    /// on nearly every line. Review found this list unheld.
+    #[test]
+    fn the_manual_names_every_class() {
+        let sentence = crate::manual::flowed()
+            .split(". ")
+            .find(|part| part.starts_with("The class is"))
+            .map(str::to_string)
+            .expect("manual/zones.md has a sentence starting `The class is`");
+        let mut said: Vec<&str> = Vec::new();
+        for (index, span) in sentence.split('`').enumerate() {
+            if index % 2 == 1 {
+                said.push(span);
+            }
+        }
+        assert_eq!(
+            said,
+            ACCEPTED_CLASSES.to_vec(),
+            "the class words of manual/zones.md"
+        );
+    }
+
+    /// The manual page names the two lengths one record answers to.
+    ///
+    /// Each phrase carries its subject, so the two numbers cannot swap places and still pass.
+    #[test]
+    fn the_manual_names_every_length() {
+        let page = crate::manual::flowed();
+        for text in [
+            format!(
+                "TXT string holds {} bytes at most",
+                crate::manual::number(MAX_STRING)
+            ),
+            format!(
+                "record's data holds {} bytes",
+                crate::manual::number(MAX_RDATA)
+            ),
+        ] {
+            assert!(
+                page.contains(&text),
+                "manual/zones.md does not say {text:?}"
+            );
         }
     }
 }

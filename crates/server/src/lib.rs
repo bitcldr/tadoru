@@ -8,4 +8,6 @@
 //! `06-tcp-transport.md`.
 
 pub mod tcp;
+#[cfg(test)]
+mod testing;
 pub mod udp;

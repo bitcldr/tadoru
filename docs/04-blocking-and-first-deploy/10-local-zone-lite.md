@@ -146,8 +146,13 @@ list to somebody's imagination:
 - The deadline of the original request, so a chase cannot outlive the query that caused it.
 - The forwarders of `12-reverse-forwarding.md`, because a target inside a forwarded suffix goes to
   that forwarder.
-- The rebinding check, because a chased answer is an answer from outside.
-- A budget of eight hops for the chase itself, counted with the local hops.
+- The rebinding check of `11-first-deploy-safety.md`, because a chased answer is an answer from
+  outside.
+- No bound of its own on the chain beyond this server. The eight links are a bound on the local
+  chain, counted while the revision is checked. The chase is one query, and the forwarder returns
+  whatever chain it followed in one message, so nothing here walks those links. The cache bounds
+  the chain it assembles itself at sixteen hops, which is a different chain: the one it builds out
+  of records it already holds.
 
 A chain inside the zones is bounded at eight links, and a longer one is a refused revision rather
 than a runtime error. A loop between two local names is the same refusal. Both are found while the
@@ -409,16 +414,63 @@ that task is ticked a zone is checked and answers nothing.
 - [x] `Zone::look_up` with the five answers, the empty non-terminal set, and a CNAME question
       answered without a chase.
 - [x] `Zones::covering` with the longest suffix.
-- [ ] Negative answers carrying the SOA, with the lifetime as the smaller of its TTL and its
+- [x] Negative answers carrying the SOA, with the lifetime as the smaller of its TTL and its
       minimum. (`Zone::negative_soa` gives the record. The pipeline puts it in the authority section.)
-- [ ] The AA bit set for a local answer, including one whose alias was chased outside the zone.
-- [ ] The external chase carrying the RD bit, the recursion list, the deadline, the forwarders, the
-      rebinding check and a hop budget. (The recursion list needs `11-first-deploy-safety.md` and
-      the forwarders need `12-reverse-forwarding.md`.)
+- [x] The AA bit set for a local answer, including one whose alias was chased outside the zone.
+- [x] The external chase carrying the RD bit, the deadline, and the forwarder of the revision. The
+      chain comes back whole, so there is no hop to count outside. The local hops are bounded where
+      the revision is checked.
+- [x] A transfer of a local zone refused, which the file did not list. `AXFR` reached the lookup,
+      found no record of that type, and answered NOERROR with the SOA. That reads as an empty zone.
+      The refusal ended up in the policy step, beside the other protocol refusals, because review
+      walked it up through three wrong places. Above the lookup a name outside every zone went to
+      the forwarder. Above the zones but below the blocking test, the canary name and a blocked
+      name answered a transfer request with an address. The built-in answers sit inside the blocking
+      test, so they ran first. Nothing about the name decides a transfer. The decision belongs where
+      the pipeline reads no name yet.
+- [x] The response code for a transfer, which the first draft cited wrongly. It named RFC 5936
+      section 6.1 for REFUSED, and that section does not exist. RFC 5936 section 2.2 recommends
+      NotAuth(9) for a zone the server does not hold. This build answers REFUSED for every name,
+      which is RFC 1035 section 4.1.1: the server declines the operation as policy. Two reasons.
+      This build holds no transfer of any zone, so "ask the server that has it" is not why it says
+      no. And two codes tell an unauthenticated client which zones exist, which one code does not.
+      `10-zone-replication/` builds transfers, and that is where the second code earns its place.
+- [x] The transfer branch inside `Answer::blocked` deleted, with the AXFR column of the mode table
+      in `04-blocking-responses.md` and in `manual/blocking.md`. Once the policy step refuses a
+      transfer, that branch was unreachable, and the column read as a mode decision. Its unit test
+      asserted the row named the rule that refused the transfer, which no rule did. Found by review.
+- [ ] The chase reading the recursion access list and the rebinding check (both need
+      `11-first-deploy-safety.md`) and the forwarded suffixes (needs `12-reverse-forwarding.md`).
+      All three apply to the chase, because the chase is an ordinary query.
 - [x] The three limits, checked while validating, each naming its number.
 - [x] A fuzz target for the master file parser, with seeds from real zone files.
-- [ ] `manual/zones.md`: the two files, `home.arpa`, the names to avoid, and what this build does
+- [x] `manual/zones.md`: the two files, `home.arpa`, the names to avoid, and what this build does
       not do yet. A new page goes in both README tables.
+- [x] The pages the deleted stub made stale, which the file did not list: `manual/install.md`
+      and the repository `README.md` told the reader to ask for `example.test`, and
+      `manual/troubleshooting.md` named it as the test of a listener.
+- [x] Tests holding `manual/zones.md` to the lists the code owns, which the file did not list. They
+      cover the record types, the two directives and their count, and the class words. They also
+      cover the two lengths, the four limits, the four names of the layout, and the names an editor
+      leaves behind. The page publishes each list in prose, and prose goes stale the day the code
+      changes. TXT joined `HELD`. The directives, the class words and the skipped name shapes became
+      named lists, so the reader and the page read one list per subject. `CLASS1` is now read
+      without case, the way `IN` already was, because one list is matched one way.
+- [x] Three rounds of tightening the same tests. Each round came from a review that wrote out the
+      page edit it still passes. Each test now reads one section of the page. A section with its
+      table deleted no longer passes on the next section's table. Every scan drops the fenced
+      examples, so a claim written in a shell comment is not a claim. The layout test reads the
+      examples an operator copies. It reads every line that sets the kind, so one example cannot
+      set one kind and name another in a comment. The tests refuse four page shapes instead
+      of reading them wrong: a tilde fence, an HTML comment, an indented heading or fence, and a
+      link reference definition. Markdown renders the last one as nothing, so a claim written that
+      way is a claim no reader sees. These tests match text rather than parse Markdown, so refusing
+      is the honest answer.
+- [x] A test putting each skipped name shape through `ignored_name` on its own, which the review
+      asked for after the list test landed. The lists hold what the page names, and this holds the
+      code to the lists. The older test does not: each of its names starts with a dot or ends with a
+      tilde, so a build that read the first ending alone still passed it. `records.zone.tmp` is the
+      name that tells the two rules apart.
 
 ## Testing
 
@@ -439,6 +491,12 @@ that task is ticked a zone is checked and answers nothing.
   list.
 - **A chase inherits the deadline.** A slow target does not let a query outlive the deadline of the
   request that caused it.
+- **A transfer is REFUSED wherever the name is**, for `AXFR` and for `IXFR`, with no SOA in the
+  answer. Three names: inside a local zone, outside every zone, and the canary name the blocking
+  test answers from a table. Nothing goes upstream. Its query log row says `local` and names no
+  rule, even for a name the lists block, because no rule refused it.
+- **A chain into a second local zone carries the second zone's SOA.** The two minimums differ, so
+  the lifetime says which zone denied the name.
 - **A CNAME loop is a refused revision**, and so is a chain of nine. A loop between two zones is
   refused as well, and so is a chain of five links in one zone and four in the other.
 - **An NS below the apex is a refused revision**, and one at the apex is accepted.
@@ -449,6 +507,9 @@ that task is ticked a zone is checked and answers nothing.
   thousand names, which the record limit does not catch.
 - **A TXT record past 65,535 bytes is refused** while the reader reads the strings.
 - **A line of more words than any record takes is refused** as the line is cut into words.
+- **`manual/zones.md` names every type, every directive, every class word, every length, every limit
+  and every name of the layout.** Each test reads the page beside the list it belongs to. A change
+  to one and not the other fails the build. A mutation of the page proved each test.
 - **Two words with no space between them are refused.** A parenthesis and a comment still need none.
 - **A word does not carry the line end after an escape**, quoted or not. Both arms refuse it, and an
   escape of any other byte still reads.

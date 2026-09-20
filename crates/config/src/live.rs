@@ -56,11 +56,22 @@ pub struct Snapshot {
     /// cannot refuse a revision that is already current. Validating a revision is what builds
     /// these, which is the same reason the rest of this struct is built there.
     pub patterns: BTreeMap<GroupName, blocklist::GroupPatterns>,
+    /// The names this server answers for itself, compiled from the two files of each zone
+    /// under `zones/` (`04-blocking-and-first-deploy/10-local-zone-lite.md`).
+    ///
+    /// Compiled while the revision was validated, for the reason `patterns` is: reading a
+    /// master file can fail and the commit path cannot. So a zone that reaches here already
+    /// parsed, and the query path has no error case beyond "no zone covers this name".
+    ///
+    /// Behind an `Arc` because a zone holds every record of itself, and most revisions do not
+    /// change a zone. Equality stays what the records are, so a revision that edited one is
+    /// not equal to the revision before it.
+    pub zones: Arc<zone::Zones>,
 }
 
 impl Snapshot {
-    /// Six arguments rather than three and three setters, so a caller cannot publish a
-    /// revision whose blocking, clients or patterns are silently the default.
+    /// Seven arguments rather than three and four setters, so a caller cannot publish a
+    /// revision whose blocking, clients, patterns or zones are silently the default.
     pub fn new(
         revision: u64,
         node: Node,
@@ -68,6 +79,7 @@ impl Snapshot {
         blocking: Blocking,
         clients: Checked,
         patterns: BTreeMap<GroupName, blocklist::GroupPatterns>,
+        zones: Arc<zone::Zones>,
     ) -> Self {
         Self {
             revision,
@@ -76,6 +88,7 @@ impl Snapshot {
             blocking,
             clients,
             patterns,
+            zones,
         }
     }
 }
@@ -125,6 +138,7 @@ impl Live {
             Blocking::default(),
             Checked::default(),
             BTreeMap::new(),
+            std::sync::Arc::default(),
         ))
     }
 
@@ -255,6 +269,7 @@ mod tests {
             Blocking::default(),
             Checked::default(),
             BTreeMap::new(),
+            std::sync::Arc::default(),
         )
     }
 

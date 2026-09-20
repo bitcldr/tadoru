@@ -607,8 +607,9 @@ other IPv4 address does, so this server takes it.
 A local zone is a directory under `zones/`, and it holds two files. `zone.toml` says what the
 zone is called. `records.zone` holds the records, as a master file of the kind BIND reads.
 
-This server reads a zone and checks it, and a zone that does not read is a refused revision.
-It does not answer queries from a zone yet. Until it does, a zone you add changes no answer.
+This server answers from a zone it holds, and a zone that does not read is a refused revision.
+[zones.md](zones.md) has the record format, the lookup and what this build leaves out. This
+section is the two files and their keys.
 
 ```
 zones/

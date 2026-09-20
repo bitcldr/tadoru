@@ -43,12 +43,17 @@ then every blocked answer is the same shape, and the `block_group` column of the
 `default`. Review found the first draft claiming per-group modes two features before groups
 exist.
 
-| Mode       | A                      | AAAA                   | ANY                      | AXFR or IXFR | Any other type  |
-| ---------- | ---------------------- | ---------------------- | ------------------------ | ------------ | --------------- |
-| `zero`     | `0.0.0.0`              | `::`                   | Both addresses           | REFUSED      | An empty answer |
-| `nodata`   | An empty answer        | An empty answer        | An empty answer          | REFUSED      | An empty answer |
-| `nxdomain` | NXDOMAIN               | NXDOMAIN               | NXDOMAIN                 | REFUSED      | NXDOMAIN        |
-| `address`  | The address configured | The address configured | The addresses configured | REFUSED      | An empty answer |
+| Mode       | A                      | AAAA                   | ANY                      | Any other type  |
+| ---------- | ---------------------- | ---------------------- | ------------------------ | --------------- |
+| `zero`     | `0.0.0.0`              | `::`                   | Both addresses           | An empty answer |
+| `nodata`   | An empty answer        | An empty answer        | An empty answer          | An empty answer |
+| `nxdomain` | NXDOMAIN               | NXDOMAIN               | NXDOMAIN                 | NXDOMAIN        |
+| `address`  | The address configured | The address configured | The addresses configured | An empty answer |
+
+A transfer request, of type AXFR or IXFR, is not in the table. The first draft of this feature
+gave it a column saying REFUSED for every mode, which read as a mode decision. It is not one:
+`10-local-zone-lite.md` refuses a transfer in the policy step, above the blocking test, for every
+name. The log row for it carries no rule, because no rule refused it.
 
 `zero` is the default. It is what Pi-hole and AdGuard answer by default, and it is the one
 that keeps a client talking to this server.

@@ -39,6 +39,9 @@ Dependency rules that prevent cycles (from external review):
   generation. The query path then holds zones that already parsed
   (`04-blocking-and-first-deploy/10-local-zone-lite.md`). It depends on `dns-proto` alone,
   for the record types and for reading a name written as text.
+- `pipeline` depends on `zone`, which is the `blocklist` rule again: the pure engine is what the
+  query path can name. The zones arrive compiled, so a lookup there is a map read. `zone` never
+  depends on `pipeline`.
 - `api` and `cluster` both produce commands; neither calls the other.
 - `dhcpd` requests DNS record changes through an application-level coordinator in the
   binary crate, not by depending on `zone`.

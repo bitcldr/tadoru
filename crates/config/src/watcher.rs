@@ -532,8 +532,19 @@ pub(crate) fn ignored(path: &Path) -> bool {
 /// holding a file of that name must not skip it. Review found the two disagreeing.
 pub(crate) fn ignored_name(name: &std::ffi::OsStr) -> bool {
     let name = name.to_string_lossy();
-    name.starts_with('.') || name.ends_with('~') || name.ends_with(".tmp")
+    IGNORED_STARTS.iter().any(|start| name.starts_with(start))
+        || IGNORED_ENDS.iter().any(|end| name.ends_with(end))
 }
+
+/// How the name of a file an editor has not finished starts.
+///
+/// Two lists rather than a chain of calls, because `manual/zones.md` publishes this rule to
+/// whoever writes a zone, and a test in [`crate::zones`] holds the page to these two names.
+/// Review asked for it: the page promised a skip that nothing held the code to.
+pub(crate) const IGNORED_STARTS: [&str; 1] = ["."];
+
+/// How the name of a file an editor left behind ends. Published the same way.
+pub(crate) const IGNORED_ENDS: [&str; 2] = ["~", ".tmp"];
 
 /// Watches the config directory and reconciles when something happens.
 ///
@@ -1817,5 +1828,32 @@ mod tests {
         for name in ["server.toml", "node.toml", "zones/home-arpa/zone.toml"] {
             assert!(!ignored(Path::new(name)), "{name} should not be ignored");
         }
+    }
+
+    /// Every shape the two lists hold is skipped on its own.
+    ///
+    /// Each name here carries one shape and no other, so one rule cannot pass for the other. The
+    /// test above cannot do that: each of its names either starts with a dot or ends with a tilde,
+    /// so a build that read the first ending alone still passed it. Review found that.
+    #[test]
+    fn each_leftover_name_shape_is_skipped_on_its_own() {
+        for start in IGNORED_STARTS {
+            let name = format!("{start}records.zone");
+            assert!(
+                ignored_name(std::ffi::OsStr::new(&name)),
+                "{name} is not skipped"
+            );
+        }
+        for end in IGNORED_ENDS {
+            let name = format!("records.zone{end}");
+            assert!(
+                ignored_name(std::ffi::OsStr::new(&name)),
+                "{name} is not skipped"
+            );
+        }
+        assert!(
+            !ignored_name(std::ffi::OsStr::new("records.zone")),
+            "a file somebody wrote is not skipped"
+        );
     }
 }

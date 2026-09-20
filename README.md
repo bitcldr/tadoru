@@ -39,9 +39,13 @@ What works today:
 - `ariadne backup` and `ariadne restore`, with a checksum for every file and the
   secrets encrypted under a passphrase.
 - A Prometheus metrics endpoint.
+- Blocking: published lists, allow entries, pattern rules, per-client groups, a choice
+  of what a blocked name answers, and a switch that turns it all off.
+- Local zones: a zone directory of two files, answered from this server with the AA bit
+  set, a chased alias, and NXDOMAIN told apart from NODATA.
 
-What does **not** exist yet: blocking, recursion, DNSSEC, zone files, DHCP, and a
-management API on a network address. There is no release binary and no package.
+What does **not** exist yet: recursion, DNSSEC, zone transfers, dynamic updates, DHCP,
+and a management API on a network address. There is no release binary and no package.
 
 ## Quick start
 
@@ -57,14 +61,10 @@ cargo build --release
 ./target/release/ariadne --data-dir ./data --runtime-dir ./data/run
 ```
 
-```bash
-# A name Ariadne holds itself, with no upstream needed.
-dig @127.0.0.1 -p 5300 example.test A
-```
-
-Out of the box the server answers on `127.0.0.1:5300` and forwards nothing, so every other
-name gets NXDOMAIN. [manual/install.md](manual/install.md) takes it from here: where the
-files land, how to name an upstream, the setup token, and the metrics endpoint.
+Out of the box the server answers on `127.0.0.1:5300`, holds no name and forwards nothing, so
+every name gets NXDOMAIN. [manual/install.md](manual/install.md) takes it from here. It has the
+zone that gives the server a name of its own, and where the files land. It also has the
+upstream list, the setup token, and the metrics endpoint.
 
 ## The manual
 
@@ -80,6 +80,7 @@ repeat it.
 | [api.md](manual/api.md)                                | Every route, with a call you can run                      |
 | [blocking.md](manual/blocking.md)                      | Name a blocklist, allow a name, read the counts           |
 | [clients.md](manual/clients.md)                        | Name a client, and which entry wins                       |
+| [zones.md](manual/zones.md)                            | Write a zone this server answers itself                   |
 | [query-log.md](manual/query-log.md)                    | Reading the query log, privacy, retention                 |
 | [backup.md](manual/backup.md)                          | Backup, restore, and what a restore replaces              |
 | [troubleshooting.md](manual/troubleshooting.md)        | What a refusal means, and what to do                      |

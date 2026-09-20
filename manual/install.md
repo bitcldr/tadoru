@@ -29,6 +29,9 @@ export PATH="$PWD/target/release:$PATH"
 ariadne --data-dir ./data --runtime-dir ./data/run
 ```
 
+The server runs in the foreground and holds the terminal. Open a second terminal for the
+commands below. To stop the server, press Ctrl-C in its own terminal.
+
 The first start writes the configuration files, adopts them as revision 1, and serves. A
 start after that reads them and changes nothing. Every setting is in the files, commented
 out at its default, with prose above it saying what it does and which values it takes.
@@ -50,23 +53,50 @@ cat ./data/state/setup-token
 
 ## Ask it something
 
+A new install holds no name and forwards to nobody, so every name answers NXDOMAIN. Give it
+one name of its own. Write two files under the config root, and the running server picks them
+up:
+
 ```bash
-# A name Ariadne holds itself, with no upstream needed.
-dig @127.0.0.1 -p 5300 example.test A
-
-# The same over TCP.
-dig +tcp @127.0.0.1 -p 5300 example.test A
-
-# An answer too large for a datagram: the reply sets TC and dig asks again over TCP.
-dig @127.0.0.1 -p 5300 big.example.test A
+mkdir -p ./data/config/zones/home-arpa
+printf 'name = "home.arpa"\nkind = "primary"\n' > ./data/config/zones/home-arpa/zone.toml
+cat > ./data/config/zones/home-arpa/records.zone <<'EOF'
+$TTL 300
+@   IN SOA ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )
+@   IN NS  ns.home.arpa.
+ns  IN A   127.0.0.1
+nas IN A   192.168.1.10
+EOF
+chmod 750 ./data/config/zones/home-arpa
+chmod 640 ./data/config/zones/home-arpa/*
 ```
 
-`example.test` and `big.example.test` are compiled in, so the transports have something to
-prove themselves against. They are all this build answers for itself: local zones are
-designed and not written yet, so nothing here replaces them.
+The two `chmod` commands give the files the modes the rest of the config root has. Your shell
+makes a new file readable by everybody. The server narrows a config file's mode only where it
+rewrites that file.
 
-Any other name answers NXDOMAIN until you name an upstream, because the forwarder list
-starts empty. [configuration.md](configuration.md) shows how, and then
+Between each write and its `chmod` the file is readable by everybody, and a broad mode is not a
+refusal. To close that window, run `umask 027` in the shell before the block above. Then the
+shell creates the directory 750 and each file 640, and the two `chmod` commands change nothing.
+
+```bash
+# The name the zone holds, answered by this server.
+dig @127.0.0.1 -p 5300 nas.home.arpa A
+
+# The same over TCP.
+dig +tcp @127.0.0.1 -p 5300 nas.home.arpa A
+
+# A name the zone does not hold: NXDOMAIN, with the zone's SOA.
+dig @127.0.0.1 -p 5300 nothing.home.arpa A
+```
+
+Both writes together are one change. A zone needs both files, so the server can see the
+directory between the two commands and refuse that revision. The second write fixes it, and
+the log line from the first one is not a fault in your zone.
+
+[zones.md](zones.md) has the record format and what a refusal means. Every other name stays
+NXDOMAIN until you name an upstream, because the forwarder list starts empty.
+[configuration.md](configuration.md) shows how, and then
 `dig @127.0.0.1 -p 5300 example.com A` reaches that upstream.
 
 ## Where every file lands
