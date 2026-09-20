@@ -64,6 +64,66 @@ pub fn check(
     no_forward_lands_in_a_zone(root, server, zones)
 }
 
+/// A `[[forward]]` that points at one of this node's own listeners is refused.
+///
+/// Not from [`check`], and that is the whole point of a separate function. `server.toml` is shared
+/// and every node runs the same copy, while `listen` is node-local
+/// (`00-project/05-storage-layout.md`). A generation cannot be refused for naming an address that is
+/// this node's own, because the next node's listeners are different. So this runs in the preflight
+/// that binds what a new generation needs, before the generation becomes current on this node
+/// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+///
+/// The comparison is the whole endpoint, the address and the port. `127.0.0.1:5300` and
+/// `127.0.0.1:53` are two servers on one machine, and only one of them is this one.
+///
+/// What this cannot catch is a loop with one end elsewhere: a router that forwards the suffix back
+/// here, or a rule that rewrites the destination. The log says the forward timed out, and
+/// `manual/troubleshooting.md` says to look at the router.
+pub fn no_forward_points_here(
+    root: &Path,
+    server: &Server,
+    node: &crate::node::Node,
+) -> Result<(), ConfigError> {
+    let mine: Vec<(std::net::IpAddr, u16)> = node.listen().iter().copied().map(endpoint).collect();
+    for (at, forward) in server.forwards().iter().enumerate() {
+        let Some(mine) = forward
+            .to()
+            .into_iter()
+            .find(|destination| mine.contains(&endpoint(*destination)))
+        else {
+            continue;
+        };
+        return Err(ConfigError::invalid(
+            &root.join(crate::server::FILE),
+            &format!("forward[{at}].to"),
+            format!(
+                "names {mine}, which is this server's own listener. A query for {} comes back \
+                 here and waits for itself. Name the resolver that holds those names, or delete \
+                 the entry",
+                forward.suffix()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// One endpoint as its address and its port alone, with an IPv4 address written as an IPv6 one
+/// turned back into the IPv4 address it is.
+///
+/// `SocketAddr` equality reads more than that, so two spellings of one endpoint compare unequal.
+/// A `SocketAddrV6` carries a scope id and a flow label, so `[::1%7]:5300` and `[::1]:5300` are two
+/// values for one socket. And `[::ffff:127.0.0.1]:5300` reaches the socket `127.0.0.1:5300` holds.
+/// Review found a forward written either way walking past the check above.
+fn endpoint(address: std::net::SocketAddr) -> (std::net::IpAddr, u16) {
+    let ip = match address.ip() {
+        std::net::IpAddr::V6(six) => six
+            .to_ipv4_mapped()
+            .map_or(std::net::IpAddr::V6(six), std::net::IpAddr::V4),
+        four => four,
+    };
+    (ip, address.port())
+}
+
 /// A `[[forward]]` that a zone of this server's own already answers is a refused revision.
 ///
 /// Two shapes of the same mistake. A forward for a zone's own name is two answers for one name.
@@ -280,6 +340,78 @@ mod tests {
                     @ IN A 192.168.1.5\n";
         let one = zone::Zone::read(id, name, text).expect("the zone this test wrote");
         Zones::new(vec![one], zone::Served::Locally).expect("one zone and the built-in ones")
+    }
+
+    /// A `node.toml` holding the listeners this text writes.
+    fn node_from(text: &str) -> crate::node::Node {
+        let raw: crate::raw::Node = toml::from_str(text).expect("valid TOML");
+        crate::node::Node::validate(raw, Path::new(crate::node::FILE)).expect("valid node.toml")
+    }
+
+    /// A forward pointing at one of this node's own listeners is refused, address and port.
+    ///
+    /// The refusal is not from `check`, because `server.toml` is shared and `listen` is node-local.
+    /// It runs in the preflight instead, so this test calls the function that preflight calls.
+    #[test]
+    fn a_forward_pointing_at_this_node_is_refused() {
+        let node = node_from("listen = [\"127.0.0.1:5300\", \"192.168.1.5:53\"]\n");
+
+        for mine in ["127.0.0.1:5300", "192.168.1.5:53"] {
+            let server = server(&format!(
+                "[[forward]]\nsuffix = \"home.lan\"\nto = [\"{mine}\"]\n"
+            ));
+            let error = no_forward_points_here(root(), &server, &node)
+                .expect_err("that destination is this server");
+            assert_eq!(error.setting.as_deref(), Some("forward[0].to"));
+            assert_eq!(error.file, root().join(crate::server::FILE));
+            let said = error.to_string();
+            assert!(said.contains(mine), "{said}");
+            assert!(said.contains("home.lan"), "{said} names the suffix");
+        }
+
+        // Two spellings of one endpoint. An IPv4 address written as an IPv6 one reaches the same
+        // socket, and a scope id is not part of which socket a value names. Review found a forward
+        // written either way walking past this.
+        let six = node_from("listen = [\"[::1]:5300\"]\n");
+        for alias in ["[::ffff:127.0.0.1]:5300", "[::1%7]:5300"] {
+            let against = match alias.contains("ffff") {
+                true => &node,
+                false => &six,
+            };
+            let server = server(&format!(
+                "[[forward]]\nsuffix = \"home.lan\"\nto = [\"{alias}\"]\n"
+            ));
+            assert!(
+                no_forward_points_here(root(), &server, against).is_err(),
+                "{alias} is another way to write a listener of this node"
+            );
+        }
+
+        // The port is part of the comparison, and an address this machine does not listen on is
+        // nobody's business here.
+        for elsewhere in ["127.0.0.1:53", "192.168.1.1:53"] {
+            let other = server(&format!(
+                "[[forward]]\nsuffix = \"home.lan\"\nto = [\"{elsewhere}\"]\n"
+            ));
+            assert!(
+                no_forward_points_here(root(), &other, &node).is_ok(),
+                "{elsewhere} is not a listener of this node"
+            );
+        }
+    }
+
+    /// The refusal names the entry the mistake is in, where one of several destinations is ours.
+    #[test]
+    fn the_self_loop_refusal_names_the_entry_and_the_address() {
+        let node = node_from("listen = [\"127.0.0.1:5300\"]\n");
+        let server = server(
+            "[[forward]]\nsuffix = \"home.lan\"\nto = [\"192.168.1.1\"]\n\
+             [[forward]]\nsuffix = \"iot.example\"\nto = [\"192.168.1.2\", \"127.0.0.1:5300\"]\n",
+        );
+        let error = no_forward_points_here(root(), &server, &node)
+            .expect_err("the second entry names this server");
+        assert_eq!(error.setting.as_deref(), Some("forward[1].to"));
+        assert!(error.to_string().contains("127.0.0.1:5300"));
     }
 
     /// A forward for a name a zone of this server's own already answers is refused.

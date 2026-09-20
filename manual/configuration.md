@@ -282,6 +282,11 @@ with a private address for a name you never forwarded.
 Leave it on for a forward to a resolver you do not control. The names below a public suffix
 are records somebody else publishes, which is the case the check is for.
 
+A destination that is one of this machine's own listening addresses is refused, address and port
+together. A query for that suffix comes back to this server and waits for itself. The check runs as
+the change is applied, rather than as the file is read. `listen` belongs to one machine, and this file
+is shared with every node in a cluster.
+
 Three names are refused as a suffix. The root, because `forwarders` is the list for every
 name. `localhost` and `invalid`, because this server has to answer those two itself. `test`
 is allowed.

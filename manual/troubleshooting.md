@@ -206,6 +206,27 @@ is what a forward is for.
 A `note` is refused on a forward whose `dnssec` is `validate`, because a note says why validation
 is off. Write `dnssec = "insecure"` beside it, or write the text as a `#` comment.
 
+One more refusal comes from the machine rather than from the files:
+
+```
+ariadne: ./data/config, setting configuration: ./data/config/server.toml, setting forward[0].to: names 127.0.0.1:5300, which is this server's own listener. A query for home.lan. comes back here and waits for itself. Name the resolver that holds those names, or delete the entry
+```
+
+The line names two settings, and the second one is yours. Every refusal from this stage reads that
+way, because the stage reports against the config root and the check inside it reports against the
+file. The `api_listen` refusal looks the same.
+
+The address and the port are both compared, so `127.0.0.1:53` and `127.0.0.1:5300` are two
+endpoints and only one of them is this server. Two spellings of one endpoint are caught as well: an
+IPv4 address written as an IPv6 one reaches the same socket, and a scope id does not change which
+socket a value names. The check runs as the change is applied, rather than as
+the file is read. `listen` belongs to one machine, and `server.toml` is shared with every node in a
+cluster.
+
+A loop with one end elsewhere is the case nothing catches. If your router forwards the suffix back
+to this server, each side waits for the other. The log says the forward timed out, and the section
+above says where to look.
+
 ## A forwarded suffix that answers nothing
 
 Every name under one suffix answers SERVFAIL, and the rest of DNS works. The destination of that
