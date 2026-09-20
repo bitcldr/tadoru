@@ -33,17 +33,17 @@ ariadne: ./data/config/blocking.toml, setting id: ../../etc is not an id: it hol
 
 The refusals you meet:
 
-| The file says                             | Why it is refused                                        |
-| ----------------------------------------- | -------------------------------------------------------- |
-| An id with a dot, a slash or a capital     | An id names files and a log column, so it is a plain word |
-| Two sources with one id                    | An id names one list, so a log row names one list          |
-| `url` and `path` together, or neither      | A source has one body                                     |
-| `url = "http://..."`                       | A list over plain HTTP is a list anybody can edit         |
+| The file says                              | Why it is refused                                               |
+| ------------------------------------------ | --------------------------------------------------------------- |
+| An id with a dot, a slash or a capital     | An id names files and a log column, so it is a plain word       |
+| Two sources with one id                    | An id names one list, so a log row names one list               |
+| `url` and `path` together, or neither      | A source has one body                                           |
+| `url = "http://..."`                       | A list over plain HTTP is a list anybody can edit               |
 | A url with a user or a password in it      | Configuration replicates and is backed up, and holds no secrets |
-| `path = "../list.txt"` or an absolute path | A source path stays inside the config root                |
-| A path through a symbolic link             | A link inside the root can point anywhere                 |
-| A name with two dots, a space or no ASCII  | It is not a name this server can look up                  |
-| More than 64 sources, or 10000 entries     | The counts are bounded, and the message names both numbers |
+| `path = "../list.txt"` or an absolute path | A source path stays inside the config root                      |
+| A path through a symbolic link             | A link inside the root can point anywhere                       |
+| A name with two dots, a space or no ASCII  | It is not a name this server can look up                        |
+| More than 64 sources, or 10000 entries     | The counts are bounded, and the message names both numbers      |
 
 A refused hand edit leaves the last good configuration serving. The watcher repeats the
 refusal every half minute until the file is fixed. `ariadne config validate blocking.toml`
@@ -52,18 +52,18 @@ gives the same answer before the server sees it.
 A fetch that is refused is a different thing. The file is fine, so the configuration keeps
 running, and the log line says which source and why:
 
-| The log says                              | What happened                                             |
-| ----------------------------------------- | --------------------------------------------------------- |
-| `leaves this network or it ends`           | The publisher redirected the fetch to an address in your house. A URL you write can name one, and a redirect cannot |
-| `is a symbolic link`                       | A step of a `path` source is a link. Every step is opened one at a time, and a link stops the read |
-| `is not a regular file`                    | A `path` source names a directory, a pipe or a device      |
-| `passed the ... bytes one source holds`    | The body passed the limit while it was read, so the read stopped |
-| `bytes decoded, and one source holds`      | A body already on disk, or a file, that is bigger than this source may be |
-| `the fewest this source is allowed`        | The body holds too few block rules to be the list it claims |
-| `percent short`                            | The body reads as fewer rules than its own header declares, so something cut it short |
-| `the least this source may keep`           | The body lost too many of the rules this source had before |
-| `and one set is allowed`                   | The body compiles to more than one set may hold           |
-| `did not accept a connection`              | The publisher's server, this machine's own network, or a resolver that is not answering yet |
+| The log says                            | What happened                                                                                                       |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `leaves this network or it ends`        | The publisher redirected the fetch to an address in your house. A URL you write can name one, and a redirect cannot |
+| `is a symbolic link`                    | A step of a `path` source is a link. Every step is opened one at a time, and a link stops the read                  |
+| `is not a regular file`                 | A `path` source names a directory, a pipe or a device                                                               |
+| `passed the ... bytes one source holds` | The body passed the limit while it was read, so the read stopped                                                    |
+| `bytes decoded, and one source holds`   | A body already on disk, or a file, that is bigger than this source may be                                           |
+| `the fewest this source is allowed`     | The body holds too few block rules to be the list it claims                                                         |
+| `percent short`                         | The body reads as fewer rules than its own header declares, so something cut it short                               |
+| `the least this source may keep`        | The body lost too many of the rules this source had before                                                          |
+| `and one set is allowed`                | The body compiles to more than one set may hold                                                                     |
+| `did not accept a connection`           | The publisher's server, this machine's own network, or a resolver that is not answering yet                         |
 
 A source that is refused keeps whatever it held, and the server keeps answering. That includes
 what it held before a restart, because a compiled list is written to disk when it passes. So a
@@ -95,22 +95,22 @@ ariadne: ./data/config/clients.toml, setting addresses: gives the address 192.16
 
 The whole list:
 
-| The file says                                  | Why it is refused                                          |
-| ---------------------------------------------- | ---------------------------------------------------------- |
-| One address in two clients                      | One query is one client, and the message names both        |
-| One subnet in two clients                       | The same, at the subnet rank                               |
-| One `arrived_on` address in two clients         | The same, at the `arrived_on` rank                         |
-| `10.0.0.1` here and `10.0.0.1/32` there         | One address written twice, so both entries match at once   |
-| One name on two clients                         | A name has to point at one client                          |
-| `name = "default"`                              | That is the client of every query nothing else matches     |
-| A client with no `addresses`, `subnets` or `arrived_on` | Nothing can ever be that client                    |
-| A name with a dot, a space or a capital         | A name is lower case letters, digits and hyphens           |
-| `addresses = ["10.0.0.0/8"]`                    | A subnet goes in `subnets`                                 |
-| `subnets = ["0.0.0.0/0"]`                       | `default` already means every query, and this hides every `arrived_on` entry |
-| A link-local IPv6 address, such as `fe80::1`    | It names a different machine on every link                 |
-| A subnet holding all of `fe80::/10`, `fe00::/8` | The same, spelled as a range rather than as one address    |
-| One client naming one selector twice            | One entry is enough, and the message names that client once |
-| More than 256 clients, or 64 selectors on one   | The counts are bounded, and the message names both numbers |
+| The file says                                           | Why it is refused                                                            |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| One address in two clients                              | One query is one client, and the message names both                          |
+| One subnet in two clients                               | The same, at the subnet rank                                                 |
+| One `arrived_on` address in two clients                 | The same, at the `arrived_on` rank                                           |
+| `10.0.0.1` here and `10.0.0.1/32` there                 | One address written twice, so both entries match at once                     |
+| One name on two clients                                 | A name has to point at one client                                            |
+| `name = "default"`                                      | That is the client of every query nothing else matches                       |
+| A client with no `addresses`, `subnets` or `arrived_on` | Nothing can ever be that client                                              |
+| A name with a dot, a space or a capital                 | A name is lower case letters, digits and hyphens                             |
+| `addresses = ["10.0.0.0/8"]`                            | A subnet goes in `subnets`                                                   |
+| `subnets = ["0.0.0.0/0"]`                               | `default` already means every query, and this hides every `arrived_on` entry |
+| A link-local IPv6 address, such as `fe80::1`            | It names a different machine on every link                                   |
+| A subnet holding all of `fe80::/10`, `fe00::/8`         | The same, spelled as a range rather than as one address                      |
+| One client naming one selector twice                    | One entry is enough, and the message names that client once                  |
+| More than 256 clients, or 64 selectors on one           | The counts are bounded, and the message names both numbers                   |
 
 A refused hand edit leaves the last good configuration serving, the same as every other file.
 `ariadne config validate clients.toml` gives the same answer before the server sees it.
@@ -141,14 +141,14 @@ in the archive it staged, and it replaces nothing.
 
 The rest of the group refusals read `clients.toml` alone:
 
-| The file says                                  | Why it is refused                                          |
-| ---------------------------------------------- | ---------------------------------------------------------- |
-| A `[[group]]` with no `sources` key             | A group says which lists it tests against                  |
-| A `sources` word that is not `"all"`            | One word is allowed, and a list of ids is the other form   |
-| One group name twice, `default` included        | A name has to point at one group                           |
-| One source id twice inside one group            | One entry is enough                                        |
-| A `group` key naming no `[[group]]` in the file | A client runs the policy of a group that exists            |
-| `block_v4` or `block_v6` with no `mode = "address"` | Those addresses only mean something in that mode       |
+| The file says                                             | Why it is refused                                          |
+| --------------------------------------------------------- | ---------------------------------------------------------- |
+| A `[[group]]` with no `sources` key                       | A group says which lists it tests against                  |
+| A `sources` word that is not `"all"`                      | One word is allowed, and a list of ids is the other form   |
+| One group name twice, `default` included                  | A name has to point at one group                           |
+| One source id twice inside one group                      | One entry is enough                                        |
+| A `group` key naming no `[[group]]` in the file           | A client runs the policy of a group that exists            |
+| `block_v4` or `block_v6` with no `mode = "address"`       | Those addresses only mean something in that mode           |
 | More than 64 groups, or more than 64 sources in one group | The counts are bounded, and the message names both numbers |
 
 ## A zone of yours at `localhost`
@@ -169,6 +169,42 @@ asks, to every program on every client, and a zone that says otherwise breaks th
 Your own zone does take over every other name this server answers for itself: the reverse names of
 the private ranges, `test` and `invalid`. [configuration.md](configuration.md) has the `local_zones`
 setting that sends the reverse names upstream instead.
+
+## A `[[forward]]` the server will not take
+
+Each refusal names the entry by its place in the file, counting from zero, and the key inside it.
+An entry has no name of its own, so `forward[1]` is the second `[[forward]]` in `server.toml`.
+
+```
+ariadne: ./data/config/server.toml, setting forward[0].suffix: is localhost or a name under it, and this server answers those itself. Every name there answers a loopback address, because a program that connects to one connects to this machine
+```
+
+Seven refusals come from `server.toml` alone, so `ariadne config validate` reports them:
+
+| The refusal says                      | What to change                                                         |
+| ------------------------------------- | ---------------------------------------------------------------------- |
+| `is not a name`                       | The suffix. An empty string and a label over 63 characters are refused |
+| `is the root`                         | Use `forwarders` for every name, which is the list that means that     |
+| `is localhost or a name under it`     | Another suffix. This server answers `localhost` itself                 |
+| `is invalid or a name under it`       | Another suffix. Every name there answers that it does not exist        |
+| `already sends that suffix somewhere` | Delete one of the two entries with the same suffix                     |
+| `holds no address`                    | Write an address in `to`, or delete the entry                          |
+| `holds a control character`           | The note. Write one line of plain text                                 |
+
+Two more need the zones beside the file, so they come from `ariadne config validate` with no
+file named, and from any change you apply:
+
+```
+ariadne: ./data/config/server.toml, setting forward[0].suffix: is inside the zone home, whose name is home.arpa. A zone holds every name below its own name, and this build cannot hand part of one to somebody else
+```
+
+A zone of yours answers every name below its own name, so a forward for one of those names has
+nothing left to do. Delete the forward, or take the name out of the zone. A forward for a name
+this server answers for itself, such as a reverse name of a private range, is not refused: that
+is what a forward is for.
+
+A `note` is refused on a forward whose `dnssec` is `validate`, because a note says why validation
+is off. Write `dnssec = "insecure"` beside it, or write the text as a `#` comment.
 
 ## Two rules that cannot both hold
 
@@ -230,25 +266,25 @@ Deleting that file is the way on, and a start with no account then writes a setu
 
 ## The API refuses
 
-| Answer | Means                                                        | Do                                                     |
-| ------ | ------------------------------------------------------------ | ------------------------------------------------------ |
-| 401    | No credentials, or none this server knows                     | Log in again, or use a token that exists               |
-| 403    | A role that is not allowed, or a cookie without its forgery token | Use an account with the role, or send `x-csrf-token` |
-| 409    | The revision moved, or that change was already refused        | Read again and send the new `If-Match`                 |
-| 422    | A setting the server cannot use                               | Read the `setting` and `line` in the problem document  |
-| 429    | Too many failed attempts with this credential                 | Wait the seconds the answer names                      |
-| 503    | The query log is off, or a change did not settle in time      | For a change, read `GET /api/revisions` for the outcome |
+| Answer | Means                                                             | Do                                                      |
+| ------ | ----------------------------------------------------------------- | ------------------------------------------------------- |
+| 401    | No credentials, or none this server knows                         | Log in again, or use a token that exists                |
+| 403    | A role that is not allowed, or a cookie without its forgery token | Use an account with the role, or send `x-csrf-token`    |
+| 409    | The revision moved, or that change was already refused            | Read again and send the new `If-Match`                  |
+| 422    | A setting the server cannot use                                   | Read the `setting` and `line` in the problem document   |
+| 429    | Too many failed attempts with this credential                     | Wait the seconds the answer names                       |
+| 503    | The query log is off, or a change did not settle in time          | For a change, read `GET /api/revisions` for the outcome |
 
 The blocking routes have six of their own. The `type` in the document says which:
 
-| `type`                | Means                                                       | Do                                              |
-| --------------------- | ----------------------------------------------------------- | ----------------------------------------------- |
-| `pass-running`        | A pass over the lists is running, and one runs at a time     | Ask again when it is done                       |
-| `nothing-refused`     | That list is serving what it read, so there is nothing to accept | Read it again if you expected a refusal    |
-| `another-body`        | The list refused a different body while you were reading      | The answer names the one it holds. Accept that |
-| `revision-moved`      | The configuration changed while the pass ran                  | Nothing was kept. The pass on the timer reads it |
-| `blocking-not-running` | Nothing is fetching the lists in this server                 | Read the log for why that task ended            |
-| `unusable-switch`      | The body read fine, and it is not a switch this server can set | Read the `detail`. It names the field and the bound |
+| `type`                 | Means                                                            | Do                                                  |
+| ---------------------- | ---------------------------------------------------------------- | --------------------------------------------------- |
+| `pass-running`         | A pass over the lists is running, and one runs at a time         | Ask again when it is done                           |
+| `nothing-refused`      | That list is serving what it read, so there is nothing to accept | Read it again if you expected a refusal             |
+| `another-body`         | The list refused a different body while you were reading         | The answer names the one it holds. Accept that      |
+| `revision-moved`       | The configuration changed while the pass ran                     | Nothing was kept. The pass on the timer reads it    |
+| `blocking-not-running` | Nothing is fetching the lists in this server                     | Read the log for why that task ended                |
+| `unusable-switch`      | The body read fine, and it is not a switch this server can set   | Read the `detail`. It names the field and the bound |
 
 `202` from a refresh or an accept means the pass is taking longer than the request waits. It
 carries on, and `ariadne blocklist status` says what it did.

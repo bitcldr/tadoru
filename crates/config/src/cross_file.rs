@@ -5,6 +5,10 @@
 //! neither file can see alone. Phase 03 left this for the phase where two files first
 //! refer to each other (`03-config-store-and-api/03-generations.md`).
 //!
+//! `server.toml` and the zone files are the second such pair. A `[[forward]]` and a zone that
+//! both answer one name are two answers for it, and neither file sees the other
+//! (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+//!
 //! It runs where a whole revision is checked. That is `command::validate`, which the write
 //! path, every start and a restore all go through, and `load` in this crate, which reads a
 //! config root as one set. Both have every file in front of them, so neither has to guess.
@@ -20,10 +24,12 @@ use std::path::Path;
 
 use ariadne_core::GroupName;
 use blocklist::SourceId;
+use zone::Zones;
 
 use crate::blocking::Blocking;
 use crate::clients::{Checked, Selection};
 use crate::error::ConfigError;
+use crate::server::Server;
 
 /// How many source ids a refusal names before it counts the rest.
 ///
@@ -46,9 +52,63 @@ const IDS_IN_A_MESSAGE: usize = 8;
 /// Both read names. What the two files build together is [`crate::patterns::compile`], which
 /// runs after this, so a rule that names a group with a typo hears about the typo rather than
 /// about a group nobody declared.
-pub fn check(root: &Path, blocking: &Blocking, clients: &Checked) -> Result<(), ConfigError> {
+pub fn check(
+    root: &Path,
+    blocking: &Blocking,
+    clients: &Checked,
+    server: &Server,
+    zones: &Zones,
+) -> Result<(), ConfigError> {
     every_source_a_group_names_exists(root, blocking, clients)?;
-    every_group_a_pattern_names_exists(root, blocking, clients)
+    every_group_a_pattern_names_exists(root, blocking, clients)?;
+    no_forward_lands_in_a_zone(root, server, zones)
+}
+
+/// A `[[forward]]` that a zone of this server's own already answers is a refused revision.
+///
+/// Two shapes of the same mistake. A forward for a zone's own name is two answers for one name.
+/// A forward for a name inside a zone is asking for a delegation, and this build has none: a zone
+/// holds every name below its own name, so nothing can hand part of it away
+/// (`10-local-zone-lite.md`). Phase 09 is where that becomes a zone with an NS record in it.
+///
+/// Only a zone an operator wrote counts. A forward that beats a zone this build serves itself is
+/// the point of the feature: the reverse zones of RFC 6303 are exactly what an operator sends to
+/// the router that knows those names.
+///
+/// The refusal names `server.toml`, because the forward is the newer half of the pair and the
+/// suffix is the line to edit. The zone is named in the text, so both sides are in the message.
+fn no_forward_lands_in_a_zone(
+    root: &Path,
+    server: &Server,
+    zones: &Zones,
+) -> Result<(), ConfigError> {
+    for (at, forward) in server.forwards().iter().enumerate() {
+        // The operator's own class alone. `Zones::covering` answers with a served zone where no
+        // zone of the operator's covers the name, and a forward for a served zone is the point of
+        // the feature rather than a mistake.
+        let Some(zone) = zones.covering_in(forward.suffix(), zone::Origin::Operator) else {
+            continue;
+        };
+        let problem = match forward.suffix() == zone.apex() {
+            true => format!(
+                "is the name of the zone {}, which this server holds records for. A forward and a \
+                 zone cannot both answer one name",
+                zone.id()
+            ),
+            false => format!(
+                "is inside the zone {}, whose name is {}. A zone holds every name below its own \
+                 name, and this build cannot hand part of one to somebody else",
+                zone.id(),
+                zone.apex()
+            ),
+        };
+        return Err(ConfigError::invalid(
+            &root.join(crate::server::FILE),
+            &format!("forward[{at}].suffix"),
+            problem,
+        ));
+    }
+    Ok(())
 }
 
 /// A group naming a source `blocking.toml` does not define is a refused revision.
@@ -174,6 +234,21 @@ mod tests {
         Path::new("/etc/ariadne")
     }
 
+    /// The name checks alone, for a test about `blocking.toml` and `clients.toml`.
+    ///
+    /// The other pair reads `server.toml` and the zones, and a set with neither of those has no
+    /// forward and no zone. So the defaults say what such a set says, rather than standing in for
+    /// something a test skipped.
+    fn check_names(root: &Path, blocking: &Blocking, clients: &Checked) -> Result<(), ConfigError> {
+        check(
+            root,
+            blocking,
+            clients,
+            &Server::default(),
+            &Zones::default(),
+        )
+    }
+
     fn blocking(text: &str) -> Blocking {
         Blocking::from_text(text, Path::new(crate::blocking::FILE)).expect("valid blocking.toml")
     }
@@ -188,10 +263,145 @@ mod tests {
         blocking("[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n")
     }
 
+    /// A `server.toml` holding the forwards this text writes.
+    fn server(text: &str) -> Server {
+        let raw: crate::raw::Server = toml::from_str(text).expect("valid TOML");
+        Server::validate(raw, Path::new(crate::server::FILE)).expect("valid server.toml")
+    }
+
+    /// A zone set with one zone of an operator's own at `apex`, and the built-in zones beside it.
+    ///
+    /// The built-in ones are there on purpose. A forward for one of them has to pass, and a check
+    /// that read every zone rather than the operator's own would refuse it.
+    fn with_zone(apex: &str) -> Zones {
+        let name = dns_proto::Name::from_text(apex).expect("a name this test wrote");
+        let id = zone::ZoneId::new(&apex.replace('.', "-")).expect("an id this test wrote");
+        let text = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                    @ IN A 192.168.1.5\n";
+        let one = zone::Zone::read(id, name, text).expect("the zone this test wrote");
+        Zones::new(vec![one], zone::Served::Locally).expect("one zone and the built-in ones")
+    }
+
+    /// A forward for a name a zone of this server's own already answers is refused.
+    ///
+    /// Both shapes, because the two messages differ: the zone's own name is two answers for one
+    /// name, and a name inside the zone is a delegation this build cannot express.
+    #[test]
+    fn a_forward_that_lands_in_a_zone_is_refused() {
+        let zones = with_zone("home.arpa");
+        for (suffix, says) in [
+            ("home.arpa", "cannot both answer one name"),
+            ("iot.home.arpa", "hand part of one"),
+            ("a.b.home.arpa", "hand part of one"),
+        ] {
+            let server = server(&format!(
+                "[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n"
+            ));
+            let error = check(root(), &blocking(""), &Checked::default(), &server, &zones)
+                .expect_err("the zone already answers it");
+            assert_eq!(error.setting.as_deref(), Some("forward[0].suffix"));
+            assert_eq!(error.file, root().join(crate::server::FILE));
+            let said = error.to_string();
+            assert!(said.contains("home-arpa"), "{said} names the zone");
+            assert!(said.contains(says), "{said} does not say {says:?}");
+        }
+    }
+
+    /// A forward beside a zone that cannot answer it is accepted.
+    ///
+    /// Three shapes. A suffix a zone of this build's own holds, which is the main use of a forward.
+    /// A suffix with a zone of the operator's inside it, where the zone wins for its own names. And
+    /// a suffix nothing else covers.
+    #[test]
+    fn a_forward_beside_a_zone_that_does_not_hold_it_is_accepted() {
+        let zones = with_zone("iot.home.arpa");
+        for suffix in ["1.168.192.in-addr.arpa", "test", "home.arpa", "home.lan"] {
+            let server = server(&format!(
+                "[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n"
+            ));
+            assert!(
+                check(root(), &blocking(""), &Checked::default(), &server, &zones).is_ok(),
+                "{suffix} is nothing the zone answers"
+            );
+        }
+    }
+
+    /// A served zone deeper than the operator's own does not hide the refusal.
+    ///
+    /// The zone is `in-addr.arpa`, two labels. The served zone `10.in-addr.arpa` is three, so a
+    /// check that asked the whole set would answer with the served one and let the forward through.
+    /// The forward then sits inside a zone that holds every name under it. Review asked for exactly
+    /// this case, and it is the one that fails if `covering_in` becomes `covering`.
+    #[test]
+    fn a_served_zone_below_an_operator_zone_does_not_hide_the_refusal() {
+        let server =
+            server("[[forward]]\nsuffix = \"1.10.in-addr.arpa\"\nto = [\"192.168.1.1\"]\n");
+        let error = check(
+            root(),
+            &blocking(""),
+            &Checked::default(),
+            &server,
+            &with_zone("in-addr.arpa"),
+        )
+        .expect_err("the operator's reverse zone holds every name under it");
+        assert_eq!(error.setting.as_deref(), Some("forward[0].suffix"));
+        assert!(error.to_string().contains("in-addr-arpa"), "{error}");
+    }
+
+    /// The refusal names the entry the mistake is in, rather than the first entry.
+    ///
+    /// The second entry has the deeper suffix, which is what a set sorted by suffix length would
+    /// move to the front. Review found that: the index in the message is the place in the file, and
+    /// a sort takes that away.
+    #[test]
+    fn the_refusal_names_the_forward_the_mistake_is_in() {
+        let server = server(
+            "[[forward]]\nsuffix = \"home.lan\"\nto = [\"192.168.1.1\"]\n\
+             [[forward]]\nsuffix = \"home.arpa\"\nto = [\"192.168.1.1\"]\n",
+        );
+        let error = check(
+            root(),
+            &blocking(""),
+            &Checked::default(),
+            &server,
+            &with_zone("home.arpa"),
+        )
+        .expect_err("the second entry is the zone's own name");
+        assert_eq!(error.setting.as_deref(), Some("forward[1].suffix"));
+    }
+
+    /// The zone that names the mistake is the closest one, where two of the operator's overlap.
+    ///
+    /// A message that named the outer zone would send somebody to the wrong file. Review of the
+    /// first draft found `Zones::covering` here, which reads this build's own zones as well and
+    /// would let a forward inside an operator's zone through.
+    #[test]
+    fn the_refusal_names_the_closest_zone() {
+        let outer = dns_proto::Name::from_text("home.arpa").expect("a name");
+        let inner = dns_proto::Name::from_text("iot.home.arpa").expect("a name");
+        let text = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n";
+        let zones = Zones::new(
+            vec![
+                zone::Zone::read(zone::ZoneId::new("outer").expect("an id"), outer, text)
+                    .expect("the outer zone"),
+                zone::Zone::read(zone::ZoneId::new("inner").expect("an id"), inner, text)
+                    .expect("the inner zone"),
+            ],
+            zone::Served::Locally,
+        )
+        .expect("two zones of the operator's own");
+        let server = server("[[forward]]\nsuffix = \"a.iot.home.arpa\"\nto = [\"192.168.1.1\"]\n");
+        let error = check(root(), &blocking(""), &Checked::default(), &server, &zones)
+            .expect_err("both zones cover it");
+        let said = error.to_string();
+        assert!(said.contains("inner"), "{said}");
+        assert!(!said.contains("outer"), "{said}");
+    }
+
     #[test]
     fn a_group_naming_a_source_that_exists_is_accepted() {
         let clients = clients("[[group]]\nname = \"kids\"\nsources = [\"ads\"]\n");
-        assert!(check(root(), &one_source(), &clients).is_ok());
+        assert!(check_names(root(), &one_source(), &clients).is_ok());
     }
 
     /// The refusal an operator reads after a typo. It names the group, the id they wrote and
@@ -200,7 +410,8 @@ mod tests {
     #[test]
     fn a_group_naming_a_source_that_does_not_exist_is_refused() {
         let clients = clients("[[group]]\nname = \"kids\"\nsources = [\"add\"]\n");
-        let error = check(root(), &one_source(), &clients).expect_err("no source is called `add`");
+        let error =
+            check_names(root(), &one_source(), &clients).expect_err("no source is called `add`");
         // The field rather than the rendered line, so moving the setting into the problem
         // text cannot keep this test green. Found by review.
         assert_eq!(error.setting.as_deref(), Some("group.kids.sources"));
@@ -217,8 +428,8 @@ mod tests {
     #[test]
     fn a_group_taking_every_source_is_never_refused() {
         let clients = clients("[[group]]\nname = \"kids\"\nsources = \"all\"\n");
-        assert!(check(root(), &blocking(""), &clients).is_ok());
-        assert!(check(root(), &one_source(), &clients).is_ok());
+        assert!(check_names(root(), &blocking(""), &clients).is_ok());
+        assert!(check_names(root(), &one_source(), &clients).is_ok());
     }
 
     /// A group with an empty list uses no source list, which is not the same as naming one
@@ -226,15 +437,15 @@ mod tests {
     #[test]
     fn a_group_with_no_sources_is_accepted() {
         let clients = clients("[[group]]\nname = \"kids\"\nsources = []\n");
-        assert!(check(root(), &blocking(""), &clients).is_ok());
+        assert!(check_names(root(), &blocking(""), &clients).is_ok());
     }
 
     /// The `default` group of a file that declares nothing takes every source, so a revision
     /// with no `clients.toml` passes whatever `blocking.toml` says.
     #[test]
     fn a_revision_that_names_no_client_is_accepted() {
-        assert!(check(root(), &one_source(), &Checked::default()).is_ok());
-        assert!(check(root(), &blocking(""), &Checked::default()).is_ok());
+        assert!(check_names(root(), &one_source(), &Checked::default()).is_ok());
+        assert!(check_names(root(), &blocking(""), &Checked::default()).is_ok());
     }
 
     /// The first wrong id stops the check, and the message is about that group. A second
@@ -248,7 +459,8 @@ mod tests {
             "[[group]]\nname = \"guests\"\nsources = [\"ads\", \"malware\"]\n\
              [[group]]\nname = \"kids\"\nsources = [\"tracking\"]\n",
         );
-        let error = check(root(), &one_source(), &clients).expect_err("no source is `malware`");
+        let error =
+            check_names(root(), &one_source(), &clients).expect_err("no source is `malware`");
         assert_eq!(error.setting.as_deref(), Some("group.guests.sources"));
         let said = error.to_string();
         assert!(said.contains("malware"), "{said}");
@@ -259,7 +471,7 @@ mod tests {
     #[test]
     fn a_refusal_against_a_file_with_no_sources_says_that() {
         let clients = clients("[[group]]\nname = \"kids\"\nsources = [\"ads\"]\n");
-        let error = check(root(), &blocking(""), &clients).expect_err("there are no sources");
+        let error = check_names(root(), &blocking(""), &clients).expect_err("there are no sources");
         let said = error.to_string();
         assert!(said.contains("no sources at all"), "{said}");
     }
@@ -269,17 +481,17 @@ mod tests {
     fn a_pattern_rule_naming_a_group_that_exists_is_accepted() {
         let clients = clients("[[group]]\nname = \"kids\"\nsources = \"all\"\n");
         let rules = blocking("[[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"kids\"]\n");
-        assert!(check(root(), &rules, &clients).is_ok());
+        assert!(check_names(root(), &rules, &clients).is_ok());
 
         let rules = blocking("[[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"default\"]\n");
-        assert!(check(root(), &rules, &Checked::default()).is_ok());
+        assert!(check_names(root(), &rules, &Checked::default()).is_ok());
     }
 
     /// A rule with no `groups` is every group, so it can never name a wrong one.
     #[test]
     fn a_pattern_rule_naming_no_group_is_never_refused() {
         let rules = blocking("[[regex]]\npattern = \"^ads\\\\.\"\n");
-        assert!(check(root(), &rules, &Checked::default()).is_ok());
+        assert!(check_names(root(), &rules, &Checked::default()).is_ok());
     }
 
     /// The refusal an operator reads after a typo in `groups`. It names `blocking.toml`, the rule
@@ -291,7 +503,7 @@ mod tests {
             "[[regex]]\npattern = \"^one\\\\.\"\n\n\
              [[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"kid\"]\n",
         );
-        let error = check(root(), &rules, &clients).expect_err("no group is called `kid`");
+        let error = check_names(root(), &rules, &clients).expect_err("no group is called `kid`");
         assert_eq!(error.setting.as_deref(), Some("regex[1].groups"));
         assert_eq!(error.file, root().join(crate::blocking::FILE));
         let said = error.to_string();
@@ -308,7 +520,8 @@ mod tests {
             text.push_str(&format!("[[group]]\nname = \"g{at}\"\nsources = \"all\"\n"));
         }
         let rules = blocking("[[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"nope\"]\n");
-        let error = check(root(), &rules, &clients(&text)).expect_err("no group is called `nope`");
+        let error =
+            check_names(root(), &rules, &clients(&text)).expect_err("no group is called `nope`");
         let said = error.to_string();
         // Twelve groups and the `default` one, so eight are named and five are counted.
         assert!(said.contains("and 5 more"), "{said}");
@@ -324,7 +537,8 @@ mod tests {
             ));
         }
         let clients = clients("[[group]]\nname = \"kids\"\nsources = [\"nope\"]\n");
-        let error = check(root(), &blocking(&text), &clients).expect_err("no source is `nope`");
+        let error =
+            check_names(root(), &blocking(&text), &clients).expect_err("no source is `nope`");
         let said = error.to_string();
         assert!(said.contains("and 4 more"), "{said}");
         assert!(!said.contains("list9"), "{said}");

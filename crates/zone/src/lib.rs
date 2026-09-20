@@ -298,6 +298,21 @@ pub enum ZoneError {
     )]
     LoopbackZone { id: ZoneId, apex: Name<'static> },
 
+    /// A zone of an operator's own at the root.
+    ///
+    /// A zone at the root holds every name, so nothing is forwarded and nothing outside resolves.
+    /// It also takes `localhost`, `test` and `invalid` from this server, because an operator's zone
+    /// beats a zone this build serves ([`Zones::covering`]).
+    ///
+    /// `config` refuses the root as a zone name while it reads `zone.toml`, so an operator never
+    /// meets this. It is the guard on the other callers, which are this crate's own tests and the
+    /// fuzz target. Review found that class-first lookup made a root zone worse than it was.
+    #[error(
+        "zone {id} is the root, which is every name. A server with that zone forwards nothing and \
+         answers nothing from outside"
+    )]
+    RootZone { id: ZoneId },
+
     /// A name in this build's own list of served zones that did not read.
     ///
     /// A defect in this build rather than in anything an operator wrote. It refuses the revision,
@@ -341,6 +356,23 @@ pub enum Shape {
     /// the same way (RFC 6761 section 6.3). A question for another type answers NODATA, because
     /// the name exists and the file holds the other records for the apex alone.
     Addresses,
+}
+
+/// Who put a zone in the set.
+///
+/// A suffix forward sits between the two: it beats a zone this build serves itself, and it loses
+/// to a zone an operator wrote. So the set has to tell the two apart, and a lookup that answers
+/// with a zone is not enough on its own (`12-reverse-forwarding.md`).
+///
+/// [`Shape`] is a different question and cannot stand in for this. Every served zone but
+/// `localhost` is [`Shape::Written`], which is what an operator's zone is as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Origin {
+    /// A zone an operator wrote, from `zones/` in the config root.
+    #[default]
+    Operator,
+    /// A zone this build serves itself, from [`served`].
+    BuiltIn,
 }
 
 /// A name as a map key: the wire bytes of its labels, folded to lower case.
@@ -446,6 +478,9 @@ pub struct Zone {
     /// What the zone answers below its apex for a name its file does not hold. [`Shape::Written`]
     /// for every zone an operator wrote, and [`served`] sets the other one.
     shape: Shape,
+    /// Who put this zone in the set. [`Origin::Operator`] for anything read from a file, and
+    /// [`served`] sets the other one.
+    origin: Origin,
 }
 
 impl Zone {
@@ -631,6 +666,7 @@ impl Zone {
             names,
             empty,
             shape: Shape::Written,
+            origin: Origin::Operator,
         };
         zone.check_chains()?;
         Ok(zone)
@@ -730,6 +766,11 @@ impl Zone {
 
     pub fn soa(&self) -> &Soa<'static> {
         &self.soa
+    }
+
+    /// Who put this zone in the set.
+    pub fn origin(&self) -> Origin {
+        self.origin
     }
 
     /// How many records the zone holds.
@@ -890,7 +931,14 @@ impl Zones {
                 limit: MAX_ZONES,
             });
         }
-        // `localhost` first, as its own pass. Two zones at `db.localhost` are both refusals, and
+        // The root first. A zone there holds every name, `localhost` included, and an operator's
+        // zone beats a served one, so this one refusal covers the widest mistake.
+        if let Some(zone) = zones.iter().find(|zone| zone.apex.is_root()) {
+            return Err(ZoneError::RootZone {
+                id: zone.id.clone(),
+            });
+        }
+        // `localhost` next, as its own pass. Two zones at `db.localhost` are both refusals, and
         // the one that names the reason an operator can act on is the better message. Review found
         // these two checks interleaved, where the file order decided which came out.
         if let Some(zone) = zones.iter().find(|zone| under_localhost(&zone.apex)) {
@@ -997,12 +1045,33 @@ impl Zones {
 
     /// The zone that holds this name, or `None`.
     ///
-    /// The longest apex that is a suffix of the name wins, so a zone for `home.arpa` and one
-    /// for `iot.home.arpa` both work and the more specific one answers. A linear walk, because a
-    /// server holds [`MAX_SET`] zones at most.
+    /// An operator's own zone first, and the longest apex inside each class. So a zone for
+    /// `home.arpa` and one for `iot.home.arpa` both work and the more specific one answers, and a
+    /// zone an operator wrote beats a zone this build serves however deep the served one is.
+    ///
+    /// The class comes first for a reason review found. An operator's zone for `in-addr.arpa` is
+    /// shorter than the served zone for `10.in-addr.arpa`, so the longest apex alone gave every
+    /// name under `10.in-addr.arpa` to a zone with nothing in it. An operator's file has to win
+    /// wherever it covers a name (`11-first-deploy-safety.md`).
+    ///
+    /// A linear walk, because a server holds [`MAX_SET`] zones at most.
     pub fn covering(&self, name: &Name<'_>) -> Option<&Zone> {
         self.0
             .iter()
+            .filter(|zone| name.is_subdomain_of(&zone.apex))
+            // `true` sorts above `false`, so any operator zone beats every served one.
+            .max_by_key(|zone| (zone.origin == Origin::Operator, zone.apex.label_count()))
+    }
+
+    /// The zone of one class that holds this name, or `None`.
+    ///
+    /// [`Zones::covering`] answers with the classes in order, which is what a name with no forward
+    /// between them needs. A suffix forward sits between the two classes, so the query path asks
+    /// each class on its own (`12-reverse-forwarding.md`). The cross-file check asks the same way.
+    pub fn covering_in(&self, name: &Name<'_>, origin: Origin) -> Option<&Zone> {
+        self.0
+            .iter()
+            .filter(|zone| zone.origin == origin)
             .filter(|zone| name.is_subdomain_of(&zone.apex))
             .max_by_key(|zone| zone.apex.label_count())
     }
@@ -1678,6 +1747,67 @@ files   IN CNAME nas
         let zones = Zones::default();
         assert!(zones.is_empty());
         assert!(zones.covering(&name("home.arpa")).is_none());
+    }
+
+    /// Each zone of a set says who put it there.
+    ///
+    /// A suffix forward reads this to decide whether it wins: it beats a zone this build serves
+    /// and loses to a zone an operator wrote. A served zone that claimed to be an operator's would
+    /// make a forward for a private reverse name unreachable, which is the main use of one.
+    #[test]
+    fn every_zone_of_a_set_says_who_put_it_there() {
+        let zones = Zones::new(vec![home()], Served::Locally).expect("one zone and the built-in");
+        assert_eq!(
+            zones.covering(&name("home.arpa")).map(Zone::origin),
+            Some(Origin::Operator)
+        );
+        for built_in in ["5.0.0.10.in-addr.arpa", "localhost", "test", "invalid"] {
+            assert_eq!(
+                zones.covering(&name(built_in)).map(Zone::origin),
+                Some(Origin::BuiltIn),
+                "{built_in} is this build's own"
+            );
+        }
+    }
+
+    /// An operator's zone above a served one still answers the names inside the served one.
+    ///
+    /// `in-addr.arpa` is two labels and the served `10.in-addr.arpa` is three, so the longest apex
+    /// alone gave `5.0.0.10.in-addr.arpa` to a zone with nothing in it. Review found that, and the
+    /// class now comes before the length.
+    #[test]
+    fn an_operator_zone_above_a_served_one_wins_inside_it() {
+        let text = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                    5.0.0.10 IN PTR tablet.home.arpa.\n";
+        let mine = Zone::read(id("reverse"), name("in-addr.arpa"), text).expect("a reverse zone");
+        let zones =
+            Zones::new(vec![mine], Served::Locally).expect("one zone and the built-in ones");
+
+        let holder = zones
+            .covering(&name("5.0.0.10.in-addr.arpa"))
+            .expect("some zone holds it");
+        assert_eq!(
+            holder.id(),
+            &id("reverse"),
+            "the operator's own zone answers"
+        );
+        assert!(matches!(
+            holder.look_up(&name("5.0.0.10.in-addr.arpa"), RecordType::PTR),
+            Found::Data(_)
+        ));
+        // The served zone is still in the set, and asking for that class alone finds it.
+        assert_eq!(
+            zones
+                .covering_in(&name("5.0.0.10.in-addr.arpa"), Origin::BuiltIn)
+                .map(Zone::id),
+            Some(&id("served-10-in-addr-arpa"))
+        );
+        assert_eq!(
+            zones
+                .covering_in(&name("5.0.0.10.in-addr.arpa"), Origin::Operator)
+                .map(Zone::id),
+            Some(&id("reverse"))
+        );
     }
 
     /// A server with no zone of its own still answers the private reverse names and `localhost`.

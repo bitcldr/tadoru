@@ -7,6 +7,7 @@ pub mod account;
 pub mod blocked;
 pub mod client;
 pub mod command;
+pub mod forward;
 pub mod identity;
 pub mod ip_net;
 pub mod key;
@@ -24,6 +25,7 @@ pub use client::{
     ClientId, ClientName, Clients, GroupId, GroupName, NameProblem, NotAdded, WrittenTwice,
 };
 pub use command::{ChangeOrigin, CommandId, CommandState};
+pub use forward::{Dnssec, Forward, Forwards};
 pub use identity::{Delegated, Derived, Identity, Observed};
 pub use ip_net::IpNet;
 pub use key::{CacheKey, Generation};

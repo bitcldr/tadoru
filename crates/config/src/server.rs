@@ -44,6 +44,7 @@ pub struct Server {
     failure_ttl: u32,
     rebinding: ariadne_core::Rebinding,
     local_zones: zone::Served,
+    forwards: ariadne_core::Forwards,
     store_names: bool,
     store_clients: bool,
     retention_days: u32,
@@ -114,6 +115,12 @@ impl Server {
         self.local_zones
     }
 
+    /// The suffixes that go to a resolver the operator chose. Empty means every name this server
+    /// does not hold goes to `forwarders`.
+    pub fn forwards(&self) -> &ariadne_core::Forwards {
+        &self.forwards
+    }
+
     /// Whether the query log stores the name that was asked for.
     pub fn store_names(&self) -> bool {
         self.store_names
@@ -154,6 +161,54 @@ impl Server {
     /// operator writes by hand, so a file with hundreds of them is a file that means something
     /// else.
     pub const MAX_REBIND_ALLOW: usize = 64;
+
+    /// How many `[[forward]]` entries this file may hold.
+    ///
+    /// Every entry is a suffix test on every name no zone covers, so this bounds the work a
+    /// query does before it reaches the upstream list. A house has one suffix for the router's
+    /// names and one per private range it uses, and thirty-two leaves room for a network with
+    /// several of each.
+    pub const MAX_FORWARDS: usize = 32;
+
+    /// How many addresses one `[[forward]]` may send to.
+    ///
+    /// Each one is a health slot and a share of the socket budget, made per suffix rather than
+    /// shared. A router answers on one address, or two where it has an address of each family.
+    pub const MAX_DESTINATIONS: usize = 8;
+
+    /// How long a `[[forward]]` note may be, in bytes.
+    ///
+    /// A later release sends the note to whoever asks about a name in the suffix, in the same
+    /// answer as the answer itself. 255 bytes is a sentence, which is what a reader of one wants.
+    ///
+    /// It is a policy cap rather than a guarantee that the text fits. The room depends on the whole
+    /// answer and on what the client advertised, and RFC 8914 section 2 says to leave the extra
+    /// text out rather than cut the answer short. Phase 07 owns that decision. Review found the
+    /// earlier claim that a short bound always fits.
+    pub const MAX_NOTE_BYTES: usize = 255;
+
+    /// The names a `[[forward]]` cannot cover, with the reason each one gives.
+    ///
+    /// Both are special names of RFC 6761 that this server answers itself whatever `local_zones`
+    /// says, and a forward would beat those answers. `localhost` has to answer a loopback
+    /// address, because a program that connects to it connects to this machine (RFC 6761
+    /// section 6.3). A user can assume that a name under `invalid` answers NXDOMAIN (RFC 6761
+    /// section 6.4), and a resolver that answered otherwise would break the assumption.
+    ///
+    /// `test` is not here. RFC 6761 section 6.2 lets an administrator configure that name
+    /// otherwise, and a `[[forward]]` for it is how they do so.
+    const NOT_FORWARDED: [(&'static str, &'static str); 2] = [
+        (
+            "localhost",
+            "Every name there answers a loopback address, because a program that connects to one \
+             connects to this machine",
+        ),
+        (
+            "invalid",
+            "Every name there answers NXDOMAIN, which is what a program that reads one is allowed \
+             to assume",
+        ),
+    ];
 
     /// How long a query log row may be kept, in days.
     ///
@@ -373,6 +428,7 @@ impl Server {
                 Some(true) => zone::Served::Locally,
                 Some(false) => zone::Served::Upstream,
             },
+            forwards: forwards(raw.forward, file)?,
             store_names: raw.store_names.unwrap_or(defaults.store_names),
             store_clients: raw.store_clients.unwrap_or(defaults.store_clients),
             retention_days: match raw.retention_days {
@@ -383,6 +439,198 @@ impl Server {
             },
         })
     }
+}
+
+/// Check every `[[forward]]` entry, and answer with the set a revision runs.
+///
+/// Its own function rather than another block inside [`Server::validate`], because one entry
+/// carries three settings and every refusal names the entry by its position. A refusal says
+/// `forward[1].suffix`, which is the line to open, because an entry has no id of its own.
+fn forwards(
+    raw: Option<Vec<raw::Forward>>,
+    file: &Path,
+) -> Result<ariadne_core::Forwards, ConfigError> {
+    let Some(entries) = raw else {
+        return Ok(ariadne_core::Forwards::default());
+    };
+    if entries.len() > Server::MAX_FORWARDS {
+        return Err(ConfigError::invalid(
+            file,
+            "forward",
+            format!(
+                "holds {} entries, and this file carries {}",
+                entries.len(),
+                Server::MAX_FORWARDS
+            ),
+        ));
+    }
+
+    let mut forwards: Vec<ariadne_core::Forward> = Vec::with_capacity(entries.len());
+    for (at, entry) in entries.iter().enumerate() {
+        let suffix = suffix_of(entry, at, file)?;
+        // Two entries for one suffix are two answers for one name, which is a mistake somebody
+        // makes once. The earlier entry is named as well, because the file is where the pair is.
+        if let Some(twin) = forwards
+            .iter()
+            .position(|held| held.suffix() == &suffix)
+            .map(|position| position.to_string())
+        {
+            return Err(ConfigError::invalid(
+                file,
+                &format!("forward[{at}].suffix"),
+                format!("is {suffix}, and forward[{twin}] already sends that suffix somewhere"),
+            ));
+        }
+
+        let setting = format!("forward[{at}].to");
+        let destinations = entry.to.as_deref().unwrap_or_default();
+        if destinations.is_empty() {
+            // Two words for the two mistakes, because "is missing" about a key somebody wrote as
+            // an empty list sends them looking for a key that is already there. Found by review.
+            let state = match entry.to.is_some() {
+                true => "holds no address",
+                false => "is missing",
+            };
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                format!(
+                    "{state}, and a forward says where {suffix} goes. Write one address, or \
+                     delete the entry to send the suffix to `forwarders`"
+                ),
+            ));
+        }
+        if destinations.len() > Server::MAX_DESTINATIONS {
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                format!(
+                    "holds {} addresses, and one forward carries {}",
+                    destinations.len(),
+                    Server::MAX_DESTINATIONS
+                ),
+            ));
+        }
+        let mut to = Vec::with_capacity(destinations.len());
+        for text in destinations {
+            to.push(check::address(file, &setting, text, DNS_PORT)?);
+        }
+
+        let dnssec = match entry.dnssec.as_deref() {
+            None => ariadne_core::Dnssec::default(),
+            Some(word) => ariadne_core::Dnssec::parse(word).ok_or_else(|| {
+                ConfigError::invalid(
+                    file,
+                    &format!("forward[{at}].dnssec"),
+                    format!(
+                        "is {word:?}, and the words are {}",
+                        ariadne_core::Dnssec::WORDS.join(" or ")
+                    ),
+                )
+            })?,
+        };
+
+        let dnssec = with_note(entry, at, file, dnssec)?;
+        forwards.push(ariadne_core::Forward::new(suffix, to, dnssec));
+    }
+    Ok(ariadne_core::Forwards::of(forwards))
+}
+
+/// The DNSSEC policy of one entry, carrying the note the entry wrote.
+///
+/// Three rules about the note. It explains why validation is off, so an entry that validates has
+/// nothing for it to explain and a TOML comment is the place for anything else. 255 bytes, because
+/// the text travels in an answer beside the answer itself. And no control character, because it
+/// reaches a log line now and a client later, and a line break in it makes one log line read as two.
+///
+/// `Dnssec::with_note` is what refuses the first of the three, because the type has no place to put
+/// a note on a forward that validates. This function turns that refusal into the message.
+fn with_note(
+    entry: &raw::Forward,
+    at: usize,
+    file: &Path,
+    dnssec: ariadne_core::Dnssec,
+) -> Result<ariadne_core::Dnssec, ConfigError> {
+    let Some(note) = entry.note.as_deref() else {
+        return Ok(dnssec);
+    };
+    let setting = format!("forward[{at}].note");
+    if note.len() > Server::MAX_NOTE_BYTES {
+        return Err(ConfigError::invalid(
+            file,
+            &setting,
+            format!(
+                "holds {} bytes, and a note carries {} at most. It travels to a client in an \
+                 answer, beside the answer itself",
+                note.len(),
+                Server::MAX_NOTE_BYTES
+            ),
+        ));
+    }
+    if note.chars().any(char::is_control) {
+        return Err(ConfigError::invalid(
+            file,
+            &setting,
+            "holds a control character. The note reaches a log line now and a client later, and a \
+             line break in it makes one log line read as two",
+        ));
+    }
+    dnssec.with_note(String::from(note)).ok_or_else(|| {
+        ConfigError::invalid(
+            file,
+            &setting,
+            "is set on a forward that validates, and a note says why validation is off. Write \
+             `dnssec = \"insecure\"` beside it, or write the text as a TOML comment with `#`",
+        )
+    })
+}
+
+/// The suffix of one entry, checked.
+///
+/// A name, and not one of the names this server has to answer itself. The root is refused too,
+/// because a forward for the root is what `forwarders` already is, and writing it twice makes
+/// two lists that both claim every name.
+fn suffix_of(
+    entry: &raw::Forward,
+    at: usize,
+    file: &Path,
+) -> Result<dns_proto::Name<'static>, ConfigError> {
+    let setting = format!("forward[{at}].suffix");
+    let Some(text) = entry.suffix.as_deref() else {
+        return Err(ConfigError::invalid(
+            file,
+            &setting,
+            "is missing, and a forward says which names it is about",
+        ));
+    };
+    let suffix = dns_proto::Name::from_text(text)
+        .ok_or_else(|| ConfigError::invalid(file, &setting, format!("{text:?} is not a name")))?;
+    if suffix.is_root() {
+        return Err(ConfigError::invalid(
+            file,
+            &setting,
+            "is the root, which is every name. `forwarders` is the list for that, and two lists \
+             that both claim every name cannot both be the answer",
+        ));
+    }
+    for (reserved, reason) in Server::NOT_FORWARDED {
+        // A literal that does not parse would drop the refusal, so a test below holds both of
+        // these to names this build reads.
+        let Some(held) = dns_proto::Name::from_text(reserved) else {
+            continue;
+        };
+        if suffix.is_subdomain_of(&held) {
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                format!(
+                    "is {reserved} or a name under it, and this server answers those itself. \
+                     {reason}"
+                ),
+            ));
+        }
+    }
+    Ok(suffix)
 }
 
 /// A `Duration` back to the milliseconds a file writes.
@@ -412,6 +660,7 @@ impl Default for Server {
             failure_ttl: 60,
             rebinding: ariadne_core::Rebinding::default(),
             local_zones: zone::Served::Locally,
+            forwards: ariadne_core::Forwards::default(),
             store_names: true,
             store_clients: true,
             retention_days: 30,
@@ -445,9 +694,31 @@ impl From<&Server> for raw::Server {
                     .collect(),
             ),
             local_zones: Some(server.local_zones == zone::Served::Locally),
+            // Always written, the same as every other setting of this file. An empty list writes
+            // `forward = []`, which is TOML an operator can read back. Review found the earlier
+            // `None`: it made `GET /api/server` answer without a field the schema names, and
+            // `ariadne config show server.forward` say there is no such setting.
+            forward: Some(server.forwards.iter().map(raw::Forward::from).collect()),
             store_names: Some(server.store_names),
             store_clients: Some(server.store_clients),
             retention_days: Some(server.retention_days),
+        }
+    }
+}
+
+/// One forward back in the shape of the file.
+///
+/// The suffix and the addresses read back as they are written, and `dnssec` is always written.
+/// Writing it only where it is `insecure` would make a round trip of a validated forward lose the
+/// word an operator can read. The note is written only where there is one, because a forward
+/// without a note has nothing to say rather than an empty thing to say.
+impl From<&ariadne_core::Forward> for raw::Forward {
+    fn from(forward: &ariadne_core::Forward) -> Self {
+        Self {
+            suffix: Some(forward.suffix().to_string()),
+            to: Some(forward.to().iter().map(ToString::to_string).collect()),
+            dnssec: Some(String::from(forward.dnssec().as_str())),
+            note: forward.note().map(String::from),
         }
     }
 }
@@ -652,6 +923,296 @@ mod tests {
         assert!(parse("minimum_ttl = 300\nmaximum_ttl = 300").is_ok());
     }
 
+    /// A name in the test's own words, so a failure reads as the name rather than as an unwrap.
+    fn name(text: &str) -> dns_proto::Name<'static> {
+        dns_proto::Name::from_text(text).unwrap_or_else(|| panic!("{text} is a name"))
+    }
+
+    /// Every part of a `[[forward]]` reaches the domain type, and `dnssec` defaults to `validate`.
+    ///
+    /// Two entries, in the order the file wrote them, and the shorter suffix is written first. The
+    /// set keeps that order, because a refusal about an entry names its place in the file. The
+    /// longest suffix wins at the lookup instead, which the last assertion reads.
+    #[test]
+    fn a_forward_reaches_the_domain_type() {
+        let server = parse(
+            r#"
+            [[forward]]
+            suffix = "lan"
+            to = ["10.0.0.1"]
+
+            [[forward]]
+            suffix = "home.lan"
+            to = ["192.168.1.1", "192.168.1.2:5353"]
+            dnssec = "insecure"
+            note = "the router holds these names"
+            "#,
+        )
+        .unwrap();
+
+        let forwards: Vec<&ariadne_core::Forward> = server.forwards().iter().collect();
+        assert_eq!(forwards.len(), 2);
+        assert_eq!(forwards[0].suffix(), &name("lan"), "the file order");
+        assert_eq!(forwards[0].note(), None, "an entry with no note has none");
+        assert_eq!(
+            forwards[0].dnssec(),
+            &ariadne_core::Dnssec::Validate,
+            "the default where the entry names no word"
+        );
+        assert_eq!(forwards[1].suffix(), &name("home.lan"));
+        assert_eq!(forwards[1].to().len(), 2);
+        assert_eq!(forwards[1].to()[0].port(), 53, "the default port");
+        assert_eq!(forwards[1].to()[1].port(), 5353);
+        assert_eq!(forwards[1].dnssec().as_str(), "insecure");
+        assert_eq!(forwards[1].note(), Some("the router holds these names"));
+        // The deeper suffix answers for a name inside both, whichever order the file used.
+        assert_eq!(
+            server
+                .forwards()
+                .for_name(&name("tablet.home.lan"))
+                .map(ariadne_core::Forward::suffix),
+            Some(&name("home.lan"))
+        );
+    }
+
+    /// A file with no `[[forward]]` forwards no suffix, which is what the default is.
+    ///
+    /// The file shape still names the key, with an empty list. `GET /api/server` answers with that
+    /// shape, so a field that disappeared would be a field the schema names and the answer omits.
+    /// Review found the earlier `None`, and this is the assertion that keeps it gone.
+    #[test]
+    fn no_forward_is_permitted_and_means_no_suffix_forwarding() {
+        let server = parse("").unwrap();
+        assert!(server.forwards().is_empty());
+        assert_eq!(
+            raw::Server::from(&server).forward.map(|held| held.len()),
+            Some(0),
+            "the answer names the setting with an empty list"
+        );
+        assert!(
+            toml::to_string(&raw::Server::from(&server))
+                .expect("the file shape writes")
+                .contains("forward = []"),
+            "an empty list is TOML an operator can read back"
+        );
+    }
+
+    /// Every refusal one `[[forward]]` can earn, each naming the entry and the key.
+    ///
+    /// The setting is asserted rather than the rendered line, so moving a name into the problem
+    /// text cannot keep this green. The position is in the setting, because an entry has no id and
+    /// its place in the file is the only way to point at it.
+    #[test]
+    fn every_forward_refusal_names_the_entry_and_the_key() {
+        struct Case {
+            text: &'static str,
+            setting: &'static str,
+            says: &'static str,
+        }
+        let case = |text, setting, says| Case {
+            text,
+            setting,
+            says,
+        };
+
+        let cases = [
+            case(
+                "[[forward]]\nto = [\"10.0.0.1\"]\n",
+                "forward[0].suffix",
+                "is missing",
+            ),
+            case(
+                "[[forward]]\nsuffix = \"\"\nto = [\"10.0.0.1\"]\n",
+                "forward[0].suffix",
+                "is not a name",
+            ),
+            case(
+                "[[forward]]\nsuffix = \".\"\nto = [\"10.0.0.1\"]\n",
+                "forward[0].suffix",
+                "forwarders",
+            ),
+            case(
+                "[[forward]]\nsuffix = \"localhost\"\nto = [\"10.0.0.1\"]\n",
+                "forward[0].suffix",
+                "loopback",
+            ),
+            case(
+                "[[forward]]\nsuffix = \"db.LOCALHOST\"\nto = [\"10.0.0.1\"]\n",
+                "forward[0].suffix",
+                "loopback",
+            ),
+            case(
+                "[[forward]]\nsuffix = \"invalid\"\nto = [\"10.0.0.1\"]\n",
+                "forward[0].suffix",
+                "NXDOMAIN",
+            ),
+            case(
+                "[[forward]]\nsuffix = \"nope.invalid\"\nto = [\"10.0.0.1\"]\n",
+                "forward[0].suffix",
+                "NXDOMAIN",
+            ),
+            case(
+                "[[forward]]\nsuffix = \"home.lan\"\nto = [\"10.0.0.1\"]\n\
+                 [[forward]]\nsuffix = \"home.lan\"\nto = [\"10.0.0.2\"]\n",
+                "forward[1].suffix",
+                "forward[0]",
+            ),
+            case(
+                "[[forward]]\nsuffix = \"home.lan\"\n",
+                "forward[0].to",
+                "is missing",
+            ),
+            case(
+                "[[forward]]\nsuffix = \"home.lan\"\nto = []\n",
+                "forward[0].to",
+                "holds no address",
+            ),
+            case(
+                "[[forward]]\nsuffix = \"home.lan\"\nto = [\"router.example.com\"]\n",
+                "forward[0].to",
+                "is not an address",
+            ),
+            case(
+                "[[forward]]\nsuffix = \"home.lan\"\nto = [\"10.0.0.1\"]\ndnssec = \"off\"\n",
+                "forward[0].dnssec",
+                "validate or insecure",
+            ),
+            // A note says why validation is off, so an entry that validates has nothing for it to
+            // explain. Both spellings of validating: the default, and the word written out.
+            case(
+                "[[forward]]\nsuffix = \"home.lan\"\nto = [\"10.0.0.1\"]\nnote = \"why\"\n",
+                "forward[0].note",
+                "a forward that validates",
+            ),
+            case(
+                "[[forward]]\nsuffix = \"home.lan\"\nto = [\"10.0.0.1\"]\n\
+                 dnssec = \"validate\"\nnote = \"why\"\n",
+                "forward[0].note",
+                "a forward that validates",
+            ),
+        ];
+
+        for Case {
+            text,
+            setting,
+            says,
+        } in cases
+        {
+            let Err(error) = parse(text) else {
+                panic!("{text} was permitted");
+            };
+            assert_eq!(error.setting.as_deref(), Some(setting), "{text}");
+            let said = error.to_string();
+            assert!(said.contains(says), "{said} does not say {says:?}");
+        }
+    }
+
+    /// `test` is forwardable, and the two reserved names are not.
+    ///
+    /// RFC 6761 section 6.2 lets an administrator configure `test` otherwise, and a `[[forward]]`
+    /// for it is how they do so. Sections 6.3 and 6.4 leave no such room for the other two.
+    #[test]
+    fn the_test_name_can_be_forwarded_and_the_other_two_cannot() {
+        let server = parse("[[forward]]\nsuffix = \"test\"\nto = [\"10.0.0.1\"]\n").unwrap();
+        assert_eq!(server.forwards().len(), 1);
+        for reserved in Server::NOT_FORWARDED.map(|(name, _)| name) {
+            let text = format!("[[forward]]\nsuffix = \"{reserved}\"\nto = [\"10.0.0.1\"]\n");
+            assert!(parse(&text).is_err(), "{reserved} was permitted");
+        }
+    }
+
+    /// Both reserved names are names this build reads.
+    ///
+    /// [`suffix_of`] skips a literal it cannot parse, so a typo in that table would drop the
+    /// refusal instead of failing. This is the test that holds the table to real names.
+    #[test]
+    fn every_name_that_cannot_be_forwarded_is_a_name() {
+        for (reserved, _) in Server::NOT_FORWARDED {
+            assert!(
+                dns_proto::Name::from_text(reserved).is_some(),
+                "{reserved} is not a name this build reads"
+            );
+        }
+    }
+
+    /// A note is bounded in bytes, and the bound itself is permitted.
+    ///
+    /// Bytes rather than characters, because what has to fit an answer is bytes. So the case past
+    /// the bound is written in characters that take two bytes each, which a count of characters
+    /// would let through.
+    #[test]
+    fn a_note_past_the_bound_or_holding_a_control_character_is_refused() {
+        // Every case carries `insecure`, because a note on a forward that validates is its own
+        // refusal and would stand in for the one each case is about.
+        let entry = |note: &str| {
+            format!(
+                "[[forward]]\nsuffix = \"home.lan\"\nto = [\"10.0.0.1\"]\n\
+                 dnssec = \"insecure\"\nnote = \"{note}\"\n"
+            )
+        };
+        let inside = "n".repeat(Server::MAX_NOTE_BYTES);
+        assert_eq!(
+            parse(&entry(&inside))
+                .unwrap()
+                .forwards()
+                .iter()
+                .next()
+                .unwrap()
+                .note(),
+            Some(inside.as_str()),
+            "the bound itself is permitted"
+        );
+
+        let outside = "é".repeat(Server::MAX_NOTE_BYTES / 2 + 1);
+        assert_eq!(outside.chars().count(), Server::MAX_NOTE_BYTES / 2 + 1);
+        assert!(outside.len() > Server::MAX_NOTE_BYTES, "two bytes each");
+        let error = parse(&entry(&outside)).expect_err("a note past the bound");
+        assert_eq!(error.setting.as_deref(), Some("forward[0].note"));
+        assert!(error.to_string().contains("bytes"), "{error}");
+
+        let error = parse(&entry("one\\ntwo")).expect_err("a line break in published text");
+        assert_eq!(error.setting.as_deref(), Some("forward[0].note"));
+        assert!(error.to_string().contains("control character"), "{error}");
+    }
+
+    /// Both caps are caps, and the cap itself is permitted.
+    #[test]
+    fn too_many_forwards_and_too_many_destinations_are_refused() {
+        let entry =
+            |at: usize| format!("[[forward]]\nsuffix = \"s{at}.lan\"\nto = [\"10.0.0.1\"]\n");
+        let text: String = (0..=Server::MAX_FORWARDS).map(entry).collect();
+        let error = parse(&text).expect_err("one entry past the cap");
+        assert_eq!(error.setting.as_deref(), Some("forward"));
+        let text: String = (0..Server::MAX_FORWARDS).map(entry).collect();
+        assert_eq!(parse(&text).unwrap().forwards().len(), Server::MAX_FORWARDS);
+
+        let destination = |at: usize| format!("\"10.0.0.{at}\"");
+        let to: Vec<String> = (1..=Server::MAX_DESTINATIONS + 1)
+            .map(destination)
+            .collect();
+        let text = format!(
+            "[[forward]]\nsuffix = \"home.lan\"\nto = [{}]\n",
+            to.join(", ")
+        );
+        let error = parse(&text).expect_err("one address past the cap");
+        assert_eq!(error.setting.as_deref(), Some("forward[0].to"));
+        let text = format!(
+            "[[forward]]\nsuffix = \"home.lan\"\nto = [{}]\n",
+            to[..to.len() - 1].join(", ")
+        );
+        assert_eq!(
+            parse(&text)
+                .unwrap()
+                .forwards()
+                .iter()
+                .next()
+                .unwrap()
+                .to()
+                .len(),
+            Server::MAX_DESTINATIONS
+        );
+    }
+
     #[test]
     fn no_forwarders_is_permitted_and_means_no_forwarding() {
         assert!(parse("forwarders = []").unwrap().forwarders.is_empty());
@@ -685,6 +1246,16 @@ mod tests {
             failure_ttl = 300
             store_names = false
             store_clients = false
+
+            [[forward]]
+            suffix = \"home.lan\"
+            to = [\"192.168.1.1\", \"[2001:db8::1]:5353\"]
+            dnssec = \"insecure\"
+            note = \"the vendor's chain is broken: touché, and a space or two\"
+
+            [[forward]]
+            suffix = \"1.168.192.in-addr.arpa\"
+            to = [\"192.168.1.1\"]
         ";
 
         for server in [Server::default(), parse(far_end).unwrap()] {
