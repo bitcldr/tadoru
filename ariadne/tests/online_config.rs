@@ -40,7 +40,12 @@ fn port() -> u16 {
     base + mine * 3
 }
 
-/// A config root with a node file that keeps this test off anybody's ports.
+/// A config root with a node file that keeps this test off anybody's ports, and one zone.
+///
+/// The zone is what makes `a_query` answerable with no upstream configured: the server holds
+/// `example.test` itself, so the reply carries a record rather than a refusal. It is also the
+/// only place these tests read a zone through the running binary, so it proves the two files
+/// under `zones/` reach the query path.
 fn roots(dir: &Path) -> (PathBuf, PathBuf) {
     let config = dir.join("config");
     let runtime = dir.join("run");
@@ -51,6 +56,22 @@ fn roots(dir: &Path) -> (PathBuf, PathBuf) {
         port()
     );
     std::fs::write(config.join("node.toml"), node).expect("node.toml can be written");
+    let zone = config.join("zones").join("example-test");
+    std::fs::create_dir_all(&zone).expect("the zone directory can be made");
+    std::fs::write(
+        zone.join("zone.toml"),
+        "name = \"example.test\"\nkind = \"primary\"\n",
+    )
+    .expect("zone.toml can be written");
+    std::fs::write(
+        zone.join("records.zone"),
+        "$TTL 300\n\
+         @  IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+         @  IN NS  ns.example.test.\n\
+         @  IN A   127.0.0.1\n\
+         ns IN A   127.0.0.1\n",
+    )
+    .expect("records.zone can be written");
     (config, runtime)
 }
 
@@ -551,8 +572,8 @@ fn listener(config: &Path) -> String {
 /// One A query for `example.test`, as bytes on the wire.
 ///
 /// Written here rather than through `dns-proto`, because what this test needs is a
-/// question the server answers and a reply that is about it. `example.test` is compiled
-/// in, so it answers with no upstream configured.
+/// question the server answers and a reply that is about it. `roots` writes an
+/// `example.test` zone, so the server answers it with no upstream configured.
 fn a_query(id: u16) -> Vec<u8> {
     let mut query = Vec::new();
     query.extend_from_slice(&id.to_be_bytes());

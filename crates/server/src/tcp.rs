@@ -306,6 +306,7 @@ pub async fn write_message<S: AsyncWrite + Unpin>(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::testing::zones;
     use dns_proto::{Class, Message, Rcode, RecordType};
     use tokio::io::DuplexStream;
 
@@ -324,7 +325,11 @@ mod tests {
     async fn a_bound_listener_answers_once_it_is_served() {
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
-        let serving = tokio::spawn(serve_bound(bound, DnsService::new(), 1232));
+        let serving = tokio::spawn(serve_bound(
+            bound,
+            DnsService::new().with_zones(zones()),
+            1232,
+        ));
 
         let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
         let query = query_bytes(0x2211, b"\x07example\x04test\x00");
@@ -367,7 +372,14 @@ mod tests {
         let address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
         let arrived_on: SocketAddr = "192.0.2.53:53".parse().unwrap();
         let task = tokio::spawn(async move {
-            let _ = serve_connection(server, address, arrived_on, DnsService::new(), 1232).await;
+            let _ = serve_connection(
+                server,
+                address,
+                arrived_on,
+                DnsService::new().with_zones(zones()),
+                1232,
+            )
+            .await;
         });
         (client, task)
     }
@@ -495,7 +507,14 @@ mod tests {
         let address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
         let arrived_on: SocketAddr = "192.0.2.53:53".parse().unwrap();
         let task = tokio::spawn(async move {
-            let _ = serve_connection(server, address, arrived_on, DnsService::new(), 1232).await;
+            let _ = serve_connection(
+                server,
+                address,
+                arrived_on,
+                DnsService::new().with_zones(zones()),
+                1232,
+            )
+            .await;
         });
 
         for id in 1..=MAX_IN_FLIGHT as u16 + 10 {

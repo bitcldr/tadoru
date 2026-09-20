@@ -486,15 +486,17 @@ group you call `hidden`.
 | AAAA                | `::`                                       |
 | ANY                 | Both of those                              |
 | Anything else       | NOERROR with no records                    |
-| AXFR or IXFR        | REFUSED                                    |
 
 Three other modes answer differently:
 
-| `mode`     | A, AAAA, ANY                          | Anything else | AXFR or IXFR |
-| ---------- | -------------------------------------- | -------------- | ------------ |
-| `nodata`   | NOERROR with no records                | NOERROR, no records | REFUSED |
-| `nxdomain` | NXDOMAIN                               | NXDOMAIN        | REFUSED      |
-| `address`  | `block_v4`, `block_v6`, or both        | NOERROR, no records | REFUSED |
+| `mode`     | A, AAAA, ANY                          | Anything else       |
+| ---------- | ------------------------------------- | ------------------- |
+| `nodata`   | NOERROR with no records               | NOERROR, no records |
+| `nxdomain` | NXDOMAIN                              | NXDOMAIN            |
+| `address`  | `block_v4`, `block_v6`, or both       | NOERROR, no records |
+
+A transfer request, of type AXFR or IXFR, is REFUSED before the blocking test runs. The mode does
+not reach it, and the query log row for it names no rule.
 
 `zero` is the shape that keeps a device talking to this server. A browser with its own resolver
 reads `nxdomain` as a broken one and looks for another. `nodata` is what a Pi-hole rule asked

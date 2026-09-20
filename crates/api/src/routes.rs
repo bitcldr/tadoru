@@ -4695,6 +4695,7 @@ mod tests {
             blocking_file,
             config::clients::Checked::default(),
             std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
         ));
 
         // One of them serving a set of one rule.
@@ -4821,6 +4822,7 @@ mod tests {
             blocking_file,
             config::clients::Checked::default(),
             std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
         ));
 
         let mut records = Records::new();
@@ -7193,6 +7195,7 @@ mod tests {
             blocking,
             clients,
             std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
         )
     }
 
@@ -7299,6 +7302,7 @@ mod tests {
             config::Blocking::default(),
             clients,
             std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
         ));
 
         let (status, body) = call(&router, get("/api/clients")).await;

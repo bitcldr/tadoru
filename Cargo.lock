@@ -1581,6 +1581,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "zone",
 ]
 
 [[package]]
@@ -2033,6 +2034,7 @@ dependencies = [
  "socket2",
  "tokio",
  "tracing",
+ "zone",
 ]
 
 [[package]]

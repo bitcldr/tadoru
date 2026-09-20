@@ -820,6 +820,119 @@ impl Zones {
     }
 }
 
+/// The manual page this crate's lists appear on, for the tests that hold it to them.
+///
+/// `manual/zones.md` publishes the record types, the directives and the limits, and the code
+/// here owns all three. A page that says one of them wrong is a page the reader acts on, so two
+/// tests read it: one in this file for the limits, one in [`master`] for the types and the
+/// directives.
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+pub(crate) mod manual {
+    /// The whole page.
+    pub(crate) fn page() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(std::path::Path::parent)
+            .expect("the workspace root is two directories up")
+            .join("manual/zones.md");
+        std::fs::read_to_string(&path).expect("manual/zones.md is there")
+    }
+
+    /// The page's lines, without the ones inside a fenced example.
+    ///
+    /// Every scan below reads this rather than the page. A heading or a backtick inside an
+    /// example is not a claim about the server, and an example holds both. These tests match
+    /// text instead of parsing Markdown, so this also refuses the page shapes they would read
+    /// wrong: a tilde fence, an HTML comment, and an indented heading or fence. Each one hides a
+    /// line from a scan, or feeds it one that is not a claim. Found by review.
+    fn unfenced() -> Vec<String> {
+        let page = page();
+        for shape in ["~~~", "<!--"] {
+            assert!(
+                !page.contains(shape),
+                "manual/zones.md holds {shape:?}, which these tests cannot read"
+            );
+        }
+        let mut out = Vec::new();
+        let mut fenced = false;
+        for line in page.lines() {
+            if line.starts_with("```") {
+                fenced = !fenced;
+                continue;
+            }
+            if fenced {
+                continue;
+            }
+            let bare = line.trim_start();
+            let indented = bare.len() != line.len();
+            assert!(
+                !(indented && (bare.starts_with('#') || bare.starts_with("```"))),
+                "manual/zones.md indents {line:?}, which these tests cannot read"
+            );
+            // A link reference definition renders as nothing. A claim written as one is a claim no
+            // reader sees, so the scans below must not count it. Found by review.
+            assert!(
+                !(line.starts_with('[') && line.contains("]: ")),
+                "manual/zones.md hides {line:?} from the reader, so these tests refuse to read it"
+            );
+            out.push(line.to_string());
+        }
+        assert!(!fenced, "manual/zones.md leaves a fence open");
+        out
+    }
+
+    /// One section of the page, from its heading to the next heading of that depth.
+    ///
+    /// A scan for a table has to stop at the end of the section that owns it. Without this, a
+    /// section with its table deleted reads the next section's table and passes. Found by review.
+    pub(crate) fn section(heading: &str) -> String {
+        let depth = heading.len() - heading.trim_start_matches('#').len();
+        let next = "#".repeat(depth) + " ";
+        let mut lines = unfenced()
+            .into_iter()
+            .skip_while(|line| line != heading)
+            .collect::<Vec<String>>();
+        assert!(!lines.is_empty(), "manual/zones.md has no {heading:?}");
+        let end = lines
+            .iter()
+            .skip(1)
+            .position(|line| line.starts_with(&next))
+            .map(|at| at + 1)
+            .unwrap_or(lines.len());
+        lines.truncate(end);
+        lines.join("\n")
+    }
+
+    /// The page without its fenced examples.
+    ///
+    /// An example holds `$TTL`, so a test that counts directives reads the prose alone.
+    pub(crate) fn prose() -> String {
+        unfenced().join("\n")
+    }
+
+    /// The prose as one line, with every run of spaces and line breaks as one space.
+    ///
+    /// A sentence of the page wraps where the line ends, so a phrase read from the page as it is
+    /// written breaks on that wrap.
+    pub(crate) fn flowed() -> String {
+        prose().split_whitespace().collect::<Vec<&str>>().join(" ")
+    }
+
+    /// A number as the page writes it, with a comma every three digits.
+    pub(crate) fn number(value: usize) -> String {
+        let digits = value.to_string();
+        let mut out = String::new();
+        for (index, digit) in digits.char_indices() {
+            if index > 0 && (digits.len() - index).is_multiple_of(3) {
+                out.push(',');
+            }
+            out.push(digit);
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -1357,5 +1470,26 @@ files   IN CNAME nas
         let zones = Zones::default();
         assert!(zones.is_empty());
         assert!(zones.covering(&name("home.arpa")).is_none());
+    }
+
+    /// The manual page names every limit this file sets, with the number this file sets it to.
+    ///
+    /// The phrase around each number is part of the test. A page that holds the bare digits
+    /// passes a test that reads digits alone, even where the sentence says something else.
+    #[test]
+    fn the_manual_names_every_limit() {
+        let page = manual::flowed();
+        let said = [
+            format!("{} zones", manual::number(MAX_ZONES)),
+            format!("{} records in one zone", manual::number(MAX_RECORDS)),
+            format!("{} names in one zone", manual::number(MAX_NAMES)),
+            format!("a chain of {} aliases", manual::number(MAX_CHAIN)),
+            format!("follows {} links", manual::number(MAX_CHAIN)),
+        ];
+        let missing: Vec<&String> = said.iter().filter(|text| !page.contains(*text)).collect();
+        assert!(
+            missing.is_empty(),
+            "manual/zones.md does not say {missing:?}"
+        );
     }
 }

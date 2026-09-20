@@ -334,6 +334,7 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::testing::zones;
     use dns_proto::{Class, Message, Rcode, RecordType};
     use pipeline::Upstream;
     use std::time::Duration;
@@ -397,7 +398,7 @@ mod tests {
     /// Start a worker on an ephemeral port and return a client socket plus the
     /// address to send to.
     async fn running_worker() -> (UdpSocket, SocketAddr) {
-        let (client, address, _) = worker_with(DnsService::new()).await;
+        let (client, address, _) = worker_with(DnsService::new().with_zones(zones())).await;
         (client, address)
     }
 
@@ -427,6 +428,7 @@ mod tests {
         // Bound but never read from, so every datagram sent here disappears.
         let black_hole = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let service = DnsService::new()
+            .with_zones(zones())
             .with_upstreams(vec![Upstream::udp([black_hole.local_addr().unwrap()])])
             .with_deadline(Duration::from_secs(30));
         let (client, address, _running) = worker_with(service).await;
@@ -469,6 +471,7 @@ mod tests {
     async fn cancelling_the_worker_cancels_its_queries() {
         let black_hole = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let service = DnsService::new()
+            .with_zones(zones())
             .with_upstreams(vec![Upstream::udp([black_hole.local_addr().unwrap()])])
             .with_deadline(Duration::from_millis(200));
         let (client, address, running) = worker_with(service).await;

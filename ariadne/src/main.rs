@@ -952,6 +952,11 @@ fn build_settings(snapshot: &config::Snapshot) -> pipeline::Settings {
         // (`12-privacy-levels.md`).
         store_names: settings.store_names(),
         store_clients: settings.store_clients(),
+        // The names this server answers for itself, compiled where the revision was checked
+        // (`04-blocking-and-first-deploy/10-local-zone-lite.md`). The snapshot's own pointer,
+        // cloned rather than the zones behind it, so building settings for a revision copies no
+        // zone. The revision built the table once, where it was checked.
+        zones: std::sync::Arc::clone(&snapshot.zones),
         // Derived, not configured. The resolution is the long part and this is
         // the whole query, so the second must outlast the first.
         deadline: settings.resolution_deadline() + ANSWER_ALLOWANCE,
@@ -1476,6 +1481,7 @@ mod tests {
             blocking.clone(),
             clients.clone(),
             patterns,
+            std::sync::Arc::default(),
         );
         // Through `build_settings` rather than `build_groups`, because that is the seam the
         // server runs and it is where a caller could pair two revisions. Review asked for it.
@@ -1580,6 +1586,7 @@ mod tests {
             blocking,
             clients,
             patterns,
+            std::sync::Arc::default(),
         ));
         let groups = &settings.groups;
 
@@ -1648,6 +1655,7 @@ mod tests {
             config::Blocking::default(),
             config::clients::Checked::default(),
             std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
         );
         let refusal = reload
             .bind_for(&asked)
@@ -1665,6 +1673,7 @@ mod tests {
             config::Blocking::default(),
             config::clients::Checked::default(),
             std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
         );
         reload
             .bind_for(&allowed)

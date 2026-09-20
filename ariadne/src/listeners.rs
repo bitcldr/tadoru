@@ -289,6 +289,7 @@ mod tests {
             config::Blocking::default(),
             config::clients::Checked::default(),
             std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
         )
     }
 

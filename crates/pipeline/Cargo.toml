@@ -17,6 +17,10 @@ ariadne-core.workspace = true
 # The blocking test, which is a set lookup and nothing else. The crate is pure, so the
 # request path carries no socket (`04-blocking-and-first-deploy/01-blocklist-engine.md`).
 blocklist.workspace = true
+# The names this server answers for itself. The zones arrive compiled, so a lookup here is a
+# map read (`04-blocking-and-first-deploy/10-local-zone-lite.md`). Pure, for the same reason
+# `blocklist` is: nothing on the request path may open a file.
+zone.workspace = true
 tokio = { workspace = true, features = ["time", "sync"] }
 tracing.workspace = true
 metrics.workspace = true
