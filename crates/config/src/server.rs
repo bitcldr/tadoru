@@ -42,6 +42,7 @@ pub struct Server {
     minimum_ttl: u32,
     maximum_ttl: u32,
     failure_ttl: u32,
+    rebinding: ariadne_core::Rebinding,
     store_names: bool,
     store_clients: bool,
     retention_days: u32,
@@ -101,6 +102,11 @@ impl Server {
         self.failure_ttl
     }
 
+    /// Whether an answer from outside may point at a private address, and which names may.
+    pub fn rebinding(&self) -> &ariadne_core::Rebinding {
+        &self.rebinding
+    }
+
     /// Whether the query log stores the name that was asked for.
     pub fn store_names(&self) -> bool {
         self.store_names
@@ -133,6 +139,14 @@ impl Server {
     const MAXIMUM_TTL: (u32, u32) = (60, 604_800);
     /// RFC 9520 section 3.2 allows one second to five minutes.
     const FAILURE_TTL: (u32, u32) = (1, 300);
+
+    /// How many names `rebind_allow` may hold.
+    ///
+    /// The same bound `bypass` carries, for a weaker reason: this list is read once per answer
+    /// that arrived from outside rather than once per query. It is a list of exceptions an
+    /// operator writes by hand, so a file with hundreds of them is a file that means something
+    /// else.
+    pub const MAX_REBIND_ALLOW: usize = 64;
 
     /// How long a query log row may be kept, in days.
     ///
@@ -302,6 +316,34 @@ impl Server {
             Some(ttl) => check::in_range(file, "failure_ttl", ttl, Self::FAILURE_TTL, " seconds")?,
         };
 
+        // A name rather than an address, because it is read against the name a client asked for.
+        // Checked here so a typed name that is not a name fails the revision, rather than
+        // becoming an exception that silently covers nothing.
+        let allowed = match raw.rebind_allow {
+            None => Vec::new(),
+            Some(entries) => {
+                if entries.len() > Self::MAX_REBIND_ALLOW {
+                    return Err(ConfigError::invalid(
+                        file,
+                        "rebind_allow",
+                        format!(
+                            "holds {} names, and this file carries {}",
+                            entries.len(),
+                            Self::MAX_REBIND_ALLOW
+                        ),
+                    ));
+                }
+                let mut allowed = Vec::with_capacity(entries.len());
+                for entry in &entries {
+                    let name = dns_proto::Name::from_text(entry).ok_or_else(|| {
+                        ConfigError::invalid(file, "rebind_allow", format!("{entry} is not a name"))
+                    })?;
+                    allowed.push(name);
+                }
+                allowed
+            }
+        };
+
         Ok(Self {
             forwarders,
             resolution_deadline: Duration::from_millis(deadline_ms),
@@ -312,6 +354,11 @@ impl Server {
             minimum_ttl,
             maximum_ttl,
             failure_ttl,
+            rebinding: ariadne_core::Rebinding::new(
+                raw.rebind_protection
+                    .unwrap_or_else(|| defaults.rebinding.is_on()),
+                allowed,
+            ),
             store_names: raw.store_names.unwrap_or(defaults.store_names),
             store_clients: raw.store_clients.unwrap_or(defaults.store_clients),
             retention_days: match raw.retention_days {
@@ -349,6 +396,7 @@ impl Default for Server {
             minimum_ttl: 0,
             maximum_ttl: 86_400,
             failure_ttl: 60,
+            rebinding: ariadne_core::Rebinding::default(),
             store_names: true,
             store_clients: true,
             retention_days: 30,
@@ -372,6 +420,15 @@ impl From<&Server> for raw::Server {
             minimum_ttl: Some(server.minimum_ttl),
             maximum_ttl: Some(server.maximum_ttl),
             failure_ttl: Some(server.failure_ttl),
+            rebind_protection: Some(server.rebinding.is_on()),
+            rebind_allow: Some(
+                server
+                    .rebinding
+                    .allowed()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
             store_names: Some(server.store_names),
             store_clients: Some(server.store_clients),
             retention_days: Some(server.retention_days),
@@ -409,6 +466,8 @@ mod tests {
             failure_ttl = 120
             store_names = false
             store_clients = false
+            rebind_protection = false
+            rebind_allow = ["nas.example.com"]
             "#,
         )
         .unwrap();
@@ -425,6 +484,42 @@ mod tests {
         assert_eq!(server.failure_ttl, 120);
         assert!(!server.store_names);
         assert!(!server.store_clients);
+        assert!(!server.rebinding.is_on());
+        assert_eq!(
+            server.rebinding.allowed(),
+            [dns_proto::Name::from_text("nas.example.com").unwrap()]
+        );
+    }
+
+    /// An entry that is not a name is refused, naming the setting and the entry.
+    ///
+    /// A label of seventy characters, because a name holds sixty-three per label. An empty entry
+    /// is refused as well, and this one is the mistake an operator makes by pasting a URL.
+    #[test]
+    fn a_rebind_exception_that_is_not_a_name_is_refused() {
+        let long = "x".repeat(70);
+        let error = parse(&format!("rebind_allow = [\"{long}.example.com\"]")).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("rebind_allow"), "{message}");
+        assert!(message.contains(&long), "{message}");
+        assert!(parse("rebind_allow = [\"\"]").is_err(), "an empty entry");
+    }
+
+    /// The cap is a cap. A list of exceptions this long is a list that means something else.
+    #[test]
+    fn too_many_rebind_exceptions_are_refused() {
+        let names: Vec<String> = (0..=Server::MAX_REBIND_ALLOW)
+            .map(|n| format!("\"n{n}.example.com\""))
+            .collect();
+        let text = format!("rebind_allow = [{}]", names.join(", "));
+        let error = parse(&text).unwrap_err();
+        assert!(error.to_string().contains("rebind_allow"));
+        let text = format!("rebind_allow = [{}]", names[..names.len() - 1].join(", "));
+        assert_eq!(
+            parse(&text).unwrap().rebinding.allowed().len(),
+            Server::MAX_REBIND_ALLOW,
+            "the cap itself is permitted"
+        );
     }
 
     /// Every range, at the last permitted value and the first value past it.
