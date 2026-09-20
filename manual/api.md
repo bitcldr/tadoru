@@ -1546,6 +1546,7 @@ itself.
 | --- | --- | --- | --- |
 | `dnssec` | string | no | Whether this suffix is validated: `validate`, which is the default, or `insecure` for a local zone with no chain to the root. A validating resolver treats unsigned data from a zone the public tree does not hold as bogus, and answers SERVFAIL for every name in it. |
 | `note` | string | no | Why this suffix is `insecure`, in your own words. A later release sends it to whoever asks about a name here, so write it for a stranger and leave private information out. 255 bytes at most, no control characters, and only on an entry whose `dnssec` is `insecure`. |
+| `rebind_protection` | boolean | no | Whether an answer from this destination that points at a private address is refused. On by default, the same as the setting of that name. Turn it off for a forward to a resolver on your own network, which answers private addresses for the names it handed out. It then applies to the names of this suffix alone, and a name outside the suffix in the same answer is still refused. |
 | `suffix` | string | no | The name this entry is about, and every name under it, such as `home.lan` or `1.168.192.in-addr.arpa`. The longest matching suffix wins. The root is refused, because that is what `forwarders` already means, and so are `localhost` and `invalid`. |
 | `to` | array of string | no | Where to send a query for a name inside the suffix. An address with a port after it, or without one to default to 53. 8 at most, and one is required. |
 

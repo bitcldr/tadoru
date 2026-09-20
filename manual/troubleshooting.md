@@ -206,6 +206,40 @@ is what a forward is for.
 A `note` is refused on a forward whose `dnssec` is `validate`, because a note says why validation
 is off. Write `dnssec = "insecure"` beside it, or write the text as a `#` comment.
 
+## A forwarded suffix that answers nothing
+
+Every name under one suffix answers SERVFAIL, and the rest of DNS works. The destination of that
+`[[forward]]` is not answering. A log line names the suffix, so you know which entry. It is at debug
+level, which the default `info` does not show, so set `RUST_LOG=debug` to read it:
+
+```
+forwarding failed suffix=home.lan error=...
+```
+
+Three things to look at, in order. Whether the destination is up, which a `dig` straight at it
+answers. Whether it answers for that suffix at all, because a router that resolves the internet does
+not always hold the names it handed out. And whether it answers this machine, because a router can
+be set to answer its own clients and not a server.
+
+```bash
+dig @192.168.1.1 tablet.home.lan A
+```
+
+A loop is the case no check can catch. If the router forwards that suffix back to this server, each
+side waits for the other and the client sees the timeout. Nothing in this server can see the other
+half, so the answer is a rule on the router.
+
+## A private address from a forwarded suffix is not refused
+
+`rebind_protection` refuses an answer from outside that points at a private address. A suffix you
+send somewhere with `[[forward]]` is exempt, and the answers are cached like any other. That is
+deliberate: a forward to the router exists to answer private addresses for the names the router
+handed out, and the check refuses exactly those.
+
+So a `[[forward]]` for a public suffix, pointed at a resolver you do not control, loses that check
+for every name in the suffix. Nothing in the answer says so. [configuration.md](configuration.md)
+says it beside the setting.
+
 ## Two rules that cannot both hold
 
 `upstream_timeout_ms` must not outlive `resolution_deadline_ms`, and `minimum_ttl` must not

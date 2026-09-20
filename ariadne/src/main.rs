@@ -971,6 +971,10 @@ fn build_settings(snapshot: &config::Snapshot) -> pipeline::Settings {
         deadline: settings.resolution_deadline() + ANSWER_ALLOWANCE,
         failure_ttl: Ttl::new(settings.failure_ttl()).unwrap_or(Ttl::ZERO),
         forwarding: build_forwarding(settings),
+        // The suffixes that go somewhere of the operator's choosing, checked where the revision
+        // was (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). The pipeline builds one
+        // client per entry, so the timeout and the retry policy of the list above apply to each.
+        forwards: settings.forwards().clone(),
     }
 }
 
