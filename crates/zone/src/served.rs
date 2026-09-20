@@ -154,6 +154,7 @@ fn one(apex: &str, id: ZoneId, text: &str, shape: Shape) -> Result<Zone, ZoneErr
     })?;
     let mut zone = Zone::read(id, name, text)?;
     zone.shape = shape;
+    zone.origin = crate::Origin::BuiltIn;
     Ok(zone)
 }
 

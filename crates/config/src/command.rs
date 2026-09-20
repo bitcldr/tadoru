@@ -1438,7 +1438,13 @@ fn validate(files: &FileSet, roots: &Roots) -> Result<crate::Config, CommandErro
     // first refer to each other (`03-config-store-and-api/03-generations.md`). It runs on the
     // set this command would produce, so a group naming a source that a second edit deleted
     // is refused before the flip rather than found at the next start.
-    crate::cross_file::check(&roots.config.path, &config.blocking, &config.clients)?;
+    crate::cross_file::check(
+        &roots.config.path,
+        &config.blocking,
+        &config.clients,
+        &config.server,
+        &config.zones,
+    )?;
 
     // The pattern rules, compiled, after the names in them are known to be real. This is the
     // last step that can refuse a revision, and it is the only one that builds something the
@@ -2615,6 +2621,56 @@ mod tests {
         assert!(restarted.zones.covering(&loopback).is_some());
         // The special names of RFC 6761 stay, because no upstream holds a true answer for them.
         assert!(published.zones.covering(&loopback).is_some());
+    }
+
+    /// The write path refuses a `[[forward]]` for a name one of this server's own zones holds.
+    ///
+    /// One batch, because the zone and the setting have to arrive together or the first half is
+    /// refused on its own. Review found the cross-file check tested through `load` and `check_set`
+    /// alone: removing the call from this path left both of those green
+    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    #[test]
+    fn a_forward_landing_in_a_zone_is_refused_by_the_write_path() {
+        let (_dir, manager) = manager();
+        let live = Arc::new(Live::starting());
+        let manager = manager.with_live(Arc::clone(&live));
+        let records = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                       @ IN A 192.168.1.5\n";
+        let zone = |suffix: &str| {
+            Payload::Batch(vec![
+                Payload::CreateFile {
+                    path: PathBuf::from("zones/home/zone.toml"),
+                    content: String::from("name = \"home.arpa\"\n"),
+                },
+                Payload::CreateFile {
+                    path: PathBuf::from("zones/home/records.zone"),
+                    content: String::from(records),
+                },
+                replace(
+                    "server.toml",
+                    &format!("[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n"),
+                ),
+            ])
+        };
+
+        let refused = manager
+            .submit(command("c1", zone("iot.home.arpa")), 100)
+            .expect_err("the zone holds every name under home.arpa");
+        let said = refused.to_string();
+        assert!(said.contains("forward[0].suffix"), "{said}");
+        assert!(said.contains("home"), "{said} names the zone");
+        assert_eq!(
+            live.revision(),
+            Live::NOTHING_PUBLISHED,
+            "a refused command publishes nothing"
+        );
+
+        // The same batch with a suffix the zone says nothing about is applied.
+        manager
+            .submit(command("c2", zone("1.168.192.in-addr.arpa")), 200)
+            .expect("a reverse suffix outside the zone");
+        let published = live.snapshot();
+        assert_eq!(published.server.forwards().len(), 1);
     }
 
     /// A preflight that refuses stops the change before anything moves.

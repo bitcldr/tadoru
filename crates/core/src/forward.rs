@@ -1,0 +1,300 @@
+//! Which names go to a resolver the operator chose, rather than out to the internet.
+
+use std::net::SocketAddr;
+
+use dns_proto::Name;
+
+/// What a forward says about the DNSSEC chain of its suffix, and why.
+///
+/// A forwarded private zone is unsigned data from a zone that does not exist in the public tree.
+/// A validating resolver that treats it as bogus answers SERVFAIL for every name in it, so an
+/// operator who forwards a local zone says so here.
+///
+/// A setting rather than a rule about every forward. Treating every forwarded suffix as insecure
+/// would turn validation off for a public signed suffix that somebody forwards for another reason.
+///
+/// The note lives on [`Dnssec::Insecure`] rather than beside it. A note says why validation is off,
+/// so a note on a forward that validates explains nothing, and a shape that cannot hold one cannot
+/// be written by mistake (ADR-011). Review found the note as a field of its own, where `config` was
+/// the only thing keeping the pair honest.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Dnssec {
+    /// Validate this suffix the way every other name is validated.
+    #[default]
+    Validate,
+    /// Do not validate it, because the operator says the chain to the root is absent or broken.
+    Insecure {
+        /// The operator's own words about why, for a client to read. `None` where they wrote none.
+        note: Option<String>,
+    },
+}
+
+impl Dnssec {
+    /// The word an operator writes, with no note on it, or `None` for a word this build does not
+    /// know.
+    ///
+    /// The note arrives separately, because it is a key of its own in the file. [`Dnssec::with_note`]
+    /// puts the two together, and it is the only way a note reaches this type.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "validate" => Some(Self::Validate),
+            "insecure" => Some(Self::Insecure { note: None }),
+            _ => None,
+        }
+    }
+
+    /// The same value carrying this note, or `None` where this value validates.
+    ///
+    /// `None` is the refusal a caller turns into a message. `config` is that caller, and it names
+    /// the file, the entry and the key, which is why the answer here is not an error type.
+    #[must_use]
+    pub fn with_note(self, note: String) -> Option<Self> {
+        match self {
+            Self::Validate => None,
+            Self::Insecure { .. } => Some(Self::Insecure { note: Some(note) }),
+        }
+    }
+
+    /// The word this reads back as, which is the word a file writes.
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Validate => "validate",
+            Self::Insecure { .. } => "insecure",
+        }
+    }
+
+    /// The note, or `None` where this value validates or carries none.
+    #[must_use]
+    pub fn note(&self) -> Option<&str> {
+        match self {
+            Self::Validate => None,
+            Self::Insecure { note } => note.as_deref(),
+        }
+    }
+
+    /// Every word an operator can write, for a refusal that offers the choices.
+    pub const WORDS: [&str; 2] = ["validate", "insecure"];
+}
+
+/// One suffix, and where the names inside it go.
+///
+/// A query whose name is inside the suffix goes to the addresses in `to` and nowhere else. The
+/// answer comes back as it is, cached like any other answer, and carries the AA bit clear,
+/// because this server is not authoritative for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forward {
+    suffix: Name<'static>,
+    to: Vec<SocketAddr>,
+    dnssec: Dnssec,
+}
+
+impl Forward {
+    /// The names under this suffix go to these addresses.
+    ///
+    /// The note, where there is one, is inside `dnssec`. `config` bounds its length and refuses a
+    /// control character in it, because the text reaches a log line and later a client.
+    #[must_use]
+    pub fn new(suffix: Name<'static>, to: Vec<SocketAddr>, dnssec: Dnssec) -> Self {
+        Self { suffix, to, dnssec }
+    }
+
+    /// The suffix, which is the name this forward is about and every name under it.
+    #[must_use]
+    pub fn suffix(&self) -> &Name<'static> {
+        &self.suffix
+    }
+
+    /// Where to send a query for a name inside the suffix.
+    ///
+    /// Empty in nothing a revision holds, because `config` refuses an entry with no destination.
+    /// This type does not refuse it, so a caller that builds one by hand can.
+    #[must_use]
+    pub fn to(&self) -> &[SocketAddr] {
+        &self.to
+    }
+
+    /// Whether this suffix is validated, and the note where it is not.
+    #[must_use]
+    pub fn dnssec(&self) -> &Dnssec {
+        &self.dnssec
+    }
+
+    /// What the operator wrote about this suffix, for a client to read.
+    ///
+    /// A suffix that the public tree holds signed, forwarded with [`Dnssec::Insecure`], is a
+    /// negative trust anchor. This is the text that says why. A private suffix is not one of those,
+    /// because there is no chain to the root to turn off.
+    ///
+    /// Nothing publishes it yet. Extended DNS Errors arrive with validation, and the note is here
+    /// because it belongs beside the setting it explains.
+    #[must_use]
+    pub fn note(&self) -> Option<&str> {
+        self.dnssec.note()
+    }
+}
+
+/// The forwards of one revision, in the order the file wrote them.
+///
+/// In `core` for the reason [`crate::Recursion`] is: `config` checks what an operator wrote,
+/// `pipeline` asks which suffix a name is in, and neither crate can depend on the other.
+///
+/// The type is `Forwards` rather than `Forwarders`, because `forwarders` in `server.toml` already
+/// names the ordinary upstream list. One name per thing, and the word an operator writes for one
+/// of these is `[[forward]]`.
+///
+/// Nothing here refuses an entry. `config` is the checker, the same as it is for
+/// [`crate::Recursion`] and [`crate::Rebinding`], because a refusal has to name the file, the
+/// entry and the key, and none of those are things this crate knows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Forwards(Vec<Forward>);
+
+impl Forwards {
+    /// Take the entries of one revision, in the order they were written.
+    #[must_use]
+    pub fn of(entries: Vec<Forward>) -> Self {
+        Self(entries)
+    }
+
+    /// The forward for this name, or `None` for the ordinary upstream list.
+    ///
+    /// The longest matching suffix wins, so a forward for `1.168.192.in-addr.arpa` and one for
+    /// `in-addr.arpa` can both exist and the specific one decides. The same walk
+    /// `zone::Zones::covering` does, and for the same reason.
+    ///
+    /// The set is not sorted by suffix length, and the walk takes the longest match instead.
+    /// Review found the sort moving an entry away from its place in the file, which is the only
+    /// thing a refusal about an entry can name.
+    #[must_use]
+    pub fn for_name(&self, name: &Name<'_>) -> Option<&Forward> {
+        self.0
+            .iter()
+            .filter(|forward| name.is_subdomain_of(&forward.suffix))
+            .max_by_key(|forward| forward.suffix.label_count())
+    }
+
+    /// The entries, in the order the file wrote them.
+    pub fn iter(&self) -> core::slice::Iter<'_, Forward> {
+        self.0.iter()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap_or_else(|| panic!("{text} is a name"))
+    }
+
+    fn to(text: &str) -> Vec<SocketAddr> {
+        vec![
+            text.parse()
+                .unwrap_or_else(|_| panic!("{text} is an address")),
+        ]
+    }
+
+    fn forward(suffix: &str, destination: &str) -> Forward {
+        Forward::new(name(suffix), to(destination), Dnssec::default())
+    }
+
+    /// A name inside a suffix finds it, and a name outside every suffix finds nothing.
+    #[test]
+    fn a_name_inside_a_suffix_finds_its_forward() {
+        let forwards = Forwards::of(vec![forward("home.lan", "192.168.1.1:53")]);
+        for inside in ["home.lan", "tablet.home.lan", "a.b.home.lan"] {
+            let found = forwards
+                .for_name(&name(inside))
+                .unwrap_or_else(|| panic!("{inside} is inside home.lan"));
+            assert_eq!(found.suffix(), &name("home.lan"));
+        }
+        for outside in ["example.com", "lan", "home.lan.example.com", "."] {
+            assert!(
+                forwards.for_name(&name(outside)).is_none(),
+                "{outside} is outside home.lan"
+            );
+        }
+    }
+
+    /// The longest matching suffix wins, whichever order the file wrote the two entries in.
+    ///
+    /// Both orders, because a walk that took the first match would pass one of them. The set keeps
+    /// the file order, so the lookup is the only thing that can get this right.
+    #[test]
+    fn the_longest_suffix_wins() {
+        let specific = forward("1.168.192.in-addr.arpa", "192.168.1.1:53");
+        let general = forward("in-addr.arpa", "10.0.0.1:53");
+        for entries in [
+            vec![specific.clone(), general.clone()],
+            vec![general, specific],
+        ] {
+            let forwards = Forwards::of(entries.clone());
+            // The set is the file, in order. Nothing here sorts.
+            assert_eq!(
+                forwards.iter().map(Forward::suffix).collect::<Vec<_>>(),
+                entries.iter().map(Forward::suffix).collect::<Vec<_>>()
+            );
+            let found = forwards
+                .for_name(&name("42.1.168.192.in-addr.arpa"))
+                .expect("a reverse name inside both suffixes");
+            assert_eq!(found.suffix(), &name("1.168.192.in-addr.arpa"));
+            // A name inside the general suffix alone still finds it.
+            let found = forwards
+                .for_name(&name("42.2.168.192.in-addr.arpa"))
+                .expect("a reverse name inside the general suffix");
+            assert_eq!(found.suffix(), &name("in-addr.arpa"));
+        }
+    }
+
+    /// No entries means every name goes to the ordinary upstream list.
+    #[test]
+    fn an_empty_set_forwards_nothing() {
+        let forwards = Forwards::default();
+        assert!(forwards.is_empty());
+        assert!(forwards.for_name(&name("home.lan")).is_none());
+    }
+
+    /// Both words read, and each reads back as it is written.
+    #[test]
+    fn every_dnssec_word_round_trips() {
+        for word in Dnssec::WORDS {
+            let policy = Dnssec::parse(word).unwrap_or_else(|| panic!("{word} is a word"));
+            assert_eq!(policy.as_str(), word);
+            assert_eq!(policy.note(), None, "a parsed word carries no note");
+        }
+        assert_eq!(Dnssec::parse("off"), None);
+        assert_eq!(Dnssec::default(), Dnssec::Validate);
+    }
+
+    /// A note goes on `insecure` and nowhere else.
+    ///
+    /// The shape is the rule: a note says why validation is off, so a forward that validates has no
+    /// place to keep one. `config` turns the `None` here into a message naming the entry.
+    #[test]
+    fn a_note_goes_only_on_an_insecure_forward() {
+        let insecure = Dnssec::parse("insecure").expect("a word");
+        let carried = insecure
+            .with_note(String::from("the vendor's chain is broken"))
+            .expect("insecure takes a note");
+        assert_eq!(carried.note(), Some("the vendor's chain is broken"));
+        assert_eq!(carried.as_str(), "insecure", "the word does not move");
+
+        assert_eq!(
+            Dnssec::Validate.with_note(String::from("why")),
+            None,
+            "a forward that validates has nothing for a note to explain"
+        );
+    }
+}

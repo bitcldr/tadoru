@@ -190,6 +190,20 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 
+    // A zone at the root is refused by the set rather than by the reader. It holds every name,
+    // `localhost` included, so a set cannot take one (`12-reverse-forwarding.md`).
+    if apex.is_root() {
+        for served in [Served::Upstream, Served::Locally] {
+            let refused = Zones::new(vec![zone.clone()], served)
+                .expect_err("a zone at the root is not a zone a set takes");
+            assert!(
+                matches!(refused, ZoneError::RootZone { .. }),
+                "a root zone was refused for another reason: {refused}"
+            );
+        }
+        return;
+    }
+
     // One zone is a set of one, and it covers the name it is authoritative for.
     let mine = zone.id().clone();
     let zones = Zones::new(vec![zone.clone()], Served::Upstream)
@@ -200,8 +214,8 @@ fuzz_target!(|data: &[u8]| {
     );
 
     // And the zones this server answers itself never take the apex of a zone an operator wrote,
-    // whatever that apex is. A served zone with the same apex is left out, and one above it loses
-    // the longest-suffix match.
+    // whatever that apex is. A served zone with the same apex is left out, and `covering` reads the
+    // class before the apex length, so a deeper served zone loses as well.
     let zones = Zones::new(vec![zone], Served::Locally).expect("one zone beside the served ones");
     assert_eq!(
         zones.covering(&apex).map(Zone::id),

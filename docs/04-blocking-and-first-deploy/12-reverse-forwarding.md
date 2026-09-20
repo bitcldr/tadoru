@@ -123,6 +123,36 @@ zone.
 
 Phase 07 reads this setting rather than inventing a rule of its own.
 
+### A note beside `insecure`, which phase 07 publishes
+
+The section above rules out an automatic negative trust anchor. One entry written by hand
+is a different thing. `dnssec = "insecure"` on a name in the public tree is a negative
+trust anchor, whatever it was written for. The operator turned validation off for a name
+with a chain to the root, so answers for it stop being validated.
+
+That is a decision worth saying out loud, and
+[draft-farrokhi-dnsop-ede-nta](https://datatracker.ietf.org/doc/html/draft-farrokhi-dnsop-ede-nta)
+is how it is said: Extended DNS Error 33, with text an operator wrote.
+
+So a forwarder carries a `note`:
+
+```toml
+[[forward]]
+suffix = "broken.example"
+to = ["9.9.9.9"]
+dnssec = "insecure"
+note = "vendor DS mismatch, expected fixed in March"
+```
+
+This phase reads the note, bounds its length and carries it through the revision. Nothing
+answers with it yet, because Extended DNS Errors arrive with validation in phase 07. The
+key is here rather than there for one reason: the note belongs beside the setting it
+explains, and an operator who turns validation off writes both in one edit.
+
+The note reaches a client, so it is published text rather than a private one. The draft
+asks an operator to keep it readable and to leave private information out. A refusal
+cannot test that, so the manual page says it beside the setting.
+
 ### The cache and the generation
 
 Answers from a forwarder go in the cache like any other answer. The cache key already
@@ -153,25 +183,41 @@ deploy that works with addresses instead of names.
 
 ## Design
 
-Crate `pipeline`, in the routing step, and crate `config` for the settings.
+Crate `core` for the entries, crate `config` for the checks, and crate `pipeline` for the
+routing step.
 
 ```rust
-/// Where a name goes, once the zones have had their turn.
-pub struct Forwarders {
-    /// Suffixes with their own forwarder, longest first.
-    by_suffix: Vec<(Name, Arc<Forwarder>)>,
-    /// The DNSSEC policy per suffix, read by phase 07.
-    dnssec: Vec<Dnssec>,
+/// The forwards of one revision, matched longest suffix first.
+pub struct Forwards(Vec<Forward>);
+
+impl Forwards {
+    /// The forward for this name, or `None` for the ordinary upstream list.
+    pub fn for_name(&self, name: &Name) -> Option<&Forward>;
 }
 
-impl Forwarders {
-    /// The forwarder for this name, or `None` for the ordinary list.
-    pub fn for_name(&self, name: &Name) -> Option<&Arc<Forwarder>>;
+/// One suffix, and where the names inside it go.
+pub struct Forward {
+    suffix: Name<'static>,
+    to: Vec<SocketAddr>,
+    dnssec: Dnssec,
+    note: Option<String>,
 }
 ```
 
-The revision sorts `by_suffix` by label count as it is built. The first suffix that matches is
-therefore the longest one. A homelab has one or two forwarders, so the scan is two comparisons.
+`Forwards` rather than the `Forwarders` this file first named. The `forwarders` setting of
+`server.toml` already names the ordinary upstream list, and `Forwarder` inside `pipeline` is the
+runtime value that holds health and latency. Three names one letter apart is one name too many, so
+the type takes the word an operator writes, which is `[[forward]]`.
+
+It lives in `core` for the reason `Recursion` does. `config` checks what an operator wrote,
+`pipeline` asks which suffix a name is in, and neither crate can depend on the other. The entry
+holds addresses rather than a `Forwarder`, because a `Forwarder` is a runtime value with health in
+it and `core` has no runtime.
+
+The set keeps the order of the file, and `for_name` takes the longest matching suffix rather than
+the first. The first draft sorted the set by label count instead. Review found what that costs: an
+entry's place in the file is the only thing a refusal about it can name, and a sort moves it. The
+walk is the same one `zone::Zones::covering` does, over at most 32 entries.
 
 `Forwarder` is the type the pipeline already builds for the ordinary upstream list, and it is private
 to that crate today. Review found the first draft naming an `Upstreams` type that does not exist. So
@@ -185,24 +231,97 @@ look slow, and a shared value averages the two.
 The routing step asks four questions in the order above. That is two added branches in the step that
 already chooses between a zone and the resolver.
 
+### The four classes come from a marker, and one lookup per class
+
+`Zone` carries an `Origin`, which is `Operator` for a zone read from a file and `BuiltIn` for a
+zone from `served`. `Zones::covering_in` answers for one class, and the query path asks the two
+classes on either side of the forward. Both zone classes stay in one collection, because the set is
+what has to commit and replace together.
+
+`Zones::covering` keeps answering for a caller with no forward to place between the classes, and it
+now reads the class before the length. That fixed a defect this slice found rather than made. An
+operator's zone for `in-addr.arpa` is two labels, and the served zone for `10.in-addr.arpa` is
+three. So the longest apex alone gave every name under `10.in-addr.arpa` to a zone with nothing in
+it. The rule is that an operator's file wins wherever it covers a name, which
+`11-first-deploy-safety.md` states and `manual/configuration.md` publishes.
+
+`Shape` cannot stand in for the marker: every served zone but `localhost` is `Shape::Written`,
+which is what an operator's zone is as well.
+
+### Refusals this file did not list
+
+A suffix has to be a name, and six more things are refused. The root, because `forwarders` is
+already the list for every name, and two lists that both claim every name cannot both be the
+answer. `localhost` and `invalid` with every name under them, because RFC 6761 sections 6.3 and
+6.4 leave no room for an administrator there: a program that connects to `localhost` connects to
+this machine, and a program reading a name under `invalid` is allowed to assume NXDOMAIN. `test`
+is allowed, because section 6.2 says an administrator can configure it otherwise, and that closes
+the open task `11-first-deploy-safety.md` left.
+
+Then the counts. 32 entries per file, because every entry is a suffix test on every name no zone
+covers. 8 addresses per entry, because each one is a health slot and a share of the socket budget.
+And two entries with one suffix are refused, naming both positions, because that is two answers for
+one name.
+
+The note carries three rules of its own. Only on an entry that says `insecure`: a note says why
+validation is off, and an entry that validates has nothing to explain. 255 bytes, which is a
+sentence. And no control character, because the text reaches a log line now and a client later. A
+line break in it makes one log line read as two.
+
+The first of the three is the shape rather than a check. `Dnssec::Insecure` holds the note, and
+`Dnssec::Validate` has nowhere to put one, so the pair cannot go wrong (ADR-011). `config` turns
+that into the message, because a refusal has to name the file, the entry and the key. Review found
+the note as a field beside the word, where `config` was the only thing keeping the two honest.
+
+255 bytes is a policy cap rather than a promise that the text fits. The room depends on the whole
+answer and on what the client advertised. RFC 8914 section 2 says to leave the extra text out
+rather than cut the answer short. Phase 07 owns that. Review found the earlier claim that a short
+bound always fits.
+
+One thing an operator cannot do is set a `[[forward]]` through the JSON body of
+`PATCH /api/server`. That body turns each value into TOML and refuses an object. So every array of
+tables in these files is sent as file text instead. `[[source]]`, `[[client]]`, `[[group]]`
+and `[[regex]]` all work that way today, so the new setting is consistent rather than special.
+Review found it, and the task below records it.
+
+The two refusals about a zone need both files, so they live in `config::cross_file` beside the
+group and source checks. They read the operator's own zones rather than `Zones::covering`. A
+forward that beats a zone this build serves itself is the point of the feature. `covering` reads
+the whole set, so a served zone below an operator's zone answers instead and the refusal goes
+missing.
+
 ## Tasks
 
-- [ ] `[[forward]]` in `server.toml` with `suffix`, `to` and `dnssec`, with rows in
+- [x] `[[forward]]` in `server.toml` with `suffix`, `to`, `dnssec` and `note`, with rows in
       `manual/configuration.md`.
-- [ ] `Forwarders` and `for_name`, sorted by label count, with the longest suffix winning.
+- [x] `Forwards` and `for_name`, in file order, with the longest matching suffix winning at the
+      lookup.
+- [x] The suffix refusals of the file alone: the root, `localhost`, `invalid`, two entries with one
+      suffix, and both counts.
+- [x] `Origin` on a zone, so the set says which zones an operator wrote and which this build
+      serves. `Zones::covering_in` asks for one class, and `Zones::covering` reads the class before
+      the apex length.
+- [ ] `[[forward]]` through the JSON body of `PATCH /api/server`, which needs that body to write a
+      table. Every array of tables is file text today, so this is one change for six settings and
+      not this feature's own.
 - [ ] One `Forwarder` per suffix, with its own health and latency state, inside `pipeline`.
 - [ ] The four classes in order: an operator's zone, a forwarder, a built-in empty zone, the ordinary
       list.
-- [ ] The two refusals: a forwarder for an apex a zone already holds, and a forwarder for a name
+- [x] The two refusals: a forwarder for an apex a zone already holds, and a forwarder for a name
       inside a zone.
 - [ ] The recursion list and the RD bit honored for a forwarded query.
 - [ ] The self-loop check, comparing whole endpoints, in the node-local preflight rather than in
       shared validation.
 - [ ] The suffix-to-destination map in the cache identity, with the in-flight map moving with it.
-- [ ] `dnssec` per forwarder, defaulting to `validate`, for phase 07 to read.
+- [x] `dnssec` per forward, defaulting to `validate`, checked and carried in the revision.
+- [ ] `dnssec` and `note` on the policy the pipeline runs, which is where phase 07 reads them.
+- [x] `note` per forward, bounded at 255 bytes, refused for a control character, and refused on an
+      entry that validates. Phase 07 publishes it as Extended DNS Error 33 (needs Extended DNS
+      Errors from `07-dnssec-validation/00-phase.md`).
 - [ ] SERVFAIL for a suffix whose destinations do not answer, with the forwarder named in the log.
-- [ ] `manual/configuration.md` gains the forwarder settings. `manual/troubleshooting.md` gains the
-      timeout an operator meets where the router is the problem.
+- [x] `manual/configuration.md` gains the forward settings, and every refusal a suffix can earn.
+- [ ] `manual/troubleshooting.md` gains the timeout an operator meets where the router is the
+      problem (needs the SERVFAIL above, which is the pipeline half).
 
 ## Testing
 
@@ -226,6 +345,8 @@ already chooses between a zone and the resolver.
   it.
 - **`dnssec = "insecure"` is carried through to the resolver's policy**, which phase 07 reads. This
   phase asserts the value reaches it rather than what validation does with it.
+- **A `note` reaches the policy too**, with the same assertion, and a note past the length
+  bound is a refused revision.
 - **`dig` against a running server:**
 
 ```bash
@@ -245,3 +366,7 @@ dig @127.0.0.1 -x 192.168.1.42 +short
 - `00-phase.md` - the scope control that names this feature as the first to drop.
 - [RFC 6303](https://datatracker.ietf.org/doc/html/rfc6303) - the locally served zones, and what
   overriding them means.
+- [RFC 7646](https://datatracker.ietf.org/doc/html/rfc7646) - negative trust anchors, which
+  `dnssec = "insecure"` on a public name is one of.
+- [draft-farrokhi-dnsop-ede-nta](https://datatracker.ietf.org/doc/html/draft-farrokhi-dnsop-ede-nta) -
+  the Extended DNS Error that discloses one, and the text the `note` carries.
