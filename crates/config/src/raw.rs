@@ -101,8 +101,8 @@ pub struct Server {
     /// names of the addresses that no name on the public internet answers for: the private ranges,
     /// loopback, link-local, the documentation ranges and the broadcast address. On by default, and
     /// turning it off sends those queries to the forwarders, which is what a router that knows the
-    /// names of the addresses it handed out needs. `localhost`, `test` and `invalid` are answered
-    /// here whatever this is set to.
+    /// names of the addresses it handed out needs. `localhost`, `test`, `invalid` and `home.arpa`
+    /// are answered here whatever this is set to.
     pub local_zones: Option<bool>,
     /// Whether the query log stores the name that was asked for. On by default, and
     /// turning it off stops new rows carrying it.
