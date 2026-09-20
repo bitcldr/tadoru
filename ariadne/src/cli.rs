@@ -1073,6 +1073,84 @@ pub fn regex_running(roots: &Roots, words: &[String], qtype: &str) -> std::proce
     reported(running_patterns(roots, words, qtype))
 }
 
+/// Say whether the server on this runtime directory is serving.
+///
+/// The exit code is the interface, because a supervisor reads a code rather than a line
+/// (`04-blocking-and-first-deploy/13-packaging-basics.md`). Zero where the socket answers and the
+/// server is serving a revision. Non-zero where nothing answers, where the socket is missing, or
+/// where the answer says no revision is current.
+///
+/// Two things in that answer do not fail it. `last_failure` is the newest change that was refused,
+/// and it stays there after the server recovers, so a command that failed on it would report a
+/// server as unhealthy for ever because of one bad edit last week. A blocklist serving no rules is
+/// the other: the server keeps answering, and the source keeps whatever it held.
+pub fn health(roots: &Roots, json: bool) -> std::process::ExitCode {
+    match healthy(roots, json) {
+        Ok(line) => {
+            println!("{line}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(problem) => {
+            eprintln!("ariadne: {problem}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// The line to print, or what to say instead.
+fn healthy(roots: &Roots, json: bool) -> Result<String, String> {
+    let Some(server) = answering(roots)? else {
+        return Err(format!(
+            "no server is answering on {}. It looked for {}, which a running server holds",
+            roots.runtime.path.display(),
+            crate::socket::SOCKET
+        ));
+    };
+    let answer = asking(server.read("/api/health"))?;
+    if !answer.ok() {
+        return Err(format!(
+            "the server answered {} for its own health: {}",
+            answer.status,
+            answer.problem()
+        ));
+    }
+    let health: serde_json::Value = serde_json::from_str(&answer.body)
+        .map_err(|error| format!("the health answer is not JSON this build reads: {error}"))?;
+    let revision = health.get("revision").and_then(serde_json::Value::as_u64);
+    // Zero means nothing is published, which is a server that answers this endpoint and no query.
+    // No build reaches it: the socket is bound after the first generation is current, so a server
+    // that answers at all is serving one. Review pointed that out, and the guard stays rather than
+    // becoming an assumption written nowhere. What this command really proves is that the socket
+    // answers, which is the only liveness a server can honestly report about itself.
+    match revision {
+        Some(revision) if revision > 0 => {}
+        _ => {
+            return Err(String::from(
+                "the server is answering and serving no revision, so it holds no configuration                  yet. A start that refused its generation looks like this, and the log says why",
+            ));
+        }
+    }
+    if json {
+        return Ok(answer.body);
+    }
+
+    // The one line, from what the endpoint holds rather than from anything this invents.
+    let mut said = format!("ok, revision {}", revision.unwrap_or_default());
+    if let Some(lists) = health.get("blocking") {
+        let count = |name: &str| lists.get(name).and_then(serde_json::Value::as_u64);
+        if let (Some(serving), Some(sources)) = (count("serving"), count("sources")) {
+            said.push_str(&format!(", {serving} of {sources} blocklists serving"));
+        }
+    }
+    if health.get("last_failure").is_some() {
+        said.push_str(", and a past change was refused");
+    }
+    if health.get("blocking_disabled").is_some() {
+        said.push_str(", with blocking off");
+    }
+    Ok(said)
+}
+
 /// Print the report, or the refusal, and say which of the two it was.
 ///
 /// The two forms build their whole report before anything prints it, so a test reads what an

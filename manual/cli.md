@@ -11,17 +11,17 @@ the files the server is reading, and `blocklist import`, because nothing serves
 
 ```
 ariadne [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
-        [config|accounts|blocklist|blocking|regex-test|backup|restore] ...
+        [config|accounts|blocklist|blocking|regex-test|health|backup|restore] ...
 ```
 
 ## The flags every command takes
 
-| Flag                | Sets                                                    |
-| ------------------- | ------------------------------------------------------- |
-| `--data-dir DIR`    | Both storage roots: `DIR/config` and `DIR/state`         |
-| `--config-dir DIR`  | The config root, holding the text you edit               |
-| `--state-dir DIR`   | The state root, holding what the server manages          |
-| `--runtime-dir DIR` | Where the API socket goes                                |
+| Flag                | Sets                                             |
+| ------------------- | ------------------------------------------------ |
+| `--data-dir DIR`    | Both storage roots: `DIR/config` and `DIR/state` |
+| `--config-dir DIR`  | The config root, holding the text you edit       |
+| `--state-dir DIR`   | The state root, holding what the server manages  |
+| `--runtime-dir DIR` | Where the API socket goes                        |
 
 They are global, so they read the same before or after a subcommand.
 `ariadne config show --data-dir ./data` means what `ariadne --data-dir ./data config show`
@@ -32,22 +32,23 @@ one command's own.
 
 ## Which commands need the server stopped
 
-| Command             | With the server running                              |
-| ------------------- | ---------------------------------------------------- |
-| `config validate`   | Works. It takes no lock and reads one file           |
-| `config show`       | Works. It reads the running configuration            |
-| `config apply`      | Works. The change goes to the server over its socket |
-| `config edit`       | Works. The same way, and it sends the revision back  |
-| `config rollback`   | Works. The same way                                  |
-| `accounts ...`      | Works. All five, reads and writes alike              |
-| `blocklist export`  | Works. It reads a file and takes no lock             |
-| `blocklist import`  | Refused. Nothing serves `blocking.toml` over the socket yet |
-| `blocklist status`  | Works. It reads what the server is serving            |
-| `blocklist refresh` | Works. The server makes the pass                     |
-| `blocklist accept`  | Works. The same way                                  |
-| `regex-test`        | Works. Both forms read only, and neither takes a lock  |
+| Command             | With the server running                                         |
+| ------------------- | --------------------------------------------------------------- |
+| `config validate`   | Works. It takes no lock and reads one file                      |
+| `config show`       | Works. It reads the running configuration                       |
+| `config apply`      | Works. The change goes to the server over its socket            |
+| `config edit`       | Works. The same way, and it sends the revision back             |
+| `config rollback`   | Works. The same way                                             |
+| `accounts ...`      | Works. All five, reads and writes alike                         |
+| `blocklist export`  | Works. It reads a file and takes no lock                        |
+| `blocklist import`  | Refused. Nothing serves `blocking.toml` over the socket yet     |
+| `blocklist status`  | Works. It reads what the server is serving                      |
+| `blocklist refresh` | Works. The server makes the pass                                |
+| `blocklist accept`  | Works. The same way                                             |
+| `regex-test`        | Works. Both forms read only, and neither takes a lock           |
+| `health`            | Needs it. It reads the running server over the socket           |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
-| `restore`           | Refused. It replaces what the server is reading       |
+| `restore`           | Refused. It replaces what the server is reading                 |
 
 Two commands need the server stopped. `restore` replaces the files the server is reading,
 so it takes the state root's lock. `blocklist import` writes a configuration file, and the
@@ -93,13 +94,13 @@ ariadne config edit server.toml
 ariadne config rollback 4
 ```
 
-| Command                       | Argument                | Options                    |
-| ----------------------------- | ----------------------- | -------------------------- |
-| `validate <file>`             | A path or a name        | `--json`                   |
-| `show [setting]`              | `<file>.<setting>`      | `--json`                   |
-| `apply <file>`                | A path, or `-` for stdin | `--as-file NAME`          |
-| `edit <file>`                 | A file name             |                            |
-| `rollback <revision>`         | A revision number       |                            |
+| Command               | Argument                 | Options          |
+| --------------------- | ------------------------ | ---------------- |
+| `validate <file>`     | A path or a name         | `--json`         |
+| `show [setting]`      | `<file>.<setting>`       | `--json`         |
+| `apply <file>`        | A path, or `-` for stdin | `--as-file NAME` |
+| `edit <file>`         | A file name              |                  |
+| `rollback <revision>` | A revision number        |                  |
 
 `validate` takes a path or a config file's name. A relative path that is not in the current
 directory is read from the config root. So `ariadne config validate server.toml` means what
@@ -157,13 +158,13 @@ ariadne accounts password alice --password-file ./passphrase
 ariadne accounts remove alice
 ```
 
-| Command                    | Argument   | Options                                             |
-| -------------------------- | ---------- | --------------------------------------------------- |
-| `list`                     |            |                                                     |
-| `add <name>`               | A name     | `--role ROLE`, `--password-file PATH`, `--display S` |
-| `role <name> <role>`       | Both       |                                                     |
-| `password <name>`          | A name     | `--password-file PATH`                              |
-| `remove <name>`            | A name     |                                                     |
+| Command              | Argument | Options                                              |
+| -------------------- | -------- | ---------------------------------------------------- |
+| `list`               |          |                                                      |
+| `add <name>`         | A name   | `--role ROLE`, `--password-file PATH`, `--display S` |
+| `role <name> <role>` | Both     |                                                      |
+| `password <name>`    | A name   | `--password-file PATH`                               |
+| `remove <name>`      | A name   |                                                      |
 
 A password comes from a file rather than an argument, because an argument is in the process
 list and in the shell's history. `add` without one makes an account that cannot log in
@@ -197,13 +198,13 @@ ariadne blocklist export allow > allowlist.txt
 ariadne blocklist export block > blocklist.txt
 ```
 
-| Command                  | Arguments                    | Options |
-| ------------------------ | ---------------------------- | ------- |
-| `import <which> <file>`  | `allow`, `block` or `regex`, and a path or `-` | |
-| `export <which>`         | `allow` or `block`           |         |
-| `blocklist status`       | A list id, or none for all of them | |
-| `blocklist refresh`      | A list id                    |         |
-| `blocklist accept`       | A list id                    | `--checksum HEX` |
+| Command                 | Arguments                                      | Options          |
+| ----------------------- | ---------------------------------------------- | ---------------- |
+| `import <which> <file>` | `allow`, `block` or `regex`, and a path or `-` |                  |
+| `export <which>`        | `allow` or `block`                             |                  |
+| `blocklist status`      | A list id, or none for all of them             |                  |
+| `blocklist refresh`     | A list id                                      |                  |
+| `blocklist accept`      | A list id                                      | `--checksum HEX` |
 
 The other three are about the published lists rather than your own entries:
 
@@ -304,12 +305,12 @@ ariadne regex-test --running www.example.com
 ariadne regex-test --running --type AAAA www.example.com
 ```
 
-| Argument or option | Means                                                        |
-| ------------------ | ------------------------------------------------------------ |
+| Argument or option | Means                                                            |
+| ------------------ | ---------------------------------------------------------------- |
 | `WORD ...`         | A pattern and then the names, or only the names with `--running` |
-| `--running`        | Ask the pattern rules of the running revision                  |
-| `--type TYPE`      | The query type to ask as, `A` by default                       |
-| `--invert`         | Read the pattern as an inverted rule. Not with `--running`     |
+| `--running`        | Ask the pattern rules of the running revision                    |
+| `--type TYPE`      | The query type to ask as, `A` by default                         |
+| `--invert`         | Read the pattern as an inverted rule. Not with `--running`       |
 
 Both forms are read-only. They write nothing, they take no lock, and neither is a change. A
 server that is running changes none of that, so both answer at any time.
@@ -361,17 +362,56 @@ ariadne blocking enable
 ariadne blocking status
 ```
 
-| Command             | Arguments                              | Options |
-| -------------------- | --------------------------------------- | ------- |
-| `blocking disable`  | A duration, or none for until an `enable` |         |
-| `blocking enable`   |                                          |         |
-| `blocking status`   |                                          |         |
+| Command            | Arguments                                 | Options |
+| ------------------ | ----------------------------------------- | ------- |
+| `blocking disable` | A duration, or none for until an `enable` |         |
+| `blocking enable`  |                                           |         |
+| `blocking status`  |                                           |         |
 
 A duration is a number and a unit: `10m` for minutes, `2h` for hours, `600s` for seconds. A
 timed disable longer than a day is refused, with the bound in the message.
 
 None of these three has an offline form. The switch lives in the memory of a running server
 and nothing else. A server that is not running has no switch for a command to reach.
+
+## `ariadne health`
+
+Say whether the server on this runtime directory is serving. A supervisor reads the exit
+code, and you read the line.
+
+```bash
+# One line, and exit zero where the server is serving.
+ariadne health --data-dir ./data
+
+# What the endpoint said, for a script.
+ariadne health --data-dir ./data --json
+```
+
+```
+ok, revision 12, 3 of 3 blocklists serving
+```
+
+Zero means the socket answered. That is the whole of it, and it is the only thing a server can
+honestly report about itself: a server that cannot answer this does not answer a query either.
+Anything else is non-zero, which is no server answering or a socket that is not there.
+
+It says nothing about whether a client can reach your DNS port. A published port that is wrong,
+or a listener on an address nobody routes to, both leave this answering zero. Use `dig` against
+the address a client uses for that.
+
+Two things in the answer do not make it fail. A change that was refused in the past stays in
+the answer after the server recovers. A check that failed on it calls a server unhealthy for
+ever, because of one bad edit. A blocklist serving no rules is the other, because the server keeps
+answering and the list keeps whatever it held. The line says both where they are there, so you
+read them without the exit code changing.
+
+So this answers "is it running", and the endpoint answers "is it doing its job". Read
+`blocking.ok` from `--json`, or the health route over the API, for the second question. A
+supervisor that restarts a server over an empty blocklist restarts it for ever. The list comes
+back from a fetch rather than from a restart.
+
+It needs no credential, because the health endpoint needs none. It is also what a container
+health check runs, since there is no `curl` in the image.
 
 ## `ariadne backup` and `ariadne restore`
 
@@ -391,10 +431,10 @@ ariadne restore ariadne-backup.tar.gz --data-dir ./data \
   --passphrase-file ./passphrase --yes
 ```
 
-| Command             | Argument    | Options                                                      |
-| ------------------- | ----------- | ------------------------------------------------------------ |
-| `backup`            |             | `--output PATH`, `--include-telemetry`, `--passphrase-file PATH` |
-| `restore <archive>` | An archive  | `--passphrase-file PATH`, `--yes`                            |
+| Command             | Argument   | Options                                                          |
+| ------------------- | ---------- | ---------------------------------------------------------------- |
+| `backup`            |            | `--output PATH`, `--include-telemetry`, `--passphrase-file PATH` |
+| `restore <archive>` | An archive | `--passphrase-file PATH`, `--yes`                                |
 
 `backup` without `--output` writes a name with the date in the current directory. It works with the
 server running and says so in its output. Such an archive carries the revisions it
