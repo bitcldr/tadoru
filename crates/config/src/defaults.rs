@@ -295,13 +295,14 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: Turning this off sends those queries to the forwarders. A router that knows
 #: the names of your own addresses is the reason to do it.
 #:
-#: Four names are answered here whatever this says. localhost answers 127.0.0.1
+#: Six names are answered here whatever this says. localhost answers 127.0.0.1
 #: and ::1, and so does every name under it, such as db.localhost. Under test,
-#: invalid and home.arpa every name answers that it does not exist, and the three
-#: names themselves answer with a start-of-authority record and nothing else. No
-#: server on the internet holds a true answer for any of the four. home.arpa is
-#: the one you are likely to write a zone for, and your zone replaces the empty
-#: one.
+#: invalid, home.arpa, local and onion every name answers that it does not exist,
+#: and the five names themselves answer with a start-of-authority record and
+#: nothing else. No server on the internet holds a true answer for any of the six.
+#: local belongs to multicast DNS and onion to Tor, and a client that uses either
+#: one does not ask this server. home.arpa is the one you are likely to write a
+#: zone for, and your zone replaces the empty one.
 #:
 #: Your own zone wins wherever it covers one of these names. localhost is the
 #: one exception: a zone of yours at localhost, or at any name under it, is

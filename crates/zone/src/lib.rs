@@ -286,17 +286,20 @@ pub enum ZoneError {
     #[error("zone {id} makes {name} an alias, and every name under localhost is loopback")]
     LoopbackAlias { id: ZoneId, name: Name<'static> },
 
-    /// A zone of an operator's own at `localhost` or under it.
+    /// A zone of an operator's own at a reserved name, or under one.
     ///
-    /// This server answers that name itself, and a zone that replaces it has to answer every name
-    /// under it in both address families. A file cannot promise that: a zone with one A record
-    /// answers NODATA for AAAA, and a zone with one name answers NXDOMAIN for the next one. So the
-    /// apex is refused rather than read (`11-first-deploy-safety.md`).
-    #[error(
-        "zone {id} is {apex}, and this server answers localhost itself. Use another name for the \
-         machine"
-    )]
-    LoopbackZone { id: ZoneId, apex: Name<'static> },
+    /// `localhost` and `onion`, which [`reserved_apex`] names and explains. A zone that replaced
+    /// `localhost` would have to answer every name under it in both address families, and a file
+    /// cannot promise that: a zone with one A record answers NODATA for AAAA, and a zone with one
+    /// name answers NXDOMAIN for the next one. A zone at `onion` is a thing RFC 7686 says an
+    /// operator must not configure. So the apex is refused rather than read
+    /// (`11-first-deploy-safety.md`).
+    #[error("zone {id} is {apex}, and this server answers {reserved} itself. Use another name")]
+    ReservedZone {
+        id: ZoneId,
+        apex: Name<'static>,
+        reserved: &'static str,
+    },
 
     /// A zone of an operator's own at the root.
     ///
@@ -357,6 +360,25 @@ pub enum Shape {
     /// the same way (RFC 6761 section 6.3). A question for another type answers NODATA, because
     /// the name exists and the file holds the other records for the apex alone.
     Addresses,
+}
+
+/// The reserved name this apex sits inside, where a zone of an operator's own cannot take it.
+///
+/// Two names. `localhost`, because every program on every client reads it as the machine it runs on.
+/// And `onion`, because RFC 7686 section 2 item 6 says an operator must not configure a server as
+/// authoritative for it, and item 5 says such a server must answer NXDOMAIN.
+///
+/// `local` is not here. RFC 6762 section 22.1 item 5 says a server should not answer for it by
+/// default and may offer an override, so a zone an operator writes is that override.
+///
+/// A `[[forward]]` for `onion` is a different thing and is allowed. RFC 7686 item 4 requires
+/// NXDOMAIN of a caching server "where not explicitly adapted to interoperate with Tor", and
+/// pointing that suffix at a resolver that speaks Tor is the adaptation
+/// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+pub fn reserved_apex(name: &Name<'_>) -> Option<&'static str> {
+    ["localhost", "onion"]
+        .into_iter()
+        .find(|reserved| Name::from_text(reserved).is_some_and(|held| name.is_subdomain_of(&held)))
 }
 
 /// Whether a DS query for this name goes to the resolver rather than to a zone this build serves.
@@ -912,7 +934,8 @@ impl Zone {
 /// reverse name to the forwarder, which is a choice an operator makes with a reason: a router
 /// that knows the names of the addresses it handed out holds a better answer than an empty zone.
 ///
-/// The four special names are not in this choice. `localhost`, `test`, `invalid` and `home.arpa` are
+/// The six special names are not in this choice. `localhost`, `test`, `invalid`, `home.arpa`,
+/// `local` and `onion` are
 /// answered here whichever value this is, because no upstream holds a true answer for them.
 /// Review found the first draft sending `localhost` to the forwarder, which lets whatever answers
 /// decide what the name of the machine itself means.
@@ -959,13 +982,17 @@ impl Zones {
                 id: zone.id.clone(),
             });
         }
-        // `localhost` next, as its own pass. Two zones at `db.localhost` are both refusals, and
+        // A reserved name next, as its own pass. Two zones at `db.localhost` are both refusals, and
         // the one that names the reason an operator can act on is the better message. Review found
         // these two checks interleaved, where the file order decided which came out.
-        if let Some(zone) = zones.iter().find(|zone| under_localhost(&zone.apex)) {
-            return Err(ZoneError::LoopbackZone {
+        if let Some((zone, reserved)) = zones
+            .iter()
+            .find_map(|zone| reserved_apex(&zone.apex).map(|reserved| (zone, reserved)))
+        {
+            return Err(ZoneError::ReservedZone {
                 id: zone.id.clone(),
                 apex: zone.apex.clone(),
+                reserved,
             });
         }
         for (at, zone) in zones.iter().enumerate() {
@@ -1867,10 +1894,14 @@ files   IN CNAME nas
             "invalid",
             "home.arpa",
             "nas.home.arpa",
+            "local",
+            "printer.local",
+            "onion",
+            "duskgytldkxiuqc6.onion",
         ] {
             assert!(zones.covering(&name(apex)).is_some(), "{apex} is served");
         }
-        assert_eq!(zones.len(), 4, "localhost, test, invalid and home.arpa");
+        assert_eq!(zones.len(), 6, "the six special names");
     }
 
     /// The `localhost` zone answers loopback for its own names and for no others.
@@ -2023,10 +2054,14 @@ files   IN CNAME nas
             for served in [Served::Locally, Served::Upstream] {
                 let refused = Zones::new(vec![mine.clone()], served)
                     .expect_err("localhost is not an operator's");
-                let ZoneError::LoopbackZone { apex: at, .. } = &refused else {
+                let ZoneError::ReservedZone {
+                    apex: at, reserved, ..
+                } = &refused
+                else {
                     panic!("{which}: {refused}");
                 };
                 assert_eq!(at, &name(apex));
+                assert_eq!(*reserved, "localhost");
             }
         }
     }
@@ -2050,7 +2085,7 @@ files   IN CNAME nas
         let refused =
             Zones::new(zones, Served::Locally).expect_err("localhost is not an operator's");
         assert!(
-            matches!(refused, ZoneError::LoopbackZone { .. }),
+            matches!(refused, ZoneError::ReservedZone { .. }),
             "{refused}"
         );
     }
