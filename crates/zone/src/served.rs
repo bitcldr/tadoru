@@ -10,8 +10,16 @@
 //!
 //! The two lists are separate here, because `local_zones` governs one of them and not the other.
 //! A reverse zone has a legitimate upstream answer: a router that knows the names of the
-//! addresses it handed out. A special name has none, so `localhost`, `test` and `invalid` are
-//! answered here whatever the setting says.
+//! addresses it handed out. A special name has none, so `localhost`, `test`, `invalid` and
+//! `home.arpa` are answered here whatever the setting says.
+//!
+//! [RFC 8375](https://datatracker.ietf.org/doc/html/rfc8375) adds `home.arpa`, and section 4 says a
+//! query for a name inside it must not be forwarded. A home network that writes no zone there gets
+//! an empty one, which is the answer that does not leak. One that writes its own wins, because an
+//! operator's zone beats a zone this build serves.
+//!
+//! That section carries one exception, which [`crate::ds_goes_upstream`] holds: a DS query for
+//! `home.arpa` with the DNSSEC OK bit set must get the real answer from the global tree.
 //!
 //! Each zone is a compiled [`Zone`], the same type an operator's own master file becomes. So the
 //! query path has one lookup for a name this server holds, and it does not ask which list the
@@ -73,11 +81,17 @@ const REVERSE: [&str; 14] = [
     "8.b.d.0.1.0.0.2.ip6.arpa",
 ];
 
+/// The served names whose delegation in the global tree is a question this server cannot answer.
+///
+/// One name. [`crate::ds_goes_upstream`] says what it is for, and a test below holds it to a name
+/// [`special`] serves, because a rule about a name nothing serves does nothing.
+pub(crate) const DELEGATED_GLOBALLY: [&str; 1] = ["home.arpa"];
+
 /// How many zones this build can add to an operator's own.
 ///
-/// For the bound on a lookup, which walks every zone in the set. The reverse list plus the three
+/// For the bound on a lookup, which walks every zone in the set. The 33 reverse zones plus the four
 /// special names. `the_count_is_the_list` holds it to what [`reverse`] and [`special`] build.
-pub(crate) const SERVED_ZONES: usize = 33 + 3;
+pub(crate) const SERVED_ZONES: usize = 33 + 4;
 
 /// The reverse zones of RFC 6303, as an apex and the id that names it.
 fn reverse() -> Vec<(String, ZoneId)> {
@@ -134,16 +148,23 @@ pub(crate) fn reverse_zones() -> Result<Vec<Zone>, ZoneError> {
         .collect()
 }
 
-/// The special names of RFC 6761, which this server answers whatever `local_zones` says.
+/// The special names this server answers whatever `local_zones` says.
 ///
 /// `localhost` is loopback to every program on every client, and `test` and `invalid` resolve
-/// nowhere by definition. No upstream holds a true answer for any of the three, so the setting
-/// that sends a reverse query to a router has nothing to say about them.
+/// nowhere by definition (RFC 6761). `home.arpa` is the name a home network uses for itself, and
+/// RFC 8375 section 4 says a query inside it must not be forwarded. No upstream holds a true
+/// answer for any of the four, so the setting that sends a reverse query to a router has nothing to
+/// say about them.
+///
+/// `home.arpa` is the one of the four an operator commonly writes a zone for, and that zone wins.
+/// The empty one here is what a network that wrote none gets, in place of a query walking to the
+/// root servers.
 pub(crate) fn special() -> Result<Vec<Zone>, ZoneError> {
     Ok(vec![
         one("localhost", id_of("localhost"), LOOPBACK, Shape::Addresses)?,
         one("test", id_of("test"), EMPTY, Shape::Written)?,
         one("invalid", id_of("invalid"), EMPTY, Shape::Written)?,
+        one("home.arpa", id_of("home.arpa"), EMPTY, Shape::Written)?,
     ])
 }
 
@@ -236,7 +257,34 @@ mod tests {
             .iter()
             .map(|zone| zone.apex().to_string())
             .collect();
-        assert_eq!(special, vec!["localhost.", "test.", "invalid."]);
+        assert_eq!(
+            special,
+            vec!["localhost.", "test.", "invalid.", "home.arpa."]
+        );
+    }
+
+    /// Every name whose delegation is a global question is a name this build serves.
+    ///
+    /// A rule about a name nothing serves does nothing, and the rule sends a DS query off the
+    /// machine, so a typo there would send one for a name no zone holds.
+    #[test]
+    fn every_globally_delegated_name_is_served() {
+        let served: Vec<String> = special()
+            .expect("the special names compile")
+            .iter()
+            .map(|zone| zone.apex().to_string())
+            .collect();
+        for text in DELEGATED_GLOBALLY {
+            let name = Name::from_text(text).unwrap_or_else(|| panic!("{text} is a name"));
+            assert!(
+                served.contains(&name.to_string()),
+                "{text} is not a name this build serves"
+            );
+            assert!(crate::ds_goes_upstream(&name), "{text} reads back");
+        }
+        // And a served name that is not in the list keeps its own DS answer.
+        let localhost = Name::from_text("localhost").expect("a name");
+        assert!(!crate::ds_goes_upstream(&localhost));
     }
 
     /// [`SERVED_ZONES`] is what the two lists build, because a lookup bound reads it.

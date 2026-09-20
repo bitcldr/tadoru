@@ -72,7 +72,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [8080](https://datatracker.ietf.org/doc/html/rfc8080)                                              | EdDSA for DNSSEC                                       | 07, 11     | planned |
 | [8085](https://datatracker.ietf.org/doc/html/rfc8085)                                              | UDP Usage Guidelines                                   | 02         | planned |
 | [8109](https://datatracker.ietf.org/doc/html/rfc8109)                                              | Priming Queries (obsoleted by 9609)                    | 05         | planned |
-| [8375](https://datatracker.ietf.org/doc/html/rfc8375)                                              | Special-Use Domain 'home.arpa.'                        | 05         | planned |
+| [8375](https://datatracker.ietf.org/doc/html/rfc8375)                                              | Special-Use Domain 'home.arpa.'                        | 04         | partial |
 | [8484](https://datatracker.ietf.org/doc/html/rfc8484)                                              | DNS over HTTPS (DoH)                                   | 08         | planned |
 | [8709](https://datatracker.ietf.org/doc/html/rfc8709)                                              | Ed25519/Ed448 for SSH                                  | 09         | planned |
 | [8767](https://datatracker.ietf.org/doc/html/rfc8767)                                              | Serving Stale Data                                     | 06         | planned |

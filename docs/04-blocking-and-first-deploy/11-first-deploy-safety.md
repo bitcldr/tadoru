@@ -420,7 +420,7 @@ The reader is the one an operator's zone goes through, so a built-in zone cannot
 format refuses.
 
 `Zones::new` takes a `Served` value and appends the built-in zones itself, after the count limit
-and the duplicate apex test. Three things follow from that order. The 36 built-in zones do not
+and the duplicate apex test. Three things follow from that order. The 37 built-in zones do not
 count against an operator's budget of 50, so `MAX_SET` rather than `MAX_ZONES` is the bound on a
 lookup. A built-in zone whose apex an operator already wrote is dropped. So the operator's zone is
 the only one with that apex, and `covering` finds it. A server with no zones directory at all still
@@ -529,13 +529,24 @@ it.
 - [x] The cache generation moved by the change from off to on, so an entry the cache took while the
       check was off does not answer past it. An edit to `rebind_allow` alone keeps the cache.
 - [ ] `ipv4hint` and `ipv6hint` in an SVCB or HTTPS record read by the check. It needs those two
-      types parsed in `dns-proto` first, because they are opaque bytes there today.
+      types parsed in `dns-proto` first, because they are opaque bytes there today, and phase 09
+      brings them. Until then an address inside a hint reaches a client without being read. A
+      signed public name can point a browser at a machine on this network through that field alone.
+      Nothing bounds the gap. The check reads the records of the
+      type the question asked for. The answer carries every record the upstream sent, so a hint
+      rides in an answer for another type. Review found the earlier claim of a bound.
 - [ ] A setting for the prefixes this house calls inside: a routed IPv6 prefix from a provider, and a
       NAT64 prefix. Both are global addresses that reach the inside of one network only.
 - [ ] An external alias into a local zone refused or chased, so `evil.example CNAME nas.home.arpa`
-      does not hand a client the private answer through the cache.
+      does not hand a client the private answer through the cache. What happens today is neither. The alias is
+      returned, and the client resolves the target itself. A client this server resolves for then
+      gets the local answer, which is the answer that name has. A client outside the recursion list
+      is refused for the public name and answered for the target. A name in a local zone is not in
+      that list's way. So the decision is whether to hide the shape of the network from a public
+      name. No client reaches an address through this that it cannot ask for directly. Review found
+      the earlier claim that an outside client was refused for both.
 - [x] The 33 RFC 6303 zones as empty zones with an apex SOA and NS, and the three RFC 6761 names.
-      36 zones in `zone::served`, appended by `Zones::new` after the limit test, so they cost an
+      37 zones in `zone::served`, appended by `Zones::new` after the limit test, so they cost an
       operator none of their 50. `local_zones` governs the reverse zones alone and gets its row in
       `manual/configuration.md` and its block in the commented `server.toml`.
 - [x] An operator's own zone taking precedence, except at `localhost` and under it, where a zone of
@@ -556,23 +567,24 @@ it.
       and 6.3.4 recommend it, and this build answers five of those questions positively instead. It
       needs a third shape, because the zone still has to hold the SOA that a negative answer
       carries. The paragraph above this list says why the five stay for now.
-- [ ] A way to send `test` to a forwarder. An operator running a lab under `.test` on a second
-      server has no route to it today, because this build answers the name whatever `local_zones`
-      says. RFC 6761 section 6.2 allows it: "unless configured otherwise by an administrator". The
-      same sentence is absent for `localhost` in section 6.3, which is why that name stays. This
-      needs the per-name forwarding of `12-reverse-forwarding.md`, so the two settings are one
-      mechanism rather than two.
+- [x] A way to send `test` to a forwarder. RFC 6761 section 6.2 allows it: "unless configured
+      otherwise by an administrator". The same sentence is absent for `localhost` in section 6.3,
+      which is why that name stays. A `[[forward]]` for `test` is that route: the suffix is accepted
+      where `localhost` and `invalid` are refused, and a forward beats a zone this build serves
+      (`12-reverse-forwarding.md`). The two settings are one mechanism rather than two.
 - [ ] `local` ([RFC 6762](https://datatracker.ietf.org/doc/html/rfc6762) section 22) and `onion`
       ([RFC 7686](https://datatracker.ietf.org/doc/html/rfc7686)) as locally served names. Both need
       a decision this file does not make: `local` belongs to multicast DNS, which this server does
       not speak, and a flat NXDOMAIN for `onion` breaks a client that has a Tor resolver. The
       earlier citation here said RFC 6761 section 6.4, which is `invalid`. RFC 6761 has no section
       for `local` at all.
-- [ ] `home.arpa` ([RFC 8375](https://datatracker.ietf.org/doc/html/rfc8375)) as a locally served
-      name. A query for it goes upstream today. No name there resolves on the public internet, so
-      this is the same leak the reverse zones close. Phase 05 owns it
-      (`05-recursive-resolver/00-phase.md`), and this line records that the name is served by
-      nothing until then.
+- [x] `home.arpa` ([RFC 8375](https://datatracker.ietf.org/doc/html/rfc8375)) as a locally served
+      name, empty, beside the three names of RFC 6761. Section 4 says a query for a name inside it
+      must not be forwarded, and it was forwarded until now. That section carries one exception. A DS query for
+      the apex with the DNSSEC OK bit set must get the real answer from the global tree.
+      `zone::ds_goes_upstream` sends that one query out. It is the one of the four an
+      operator commonly holds a zone for. That zone replaces the empty one, which is the ordinary
+      rule for a served name. Phase 05 no longer owes this.
 - [ ] The shared address space reverse zones, `64.100.in-addr.arpa` to `127.100.in-addr.arpa`.
       That is 64 zones, which is more than `MAX_ZONES` alone, so the built-in list needs a cheaper
       shape than one compiled zone per apex first. The rebinding range table covers `100.64.0.0/10`
