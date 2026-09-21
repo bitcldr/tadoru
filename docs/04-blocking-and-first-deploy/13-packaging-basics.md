@@ -82,8 +82,9 @@ PrivateDevices=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 RestrictNamespaces=true
+RestrictSUIDSGID=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 ReadWritePaths=/etc/ariadne /var/lib/ariadne
@@ -105,9 +106,27 @@ hand edit is picked up from it (ADR-013, ADR-014). A unit that leaves `/etc/aria
 the write path on the first change. Review found that too, and the first draft's test asserted the
 broken behavior.
 
+`ReadWritePaths` rather than `ConfigurationDirectory` and `StateDirectory`. That pair looks like the
+tidier way to say the same thing. systemd mounts a `ConfigurationDirectory` read-only for the
+service, so it breaks the write path the paragraph above is about. The unit says that in a comment,
+and a test refuses the directive. A comment alone is a thing somebody deletes with the line.
+
 `RuntimeDirectory` creates `/run/ariadne` with the mode the management socket needs, which
 `03-config-store-and-api/01-storage-roots.md` sets. systemd removes it when the service
 stops.
+
+`AF_NETLINK` joins the address families, and it is the one nothing obvious asks for. A blocklist
+fetch resolves the name of a list server through the system C library. That library reads the local
+addresses over a netlink socket, to sort the answer it gives back. Blocking the family leaves it
+guessing at a step nothing in this server can see. The capability set above leaves the process
+unable to change anything it reads there, so allowing it costs little.
+
+Review was right that this was an argument rather than a measurement. A family allowed for nothing
+is a sandbox made wider for nothing. So the workflow asks the platform. It resolves a name twice
+under `systemd-run`, with the family and without it. The job fails where the restricted one
+works. A red build there is the instruction to take the line out, and to take its
+test out with it. The question belongs to glibc rather than to this code, so glibc is what gets
+asked.
 
 `Type=simple` rather than `notify`. A notify unit needs the binary to speak the systemd protocol,
 which is a dependency and a message to get right. What it buys is systemd knowing the moment the
@@ -131,28 +150,51 @@ Multi-stage, and the final stage holds the binary and nothing else.
 FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY . .
-RUN cargo build --release --locked
+RUN cargo build --release --locked --bin ariadne
+RUN mkdir -p /seed/data /seed/run/ariadne
 
 FROM gcr.io/distroless/cc-debian12
 COPY --from=build /src/target/release/ariadne /usr/bin/ariadne
-COPY packaging/container-node.toml /seed/node.toml
-USER 65532:65532
+COPY --from=build --chown=65532:65532 /seed/data /data
 VOLUME ["/data"]
+COPY --from=build --chown=65532:65532 /seed/run/ariadne /run/ariadne
+USER 65532:65532
 EXPOSE 53/udp 53/tcp
 ENTRYPOINT ["/usr/bin/ariadne"]
-CMD ["--data-dir", "/data", "--runtime-dir", "/data/run"]
-HEALTHCHECK --interval=30s --timeout=3s CMD ["/usr/bin/ariadne", "health", "--runtime-dir", "/data/run"]
+CMD ["--data-dir", "/data"]
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s CMD ["/usr/bin/ariadne", "health"]
 ```
 
-One volume, and two directories inside it. `--data-dir /data` is the shorthand the storage layout
-already defines for exactly this: `/data/config` and `/data/state`
-(`00-project/05-storage-layout.md`). The first draft mounted two native Linux paths into a container,
-which is not the contract phase 03 wrote.
+One volume. `--data-dir /data` is the shorthand the storage layout already defines for exactly
+this: `/data/config` and `/data/state` (`00-project/05-storage-layout.md`). The first draft mounted
+two native Linux paths into a container, which is not the contract phase 03 wrote.
 
-`--runtime-dir /data/run` because uid 65532 cannot create a directory under `/run`, and the
-management socket needs somewhere it can write. Review found that, and it also found the reason it
-matters: the socket is what `ariadne health` reads, so the health check depends on this line rather
-than on anything distroless does or does not hold.
+Two of the lines above are not the lines this file first wrote, and both changed because the image
+was run rather than only written.
+
+The two `mkdir` and `--chown` pairs are the first. Docker makes a mount point root-owned, so a
+`VOLUME` this file declares and nothing creates belongs to root. Uid 65532 cannot write in it, and
+the first start stops at `/data/config/bootstrap.toml: Permission denied (os error 13)`. Distroless
+holds no shell, so the final stage cannot run `mkdir` itself. The build stage makes both
+directories, and the `COPY` carries them across with their owner. A named volume then takes that owner from the
+image. A bind mount does not, so the manual tells an operator to `chown -R 65532:65532` the host
+directory first.
+
+The runtime directory is the second, and it moved out of the volume. The first draft passed
+`--runtime-dir /data/run` because uid 65532 cannot create a directory under `/run`. Shipping
+`/run/ariadne` in the image owned by 65532 answers that without moving the socket. The server only
+creates a runtime directory that is not there. It is the compiled-in Linux default
+(`crates/config/src/roots.rs`), so no flag names it and the image matches the unit.
+
+Two reasons make that the better place. A socket is not data, so it has no business surviving the
+container that made it. In the volume it outlives every container, and the next start then reasons
+about a file from the last one. And a bind mount is often a filesystem that cannot hold a
+socket at all. A mount from macOS answers `the management API failed: Invalid argument (os error
+22)`. That is a server which serves DNS and refuses every management command. On the container's own
+layer a socket works anywhere.
+
+What review got right stays right. The socket is what `ariadne health` reads, so the health check
+depends on where it lands rather than on what distroless holds.
 
 The image ships no seed `node.toml`, because there is no address to put in one. That is the open
 question of this file, and it is written here rather than left as a surprise.
@@ -265,75 +307,131 @@ pieces of work land in the binary crate.
 health endpoint through the socket client that `ariadne config` already uses (ADR-025), and it
 needs no credential, because `/api/health` needs none.
 
-The exit code is the interface. Zero where the server answers and says it is serving.
-Non-zero where it does not answer, where the socket is missing, or where the answer says a
-revision failed. A supervisor reads the code and an operator reads the line.
+The exit code is the interface. Zero where the server answers, and non-zero where it does not
+answer or the socket is missing. A refused revision in the past is a clause in the line and not a
+failure, for the reason the Spec section gives. A supervisor reads the code and an operator reads
+the line.
 
 The files themselves live in the repository:
 
-| File                        | Holds                                          |
-| --------------------------- | ---------------------------------------------- |
-| `packaging/ariadne.service` | The unit above                                 |
-| `packaging/Dockerfile`      | The image above                                |
-| `packaging/install.sh`      | The draft script                               |
-| `packaging/compose.yaml`    | An example with the capability and the volumes |
+| File                                     | Holds                                          |
+| ---------------------------------------- | ---------------------------------------------- |
+| `packaging/ariadne.service`              | The unit above                                 |
+| `packaging/Dockerfile`                   | The image above                                |
+| `.dockerignore`                          | What the build context leaves out              |
+| `packaging/install.sh`                   | The draft script                               |
+| `packaging/compose.yaml`                 | An example with the capability and the volume  |
+| `ariadne/tests/packaging.rs`             | What the four files must be true of            |
+| `.github/workflows/packaging.yml`        | Running them, on a real systemd and a real Docker |
+| `.github/workflows/packaging-scheduled.yml` | Both architectures, nightly                 |
 
-They are tested rather than only written. A test builds the image and runs `ariadne
-health` inside it. That is the smallest thing that proves the image holds a working binary
-and the command that reads it.
+They are tested rather than only written, and the testing splits in two, because the two halves
+cost different amounts.
+
+`ariadne/tests/packaging.rs` reads the four files as text. It runs in a second on any platform, and
+it holds each file to the decisions above:
+
+- Both roots writable, and no `ConfigurationDirectory`.
+- One capability, a bounding set holding that one alone, and a user who is not root.
+- No root on `ExecStart`, and the address families the server uses.
+- One volume, the numbered user, and both shipped directories owned by it.
+- A health check in the exec form, because distroless has no shell.
+- An installer that prints how to start the service and does not start it.
+
+The test that earns its place is the last one. The unit and the installer name two roots as text,
+and the code compiles the same two in. A change to `Roots::platform_defaults` cannot fail a file
+that only mentions them. So that test reads the paths out of `crates/config/src/roots.rs` and holds
+all three to one set.
+
+`.github/workflows/packaging.yml` runs them. For the image it builds, starts, and runs `ariadne
+health` inside the container. That is the smallest thing that proves the image holds a working
+binary and the command that reads it. It also asserts the declared `HEALTHCHECK` reports healthy,
+which is a different code path. Docker runs that one, so a typo there shows up nowhere else.
+
+For the unit it installs on the runner's own systemd. Then it starts the service, changes a setting
+through the socket under `ProtectSystem=strict`, kills the process, and asserts it comes back.
+`systemd-analyze verify` runs first, because an unknown directive name is a typo systemd only warns
+about.
+
+The arm64 image is the slow half. It builds under emulation, which compiles the whole workspace at
+emulated speed, so it goes in the nightly workflow. That follows what the fuzz and blocklist jobs
+already do: a job that takes an hour does not run on a push.
 
 ## Tasks
 
 - [x] An ADR: the binary never runs as root and never drops privileges, and the platform grants
-      `CAP_NET_BIND_SERVICE`. The same ADR settles how a container names its listener. ADR-035 is
-      that record, and it chose a setting over reading the container's own address. Both the exit
-      criterion in `00-phase.md` and the sentence in `11-first-deploy-safety.md` already said the
-      right thing, because the design was written before the ADR.
+      `CAP_NET_BIND_SERVICE`. ADR-035 is that record. It does not settle how a container names its
+      listener, which part 5 of it leaves open: the draft chose a setting, review showed the setting
+      cannot work, and the revised decision refuses a wildcard with nothing to turn it on. Both the
+      exit criterion in `00-phase.md` and the sentence in `11-first-deploy-safety.md` already said
+      the right thing, because the design was written before the ADR. ADR-036 is the second record
+      this feature needed, for the container's runtime directory.
 - [x] `ariadne health`, with `--json`, its exit codes, and its row in `manual/cli.md`. A refused
       revision in the past does not make it fail, and neither does a blocklist serving no rules.
       Both add a clause to the line instead.
-- [ ] `packaging/ariadne.service`, with both roots in `ReadWritePaths`, the platform defaults on the
-      command line, and `RuntimeDirectory`.
-- [ ] `packaging/Dockerfile`, multi-stage, distroless, numbered user, one `/data` volume, a runtime
-      directory inside it, and the health check.
+- [x] `packaging/ariadne.service`, with both roots in `ReadWritePaths`, the platform defaults on the
+      command line, and `RuntimeDirectory`. It also allows `AF_NETLINK`, without which a blocklist
+      fetch cannot resolve the name of a list server.
+- [x] `packaging/Dockerfile`, multi-stage, distroless, numbered user, one `/data` volume, and the
+      health check. The runtime directory moved out of the volume, and the Spec section above says
+      why. `.dockerignore` lands with it. Each `fuzz/` directory is its own cargo workspace, so the
+      build context was 361 MB of build output the image threw away.
 - [ ] The container's listener. ADR-035 tried a `listen_wildcard` setting and review took it apart:
       `server::udp::bind_all` refuses a wildcard too, for a correctness reason rather than a policy
-      one. So the setting cannot work. Three ways out, and the first is the one to build. Read the
-      container's own address at start, which needs a dependency and a rule for two addresses. Or
-      land `IP_PKTINFO` (`01-wire-format-and-transports/05-udp-transport.md`), which makes a wildcard
-      answer correctly and lifts both refusals at once. Or document host networking, which works
-      today and gives up the network namespace.
-- [ ] A multi-architecture build for amd64 and arm64, wired into `.github/workflows/`.
-- [ ] `packaging/compose.yaml` with the capability, the one volume and the ports.
-- [ ] `packaging/install.sh` as a draft: the user, the two roots and their modes, the unit, and the
+      one. So the setting cannot work. The third way out is taken and the first is still the one to
+      build. `manual/install.md` now documents host networking, which answers a query today and gives
+      up the network namespace, and `.github/workflows/packaging.yml` asserts that it answers one. What is
+      left is reading the container's own address at start, which needs a dependency and a rule for
+      two addresses. Or landing `IP_PKTINFO` (`01-wire-format-and-transports/05-udp-transport.md`),
+      which makes a wildcard answer correctly and lifts both refusals at once. Either one is a phase
+      16 piece of work, because each changes what `listen` means rather than how the server is
+      packaged.
+- [x] A multi-architecture build for amd64 and arm64, wired into `.github/workflows/`. It is nightly
+      rather than on a push, because the arm64 build compiles the workspace under emulation.
+- [x] `packaging/compose.yaml` with the capability, the one volume and the ports. Host networking
+      publishes no port, so the two ports are a commented block with the reason beside them.
+- [x] `packaging/install.sh` as a draft: the user, the two roots and their modes, the unit, and the
       setup token path. It does not start the service.
-- [ ] A test that builds the image and runs `ariadne health` inside it.
-- [ ] `manual/install.md` gains the three ways to install: the container, the unit, and the checkout.
+- [x] A test that builds the image and runs `ariadne health` inside it. It is a workflow job rather
+      than a `cargo test`. An image build inside one puts five minutes on every test run.
+- [x] `manual/install.md` gains the three ways to install: the container, the unit, and the checkout.
       It also gains the checksum steps and the reason there is no one-line form.
 
 ## Testing
 
 - **The image builds for both architectures**, in the workflow rather than only on somebody's
   machine.
-- **The image runs unprivileged.** The container answers on its configured port with no added
-  capability, and on port 53 with `NET_BIND_SERVICE`.
+- **The image runs unprivileged.** The container answers on port 5300 with no added capability, and
+  on port 53 with `NET_BIND_SERVICE`. On port 53 the process is still uid 65532, which is read out
+  of `/proc/PID/status` rather than assumed.
 - **One volume holds both roots.** After a first start, `/data/config` and `/data/state` exist and
   hold what the storage layout says they hold.
 - **The socket lives where the container can write it.** `ariadne health` inside the container reads
-  `/data/run`, which is the test that the runtime directory is right.
+  `/run/ariadne`, which is the test that the runtime directory is right. A restart reuses the
+  container layer, so the socket from the last run is still there and the server has to take the
+  name back.
 - **`ariadne health` exits zero against a running server** and non-zero with no server and with a
   missing socket.
 - **A refused revision in the past does not fail the health check.** Refuse a revision, apply a good
   one, and assert the command exits zero.
-- **The unit starts, serves, and restarts.** Install it in a container with systemd, kill the
-  process, and assert it comes back.
-- **The unit can write both roots.** A configuration change through the API lands with
-  `ProtectSystem=strict` in force, which is what `ReadWritePaths` is for.
-- **The unit cannot write anywhere else.** A write to `/usr` or `/home` from the service fails.
+- **The unit starts, serves, and restarts.** Install it on a real systemd, kill the process with
+  `SIGKILL`, and assert a new main pid answers. A clean stop is not a failure, and `Restart=on-failure`
+  leaves one alone.
+- **The unit can write both roots.** A configuration change through the socket lands in the config
+  root with `ProtectSystem=strict` in force. That is what `ReadWritePaths` is for. The edit happens
+  outside that root, so the file watcher cannot do the work first.
+- **The unit cannot write anywhere else.** This is the one the workflow does not prove by a refused
+  write. A sandbox applies to the service's own processes, and nothing here injects one into them. What it asserts instead is the hardening systemd applied: `ProtectSystem`, `ReadWritePaths`
+  and `ReadOnlyPaths` as `systemctl show` reports them, plus the ambient capability mask in
+  `/proc/PID/status`. A value systemd cannot parse leaves the property at its default, and the
+  service starts anyway. So reading the file is not enough.
 - **The socket is created with the right mode** under `RuntimeDirectory`, which phase 03's
-  peer-credential check depends on (ADR-025).
-- **The draft script creates what it says**, in a container, and leaves the service stopped.
-- **A checksum mismatch stops the install**, which is the step the one-line form skips.
+  peer-credential check depends on (ADR-025). A stop takes the directory with it.
+- **The draft script creates what it says** and leaves the service stopped and disabled. It runs on
+  the workflow runner rather than in a container with systemd, because the runner already is one.
+- **A checksum mismatch stops the install** (needs the release that `install.sh` has no fetch step
+  for, and phase 16 owns that). There is nothing to check a checksum against yet, so this is the one
+  test in the list with nothing to run.
 
 ## References
 
@@ -344,5 +442,6 @@ and the command that reads it.
 - `03-config-store-and-api/06-config-cli.md` - the command set `health` joins.
 - `03-config-store-and-api/10-auth-tokens.md` - the setup token the installer points at.
 - `00-project/05-storage-layout.md` - the owners and modes the installer creates.
-- `00-project/02-decisions.md` - ADR-010 (packaging before the first deploy), ADR-025 (the socket
-  the health command reads).
+- `00-project/02-decisions.md` - ADR-010 (packaging before the first deploy) and ADR-025 (the socket
+  the health command reads). Also ADR-035 (never root, and the container listener left open) and
+  ADR-036 (the container's runtime directory is on the image).
