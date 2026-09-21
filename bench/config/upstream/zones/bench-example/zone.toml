@@ -1,0 +1,4 @@
+# The fixture zone. `bench/queries.py` writes the records beside this file, because the names in it
+# have to be the names the query files ask for.
+name = "bench.example"
+kind = "primary"

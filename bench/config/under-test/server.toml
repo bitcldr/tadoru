@@ -1,0 +1,32 @@
+# The server under test. See docs/04-blocking-and-first-deploy/14-benchmark-harness.md.
+
+# Room for every answer the mixed load asks for. 100,000 names at about 512 bytes is 51 MB of
+# answer, and the cache holds more than the answer per entry. A cache that evicts during the
+# measured window measures eviction, so this is four times the answer size rather than the default
+# 64 MiB.
+cache_bytes = 268435456
+
+# The fixture TTL is an hour, and these leave it alone. A minimum that raises it, or a maximum that
+# lowers it, changes how long the prefill lasts.
+minimum_ttl = 0
+maximum_ttl = 86400
+
+# Nothing is asked of the real DNS, so there is no upstream list. Every name in the fixture reaches
+# the upstream through the forward below instead.
+forwarders = []
+
+# The fixture suffix goes to the upstream instance, which holds the zone with the answers.
+# `run.sh --upstream` rewrites the address.
+#
+# `dnssec = "insecure"` because `bench.example` has no chain to the root, and a validating resolver
+# answers SERVFAIL for every name in a zone the public tree does not hold.
+#
+# `rebind_protection` stays on, which is what a deployment runs. The fixture answers TXT rather than
+# an address, so the test finds nothing to refuse, and the run pays the same cost the real path pays.
+# Turning it off here would measure a path nobody runs.
+[[forward]]
+suffix = "bench.example"
+to = ["127.0.0.1:5301"]
+dnssec = "insecure"
+note = "the benchmark fixture zone, which is not in the public tree"
+rebind_protection = true
