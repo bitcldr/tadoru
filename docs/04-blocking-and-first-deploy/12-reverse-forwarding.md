@@ -377,6 +377,15 @@ missing.
 - [x] `Origin` on a zone, so the set says which zones an operator wrote and which this build
       serves. `Zones::covering_in` asks for one class, and `Zones::covering` reads the class before
       the apex length.
+- [ ] The rebinding exemption asked per record rather than per destination. `Rebinding::inside` skips
+      a record whose owner is under the exempt suffix, and the exempt suffix is the one the answering
+      forward names. Two nested forwards with different settings then disagree. An unprotected parent
+      for `home.lan` exempts a record for a name under a protected child for `secure.home.lan`. The
+      cache then keeps it for a query the child reads. Reaching it needs a hostile or a
+      broken parent destination, because `Forwards::for_name` sends a query for the child's names to
+      the child. The fix is to ask which forward covers each record's own name, which `core` cannot
+      do: it holds no forwards. So the exemption moves to the caller in `pipeline`, or `inside` takes
+      a predicate. Review of `11-first-deploy-safety.md`'s alias rule found it.
 - [ ] `[[forward]]` through the JSON body of `PATCH /api/server`, which needs that body to write a
       table. Every array of tables is file text today, so this is one change for seven settings and
       not this feature's own. `03-config-store-and-api/09-http-api.md` owns the shape of that body, and

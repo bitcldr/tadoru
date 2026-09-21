@@ -200,7 +200,15 @@ fn address_of(rdata: &RData<'_>) -> Option<IpAddr> {
 /// holds as later work: the global IPv6 prefix a provider delegates to one house, and the NAT64
 /// prefix a network translates IPv4 through. Both are inside for one network and outside for the
 /// next, so no constant here can name them.
-fn points_inside(address: IpAddr) -> bool {
+/// Whether an address belongs to this network rather than to the internet.
+///
+/// Public because the pipeline asks the same question about a name this server answers itself. An
+/// alias from outside into a local zone hands a client a private address one query later, and the
+/// rule that refuses it has to mean the same thing by "inside" as the rule here does. A second copy
+/// of these ranges is a second copy that drifts
+/// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+#[must_use]
+pub fn points_inside(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(four) => inside_v4(four),
         IpAddr::V6(six) => inside_v6(six) || six.to_ipv4().is_some_and(inside_v4),
