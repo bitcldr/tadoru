@@ -11,19 +11,20 @@ other.
 
 ## The pages
 
-| Page                                     | Holds                                                                      |
-| ---------------------------------------- | -------------------------------------------------------------------------- |
-| [install.md](install.md)                 | Build it, start it, ask it something, and where every file lands           |
+| Page                                     | Holds                                                                         |
+| ---------------------------------------- | ----------------------------------------------------------------------------- |
+| [install.md](install.md)                 | Build it, start it, ask it something, and where every file lands              |
 | [configuration.md](configuration.md)     | Every setting, with its default and its range, and the two ways to change one |
-| [cli.md](cli.md)                         | Every command and flag, and which ones need the server stopped             |
-| [accounts.md](accounts.md)               | The roles, the setup token, passwords, API tokens and sessions             |
-| [api.md](api.md)                         | Every route: the role, the parameters, the answers, and a call you can run |
-| [blocking.md](blocking.md)               | Name a list, allow a name, and read what the counts mean                  |
-| [clients.md](clients.md)                 | Name a client, which entry wins, and what the query log says              |
-| [zones.md](zones.md)                     | Write a zone this server answers itself, and what a refusal means         |
-| [query-log.md](query-log.md)             | What a row holds, how to read it back, privacy, and retention             |
-| [backup.md](backup.md)                   | What the archive holds, and what a restore replaces                       |
-| [troubleshooting.md](troubleshooting.md) | Every refusal you meet, and what to do about it                           |
+| [cli.md](cli.md)                         | Every command and flag, and which ones need the server stopped                |
+| [accounts.md](accounts.md)               | The roles, the setup token, passwords, API tokens and sessions                |
+| [api.md](api.md)                         | Every route: the role, the parameters, the answers, and a call you can run    |
+| [blocking.md](blocking.md)               | Name a list, allow a name, and read what the counts mean                      |
+| [clients.md](clients.md)                 | Name a client, which entry wins, and what the query log says                  |
+| [zones.md](zones.md)                     | Write a zone this server answers itself, and what a refusal means             |
+| [query-log.md](query-log.md)             | What a row holds, how to read it back, privacy, and retention                 |
+| [backup.md](backup.md)                   | What the archive holds, and what a restore replaces                           |
+| [benchmarks.md](benchmarks.md)           | Measure how fast your own hardware answers, and write it down                 |
+| [troubleshooting.md](troubleshooting.md) | Every refusal you meet, and what to do about it                               |
 
 Start at [install.md](install.md). It ends where [configuration.md](configuration.md)
 begins.
