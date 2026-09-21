@@ -516,6 +516,65 @@ impl Policy {
     /// `None` for a name no suffix covers, which is every name in a revision that writes no
     /// `[[forward]]`. The two come from one place in the file, so a set and its clients cannot
     /// drift apart without this answering `None` and the name going to the ordinary list.
+    /// Whether this server leads `name` into this network with no rebinding check on the way.
+    ///
+    /// The question an alias from outside has to be read against. A zone answer never reaches
+    /// [`DnsService::rebound`], which runs on the upstream path alone, and neither does an answer
+    /// from a `[[forward]]` whose `rebind_protection` is off. So an alias into either of those hands
+    /// a client a private address that no rule here ever sees
+    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    ///
+    /// It asks the three classes in the order [`Policy::route`] asks them: an operator's zone, then a
+    /// forward, then a zone this build serves. That order is the point rather than a detail. A first
+    /// version asked the zones first, and then an unprotected forward for `home.arpa` or for `test`
+    /// was invisible behind the empty built-in zone at the same name, which is a bypass review found.
+    ///
+    /// A local alias is followed rather than assumed to lead in. A zone holding
+    /// `away IN CNAME outside.example.com.` leads out, and refusing an alias at `away` would refuse a
+    /// legitimate answer. The walk is bounded by [`zone::MAX_CHAIN`], and a chain longer than that
+    /// counts as leading in, because this cannot say that it does not.
+    ///
+    /// `qtype` is the question's own type, so a name with a public address of the type asked for and a
+    /// private one of the other type is not refused. The caller only asks about an address question at
+    /// all.
+    fn leads_into_this_network(&self, name: &Name<'_>, qtype: RecordType) -> bool {
+        let mut at = name.clone().into_owned();
+        for _ in 0..zone::MAX_CHAIN {
+            match self.local_answer(&at, qtype) {
+                LeadsTo::Inside => return true,
+                LeadsTo::Outside => return false,
+                LeadsTo::Alias(target) => at = target,
+            }
+        }
+        true
+    }
+
+    /// What this server's own data says about one name, for the rule above.
+    fn local_answer(&self, name: &Name<'_>, qtype: RecordType) -> LeadsTo {
+        if let Some(zone) = self
+            .settings
+            .zones
+            .covering_in(name, zone::Origin::Operator)
+        {
+            return LeadsTo::of(zone.look_up(name, qtype));
+        }
+        // A forward beats a zone this build serves, which is what `route` does. An operator who sends
+        // `home.arpa` to their router has a router answering it, and the empty zone behind that
+        // forward answers nobody.
+        if let Some((forward, _)) = self.forward_for(name) {
+            return match forward.rebind_protection() {
+                // The answer from there is read like any other, so a client asking for this name gets
+                // a private address refused at that point. Nothing to do here.
+                true => LeadsTo::Outside,
+                false => LeadsTo::Inside,
+            };
+        }
+        if let Some(zone) = self.settings.zones.covering_in(name, zone::Origin::BuiltIn) {
+            return LeadsTo::of(zone.look_up(name, qtype));
+        }
+        LeadsTo::Outside
+    }
+
     fn forward_for(&self, name: &Name<'_>) -> Option<(&ariadne_core::Forward, &Arc<Forwarder>)> {
         // The rule lives in `Forwards::for_name`, which is where it is written and tested. This
         // pairs its answer with the client built for that entry.
@@ -2122,6 +2181,37 @@ impl DnsService {
         // and an entry says so with `rebind_protection = false`. The names of that subtree pass and
         // every other name in the same answer is still read, so one answer cannot carry a private
         // address for a name nobody forwarded (`12-reverse-forwarding.md`).
+        // An alias into this network, checked before an address. The address check reads the rdata of
+        // each record for one that points inside, and the rdata of a CNAME holds a name. So
+        // `evil.example CNAME nas.home.arpa` carries no address and passes it, the client asks for
+        // the target next, and a zone here answers it with the private address. The browser's origin
+        // stays `evil.example`, which is the whole of a rebinding attack.
+        if let Some((record, target)) = alias_inside(&request.question, answer, policy, forwarder) {
+            if rebinding.allows(&request.question.name) {
+                return Rebound::Allowed;
+            }
+            let reason = "refused an answer whose alias points into this network";
+            match policy.settings.store_names {
+                true => tracing::warn!(
+                    question = %request.question.name,
+                    owner = %record.name,
+                    %target,
+                    "{reason}"
+                ),
+                // The target stays, and the question goes. The question is the name somebody
+                // browsed to, which is what the setting keeps out of a log. The target is a name in
+                // the operator's own network, chosen by whoever wrote the hostile answer rather than
+                // by a client, so it reveals no browsing and it is the one field an operator needs to
+                // act (`12-privacy-levels.md`). Review found the first version logging neither.
+                false => tracing::warn!(%target, "{reason}"),
+            }
+            counter!(
+                telemetry::REFUSED,
+                "reason" => telemetry::REFUSED_REBINDING,
+            )
+            .increment(1);
+            return Rebound::Refused(Answer::code(Rcode::SERVFAIL));
+        }
         let Some((record, address)) = rebinding.inside(
             &request.question,
             reach,
@@ -2737,6 +2827,167 @@ enum Cut {
     Ambiguous,
     /// A DNAME rewrites the name the walk stopped at, and this server cannot say into what.
     Rewritten,
+}
+
+/// The first rewrite in this answer that leads into this network, if any.
+///
+/// The rebinding check reads addresses, and a rewrite carries a name. So an answer from outside can
+/// point a public name at `nas.home.arpa` and carry no address at all, and the client asks for that
+/// target next. This server answers it from a zone, with no check over the answer, and the client's
+/// origin is still the public name. That is a rebinding attack with the address arriving one query
+/// later (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+///
+/// Two record types rewrite a name. A CNAME names one name, so what it leads to is looked up. A DNAME
+/// rewrites a whole subtree (RFC 6672), so the name a client ends up asking for is not in the answer
+/// and the subtree is what gets tested. A first version read CNAME alone, and a bare DNAME walked
+/// past it. Review found that, and also that the only other rule reading DNAMEs is a blocking rule,
+/// which does nothing on a server that blocks nothing.
+///
+/// Only for a question that carries an address, because the attack needs a client to connect. A
+/// question for MX or TXT that gets an alias into a local zone leads to an MX or a TXT record there,
+/// and nothing connects to one. `ANY` counts, because an address is among what it asks for. An
+/// address inside an SVCB or HTTPS hint is a gap this shares with the address rule, and it is a task
+/// of its own.
+///
+/// An alias whose owner is inside the destination's exempt suffix is skipped, which is the same rule
+/// the address check uses. A `[[forward]]` to a router exists to answer the names of its own suffix,
+/// and a rewrite between two of them is that router's business. One from a name outside the suffix
+/// into it is not, and it is read (`12-reverse-forwarding.md`).
+///
+/// Every record of the answer, rather than the chain the question walked. A chain walk that stopped
+/// early leaves a record no rule was read against, and the rewrite can be exactly that record.
+fn alias_inside<'a>(
+    question: &Question<'_>,
+    answer: &'a Answer<'a>,
+    policy: &Policy,
+    forwarder: &Forwarder,
+) -> Option<(&'a Record<'a>, Name<'a>)> {
+    if !matches!(
+        question.qtype,
+        RecordType::A | RecordType::AAAA | RecordType::ANY
+    ) {
+        return None;
+    }
+    answer.records.iter().find_map(|record| {
+        if forwarder
+            .exempt
+            .as_ref()
+            .is_some_and(|suffix| record.name.is_subdomain_of(suffix))
+        {
+            return None;
+        }
+        match &record.rdata {
+            RData::Cname(target) => policy
+                .leads_into_this_network(target, question.qtype)
+                .then(|| (record, target.clone())),
+            // A DNAME rewrites the question rather than naming one name, so the name a client ends
+            // up asking for is worked out and then read by the same rule. A first version tested the
+            // whole target subtree, which refused a rewrite into an empty served zone and broke three
+            // of this crate's own tests.
+            _ if record.record_type() == RecordType::DNAME => {
+                let target = dname_target(&record.rdata)?;
+                let asked = rewritten_by(&question.name, &record.name, &target)?;
+                policy
+                    .leads_into_this_network(&asked, question.qtype)
+                    .then_some((record, asked))
+            }
+            _ => None,
+        }
+    })
+}
+
+/// The name a DNAME turns `question` into, or `None` where that DNAME does not apply.
+///
+/// RFC 6672 section 3.4.1 replaces the owner's labels with the target's, so the prefix of the
+/// question is kept and the tail is swapped. It is built in the wire form rather than as text, so no
+/// label needs escaping and unescaping on the way.
+///
+/// `None` where the DNAME does not own the question, where the question is the owner itself, because
+/// a DNAME does not rewrite its own owner, and where the result is too long to be a name. A client
+/// cannot use that last one either (RFC 6672 section 2.2 makes it YXDOMAIN).
+fn rewritten_by(question: &Name<'_>, owner: &Name<'_>, target: &Name<'_>) -> Option<Name<'static>> {
+    if question == owner || !question.is_subdomain_of(owner) {
+        return None;
+    }
+    let mut asked = Vec::new();
+    question.write(&mut asked);
+    let kept = asked.len().checked_sub(owner.wire_len())?;
+    let mut out = asked.get(..kept)?.to_vec();
+    target.write(&mut out);
+    Name::parse(&out, 0).ok().map(|(name, _)| name.into_owned())
+}
+
+/// The name a DNAME rewrites into, read out of its payload.
+///
+/// `dns-proto` keeps a DNAME opaque on purpose, because synthesizing the alias one implies is the
+/// query path's job rather than the wire format's. So the target is parsed here, out of the bytes.
+/// RFC 6672 section 2.1 forbids compression in that payload, which is what makes reading it without
+/// the whole message possible.
+///
+/// A payload this cannot read answers with the root, which every name is under, so such a record
+/// counts as rewriting into whatever this server holds. A DNAME from the internet that this cannot
+/// parse is a record a client acts on and this server cannot judge, and serving it is the worse of the
+/// two answers.
+fn dname_target(rdata: &RData<'_>) -> Option<Name<'static>> {
+    let RData::Unknown(unknown) = rdata else {
+        return None;
+    };
+    match Name::parse(unknown.data(), 0) {
+        Ok((target, _)) => Some(target.into_owned()),
+        Err(_) => Some(Name::root()),
+    }
+}
+
+/// What this server's own data says about a name an alias points at.
+///
+/// Three answers rather than a boolean, because a local alias has to be followed. A zone holding
+/// `away IN CNAME outside.example.com.` leads out, and treating every alias as leading in refuses a
+/// legitimate answer. Review found that.
+#[derive(Debug)]
+enum LeadsTo {
+    /// An address on this network. An alias here is the attack.
+    Inside,
+    /// Nothing that leads in: no record, a public address, or a destination whose answers are read.
+    Outside,
+    /// An alias of this server's own, to follow.
+    Alias(Name<'static>),
+}
+
+impl LeadsTo {
+    /// What a zone's answer means for the rule.
+    ///
+    /// `ariadne_core::points_inside` decides what inside means, so this rule and the rule that reads
+    /// addresses cannot drift apart. NODATA and a name the zone does not hold lead nowhere, which is
+    /// what every empty served zone answers.
+    fn of(found: zone::Found<'_>) -> Self {
+        match found {
+            zone::Found::Data(records) => Self::from_records(records),
+            zone::Found::Made(records) => Self::from_records(&records),
+            zone::Found::Alias(record) => match &record.rdata {
+                RData::Cname(target) => Self::Alias(target.clone().into_owned()),
+                // A zone answers `Alias` for a CNAME and nothing else, so this arm is unreachable
+                // today. Refusing rather than serving is the safe answer to a shape that changed.
+                _ => Self::Inside,
+            },
+            zone::Found::NoData | zone::Found::Missing => Self::Outside,
+        }
+    }
+
+    fn from_records(records: &[Record<'_>]) -> Self {
+        match records.iter().any(record_points_inside) {
+            true => Self::Inside,
+            false => Self::Outside,
+        }
+    }
+}
+
+/// Whether one record holds an address that belongs to this network.
+fn record_points_inside(record: &Record<'_>) -> bool {
+    match &record.rdata {
+        RData::A(four) => ariadne_core::points_inside(std::net::IpAddr::V4(*four)),
+        RData::Aaaa(six) => ariadne_core::points_inside(std::net::IpAddr::V6(*six)),
+        _ => false,
+    }
 }
 
 /// What the rebinding check says about an answer that arrived from outside.
@@ -7989,6 +8240,77 @@ mod tests {
         (local, asked)
     }
 
+    /// A router's own alias between two of its names is served, and one from outside into them is not.
+    ///
+    /// The exemption is a subtree and not an answer. A `[[forward]]` with `rebind_protection = false`
+    /// exists so a router can answer the names it handed out, and an alias between two of those is
+    /// that router's business. An alias from a public name into the same suffix is the rebinding
+    /// attack with the router doing the last step, so it is read
+    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    #[tokio::test]
+    async fn a_routers_own_alias_is_served_and_one_from_outside_into_it_is_not() {
+        // The router answers an alias to another of its own names, for a query inside its suffix.
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let router = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let asked = query.questions[0].name.clone().into_owned();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                // An alias into the suffix, then the private address at the end of it.
+                reply.answers.push(Record {
+                    name: asked,
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::Cname(name_of("real.home.lan")),
+                });
+                reply.answers.push(Record {
+                    name: name_of("real.home.lan"),
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::A([192, 168, 1, 42].into()),
+                });
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+
+        let (outside, _) =
+            answering_upstream(vec![alias("evil.example.com", "real.home.lan")]).await;
+        let service = forwarding_suffixes(
+            zoned(),
+            vec![forward_to_router("home.lan", router)],
+            vec![outside],
+        );
+
+        // Inside the suffix: the router's alias and its private address both reach the client.
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("nas.home.lan"), RecordType::A),
+        )
+        .await;
+        assert_eq!(
+            message.rcode(),
+            Rcode::NOERROR,
+            "the router's own alias inside its own suffix was refused"
+        );
+        assert_eq!(message.answers[1].rdata, RData::A([192, 168, 1, 42].into()));
+
+        // From outside into the same suffix: refused, because the exemption is not the whole answer.
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("evil.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(
+            message.rcode(),
+            Rcode::SERVFAIL,
+            "an alias from a public name into the forwarded suffix was served"
+        );
+    }
+
     /// `rebind_protection = false` on a forward lets that suffix answer private addresses.
     ///
     /// This is the case the feature exists for: the router answers `192.168.1.42` for a name it
@@ -10983,6 +11305,339 @@ mod tests {
             .await;
 
             assert_eq!(message.rcode(), Rcode::SERVFAIL, "{text} was served");
+        }
+    }
+
+    /// An alias from outside into a zone this server holds is refused.
+    ///
+    /// The attack this closes. `evil.example.com CNAME nas.example.test` carries no address, so the
+    /// check that reads addresses finds nothing. Without this rule the client takes the alias, asks
+    /// this server for `nas.example.test`, and gets 192.168.1.10 from the zone with nothing reading
+    /// that answer. The page it loaded is still `evil.example.com`, so its script has same-origin
+    /// access to the machine at that address.
+    #[tokio::test]
+    async fn an_alias_from_outside_into_a_local_zone_is_refused() {
+        let (upstream, asked) =
+            answering_upstream(vec![alias("evil.example.com", "nas.example.test")]).await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("evil.example.com"), RecordType::A),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::SERVFAIL);
+        assert!(
+            message.answers.is_empty(),
+            "the alias that led inside went with the refusal"
+        );
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+
+        // And the refusal is remembered nowhere, so a corrected upstream is asked again. The
+        // address case is held to this too, and an alias refused into the cache would answer every
+        // later client from one bad answer.
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("evil.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::SERVFAIL);
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            2,
+            "a refused answer was cached, so the next client never reaches a fixed upstream"
+        );
+    }
+
+    /// The same alias, one hop further along a chain.
+    ///
+    /// A chain is where the address check reads every record rather than the question alone, and the
+    /// alias check has the same reason: the alias into this network can be the last hop.
+    #[tokio::test]
+    async fn an_alias_into_a_local_zone_deeper_in_a_chain_is_refused() {
+        let (upstream, _) = answering_upstream(vec![
+            alias("ads.example.com", "cdn.example.net"),
+            alias("cdn.example.net", "nas.example.test"),
+        ])
+        .await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("ads.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::SERVFAIL);
+    }
+
+    /// An alias between two names nobody here holds is an ordinary answer.
+    ///
+    /// The rule is about a target this server answers itself. A public name aliased at another
+    /// public name is how most of the internet is arranged, and refusing it would break the web
+    /// rather than protect anything.
+    #[tokio::test]
+    async fn an_alias_between_two_outside_names_is_served() {
+        let (upstream, _) = answering_upstream(vec![
+            alias("www.example.com", "cdn.example.net"),
+            address_of("cdn.example.net", [203, 0, 113, 9]),
+        ])
+        .await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("www.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(message.answers.len(), 2, "the whole chain was served");
+    }
+
+    /// `rebind_allow` covers an alias as well as an address.
+    ///
+    /// Somebody who aliased a public name at their own machine on purpose writes that name here, and
+    /// the same setting that excuses an address excuses the alias that leads to one.
+    #[tokio::test]
+    async fn rebind_allow_covers_an_alias_into_a_local_zone() {
+        let allowed = ariadne_core::Rebinding::new(true, vec![name_of("mine.example.com")]);
+        let (upstream, _) =
+            answering_upstream(vec![alias("mine.example.com", "nas.example.test")]).await;
+        let service = housed(allowed, upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("mine.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::Cname(name_of("nas.example.test")),
+            "the exception is worth nothing without the alias in the answer"
+        );
+    }
+
+    /// The check off serves the alias, the same as it serves a private address.
+    #[tokio::test]
+    async fn the_check_off_serves_an_alias_into_a_local_zone() {
+        let (upstream, _) =
+            answering_upstream(vec![alias("evil.example.com", "nas.example.test")]).await;
+        let service = housed(ariadne_core::Rebinding::new(false, Vec::new()), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("evil.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+    }
+
+    /// A query for the alias record itself is answered, because nothing connects to it.
+    ///
+    /// The address check returns early on a CNAME question for this reason (RFC 1034 section 4.3.2
+    /// says the chain is not followed), and the alias check sits behind the same return. A client
+    /// asking what the alias is gets told.
+    #[tokio::test]
+    async fn asking_for_the_alias_itself_is_answered() {
+        let (upstream, _) =
+            answering_upstream(vec![alias("evil.example.com", "nas.example.test")]).await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("evil.example.com"), RecordType::CNAME),
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers[0].rdata,
+            RData::Cname(name_of("nas.example.test"))
+        );
+    }
+
+    /// An alias into an unprotected forward is refused, even where a served zone holds the name.
+    ///
+    /// The order is the whole of this test. `Policy::route` asks an operator's zone, then a forward,
+    /// then a zone this build serves, and this rule asks in the same order for the same reason. A
+    /// first version asked the zones first, so an operator who sent `home.arpa` to their router had
+    /// the empty built-in zone at that name answer the question, and the alias walked past the check.
+    #[tokio::test]
+    async fn an_alias_into_an_unprotected_forward_is_refused_behind_a_served_zone() {
+        let (router, _) = counting_router([192, 168, 1, 42]).await;
+        let (outside, _) =
+            answering_upstream(vec![alias("evil.example.com", "nas.home.arpa")]).await;
+        let service = forwarding_suffixes(
+            served_zones_from(&[]),
+            vec![forward_to_router("home.arpa", router)],
+            vec![outside],
+        );
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("evil.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(
+            message.rcode(),
+            Rcode::SERVFAIL,
+            "the empty built-in zone answered for a name the operator forwards to a router"
+        );
+    }
+
+    /// A bare DNAME that rewrites into a local zone is refused.
+    ///
+    /// A DNAME rewrites a subtree and a client synthesizes the alias itself (RFC 6672 section 5.3.1),
+    /// so an answer carrying one and nothing else still leads a client inside. The only other rule
+    /// that reads a DNAME is a blocking rule, which does nothing on a server that blocks nothing.
+    #[tokio::test]
+    async fn a_bare_dname_that_rewrites_into_a_local_zone_is_refused() {
+        let (upstream, _) =
+            answering_upstream(vec![dname_record("evil.example.com", "example.test")]).await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("nas.evil.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(
+            message.rcode(),
+            Rcode::SERVFAIL,
+            "a bare DNAME rewrote a question into the local zone and was served"
+        );
+    }
+
+    /// A DNAME that rewrites into an empty served zone is answered.
+    ///
+    /// The name a client ends up asking for is what decides it, rather than the subtree. A rewrite
+    /// into `test` gives NXDOMAIN, so nothing leads inside and the answer is ordinary.
+    #[tokio::test]
+    async fn a_dname_that_rewrites_into_an_empty_zone_is_answered() {
+        let (upstream, _) = answering_upstream(vec![
+            dname_record("evil.example.com", "adtech.test"),
+            address_of("nas.adtech.test", [203, 0, 113, 4]),
+        ])
+        .await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("nas.evil.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+    }
+
+    /// An alias at a local name that leads back out is answered.
+    ///
+    /// `away IN CNAME outside.example.com.` in the zone these tests share. An alias from outside at
+    /// `away.example.test` leads through this server and out again, so nothing private is at the end
+    /// of it. A first version of the rule called every local alias a way in, which refuses this.
+    #[tokio::test]
+    async fn an_alias_at_a_local_name_that_leads_out_is_answered() {
+        let (upstream, _) =
+            answering_upstream(vec![alias("evil.example.com", "away.example.test")]).await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("evil.example.com"), RecordType::A),
+        )
+        .await;
+        assert_eq!(
+            message.rcode(),
+            Rcode::NOERROR,
+            "an alias at a local name whose own alias leads out was refused"
+        );
+    }
+
+    /// An alias into a local zone is read for an address question and not for another type.
+    ///
+    /// The attack needs a client to connect to something. A question for TXT that gets an alias into
+    /// a local zone leads to a TXT record there, and nothing connects to one.
+    ///
+    /// `AAAA` is here as a served case rather than a refused one, and the reason is the address the
+    /// zone holds. `nas.example.test` answers `2001:db8::10`, which is the documentation prefix of
+    /// RFC 3849 and not one of the ranges this rule calls inside. The rule reads the question's own
+    /// type, so it refuses the A and serves the AAAA, which is what the addresses say. An earlier
+    /// version of this test expected both to be refused and was wrong about the fixture.
+    #[tokio::test]
+    async fn the_alias_rule_reads_an_address_question_only() {
+        for (qtype, refused) in [
+            (RecordType::A, true),
+            (RecordType::AAAA, false),
+            (RecordType::TXT, false),
+            (RecordType::MX, false),
+        ] {
+            let (upstream, _) =
+                answering_upstream(vec![alias("evil.example.com", "nas.example.test")]).await;
+            let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+            let message =
+                answer_from(&service, &query_for(&wire_of("evil.example.com"), qtype)).await;
+            match refused {
+                true => assert_eq!(
+                    message.rcode(),
+                    Rcode::SERVFAIL,
+                    "a {qtype} question was served an alias into the local zone"
+                ),
+                false => assert_eq!(
+                    message.rcode(),
+                    Rcode::NOERROR,
+                    "a {qtype} question was refused, and nothing there points inside"
+                ),
+            }
+        }
+    }
+
+    /// An alias into `localhost` is refused, and an alias into an empty served zone is not.
+    ///
+    /// `localhost` is the sharpest case of the rule. It answers 127.0.0.1 because RFC 6761 section
+    /// 6.3 requires it, so `evil.example.com CNAME localhost` gives a page's script same-origin
+    /// access to whatever the victim runs on their own machine.
+    ///
+    /// The other served zones are the opposite case, and they are why this rule reads what a zone
+    /// holds rather than which zone covers a name. A name under `test` or under a private reverse
+    /// zone answers NXDOMAIN, so an alias there leads nowhere and the answer is served.
+    #[tokio::test]
+    async fn an_alias_into_localhost_is_refused_and_one_into_an_empty_served_zone_is_not() {
+        let zones = served_zones_from(&[]);
+
+        for (target, refused) in [
+            ("localhost", true),
+            ("nothing.test", false),
+            ("5.1.168.192.in-addr.arpa", false),
+        ] {
+            let (upstream, _) = answering_upstream(vec![alias("evil.example.com", target)]).await;
+            let service = service();
+            service.reload(
+                1,
+                Settings {
+                    forwarding: Forwarding::to(vec![upstream]),
+                    rebinding: ariadne_core::Rebinding::default(),
+                    zones: Arc::clone(&zones),
+                    ..settings()
+                },
+            );
+
+            let message = answer_from(
+                &service,
+                &query_for(&wire_of("evil.example.com"), RecordType::A),
+            )
+            .await;
+            match refused {
+                true => assert_eq!(
+                    message.rcode(),
+                    Rcode::SERVFAIL,
+                    "an alias into {target} was served"
+                ),
+                false => assert_eq!(
+                    message.rcode(),
+                    Rcode::NOERROR,
+                    "an alias into {target} was refused, and that zone holds nothing"
+                ),
+            }
         }
     }
 
