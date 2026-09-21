@@ -1,0 +1,141 @@
+name: Benchmark harness
+
+# Runs the harness, and measures nothing.
+#
+# `ariadne/tests/bench.rs` reads the scripts as text, and that catches a fixture that drifted from
+# the configuration reader. What it cannot catch is a `dnsperf` flag that does not exist, or an `awk`
+# that pulls the wrong field out of a summary. Those are only found by running the thing, and the
+# machine the harness was written on had no `dnsperf` at all.
+#
+# So this job installs it and does a tiny run: a few hundred queries over three seconds. Then it
+# asserts the record block came out with a rate in it rather than an empty cell. No number from here
+# goes anywhere. A shared runner's rate says more about the runner than about this server, which is
+# why `bench/README.md` calls a one-machine run something that is not the target.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "bench/**"
+      - ".github/workflows/bench.yml"
+      - "ariadne/tests/bench.rs"
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  harness:
+    name: the harness runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install dnsperf and dig
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dnsperf dnsutils
+          dnsperf -h 2>&1 | head -3 || true
+
+      # `--release`, because the harness refuses to run a debug build for a reason: it makes this
+      # server look 20 times slower than it is.
+      - name: Build the binary
+        run: cargo build --release --bin ariadne
+
+      # Small on purpose. The point is that every line runs, not that the numbers mean anything.
+      - name: A whole run, all three loads
+        run: |
+          ./bench/run.sh load --local \
+            --hot 100 --mixed 500 --blocked 100 \
+            --rate 2000 --length 3 --warmup 1 \
+            --scratch "${RUNNER_TEMP}/bench" | tee "${RUNNER_TEMP}/record.md"
+
+      # The record block is what an operator copies into the reference file, so an empty cell in it
+      # is the failure worth catching. Every one of these is parsed out of `dnsperf` output by a
+      # `sed` that nothing else exercises.
+      - name: The record block has numbers in it
+        run: |
+          record="${RUNNER_TEMP}/record.md"
+          for load in hot mixed blocked; do
+            grep -q "the $load load" "$record" || {
+              echo "no block for the $load load" >&2
+              exit 1
+            }
+          done
+          # One row per number the reference file documents, and none of them empty.
+          while IFS= read -r label; do
+            line=$(grep -F "| $label |" "$record" | head -1)
+            [ -n "$line" ] || {
+              echo "the record has no row for '$label'" >&2
+              exit 1
+            }
+            value=$(printf '%s' "$line" | awk -F'|' '{print $3}' | sed 's/^ *//;s/ *$//')
+            [ -n "$value" ] || {
+              echo "the row for '$label' is empty, so its parser found nothing" >&2
+              exit 1
+            }
+            echo "$label: $value"
+          done <<'EOF'
+          Queries per second
+          Queries completed
+          Queries lost
+          Latency average, with its range
+          Latency standard deviation
+          Response codes seen
+          Average packet size
+          Memory at the end
+          Cache entries at the end
+          Cache hit ratio the server reports
+          EOF
+
+      # The rate has to be a number. A parser that pulls out `rcvd:` or `(0.00%)` passes the check
+      # above and fails this one.
+      - name: The rate is a number
+        run: |
+          rate=$(grep -F '| Queries per second |' "${RUNNER_TEMP}/record.md" | head -1 |
+            awk -F'|' '{print $3}' | tr -d ' ')
+          case "$rate" in
+          '' | *[!0-9.]*)
+            echo "the rate came out as '$rate', which is not a number" >&2
+            exit 1
+            ;;
+          esac
+          echo "the harness measured $rate queries a second on a shared runner, which is not a target"
+
+      # The hit ratio is the one number the fixture is built to control. The mixed load asks for 95
+      # percent, and the miss names carry a TTL of 0 so nothing caches them. A ratio near 100 percent
+      # means the prefill or the warm-up cached them after all, which is the defect this guards.
+      - name: The mixed load really misses
+        run: |
+          # From the mixed heading to the next one, by counting rather than by a range: the line
+          # after a heading is blank, and a range ending on a blank line stops there.
+          block=$(awk '/the mixed load/ {inside = 1; next} inside && /^### / {exit} inside' \
+            "${RUNNER_TEMP}/record.md")
+          ratio=$(printf '%s\n' "$block" | grep -F '| Cache hit ratio' | head -1 |
+            sed 's/.*| \([0-9.]*\)%.*/\1/')
+          echo "the mixed load reported a $ratio percent hit ratio"
+          case "$ratio" in
+          '' | *[!0-9.]*)
+            echo "could not read a ratio out of the mixed block" >&2
+            printf '%s\n' "$block" >&2
+            exit 1
+            ;;
+          esac
+          # Wide bounds, because a three second run on a shared runner is noisy. What this catches is
+          # a ratio of 100, which means every intended miss was served from the cache.
+          awk -v r="$ratio" 'BEGIN { exit !(r > 80 && r < 99.5) }' || {
+            echo "a 95 percent fixture reported $ratio percent, so the miss names are being cached" >&2
+            exit 1
+          }
+
+      - name: Show the record
+        if: always()
+        run: cat "${RUNNER_TEMP}/record.md" || true
+
+      - name: Show the server log
+        if: always()
+        run: tail -40 "${RUNNER_TEMP}/bench/under-test.log" || true

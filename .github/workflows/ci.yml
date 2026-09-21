@@ -39,10 +39,23 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --all-targets
 
+      # `ariadne/tests/bench.rs` runs `bench/queries.py`, and it skips that test where python3 is
+      # absent rather than failing a build for a tool the server does not need. A skip is invisible
+      # in the log, so this step is what makes sure the assertion actually runs here.
+      - name: Make sure that python3 is here for the benchmark test
+        run: python3 --version
+
       # Includes the regression tests, which replay every input the fuzzer has
       # ever crashed on.
       - name: cargo test
         run: cargo test --all
+
+      # Builds the criterion benchmarks and runs none of them. A timing assertion on a shared
+      # runner measures the runner, so a number here would be a test people learn to ignore. What
+      # this catches is a benchmark that stopped compiling, which is otherwise found by the next
+      # person who wanted a measurement.
+      - name: cargo bench --no-run
+        run: cargo bench --workspace --no-run
 
   smoke-fuzz:
     name: smoke fuzz ${{ matrix.crate }}/${{ matrix.target }}

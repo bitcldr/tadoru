@@ -1,0 +1,30 @@
+# Three real lists, read from files rather than fetched. See
+# docs/04-blocking-and-first-deploy/14-benchmark-harness.md.
+#
+# `bench/run.sh` copies the files into `blocklists/` inside the scratch config root, because a
+# source path is read from the config root and a symbolic link along the way is refused. The lists
+# are the samples in `crates/blocklist/tests/lists/`, so a run needs no network.
+#
+# To measure what the blocking test costs, run once with this file as it is and once with every
+# source commented out. The difference is the cost of the test, per query.
+
+mode = "zero"
+answer_ttl_seconds = 2
+block_report = true
+cname_blocking = true
+
+# The canary answer is a name of its own, so it changes no measured query. It stays on because the
+# deployment has it on.
+canary = true
+
+[[source]]
+id = "hagezi-pro"
+path = "blocklists/hagezi-pro.txt"
+
+[[source]]
+id = "oisd-small"
+path = "blocklists/oisd-domainswild2.txt"
+
+[[source]]
+id = "adguard"
+path = "blocklists/adguard-dns.txt"

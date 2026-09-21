@@ -1,0 +1,30 @@
+# Two groups, which is what says whether one search per source costs anything. See
+# docs/04-blocking-and-first-deploy/14-benchmark-harness.md.
+#
+# The generator is one address, so it lands in one group. Run once with the generator in `one` and
+# once in `five` to measure the difference. `run.sh --group` rewrites the client below.
+
+# One source. This is the cheap case.
+[[group]]
+name = "one"
+sources = ["hagezi-pro"]
+
+# Every source, and two names of its own above them. This is the case with the most work per query.
+[[group]]
+name = "five"
+sources = "all"
+block = ["blocked-by-the-group.example"]
+allow = ["allowed-by-the-group.example"]
+
+# Nothing is tested for this group, which is the floor the other two are measured against.
+[[group]]
+name = "none"
+sources = []
+blocking = false
+
+# The generator. Change the address for a run from a second machine, and the group for the
+# comparison the file above describes.
+[[client]]
+name = "generator"
+addresses = ["127.0.0.1"]
+group = "one"
