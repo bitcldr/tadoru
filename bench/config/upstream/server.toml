@@ -1,0 +1,7 @@
+# The upstream. It answers one zone of its own and asks nobody anything.
+#
+# No forwarders and no forward, so a name outside the fixture zone gets NXDOMAIN from here rather
+# than a trip to the real DNS. A benchmark that reaches the internet is a benchmark of the internet.
+
+forwarders = []
+cache_bytes = 8388608

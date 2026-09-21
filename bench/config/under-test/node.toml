@@ -1,0 +1,20 @@
+# The server under test. `bench/run.sh` copies this file, so edit the copy for one run and this one
+# for every run.
+#
+# See docs/04-blocking-and-first-deploy/14-benchmark-harness.md.
+
+# Where it answers. The port is above 1024, so the run needs no privilege and no capability.
+# `run.sh --listen` rewrites this line for a run from a second machine.
+listen = ["127.0.0.1:5300"]
+
+# Who it resolves for. The generator's address has to be in here, or every query comes back REFUSED
+# and the run measures a refusal. The defaults cover the private ranges and loopback, which is
+# enough for a generator on your own network.
+allow_recursion = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+
+# One worker per core, which is what the target counts. Set it to a number to measure a core count
+# smaller than the machine.
+udp_workers = 0
+
+# The run reads the cache hit ratio and the memory from here, so it stays on.
+metrics_listen = "127.0.0.1:9153"

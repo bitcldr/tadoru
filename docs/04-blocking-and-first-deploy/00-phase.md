@@ -19,9 +19,14 @@ benchmark baseline.
 - Docker image and systemd unit exist, and the server never runs as root. It takes
   `CAP_NET_BIND_SERVICE` from systemd or from the container rather than dropping privileges
   itself, which `13-packaging-basics.md` argues and an ADR records. This criterion said
-  "drops privileges after binding port 53" until that design was written.
+  "drops privileges after binding port 53" until that design was written. Both exist and a workflow
+  runs them. A container answers on the host's network namespace. One on a bridge network cannot name
+  its listener yet, which is the open task of that file.
 - Benchmark harness runs and the first numbers are recorded in
-  `docs/99-reference/benchmarks.md`.
+  `docs/99-reference/benchmarks.md`. It is written, and the serving side of it is
+  run. The loading side needs `dnsperf`, and the numbers need the hardware the targets name: two
+  machines on one switch, and eight cores. So this criterion waits on a run rather than on code
+  (`14-benchmark-harness.md`).
 - Ariadne is the primary DNS server for the homelab.
 
 ## Features

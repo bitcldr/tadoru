@@ -72,9 +72,21 @@ first draft had no way to promise.
 A run is four steps, and skipping any of them makes a different number:
 
 1. Restart the server, so the cache is empty and the run starts from a known state.
-2. Prefill: one pass over the query file at a low rate, so every answer the run needs is cached.
+2. Prefill: one pass over `hot.txt` at a low rate, so every answer that has to be cached is cached.
 3. Warm up for 30 seconds at the offered rate, and discard it.
 4. Measure for 60 seconds.
+
+Step 2 is `hot.txt` for every load, and not the file being measured. This file said "one pass over
+the query file" until the harness was written, and that is wrong for the mixed load: a pass over
+`mixed.txt` caches the names that are supposed to miss, and the measured window then reports 100
+percent hits whatever the file says. The warm-up finishes the job, because 30 seconds at the
+offered rate cycles a 100,000 line file many times over.
+
+So the fixture carries the ratio rather than the run order. A name that has to stay a miss gets a
+TTL of 0. RFC 2181 section 8 makes that "use once", and this server stores nothing for it
+(`crates/cache/src/lib.rs`). Every query for one is a miss, however often the load asks. A hot name
+keeps the fixture TTL of an hour. The ratio is then a property of the file, and no amount of cycling
+moves it.
 
 ```bash
 # The cached target: a fixed rate, bounded outstanding queries, and per-second output.
@@ -89,8 +101,13 @@ dnsperf -s 192.168.1.2 -d blocked.txt -c 8 -T 8 -Q 120000 -q 512 -l 90 -S 1
 
 `-Q` offers a rate rather than sending as fast as the server answers, which is what makes latency
 mean anything: a saturated run measures queueing. `-q` bounds the queries in flight, so a stall shows
-up as lost queries rather than as memory. `-S 1` prints a line a second, and the percentiles come
-from `dnsperf`'s own summary at the end of the measured window.
+up as lost queries rather than as memory. `-S 1` prints a line a second, and the summary at the end
+of the measured window is where the numbers come from.
+
+Not the percentiles, though. This file asked for a 50th, a 95th and a 99th, and `dnsperf` reports
+none of them. It gives an average with a minimum and a maximum, and a standard deviation. So that is
+what a record carries, and a tail number needs a different tool. `-e` is on every pass, because an
+answer to a query without EDNS is 11 bytes smaller than the fixture is sized for.
 
 A run also checks that the answers are right. `bench/run.sh` sends one `dig` per query
 file before the load and compares the answer against the fixture. A server that reaches
@@ -104,11 +121,17 @@ Queries per second is the headline and it is not the whole answer:
 | Number                             | Why it is in the record                                        |
 | ---------------------------------- | -------------------------------------------------------------- |
 | Queries per second                 | The headline                                                   |
-| Latency at 50, 95 and 99 percent   | An average hides the slow tail, which is what a person notices |
-| Lost queries                       | A run that drops packets is not a faster run                   |
+| Queries completed, and lost        | A run that drops packets is not a faster run                   |
+| Latency average, with its range    | An average alone hides the slow answers, so the range is here  |
+| Latency standard deviation         | How wide that spread is                                        |
 | Response codes seen                | A run answering SERVFAIL quickly is not answering              |
+| Average packet size                | Holds the run to the answer size the target names              |
 | Memory at the end                  | A number bought with a gigabyte of memory is a different trade |
 | Cache hit ratio the server reports | The server's own view, to compare with the intent              |
+
+The hit ratio is the difference across the measured window rather than the counter's own total. A
+total includes the prefill, which is every miss there is, so it reports a ratio the window never
+had.
 
 The machine is part of the record too: the processor, the core count, the memory, the kernel, and
 whether both machines were on one switch.
@@ -127,15 +150,18 @@ saying it was dirty. A number with no commit behind it is a number nobody can re
 A profile of an idle server shows an idle server, so the load runs while the profile is taken:
 
 ```bash
-# One terminal: the server under the profiler, stopped by a signal when the load ends.
-cargo flamegraph --release --pid $(pidof ariadne) --duration 60
-
-# The other: the load that gives it something to do.
-dnsperf -s 192.168.1.2 -d hot.txt -c 8 -T 8 -Q 120000 -q 512 -l 60
+# The load, and the profiler attached to the running server, both for one window.
+dnsperf -s 192.168.1.2 -d hot.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -e &
+flamegraph --pid "$(cat /tmp/ariadne-bench/under-test.pid)" --output flamegraph.svg &
+sleep 60 && kill -INT %2
 ```
 
-`--duration` is the stop condition, and it matches the measured window rather than the whole run.
-Review found the first draft's command able to profile a server answering nothing.
+`bench/profile.sh` is that, with the pid found for you. It is `flamegraph` rather than `cargo
+flamegraph`: the cargo front end builds and runs a target of its own and takes no `--pid`, and
+neither of the two takes a `--duration`. This file named `cargo flamegraph --pid ... --duration 60`
+until somebody installed the tool and read its help. Attached to a running process the profiler
+records until it is interrupted, so the window is a sleep and a signal. `perf` writes its data out on
+SIGINT and `flamegraph` renders it after that.
 
 Linux with `perf` is the reference platform, because that is where this server runs. On
 macOS the tool is `xctrace` behind the same front end. It gives a different picture of the
@@ -176,15 +202,54 @@ Each of those is written here because each of them was somebody's benchmark once
 
 A directory of scripts, and one change inside a crate.
 
-| File                        | Holds                                                         |
-| --------------------------- | ------------------------------------------------------------- |
-| `bench/queries.py`          | Builds the three query files from a name list and a hit ratio |
-| `bench/run.sh`              | Runs the three loads and prints one block for the record      |
-| `bench/config/`             | A configuration for the runs: three sources, two groups       |
-| `crates/blocklist/benches/` | The `criterion` benchmark for the matcher                     |
+| File                         | Holds                                                         |
+| ---------------------------- | ------------------------------------------------------------- |
+| `bench/queries.py`           | Builds the three query files and the fixture zone             |
+| `bench/run.sh`               | Serves a run, or drives one, and prints a block per load      |
+| `bench/profile.sh`           | A flame graph with the load beside it                          |
+| `bench/config/under-test/`   | The server being measured: three sources, three groups        |
+| `bench/config/upstream/`     | The fixture upstream, which holds the zone with the answers   |
+| `bench/README.md`            | What to install, what to run, and the three comparisons       |
+| `ariadne/tests/bench.rs`     | What the fixture and the record block must be true of         |
+| `.github/workflows/bench.yml`| One tiny run, so the load side is not shipped unrun           |
+| `crates/blocklist/benches/`  | The `criterion` benchmark for the matcher                     |
 
 `bench/run.sh` prints the block in the shape `docs/99-reference/benchmarks.md` already uses.
 Recording a run is then a copy rather than a formatting job.
+
+Four things are not what this file first wrote, and each came from running it.
+
+There are two configuration roots rather than one. The cached target says every answer comes from
+the cache. A zone this server holds itself is not a cache read. So the answers live in a second
+instance, the upstream, and the server under test forwards to it. After the prefill pass every
+answer the run needs is in the cache of the server being measured, which is what the target asks
+for. The upstream can share the machine for the cached run, because it answers nothing during the
+measured window. For the mixed run it belongs on a third machine: 5 percent of 100,000 queries a
+second is 5,000 reaching it.
+
+`run.sh` has two sides. A run is two machines, so one script that does everything cannot exist.
+`serve` assembles the roots and starts both instances, and `load` prefills, measures and prints.
+`load --local` does both on one machine and marks every block, because that number is not the
+target. Both sides build the query files from the same fixed seed, so nothing is copied between the
+machines.
+
+The fixture lives under `bench.example`. A name this server serves itself never leaves it, so
+nothing is cached and nothing is measured. `test`, `invalid`, `localhost`, `home.arpa`, `local` and
+`onion` are all served here (`11-first-deploy-safety.md`), which rules out the obvious choice. A
+reserved name that resolves nowhere leaves the forward unable to reach the real DNS by accident.
+The forward is `dnssec = "insecure"`. A zone with no chain to the root is bogus to a validating
+resolver, and a run of SERVFAIL measures nothing.
+
+The answer size counts the EDNS record. A first fixture aimed at 512 bytes. Then `dig` measured
+523. Both `dnsperf -e` and `dig` send EDNS, so a response carries an OPT record of 11 bytes.
+`queries.py` subtracts it. `run.sh` puts the measured size in the record rather than the intended
+one.
+
+One more thing the samples forced. The lists in `crates/blocklist/tests/lists/` are truncated to
+about a thousand rules each and they keep the publisher's header, which declares two hundred
+thousand. The count check then refuses the source for being 99 percent short, which is the check
+doing its job. So `run.sh` drops the comment lines as it copies each list, and `--lists` points at
+full lists for a number that goes in the record.
 
 The `criterion` benchmark is in the crate it measures, which is where `cargo bench` looks. That
 changes `crates/blocklist/Cargo.toml`: a development dependency and a `[[bench]]` section, with
@@ -196,20 +261,28 @@ a hash table and a binary search disagree about.
 
 ## Tasks
 
-- [ ] `bench/queries.py`, building `hot.txt`, `mixed.txt` and `blocked.txt` against the fixture, with
-      a stated hit ratio.
-- [ ] `bench/config/`, a configuration with a local zone of 512 byte answers, three real sources and
-      two groups.
-- [ ] `bench/run.sh`: the four steps, the three loads, the correctness check with `dig`, and a record
-      block on standard output.
-- [ ] The record block naming the processor, the clock policy, the thread pinning, the generator, the
-      network and the build.
-- [ ] The two targets in `docs/99-reference/benchmarks.md`, replacing any bare "100k qps" claim
-      wherever one is written.
-- [ ] The first numbers in that file, with the commit, for all three loads.
-- [ ] The `criterion` benchmark for the matcher, in `01-blocklist-engine.md`'s tasks rather than here,
-      with the manifest change it needs. This file holds its method.
-- [ ] The profile recipe, with the load beside it and a duration that matches the measured window.
+- [x] `bench/queries.py`, building the three query files against the fixture. The hit ratio is an
+      argument, and `--self-test` holds the output to it. It writes the fixture zone too, because
+      the names asked for have to be the names answered.
+- [x] `bench/config/`, a configuration with a zone of 512 byte answers, three real sources and three
+      groups. It is two roots rather than one, and the Design section says why.
+- [x] `bench/run.sh`: the four steps, the three loads, the correctness check with `dig`, and a record
+      block on standard output. Two subcommands, because a run is two machines.
+- [x] The record block naming the processor, the clock policy, the thread pinning, the generator, the
+      network and the build. The clock policy comes from `scaling_governor` on Linux. On any other
+      platform the block says it is not readable, rather than leaving it out.
+- [x] The two targets in `docs/99-reference/benchmarks.md`, replacing any bare "100k qps" claim
+      wherever one is written. The matrix that stood there is gone: it named dimensions to measure
+      rather than a number that can be false.
+- [ ] The first numbers in that file, with the commit, for all three loads. It needs the hardware
+      the targets name: two machines on one switch, eight cores, and `dnsperf`. Everything else in
+      this feature is written and exercised. This one cannot come from a laptop. A number from one
+      machine is not the target, and a number from a shared runner is worse.
+- [x] The `criterion` benchmark for the matcher, in `01-blocklist-engine.md`'s tasks rather than here,
+      with the manifest change it needs. This file holds its method. It landed with feature 01, and
+      its record is in `docs/99-reference/benchmarks.md`.
+- [x] The profile recipe, with the load beside it and a duration that matches the measured window.
+      `bench/profile.sh` drives the load itself, so it cannot profile a server answering nothing.
 - [ ] Measure the zone lookup, and decide whether to index it. `Zones::covering_in` walks the whole
       set, which is 103 built-in zones plus an operator's own, and one query walks it two to four
       times. A map from an apex to its zone, probed against the suffixes of the query name, walks the
@@ -219,14 +292,37 @@ a hash table and a binary search disagree about.
 
 ## Testing
 
-A tool like this is tested by being used, and three things are worth asserting anyway:
+A tool like this is tested by being used, and `ariadne/tests/bench.rs` asserts what use alone does
+not catch:
 
-- **The query files match their intent.** A generated `mixed.txt` gives the hit ratio it claims,
-  measured from the server's own cache statistics after a run.
-- **The record block parses.** `bench/run.sh` output goes into `benchmarks.md` with no editing,
-  which a test asserts by comparing against the shape already in that file.
-- **The matcher benchmark runs in CI without asserting a number.** `cargo bench --no-run` builds
-  it, so a change that breaks the benchmark is caught without making a timing test flaky.
+- The query files match their intent. `bench/queries.py --self-test` holds `mixed.txt` to the ratio
+  it claims. The test runs that rather than counting the ratio again. A second implementation of it
+  is the thing that drifts. It also asserts that a ratio of 1.5 is refused, or the self-test is
+  decoration.
+- The record block and the record agree. The row labels `run.sh` prints and the labels
+  `benchmarks.md` documents are compared as two lists, in order. A number added on one side cannot
+  go missing on the other.
+- Every fixture file validates, through `ariadne config validate`. A setting renamed in
+  `crates/config/` leaves the fixture refused. A failed run on the day somebody wanted a number is a
+  bad place to find that out.
+- One suffix runs through the whole fixture. The forward, the upstream's zone and `queries.py` all
+  name `bench.example`, and the forward is `insecure`. A change to one of the three gives a run that
+  reaches the real DNS, or one that reaches an upstream holding nothing. Neither number is this
+  server's.
+- The two instances listen on different ports, and the forward points at the upstream rather than at
+  the server itself. The configuration reader refuses a forward that points at this node, so that
+  mistake is a refused revision at the worst moment.
+- The matcher benchmark builds in CI and runs no timing. `cargo bench --workspace --no-run` is in
+  `ci.yml`, so a benchmark that stops compiling is caught without a timing test that measures the
+  runner.
+- The load side runs at least once. `bench.yml` installs `dnsperf` and does a three second run of all
+  three loads on one machine. Then it asserts every row of the record block came out with something
+  in it. Nothing else can catch a `dnsperf` flag that does not exist, or a parser that pulls `rcvd:` out
+  of a line where a number belongs. Both of those were in the first version of this harness.
+- The mixed load really misses. The same job reads the hit ratio out of the mixed block and refuses
+  a run that reports more than 99.5 percent. A 95 percent fixture reporting 100 means the prefill or
+  the warm-up cached the names that had to miss. That is the defect the TTL of 0 exists to prevent.
+  It keeps no number from that run, because a rate from a shared runner is a rate of the runner.
 
 The runs themselves are not in CI. A shared runner's numbers say more about the runner
 than about this server. A benchmark that fails for that reason is one people learn to
