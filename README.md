@@ -87,6 +87,7 @@ repeat it.
 | [zones.md](manual/zones.md)                            | Write a zone this server answers itself                   |
 | [query-log.md](manual/query-log.md)                    | Reading the query log, privacy, retention                 |
 | [backup.md](manual/backup.md)                          | Backup, restore, and what a restore replaces              |
+| [benchmarks.md](manual/benchmarks.md)                  | Measure how fast your hardware answers                    |
 | [troubleshooting.md](manual/troubleshooting.md)        | What a refusal means, and what to do                      |
 
 ## Development

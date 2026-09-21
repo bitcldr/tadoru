@@ -275,7 +275,13 @@ a hash table and a binary search disagree about.
 - [x] The two targets in `docs/99-reference/benchmarks.md`, replacing any bare "100k qps" claim
       wherever one is written. The matrix that stood there is gone: it named dimensions to measure
       rather than a number that can be false.
-- [ ] The first numbers in that file, with the commit, for all three loads. It needs the hardware
+- [x] `manual/benchmarks.md`, so whoever has the hardware can run this without reading a design file.
+      It holds what to install, what to type on each machine, and how to read
+      the block. It also holds the four ways a run is wrong, and a table for the numbers.
+      `ariadne/tests/bench.rs` holds it to `bench/run.sh`. A flag an operator runs, and a row of the
+      record block, each fail the build without a page entry. `bench/README.md` lost the commands to it and keeps the fixture's own reasoning, because
+      two copies of one command drift.
+- [ ] The first numbers, with the commit, for all three loads. It needs the hardware
       the targets name: two machines on one switch, eight cores, and `dnsperf`. Everything else in
       this feature is written and exercised. This one cannot come from a laptop. A number from one
       machine is not the target, and a number from a shared runner is worse.
