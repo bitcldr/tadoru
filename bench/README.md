@@ -1,126 +1,48 @@
 # The benchmark harness
 
-Measure how fast this server answers, repeatably. `docs/99-reference/benchmarks.md` holds the two
-targets and every number a run records. `docs/04-blocking-and-first-deploy/14-benchmark-harness.md`
-holds the reasoning.
+The scripts that measure how fast this server answers.
 
-## What you need
+**`manual/benchmarks.md` is how to run it.** That page has what to install and what to type on each
+machine. It also says how to read the block a run prints, and where the numbers go. It is the page an
+operator finds, so the commands live there rather than here. This file is the rest: what the fixture
+is, and why.
 
-- `dnsperf`. On Debian, `apt install dnsperf`. On macOS, `brew install dnsperf`.
-- `dig`, for the correctness check.
-- `python3`, for the query files.
-- `cargo build --release`, because a debug build makes this server look 20 times slower.
-- Two machines on one switch. One machine works and it is not the target, for the reason below.
+`docs/04-blocking-and-first-deploy/14-benchmark-harness.md` holds the design, and
+`docs/99-reference/benchmarks.md` holds the two targets with the reasoning behind each part of them.
 
-## A run
+## The files
 
-The harness has two sides, because a run that meets the target uses two machines.
+| File         | Holds                                                                  |
+| ------------ | ---------------------------------------------------------------------- |
+| `queries.py` | The three query files and the fixture zone, from a fixed seed          |
+| `run.sh`     | `serve` starts both instances, `load` measures and prints a record     |
+| `profile.sh` | A flame graph with the load beside it                                  |
+| `config/`    | Two templates: the server under test, and the upstream with the answers |
 
-On the machine that serves:
+`ariadne/tests/bench.rs` holds all of it to the code. Every fixture file validates through the
+configuration reader. One suffix runs through the forward, the zone and the generator. The record
+block matches what the reference page documents, and the manual page names every flag an operator
+runs.
 
-```bash
-./bench/run.sh serve --listen 192.168.1.2:5300 --generator 192.168.1.3
-```
-
-It writes the query files, assembles two config roots under `$TMPDIR/ariadne-bench`, and
-starts two instances. The second one is the fixture upstream, which holds the zone with the answers.
-Ctrl-C stops both.
-
-On the machine that loads:
-
-```bash
-./bench/run.sh load --server 192.168.1.2:5300 --generator 192.168.1.3
-```
-
-Pass the same `--generator` to both sides. The serving side puts that address in a client entry,
-which is what decides the group. The loading side binds it, so the queries come from it.
-
-It prefills the cache from `hot.txt`, warms up for 30 seconds, measures for 60, and prints one record
-block per load. Copy each block into `docs/99-reference/benchmarks.md`.
-
-Two lines of a block cannot come from the loading side. The server's own platform is printed by
-`serve`, so copy it from there. The cache hit ratio is read from the server's metrics endpoint. A run
-from a second machine needs `metrics_listen` set to an address that machine reaches. Pass
-`--metrics URL` where it is not port 9153 on the server's own host.
-
-One machine runs both sides, and what it prints is not a number for the record:
-
-```bash
-./bench/run.sh load --local
-```
-
-Every block from `--local` says it is not the target. The generator and the server share the cores,
-and loopback skips the driver path.
-
-## The three loads
-
-| Load      | Asks for                                        | Says                              |
-| --------- | ----------------------------------------------- | --------------------------------- |
-| `hot`     | 1,000 names, every answer from the cache        | The cached target                 |
-| `mixed`   | 100,000 names, 95 percent from the cache       | The rate at a real hit ratio      |
-| `blocked` | 10,000 names from a real blocklist             | What the block path costs         |
-
-`--loads "hot mixed"` runs a subset.
-
-## The three comparisons this phase needs
-
-**What the blocking test costs.** Two runs of one load, one with the sources and one without:
-
-```bash
-./bench/run.sh serve --listen 192.168.1.2:5300 --generator 192.168.1.3
-./bench/run.sh serve --listen 192.168.1.2:5300 --generator 192.168.1.3 --no-blocking
-```
-
-**What a group costs.** Two runs, with the generator in a group of one source and a group of all:
-
-```bash
-./bench/run.sh serve --generator 192.168.1.3 --group one
-./bench/run.sh serve --generator 192.168.1.3 --group five
-```
-
-`--group none` turns blocking off for that group alone, which is the floor the other two measure
-against.
-
-**Which matcher is right.** That one is `cargo bench -p blocklist`, because it is a question about a
-data structure rather than about a server. Its answer is already in
-`docs/99-reference/benchmarks.md`.
-
-## The blocklists
+## Why the sample lists need their headers dropped
 
 By default the three sources read the samples in `crates/blocklist/tests/lists/`, so a run needs no
-network. Those samples are truncated to about a thousand rules each, and a real list is two hundred
-thousand. A list size changes what the blocking test costs, so a number for the record uses full
-lists:
+network. Those samples are truncated to about a thousand rules each and they keep the publisher's
+header, which declares two hundred thousand. The count check then refuses the source for being 99
+percent short, which is that check doing its job.
 
-```bash
-./bench/run.sh serve --lists /path/to/full/lists --generator 192.168.1.3
-```
+So as it copies each list, `run.sh` drops the comment lines. The declared count goes with them.
+`--lists` points at full lists, and the manual page gives the reason to use it.
 
-The directory needs `hagezi-pro.txt`, `oisd-domainswild2.txt` and `adguard-dns.txt`.
+## Why it is `flamegraph` and not `cargo flamegraph`
 
-`run.sh` drops the comment lines out of each list as it copies it. A publisher declares its entry
-count in a header, and the count check refuses a truncated sample for being 99 percent short.
+The cargo front end builds and runs a target of its own and takes no `--pid`. Neither of the two takes
+a `--duration`. Attached to a running process the profiler records until it is interrupted, so
+`profile.sh` sleeps for the window and then sends a signal: `perf` writes its data out on SIGINT, and
+`flamegraph` renders it after that.
 
-## A profile
-
-A profile of an idle server shows an idle server, so this drives the load itself:
-
-```bash
-./bench/run.sh serve &
-./bench/profile.sh --server 127.0.0.1:5300 --duration 60
-```
-
-It is `flamegraph` rather than `cargo flamegraph`. The cargo front end builds and runs a target of
-its own and takes no `--pid`, and neither of them takes a `--duration`. Attached to a running process
-the profiler records until it is interrupted, so `profile.sh` sleeps for the window and then sends a
-signal.
-
-Linux with `perf` is the reference platform, and it needs `kernel.perf_event_paranoid` below 2. On
-macOS the tool underneath is dtrace and it needs root. It gives a different picture of the same code,
-so name the platform beside whatever the profile showed.
-
-Nothing from a profile goes in the record except a sentence about what it showed. A repository is not
-the place for a hundred images.
+This file named `cargo flamegraph --pid ... --duration 60` until somebody installed the tool and read
+its help.
 
 ## What the fixture is
 
