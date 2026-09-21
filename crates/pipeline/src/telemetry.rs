@@ -55,7 +55,12 @@ pub const REFUSED: &str = "dns_refused_total";
 /// The reason label of [`REFUSED`] for a client outside the recursion access list.
 pub const REFUSED_RECURSION: &str = "recursion";
 
-/// The reason label of [`REFUSED`] for an answer that points at a private address.
+/// The reason label of [`REFUSED`] for an answer that leads a client into this network.
+///
+/// Two shapes of the same protection, under one label. An answer that points at a private address,
+/// and an answer whose alias leads at a name this server answers privately itself. One setting turns
+/// both off and one list excuses a name from both, so one counter is what an operator reads
+/// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
 pub const REFUSED_REBINDING: &str = "rebinding";
 
 /// TCP connections open right now.

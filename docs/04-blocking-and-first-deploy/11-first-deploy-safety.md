@@ -213,6 +213,34 @@ because a private address is the whole point of `nas.home.arpa`. A name in `rebi
 operator saying they know. And a reverse zone answer is a name rather than an address, so nothing
 here applies to it.
 
+An alias into this network is inside the rule, and it took a second look to see why. The check reads
+the rdata of each record for an address, and the rdata of a CNAME holds a name. So an answer of
+`evil.example CNAME nas.home.arpa` carries no address, passes, and reaches the client. The client
+asks this server for the target next, and a zone answers it with 192.168.1.10. Nothing reads a zone's
+answer, because a zone is the operator's own data. The page is still `evil.example`, so its script
+reaches that machine with the access it has to the page. That is the attack this whole rule exists to
+stop, arriving one query later. The first version of this file called it a preference about hiding
+the shape of a network.
+
+So an answer from outside whose alias leads into this network is refused, the same way and with the
+same counter. What counts as leading in is what the target resolves to here, rather than which zone
+covers it. Three things do: a zone holding an address that points inside, an alias of its own that
+leads to one, and a `[[forward]]` whose `rebind_protection` is off. The 103 zones this build serves itself are empty, so
+an alias into `something.test` or into a private reverse zone leads nowhere and is served. `localhost`
+is the exception among them and the sharpest case of all, because RFC 6761 section 6.3 makes it answer
+127.0.0.1. A first version of the check asked only whether a zone covered the target, and it refused
+three answers of this crate's own tests.
+
+Two edges follow from the same reasoning. A query for the CNAME record itself is answered. The chain is not
+followed and nothing connects to an alias (RFC 1034 section 4.3.2), which is the rule the address
+check already reads. And a router's own alias between two names of its forwarded
+suffix is served, because that suffix is what `rebind_protection = false` exempts. An alias from a
+name outside the suffix into it is not exempt. So one answer cannot carry an alias for a name nobody
+forwarded (`12-reverse-forwarding.md`).
+
+`ariadne_core::points_inside` is public for this, so the two halves of one protection cannot disagree
+about what inside means. A second copy of the ranges is a second copy that drifts.
+
 An allowed answer goes to the clients that asked and no further. The cache is keyed by name and
 shared by every client. The resolver stores the set at the end of a chain under that set's own
 name. So a cached exception hands the private address to a client asking the chain's target
@@ -537,14 +565,17 @@ it.
       rides in an answer for another type. Review found the earlier claim of a bound.
 - [ ] A setting for the prefixes this house calls inside: a routed IPv6 prefix from a provider, and a
       NAT64 prefix. Both are global addresses that reach the inside of one network only.
-- [ ] An external alias into a local zone refused or chased, so `evil.example CNAME nas.home.arpa`
-      does not hand a client the private answer through the cache. What happens today is neither. The alias is
-      returned, and the client resolves the target itself. A client this server resolves for then
-      gets the local answer, which is the answer that name has. A client outside the recursion list
-      is refused for the public name and answered for the target. A name in a local zone is not in
-      that list's way. So the decision is whether to hide the shape of the network from a public
-      name. No client reaches an address through this that it cannot ask for directly. Review found
-      the earlier claim that an outside client was refused for both.
+- [x] An external alias into a local zone refused, so `evil.example CNAME nas.home.arpa` does not
+      hand a client the private answer one query later. This was written here as a preference, and it
+      is a hole in the rule above. The check reads each record's rdata for an address, and a CNAME's
+      rdata holds a name. So such an answer carries nothing to refuse and reaches the client. The
+      client then asks for the target, a zone answers it, and the page's origin is still the public
+      name. The earlier note said no client reaches an address it cannot ask for
+      directly. That is true about reach and beside the point, because rebinding is about origin.
+      What refuses it is what the target resolves to here, rather than which zone covers it. The 103
+      served zones are empty, and an alias into one leads nowhere. `localhost` is the
+      exception and the sharpest case, at 127.0.0.1. The Spec section above has the rule, the two
+      edges and the reason `ariadne_core::points_inside` is public.
 - [x] The 33 RFC 6303 zones as empty zones with an apex SOA and NS, and the three RFC 6761 names.
       103 zones in `zone::served`, appended by `Zones::new` after the limit test, so they cost an
       operator none of their 50. `local_zones` governs the reverse zones alone and gets its row in
