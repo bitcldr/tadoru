@@ -48,12 +48,14 @@ use dns_proto::{Name, RData, Record, RecordType, Soa, Ttl};
 /// How many zones an operator writes.
 ///
 /// A homelab has one or two. Fifty is room, not a plan. This is the limit on the files, and the
-/// zones this build serves itself are added after it, so [`MAX_SET`] is the bound on a lookup.
+/// zones this build serves itself are added after it, so [`MAX_SET`] is how many one set holds.
 pub const MAX_ZONES: usize = 50;
 
-/// How many zones one set holds, which is the bound on a lookup.
+/// How many zones one set holds.
 ///
-/// An operator's own, and the zones of `served`. [`Zones::covering`] walks them all.
+/// An operator's own, and the zones of `served`. It bounds the index a lookup probes rather than the
+/// work a lookup does: [`Zones::covering`] walks the suffixes of the query name, so its cost follows
+/// the name and not this number.
 pub const MAX_SET: usize = MAX_ZONES + served::SERVED_ZONES;
 
 /// How many records one zone holds.
@@ -950,7 +952,21 @@ pub enum Served {
 
 /// The zones of one revision, matched longest suffix first.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Zones(Vec<Zone>);
+pub struct Zones {
+    zones: Vec<Zone>,
+    /// Every apex, as lowercased wire bytes, to its place in `zones`.
+    ///
+    /// The lookup walks the suffixes of the query name and probes this, rather than filtering the
+    /// whole set. The set has a floor of 103 zones with `local_zones` on, and a name has four or five
+    /// labels, so one is bounded by the build and the other by the question. `docs/99-reference/
+    /// benchmarks.md` has the measurement that chose this: 616 ns a query became 83 ns.
+    ///
+    /// Lowercased at build time, because two names that differ only in case are the same name (RFC
+    /// 1035 section 2.3.3) and the walk it replaces compared that way.
+    ///
+    /// One zone per apex, which [`Zones::new`] has already refused two of by the time this is built.
+    by_apex: HashMap<Vec<u8>, usize>,
+}
 
 impl Zones {
     /// Take the zones of one generation, and the zones this server answers itself.
@@ -1016,7 +1032,7 @@ impl Zones {
             adding.extend(served::reverse_zones()?);
         }
         zones.extend(adding.into_iter().filter(|zone| !held.contains(&zone.apex)));
-        let zones = Self(zones);
+        let zones = Self::indexed(zones);
         zones.check_chains()?;
         Ok(zones)
     }
@@ -1035,7 +1051,7 @@ impl Zones {
         // suffix tests. With this, each name resolves once.
         let mut rest: HashMap<Vec<u8>, usize> = HashMap::new();
 
-        for zone in &self.0 {
+        for zone in &self.zones {
             for start in zone.names.values() {
                 if start.alias().is_none() {
                     continue;
@@ -1102,13 +1118,23 @@ impl Zones {
     /// name under `10.in-addr.arpa` to a zone with nothing in it. An operator's file has to win
     /// wherever it covers a name (`11-first-deploy-safety.md`).
     ///
-    /// A linear walk, because a server holds [`MAX_SET`] zones at most.
+    /// One walk of the query name's suffixes, longest first.
+    ///
+    /// The first zone of an operator's own is the answer whatever its length, because a zone an
+    /// operator wrote wins wherever it covers a name. A served zone is kept in case no operator zone
+    /// turns up further along the walk, and the first one of those is the longest of its class.
     pub fn covering(&self, name: &Name<'_>) -> Option<&Zone> {
-        self.0
-            .iter()
-            .filter(|zone| name.is_subdomain_of(&zone.apex))
-            // `true` sorts above `false`, so any operator zone beats every served one.
-            .max_by_key(|zone| (zone.origin == Origin::Operator, zone.apex.label_count()))
+        let mut served = None;
+        self.at_suffixes(name, |zone| match zone.origin {
+            Origin::Operator => true,
+            Origin::BuiltIn => {
+                if served.is_none() {
+                    served = Some(zone);
+                }
+                false
+            }
+        })
+        .or(served)
     }
 
     /// The zone of one class that holds this name, or `None`.
@@ -1116,24 +1142,87 @@ impl Zones {
     /// [`Zones::covering`] answers with the classes in order, which is what a name with no forward
     /// between them needs. A suffix forward sits between the two classes, so the query path asks
     /// each class on its own (`12-reverse-forwarding.md`). The cross-file check asks the same way.
+    ///
+    /// One class, so the first hit of the walk is the longest match and the answer. That is what makes
+    /// this the simpler of the two.
     pub fn covering_in(&self, name: &Name<'_>, origin: Origin) -> Option<&Zone> {
-        self.0
-            .iter()
-            .filter(|zone| zone.origin == origin)
-            .filter(|zone| name.is_subdomain_of(&zone.apex))
-            .max_by_key(|zone| zone.apex.label_count())
+        self.at_suffixes(name, |zone| zone.origin == origin)
+    }
+
+    /// The first zone at a suffix of `name` that `wanted` accepts, walking the longest suffix first.
+    ///
+    /// The whole point of the index. It probes at most one map entry per label of the query name,
+    /// where the walk it replaces read every zone in the set. `docs/99-reference/benchmarks.md` holds
+    /// the numbers and the reasoning.
+    ///
+    /// No allocation and no buffer of its own. A name is already stored as decompressed wire bytes, so
+    /// a suffix of it is a subslice, and lowercasing needs 255 bytes of stack at most. The whole name
+    /// goes into that once, and every probe after the first is an offset.
+    ///
+    /// `wanted` decides rather than a class, so both readers above share this one walk. A second copy
+    /// of the order is how a server refuses a client for a name it would have answered.
+    fn at_suffixes<'z>(
+        &'z self,
+        name: &Name<'_>,
+        mut wanted: impl FnMut(&'z Zone) -> bool,
+    ) -> Option<&'z Zone> {
+        let wire = name.wire();
+        let mut lowered = [0u8; Name::MAX_WIRE];
+        let lowered = lowered.get_mut(..wire.len())?;
+        lowered.copy_from_slice(wire);
+        lowered.make_ascii_lowercase();
+
+        let mut at = 0usize;
+        while let Some(suffix) = lowered.get(at..) {
+            if let Some(zone) = self.by_apex.get(suffix).and_then(|at| self.zones.get(*at))
+                && wanted(zone)
+            {
+                return Some(zone);
+            }
+            // Past the length byte and its label, which is the next suffix up. A zero byte is the
+            // root, and the root was the last probe.
+            match lowered.get(at) {
+                Some(0) | None => break,
+                Some(label) => at += 1 + usize::from(*label),
+            }
+        }
+        None
+    }
+
+    /// The set, with its index built from it.
+    fn indexed(zones: Vec<Zone>) -> Self {
+        let mut by_apex = HashMap::with_capacity(zones.len());
+        for (at, zone) in zones.iter().enumerate() {
+            let mut key = Vec::with_capacity(zone.apex.wire_len());
+            key.extend_from_slice(zone.apex.wire());
+            key.make_ascii_lowercase();
+            // The insert is its own statement, and the assertion reads its result. Writing it
+            // inside `debug_assert!` put the whole insert behind the assertion: a release build
+            // evaluates nothing there, so the index came out empty and every lookup answered
+            // `None`. Every test passed, because a test build does evaluate it. The benchmark's
+            // equivalence assertion is what caught it, on the first release run.
+            let taken = by_apex.insert(key, at);
+            // One zone per apex, which `new` refuses two of before this runs. A duplicate here would
+            // hide the second zone rather than answer with it.
+            debug_assert!(
+                taken.is_none(),
+                "two zones at one apex reached the index: {}",
+                zone.apex
+            );
+        }
+        Self { zones, by_apex }
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.zones.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.zones.is_empty()
     }
 
     pub fn iter(&self) -> core::slice::Iter<'_, Zone> {
-        self.0.iter()
+        self.zones.iter()
     }
 }
 
