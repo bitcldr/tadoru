@@ -1,0 +1,414 @@
+//! What the files in `packaging/` must be true of.
+//!
+//! Nothing compiles a unit file or a Dockerfile, so without this test they drift from the code
+//! and nobody finds out until an install fails. `.github/workflows/packaging.yml` runs them for
+//! real, which is the other half: it starts the image and installs the unit on a systemd host.
+//! This half is the part that runs in a second, on every `cargo test`, on any platform.
+//!
+//! The test that earns its place is the last one. The unit and the installer name two roots as
+//! text, the code compiles them in, and a change to the code cannot fail a file that only
+//! mentions them. See `docs/04-blocking-and-first-deploy/13-packaging-basics.md`.
+
+// A test panics where a program would answer, and that is the point of `expect` here: the message
+// says which step of the setup failed.
+#![allow(clippy::expect_used)]
+
+use std::path::PathBuf;
+
+/// The workspace root, from this crate.
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the workspace root is one directory up")
+        .to_path_buf()
+}
+
+/// One file under `packaging/`, as text.
+fn packaged(name: &str) -> String {
+    let path = root().join("packaging").join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// The lines that are not comments, which is what a reader of a value cares about.
+///
+/// A `#` comment in an ini file, a Dockerfile and a shell script all start the line, so one
+/// rule covers the three.
+fn live(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect()
+}
+
+/// The lines of a shell script that it runs, rather than the ones it prints.
+///
+/// A heredoc body is text, and this script's body names the two commands an operator runs next.
+/// Reading those as commands the script runs is what the first version of the test did.
+fn commands(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if inside {
+            inside = trimmed != "EOF";
+            continue;
+        }
+        if trimmed.contains("<<'EOF'") || trimmed.contains("<<EOF") {
+            inside = true;
+            continue;
+        }
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            out.push(trimmed);
+        }
+    }
+    out
+}
+
+/// The setting `name` in an ini file, from the lines that are not comments.
+fn setting(text: &str, name: &str) -> Option<String> {
+    live(text).iter().find_map(|line| {
+        line.strip_prefix(name)?
+            .strip_prefix('=')
+            .map(str::to_string)
+    })
+}
+
+/// Both roots are writable, which is the line a hardened unit gets wrong.
+///
+/// `ProtectSystem=strict` makes the whole filesystem read-only. The config root is written as
+/// well as read: the config manager projects the running generation into it, and it picks a hand
+/// edit up from it. A unit that allows only the state root breaks on the first change.
+#[test]
+fn the_unit_lets_the_server_write_both_roots() {
+    let unit = packaged("ariadne.service");
+
+    // Without this line `ReadWritePaths` gives back nothing, because nothing was taken away. The
+    // first version of this test asserted the paths alone, so deleting the hardening passed it.
+    assert_eq!(
+        setting(&unit, "ProtectSystem").as_deref(),
+        Some("strict"),
+        "ReadWritePaths only means something where the filesystem starts read-only"
+    );
+
+    // bootstrap.toml names the other two roots and belongs to root. Its own mode cannot protect it,
+    // because the service owns the directory around it and can put its own file there. The mount is
+    // what protects it, and the leading `-` is for the usual case of no such file.
+    assert_eq!(
+        setting(&unit, "ReadOnlyPaths").as_deref(),
+        Some("-/etc/ariadne/bootstrap.toml"),
+        "the service can replace bootstrap.toml through the directory it owns"
+    );
+
+    let allowed = setting(&unit, "ReadWritePaths").expect("the unit sets ReadWritePaths");
+    for root in ["/etc/ariadne", "/var/lib/ariadne"] {
+        assert!(
+            allowed.split_whitespace().any(|path| path == root),
+            "ReadWritePaths is `{allowed}`, which leaves {root} read-only"
+        );
+    }
+
+    // systemd mounts a ConfigurationDirectory read-only for the service, so it is the wrong way
+    // to make the config root. The unit says so in a comment, and this is the test that keeps
+    // somebody from taking the comment out along with the line.
+    assert!(
+        setting(&unit, "ConfigurationDirectory").is_none(),
+        "ConfigurationDirectory is read-only to the service, so it cannot hold the config root"
+    );
+}
+
+/// The privilege story: one capability, no root, and nothing that can gain more.
+#[test]
+fn the_unit_asks_for_one_capability_and_no_root() {
+    let unit = packaged("ariadne.service");
+    assert_eq!(
+        setting(&unit, "AmbientCapabilities").as_deref(),
+        Some("CAP_NET_BIND_SERVICE"),
+        "the one capability the server needs is the right to bind port 53"
+    );
+    assert_eq!(
+        setting(&unit, "CapabilityBoundingSet").as_deref(),
+        Some("CAP_NET_BIND_SERVICE"),
+        "the bounding set holds the ambient one alone, or the process can gain others"
+    );
+    assert_eq!(setting(&unit, "NoNewPrivileges").as_deref(), Some("true"));
+
+    let user = setting(&unit, "User").expect("the unit names a user");
+    assert_ne!(user, "root", "the binary never runs as root");
+    assert_eq!(user, "ariadne");
+}
+
+/// The runtime directory comes from systemd, and the command line names no root.
+///
+/// `RuntimeDirectory` makes /run/ariadne at every start and systemd removes it at every stop,
+/// which is what keeps a stale socket from outliving a stopped server. `ExecStart` passes no
+/// root, because the compiled-in defaults are already the three the unit creates and allows.
+/// An earlier draft passed `--data-dir /var/lib/ariadne`, which puts the config root inside the
+/// state root.
+#[test]
+fn the_unit_names_no_root_on_the_command_line() {
+    let unit = packaged("ariadne.service");
+    assert_eq!(
+        setting(&unit, "RuntimeDirectory").as_deref(),
+        Some("ariadne")
+    );
+    assert_eq!(
+        setting(&unit, "RuntimeDirectoryMode").as_deref(),
+        Some("0750")
+    );
+
+    let start = setting(&unit, "ExecStart").expect("the unit has an ExecStart");
+    for flag in ["--data-dir", "--config-dir", "--state-dir", "--runtime-dir"] {
+        assert!(
+            !start.contains(flag),
+            "ExecStart is `{start}`, and {flag} moves a root away from the one this unit allows"
+        );
+    }
+}
+
+/// The address families the server actually uses, and the one that is easy to forget.
+///
+/// AF_UNIX is the management socket. AF_NETLINK is name resolution: a blocklist fetch resolves
+/// the name of a list server through the system C library, which reads the local addresses over
+/// a netlink socket. Without it that fetch fails to resolve and nothing says why.
+#[test]
+fn the_unit_allows_the_families_the_server_uses() {
+    let unit = packaged("ariadne.service");
+    let allowed =
+        setting(&unit, "RestrictAddressFamilies").expect("the unit restricts address families");
+    for family in ["AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK"] {
+        assert!(
+            allowed.split_whitespace().any(|name| name == family),
+            "RestrictAddressFamilies is `{allowed}`, and {family} is one the server uses"
+        );
+    }
+}
+
+/// The image runs unprivileged, holds one volume, and keeps the socket out of it.
+#[test]
+fn the_image_runs_as_a_number_with_one_volume() {
+    let file = packaged("Dockerfile");
+    let lines = live(&file);
+
+    // The last USER is the one the container runs as, so finding the line anywhere is not enough.
+    // A `USER root` after it would pass a test that only searched.
+    let last_user = lines.iter().rfind(|line| line.starts_with("USER "));
+    assert_eq!(
+        last_user.copied(),
+        Some("USER 65532:65532"),
+        "the image runs as the numbered nonroot user, because it holds no /etc/passwd"
+    );
+
+    let volumes: Vec<&&str> = lines
+        .iter()
+        .filter(|line| line.starts_with("VOLUME"))
+        .collect();
+    assert_eq!(
+        volumes.len(),
+        1,
+        "one volume holds both roots, and these are {volumes:?}"
+    );
+    assert!(
+        volumes[0].contains("/data"),
+        "the volume is /data, and this is {:?}",
+        volumes[0]
+    );
+
+    // The directories the volume and the socket need, with their owner. Docker makes a mount
+    // point root-owned, so without the owner the first start stops at
+    // `/data/config/bootstrap.toml: Permission denied (os error 13)`. Found by running it.
+    for made in ["/data", "/run/ariadne"] {
+        assert!(
+            lines.iter().any(|line| line.starts_with("COPY")
+                && line.contains("--chown=65532:65532")
+                && line.ends_with(made)),
+            "nothing copies {made} in owned by 65532, so the server cannot write there"
+        );
+    }
+
+    // The socket is not data, so it has no business surviving the container that made it. A bind
+    // mount is also often a filesystem that cannot hold a socket at all.
+    assert!(
+        !lines.iter().any(|line| line.starts_with("CMD")
+            && line.contains("--runtime-dir")
+            && line.contains("/data")),
+        "the runtime directory stays out of the data volume"
+    );
+}
+
+/// The health check runs the binary directly, because distroless has no shell.
+#[test]
+fn the_image_health_check_needs_no_shell() {
+    let file = packaged("Dockerfile");
+    assert!(
+        file.contains("gcr.io/distroless/cc-debian12"),
+        "the final stage is distroless, which is what makes the shell rule matter"
+    );
+
+    let lines = live(&file);
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("HEALTHCHECK"))
+        .expect("the image declares a HEALTHCHECK, or a supervisor has nothing to read");
+    // The declaration and the line after it, because the command is usually on a continuation. A
+    // version of this test searched for either, so an ordinary CMD passed it with no HEALTHCHECK.
+    let text = lines[at..lines.len().min(at + 2)].join(" ");
+    assert!(
+        text.contains("[\"/usr/bin/ariadne\""),
+        "the health check is the exec form, because there is no shell to parse a string: {text}"
+    );
+    assert!(
+        text.contains("health"),
+        "the health check runs `ariadne health`: {text}"
+    );
+}
+
+/// The example compose file matches the deployment that works today.
+#[test]
+fn the_compose_file_uses_the_deployment_that_answers() {
+    let file = packaged("compose.yaml");
+    let lines = live(&file);
+
+    // A published port cannot reach 127.0.0.1:5300 inside the container, so a bridge network does
+    // not answer yet. The commented block in the file says what would fix it.
+    assert!(
+        lines.contains(&"network_mode: host"),
+        "the example uses host networking, which is the one that answers a query"
+    );
+    assert!(
+        lines.iter().any(|line| line.contains("NET_BIND_SERVICE")),
+        "the example adds the capability port 53 needs"
+    );
+    assert!(
+        lines.iter().any(|line| line.contains(":/data")),
+        "the example mounts one directory at /data"
+    );
+
+    // Compose resolves these against the compose file's own directory, which is `packaging/`. So
+    // the context is the directory above, and the Dockerfile is named from there. A `context: .`
+    // here builds `packaging/` and fails to find the source.
+    assert!(
+        lines.contains(&"context: .."),
+        "the build context is the repository root, one directory up from this file"
+    );
+    assert!(
+        lines.contains(&"dockerfile: packaging/Dockerfile"),
+        "the Dockerfile is named from the context, not from this file"
+    );
+    assert!(
+        lines.iter().any(|line| line.starts_with("restart:")),
+        "an example that promises a server after a power cut needs a restart policy"
+    );
+}
+
+/// The installer stops before starting the service, and says where the token is.
+#[test]
+fn the_installer_does_not_start_the_service() {
+    let script = packaged("install.sh");
+
+    // `systemctl daemon-reload` is fine: it loads the unit without running it. Starting or
+    // enabling the service is the operator's decision, because the first start writes files and
+    // mints a token.
+    for spoken in ["systemctl start", "systemctl enable"] {
+        assert!(
+            !commands(&script).iter().any(|line| line.contains(spoken)),
+            "the installer runs `{spoken}`, and it must leave that to the operator"
+        );
+    }
+
+    // The same two commands belong in what it prints, because that is the next step.
+    assert!(
+        script.contains("systemctl start ariadne"),
+        "the installer says how to start the service it did not start"
+    );
+
+    assert!(
+        script.contains("setup-token"),
+        "the installer says where the setup token is, because that is the next thing to read"
+    );
+    // Both roots, at the mode the storage layout names, and each one only where it is absent. A
+    // version of this test searched for the text `0750` anywhere, which a comment satisfies.
+    assert!(
+        commands(&script)
+            .iter()
+            .any(|line| line.contains("install -d") && line.contains("-m 0750")),
+        "the installer makes a root without the mode the storage layout names"
+    );
+    for root in ["/etc/ariadne", "/var/lib/ariadne"] {
+        assert!(
+            script.contains(&format!("=\"{root}\"")),
+            "the installer does not name {root}"
+        );
+    }
+    assert!(
+        commands(&script).iter().any(|line| line.contains("[ -d")),
+        "the installer resets the mode of a root that is there, which an operator chose"
+    );
+}
+
+/// The unit, the installer and the compiled-in defaults name the same two roots.
+///
+/// This is the one that catches a real drift. A change to `Roots::platform_defaults` moves where
+/// the server reads and writes, and neither a unit file nor a shell script fails to compile
+/// because of it. The service then starts against paths the unit never allowed.
+///
+/// It reads the code as text rather than calling the function, because the function answers for
+/// the platform it was compiled for. On macOS it answers `./data`, and the unit is a Linux file
+/// either way.
+#[test]
+fn the_unit_and_the_installer_name_the_roots_the_code_compiles_in() {
+    let source = root().join("crates/config/src/roots.rs");
+    let text = std::fs::read_to_string(&source)
+        .unwrap_or_else(|error| panic!("{}: {error}", source.display()));
+
+    // The line after the platform test holds the three, in order: config, state, runtime.
+    let after = text
+        .split_once("target_os = \"linux\"")
+        .map(|(_, rest)| rest)
+        .expect("roots.rs decides the Linux defaults by target_os");
+    let compiled: Vec<&str> = after
+        .split('\n')
+        .take(3)
+        .flat_map(|line| line.split('"'))
+        .filter(|piece| piece.starts_with('/'))
+        .collect();
+    assert_eq!(
+        compiled.len(),
+        3,
+        "roots.rs no longer names three Linux paths in a row, and this test reads it as text: \
+         {compiled:?}"
+    );
+    let (config, state, runtime) = (compiled[0], compiled[1], compiled[2]);
+
+    let unit = packaged("ariadne.service");
+    let allowed = setting(&unit, "ReadWritePaths").expect("the unit sets ReadWritePaths");
+    for root in [config, state] {
+        assert!(
+            allowed.split_whitespace().any(|path| path == root),
+            "roots.rs compiles in {root} and the unit's ReadWritePaths is `{allowed}`"
+        );
+    }
+
+    // RuntimeDirectory is a name under /run, not a path, so it is the tail of the compiled one.
+    let named = setting(&unit, "RuntimeDirectory").expect("the unit sets RuntimeDirectory");
+    assert_eq!(
+        format!("/run/{named}"),
+        runtime,
+        "roots.rs compiles in {runtime} and the unit makes /run/{named}"
+    );
+
+    let script = packaged("install.sh");
+    for (name, root) in [("CONFIG_ROOT", config), ("STATE_ROOT", state)] {
+        assert!(
+            script.contains(&format!("{name}=\"{root}\"")),
+            "roots.rs compiles in {root} and the installer's {name} is something else"
+        );
+    }
+
+    // The image mounts one volume instead, and the storage layout defines `--data-dir` as the
+    // shorthand for exactly that. So the Dockerfile is held to the shorthand rather than to these
+    // paths.
+    assert!(
+        packaged("Dockerfile").contains("\"--data-dir\", \"/data\""),
+        "the image passes --data-dir /data, which is the one-volume shorthand"
+    );
+}

@@ -1,0 +1,425 @@
+name: Packaging
+
+# The unit and the image are files nobody compiles, so nothing else in this repository can tell
+# whether they work. These two jobs run them: the image starts and answers its own health check, and
+# the unit starts a service on a real systemd and survives a kill.
+#
+# The build here is the native architecture only. The arm64 image runs under emulation, which
+# compiles the whole workspace at emulated speed, so it goes in `packaging-scheduled.yml` rather
+# than on every push.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "packaging/**"
+      - ".github/workflows/packaging.yml"
+      - ".dockerignore"
+      - "Cargo.lock"
+      - "crates/**"
+      - "ariadne/**"
+
+concurrency:
+  group: packaging-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image:
+    name: the image builds and answers
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # The runner image carries `dig` today. This step keeps the job from failing on the day it
+      # stops carrying it.
+      - name: Make sure that dig is there
+        run: command -v dig >/dev/null || sudo apt-get install -y --no-install-recommends dnsutils
+
+      - name: Build the image
+        run: docker build -f packaging/Dockerfile -t ariadne:ci .
+
+      # No server, so this must refuse. The entrypoint is the binary, so the argument is the
+      # subcommand.
+      - name: health with no server exits non-zero
+        run: |
+          if docker run --rm ariadne:ci health; then
+            echo "health exited zero with no server running" >&2
+            exit 1
+          fi
+
+      # A named volume rather than a bind mount. Docker copies the image's own `/data` into a new
+      # named volume, ownership included, which is what lets uid 65532 write there. A bind mount
+      # keeps the host directory's owner, and manual/install.md says to chown it.
+      - name: Start the server
+        run: |
+          docker volume create ariadne-data
+          docker run -d --name ariadne -v ariadne-data:/data ariadne:ci
+          for _ in $(seq 1 30); do
+            if docker exec ariadne /usr/bin/ariadne health >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the server did not answer its socket in 30 seconds" >&2
+          docker logs ariadne
+          exit 1
+
+      - name: health inside the container exits zero
+        run: |
+          docker exec ariadne /usr/bin/ariadne health
+          docker exec ariadne /usr/bin/ariadne health --json
+
+      # The HEALTHCHECK line in the Dockerfile, which is a different code path from running the
+      # command by hand: Docker runs it, and a typo there shows up only here.
+      - name: The declared health check reports healthy
+        run: |
+          for _ in $(seq 1 30); do
+            said=$(docker inspect --format '{{.State.Health.Status}}' ariadne)
+            if [ "$said" = "healthy" ]; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "the health check said '$said' rather than healthy" >&2
+          docker inspect --format '{{json .State.Health}}' ariadne
+          exit 1
+
+      # Distroless holds no `ls`, so another image reads the volume. Both roots must be there, and
+      # both at mode 0750.
+      - name: One volume holds both roots
+        run: |
+          docker run --rm -v ariadne-data:/data busybox sh -c '
+            set -e
+            [ -f /data/config/server.toml ] || { echo "no config root"; exit 1; }
+            [ -f /data/state/setup-token ] || { echo "no state root"; exit 1; }
+            for dir in /data/config /data/state; do
+              mode=$(stat -c %a "$dir")
+              [ "$mode" = "750" ] || { echo "$dir is mode $mode, not 750"; exit 1; }
+            done
+            echo "both roots, both 0750"
+          '
+
+      # A restart reuses the container layer, so the socket file from the first run is still there.
+      # The server treats a socket nobody answers on as free and takes the name.
+      - name: A restart does not trip over the old socket
+        run: |
+          docker restart ariadne
+          for _ in $(seq 1 30); do
+            if docker exec ariadne /usr/bin/ariadne health >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the server did not come back after a restart" >&2
+          docker logs ariadne
+          exit 1
+
+      # Host networking is what manual/install.md tells an operator to use, so it is the one this
+      # asserts answers a query. The default listener is the host's own loopback at port 5300.
+      - name: Host networking answers a query
+        run: |
+          docker rm -f ariadne
+          docker run -d --name ariadne-host --network host -v ariadne-data:/data ariadne:ci
+          for _ in $(seq 1 30); do
+            if dig +short +timeout=1 @127.0.0.1 -p 5300 localhost A >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          answer=$(dig +short @127.0.0.1 -p 5300 localhost A)
+          [ "$answer" = "127.0.0.1" ] || {
+            echo "localhost A answered '$answer', not 127.0.0.1" >&2
+            docker logs ariadne-host
+            exit 1
+          }
+
+      # The image runs unprivileged, and port 53 needs one capability and nothing else. The
+      # capability alone changes no port, so `listen` names 53 first. Distroless has no editor, so
+      # another image writes into the volume.
+      - name: Port 53 with the capability, and no root
+        run: |
+          if ss -lnu | grep -qE '127\.0\.0\.1:53($|[^0-9])'; then
+            echo "something already holds 127.0.0.1:53 on this runner, so this cannot test it" >&2
+            ss -lnu | grep ':53'
+            exit 1
+          fi
+          docker rm -f ariadne-host
+          docker run --rm -v ariadne-data:/data busybox sh -c '
+            set -e
+            sed -i "s/^# *listen = .*/listen = [\"127.0.0.1:53\"]/" /data/config/node.toml
+            grep -q "^listen = \[\"127.0.0.1:53\"\]$" /data/config/node.toml
+          '
+          docker run -d --name ariadne-53 --network host \
+            --cap-add NET_BIND_SERVICE -v ariadne-data:/data ariadne:ci
+          for _ in $(seq 1 30); do
+            if [ "$(dig +short @127.0.0.1 -p 53 localhost A)" = "127.0.0.1" ]; then
+              echo "answered on port 53, as uid 65532"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the container did not answer on port 53" >&2
+          docker logs ariadne-53
+          exit 1
+
+      # The whole point of the capability rather than root: the process is uid 65532 while it holds
+      # a privileged port.
+      - name: The process on port 53 is not root
+        run: |
+          said=$(docker exec ariadne-53 /usr/bin/ariadne health)
+          echo "$said"
+          pid=$(docker inspect --format '{{.State.Pid}}' ariadne-53)
+          uid=$(awk '/^Uid:/ {print $2}' "/proc/$pid/status")
+          [ "$uid" = "65532" ] || {
+            echo "the container process runs as uid $uid, not 65532" >&2
+            exit 1
+          }
+
+      - name: Show the log
+        if: always()
+        run: |
+          docker logs ariadne-53 2>&1 || true
+          docker logs ariadne-host 2>&1 || true
+          docker logs ariadne 2>&1 || true
+
+  unit:
+    name: the unit starts, serves and restarts
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Make sure that dig is there
+        run: command -v dig >/dev/null || sudo apt-get install -y --no-install-recommends dnsutils
+
+      - name: Build the binary
+        run: cargo build --release --bin ariadne
+
+      - name: Install it
+        run: sudo ./packaging/install.sh --binary target/release/ariadne
+
+      - name: Running it twice is safe
+        run: sudo ./packaging/install.sh --binary target/release/ariadne
+
+      # Unknown directive names are a typo systemd only warns about, so nothing else catches one.
+      # The exit code is not enough either: some of those warnings come with a zero status. So this
+      # reads what it said and fails on a complaint.
+      #
+      # It runs after the install because verify also checks that ExecStart's binary is there, and
+      # before the install it is not.
+      - name: systemd-analyze verify
+        run: |
+          said=$(systemd-analyze verify /etc/systemd/system/ariadne.service 2>&1) || {
+            echo "$said"
+            exit 1
+          }
+          echo "$said"
+          if printf '%s' "$said" | grep -Eiq 'unknown|invalid|failed|ignoring'; then
+            echo "systemd complained about the unit, above" >&2
+            exit 1
+          fi
+
+      # The installer's whole promise is that it stops before starting. Nothing else asserts it,
+      # because the text test can only read the script.
+      - name: The installer leaves the service stopped
+        run: |
+          said=$(systemctl is-active ariadne || true)
+          [ "$said" = "inactive" ] || {
+            echo "after install the service is '$said', and the installer must not start it" >&2
+            exit 1
+          }
+          enabled=$(systemctl is-enabled ariadne || true)
+          [ "$enabled" = "disabled" ] || {
+            echo "after install the service is '$enabled', and the installer must not enable it" >&2
+            exit 1
+          }
+
+      - name: The roots are the service account's, at 0750
+        run: |
+          for dir in /etc/ariadne /var/lib/ariadne; do
+            owner=$(stat -c '%U:%G %a' "$dir")
+            [ "$owner" = "ariadne:ariadne 750" ] || {
+              echo "$dir is $owner, not ariadne:ariadne 750" >&2
+              exit 1
+            }
+          done
+
+      - name: Start the service
+        run: |
+          sudo systemctl start ariadne
+          for _ in $(seq 1 30); do
+            if sudo /usr/bin/ariadne health >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the service did not answer its socket in 30 seconds" >&2
+          sudo systemctl status ariadne --no-pager || true
+          sudo journalctl -u ariadne --no-pager -n 50
+          exit 1
+
+      - name: health exits zero
+        run: sudo /usr/bin/ariadne health
+
+      # The socket the peer-credential check depends on. 0660, and owned by the account the unit
+      # names.
+      - name: The socket has the mode the API needs
+        run: |
+          said=$(sudo stat -c '%U:%G %a' /run/ariadne/api.sock)
+          [ "$said" = "ariadne:ariadne 660" ] || {
+            echo "the socket is $said, not ariadne:ariadne 660" >&2
+            exit 1
+          }
+
+      - name: It answers a query
+        run: |
+          answer=$(dig +short @127.0.0.1 -p 5300 localhost A)
+          [ "$answer" = "127.0.0.1" ] || {
+            echo "localhost A answered '$answer', not 127.0.0.1" >&2
+            exit 1
+          }
+
+      # What systemd applied, rather than what the file says. A value it could not parse leaves the
+      # property empty or at its default, and the service starts anyway.
+      - name: The hardening is in force
+        run: |
+          systemctl show ariadne -p ProtectSystem -p ReadWritePaths -p ReadOnlyPaths \
+            -p AmbientCapabilities -p User -p RuntimeDirectory
+          [ "$(systemctl show -p ProtectSystem --value ariadne)" = "strict" ] || {
+            echo "ProtectSystem is not strict, so ReadWritePaths gives back nothing" >&2
+            exit 1
+          }
+          [ "$(systemctl show -p User --value ariadne)" = "ariadne" ]
+          for root in /etc/ariadne /var/lib/ariadne; do
+            systemctl show -p ReadWritePaths --value ariadne | grep -q "$root" || {
+              echo "$root is not writable to the service" >&2
+              exit 1
+            }
+          done
+
+      # The one capability, as the kernel sees it. `CapAmb` is a mask, and CAP_NET_BIND_SERVICE is
+      # bit 10, so the low 16 bits must be 0x0400 and nothing more.
+      - name: The process holds the one capability
+        run: |
+          pid=$(systemctl show -p MainPID --value ariadne)
+          grep -E '^Cap(Amb|Bnd):' "/proc/$pid/status"
+          amb=$(awk '/^CapAmb:/ {print $2}' "/proc/$pid/status")
+          [ "$((0x$amb))" = "1024" ] || {
+            echo "the ambient set is 0x$amb, and CAP_NET_BIND_SERVICE alone is 0x400" >&2
+            exit 1
+          }
+
+      # Port 53 is the reason the capability is there. systemd-resolved holds 127.0.0.53 on this
+      # runner, so 127.0.0.1:53 is free, and the guard says so if that ever changes.
+      - name: It binds port 53
+        run: |
+          if ss -lnu | grep -qE '127\.0\.0\.1:53($|[^0-9])'; then
+            echo "something already holds 127.0.0.1:53 on this runner, so this cannot test it" >&2
+            ss -lnu | grep ':53'
+            exit 1
+          fi
+          sudo sed -i 's/^# *listen = .*/listen = ["127.0.0.1:53"]/' /etc/ariadne/node.toml
+          grep -q '^listen = \["127.0.0.1:53"\]$' /etc/ariadne/node.toml || {
+            echo "node.toml no longer has a commented listen, so this test changed nothing" >&2
+            exit 1
+          }
+          sudo systemctl restart ariadne
+          for _ in $(seq 1 30); do
+            if [ "$(dig +short @127.0.0.1 -p 53 localhost A)" = "127.0.0.1" ]; then
+              echo "answered on port 53 with no root"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the service did not answer on port 53" >&2
+          sudo journalctl -u ariadne --no-pager -n 30
+          exit 1
+
+      # ProtectSystem=strict makes the whole filesystem read-only, and ReadWritePaths gives back
+      # the two roots. A change through the socket lands in the config root, which is the half a
+      # unit without that line breaks.
+      # The edit happens outside the config root, so the file watcher cannot apply it first and
+      # leave `config apply` with nothing to do. What proves the point is the last line: the text
+      # in the config root changed, and the only writer of that file is the running service.
+      - name: A change through the socket writes the config root
+        run: |
+          sudo cp /etc/ariadne/server.toml /tmp/server.toml
+          sudo sed -i 's/^# max_retries = 2$/max_retries = 3/' /tmp/server.toml
+          grep -q '^max_retries = 3$' /tmp/server.toml || {
+            echo 'the default file no longer has a commented max_retries, so this edits nothing' >&2
+            exit 1
+          }
+          sudo /usr/bin/ariadne config apply /tmp/server.toml
+          sudo grep -q '^max_retries = 3$' /etc/ariadne/server.toml || {
+            echo "the config root did not get the change, so the service cannot write it" >&2
+            sudo /usr/bin/ariadne config show server.max_retries
+            exit 1
+          }
+
+      # Restart=on-failure, and a kill is a failure. A clean stop is not, so this sends SIGKILL.
+      - name: It comes back after a kill
+        run: |
+          before=$(systemctl show -p MainPID --value ariadne)
+          sudo kill -9 "$before"
+          sleep 5
+          for _ in $(seq 1 30); do
+            after=$(systemctl show -p MainPID --value ariadne)
+            if [ -n "$after" ] && [ "$after" != "0" ] && [ "$after" != "$before" ] \
+              && sudo /usr/bin/ariadne health >/dev/null 2>&1; then
+              echo "came back as pid $after"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the service did not come back after a kill" >&2
+          sudo journalctl -u ariadne --no-pager -n 50
+          exit 1
+
+      # systemd removes the runtime directory at every stop, which is what keeps a stale socket
+      # from outliving a stopped server.
+      - name: A stop takes the runtime directory with it
+        run: |
+          sudo systemctl stop ariadne
+          [ ! -e /run/ariadne ] || {
+            echo "/run/ariadne is still there after a stop" >&2
+            sudo ls -la /run/ariadne
+            exit 1
+          }
+
+      # Why AF_NETLINK is in the unit, settled on the platform rather than argued about. A blocklist
+      # fetch resolves a name through the system C library, and that library reads the local
+      # addresses over a netlink socket to sort what it gives back. Whether resolution needs the
+      # family is a question about glibc, so this asks glibc, under the same restriction the unit
+      # sets.
+      #
+      # It fails where the answer is "not needed", on purpose. Then the unit is allowing a family
+      # for nothing, and the line and its test in ariadne/tests/packaging.rs both go.
+      - name: Whether name resolution needs AF_NETLINK
+        run: |
+          try() {
+            sudo systemd-run --quiet --wait --pipe --property=RestrictAddressFamilies="$1" \
+              getent ahosts example.com >/dev/null 2>&1 && echo yes || echo no
+          }
+          with=$(try 'AF_INET AF_INET6 AF_UNIX AF_NETLINK')
+          without=$(try 'AF_INET AF_INET6 AF_UNIX')
+          echo "resolved with AF_NETLINK: $with. Without it: $without."
+          if [ "$with" = "no" ]; then
+            echo "it did not resolve even with the family, so this runner has no name service today"
+            echo "and this step proves nothing either way"
+            exit 0
+          fi
+          if [ "$without" = "yes" ]; then
+            echo "resolution works without AF_NETLINK here, so the unit allows it for nothing" >&2
+            echo "drop the family from packaging/ariadne.service and its line in" >&2
+            echo "ariadne/tests/packaging.rs, and say so in 13-packaging-basics.md" >&2
+            exit 1
+          fi
+          echo "the family is needed, which is why the unit allows it"
+
+      - name: Show the journal
+        if: always()
+        run: sudo journalctl -u ariadne --no-pager -n 100 || true

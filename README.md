@@ -66,6 +66,10 @@ every name gets NXDOMAIN. [manual/install.md](manual/install.md) takes it from h
 zone that gives the server a name of its own, and where the files land. It also has the
 upstream list, the setup token, and the metrics endpoint.
 
+To keep it running after a power cut, install it as a container or as a systemd service.
+`packaging/` holds the image, the unit, an example compose file, and a draft install script, and
+[manual/install.md](manual/install.md) says which to pick.
+
 ## The manual
 
 Everything about running the server is in [manual/](manual/README.md). This file does not
@@ -73,7 +77,7 @@ repeat it.
 
 | Page                                                  | Read it for                                              |
 | ----------------------------------------------------- | -------------------------------------------------------- |
-| [install.md](manual/install.md)                        | Build it, start it, and where every file lands            |
+| [install.md](manual/install.md)                        | A container, the systemd unit, a checkout, and where files land |
 | [configuration.md](manual/configuration.md)            | Every setting, its default and its range                  |
 | [cli.md](manual/cli.md)                                | Every command and flag                                    |
 | [accounts.md](manual/accounts.md)                      | Roles, the setup token, passwords, tokens, sessions       |
