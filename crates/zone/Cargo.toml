@@ -11,5 +11,15 @@ thiserror.workspace = true
 # this crate's job too (`docs/04-blocking-and-first-deploy/10-local-zone-lite.md`).
 dns-proto.workspace = true
 
+[dev-dependencies]
+# The zone lookup against a map from an apex to its zone, which
+# `docs/04-blocking-and-first-deploy/11-first-deploy-safety.md` left open pending a number.
+criterion.workspace = true
+
 [lints]
 workspace = true
+
+# `harness = false` because criterion runs the cases itself.
+[[bench]]
+name = "covering"
+harness = false
