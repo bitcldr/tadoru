@@ -50,6 +50,14 @@ jobs:
       - name: cargo test
         run: cargo test --all
 
+      # One crate's tests in release as well, because a release build can behave differently and
+      # nothing else here would notice. The zone index was built inside a `debug_assert!` once: a
+      # release build evaluated none of it, every lookup answered `None`, and every test passed
+      # because a test build does evaluate it. This step is the guard for that class
+      # (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+      - name: cargo test -p zone --release
+        run: cargo test -p zone --release
+
       # Builds the criterion benchmarks and runs none of them. A timing assertion on a shared
       # runner measures the runner, so a number here would be a test people learn to ignore. What
       # this catches is a benchmark that stopped compiling, which is otherwise found by the next

@@ -627,20 +627,23 @@ it.
       octet. A single `100.in-addr.arpa` zone is wrong rather than cheaper, because the rest of
       `100.0.0.0/8` is ordinary public space. The rebinding range table covered `100.64.0.0/10` in
       the forward direction already.
-- [ ] Index the zone lookup. Measured, and the answer is to do it. `docs/99-reference/benchmarks.md`
-      holds the numbers and the reasoning, and `crates/zone/benches/covering.rs` is the measurement.
+- [x] Index the zone lookup. `Zones` holds a map from each apex, as lowercased wire bytes, to its
+      place in the set. Both readers walk the suffixes of the query name and probe it. `covering_in`
+      takes the first hit of its class. `covering` returns the first operator zone, and keeps a served
+      one in case none turns up, which is the rule it always had.
+      A plain query costs 84 ns of zone lookup where it cost 616, and the cost no longer follows the
+      set. `docs/99-reference/benchmarks.md` has the numbers from before and after.
+      It needs no buffer: a name is stored as decompressed wire bytes, so a suffix is a subslice, and
+      `Name::wire` is public for that. Lowercasing takes 255 bytes of stack at most, because two names
+      that differ only in case are one name.
       The earlier note here said the 64 zones needed a cheaper shape first, because 64 is more than
-      `MAX_ZONES`. That reason was wrong: `MAX_ZONES` bounds what an operator writes, and
-      `Zones::new` appends this list after that check. The real cost is that `covering_in` walks the
-      whole set, and `Policy::route` walks it twice: the operator class, then the built-in class. A
-      plain query for an internet name costs 616 ns that way. A map from an apex to its zone, probed
-      against the suffixes of the query name, costs 83 ns. At the zone limit it is 815 ns against 88. The built-in class is where the cost sits, because it holds 103 zones and a reverse name is
-      long. Two earlier claims here were wrong and review found both. The recursion gate calls
-      `route` only for a client that is not allowed recursion, so a permitted query routes once rather
-      than twice. And 103 is a default rather than a floor, because `local_zones = false` takes the
-      set to six, where the walk and the map tie. What is left is the code. The record names the trap.
-      A suffix walk that stops at its first hit gives the longest match. The rule is that an
-      operator's zone at a shorter apex wins.
+      `MAX_ZONES`. That reason was wrong: `MAX_ZONES` bounds what an operator writes, and `Zones::new`
+      appends this list after that check.
+      One bug in this is worth keeping written down. The index was built inside a `debug_assert!`. A release
+      build evaluated none of it, so the map came out empty and every lookup answered `None`.
+      Every test passed, because a test build does evaluate it. What caught it was the equivalence
+      assertion in `crates/zone/benches/covering.rs`. It exists because review said a benchmark that
+      compares two implementations without one compares two different questions.
 - [x] `dns_refused_total{reason}` as a counter, so an operator sees a scan rather than guessing.
       The name is `dns_refused_total` rather than `ariadne_refused_total`: every metric here reads
       `dns_*`, because the prefix names the domain rather than this program

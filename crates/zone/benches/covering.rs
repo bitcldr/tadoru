@@ -1,28 +1,30 @@
-//! Walking the zone set against walking the query name.
+//! The zone lookup, and an independent implementation of it beside it.
 //!
-//! `Zones::covering_in` filters the whole set and takes the longest match. The set is an operator's
-//! zones plus the ones this build serves itself, which is 103 with `local_zones` on and six with it
-//! off. The alternative is a map from an apex to its zone, probed against the suffixes of the query
-//! name: that walks the name rather than the set.
-//! `04-blocking-and-first-deploy/11-first-deploy-safety.md` left the choice open and said it waits
-//! for a number.
+//! `Zones::covering_in` walks the suffixes of the query name and probes an index from an apex to its
+//! zone. It did not always: it filtered the whole set and took the longest match, and the set has a
+//! floor of 103 zones with `local_zones` on. This benchmark is what chose the index, and
+//! `docs/99-reference/benchmarks.md` holds the numbers from before and after.
+//!
+//! So `zones/` is the crate's own lookup and `reference/` is an implementation written here. They are
+//! the same algorithm now, which makes two things worth having. The times should agree, and a gap
+//! means the crate's version carries a cost this one does not. And the answers must agree, which
+//! `they_agree` asserts before anything is timed.
+//!
+//! That assertion earned its place on the first release run. The index was built inside a
+//! `debug_assert!`, so a release build evaluated none of it, every lookup answered `None`, and every
+//! test passed because a test build does evaluate it.
 //!
 //! `route-internet` is the case that matters, and it is the honest per-query number. `Policy::route`
-//! asks the operator class and then the built-in class for a name neither holds, which is every
-//! query for the internet. A first version of this benchmark measured one class and multiplied by
-//! four, and review found the multiplier wrong: the recursion gate only asks for a client that is
-//! not allowed recursion.
+//! asks the operator class and then the built-in class for a name neither holds, which is every query
+//! for the internet. A first version of this benchmark measured one class and multiplied by four, and
+//! review found the multiplier wrong: the recursion gate only asks for a client that is not allowed
+//! recursion.
 //!
 //! The two classes are measured apart as well, because they are different sizes. An operator has ten
-//! zones and this build has 103, and the filter runs over the whole vector either way.
+//! zones and this build has 103.
 //!
 //! Each case cycles through many names rather than repeating one. A repeated name keeps one hash
-//! bucket and one branch hot, which flatters the map. The matcher benchmark in `crates/blocklist`
-//! cycles for the same reason.
-//!
-//! The two implementations are asserted to agree before anything is timed. A benchmark that compares
-//! a structure against a replacement, and never checks that the replacement answers the same, is a
-//! benchmark of two different questions.
+//! bucket and one branch hot. The matcher benchmark in `crates/blocklist` cycles for the same reason.
 //!
 //! ```bash
 //! cargo bench -p zone
@@ -34,7 +36,6 @@
 // a run that measures nothing, and the message says which step failed.
 #![allow(clippy::expect_used)]
 
-use std::collections::HashMap;
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
@@ -74,66 +75,41 @@ fn zones(operator: usize, served: Served) -> Zones {
     Zones::new(mine, served).expect("a set of zones")
 }
 
-/// The map the alternative would keep: the wire bytes of every apex, to the zone at it.
+/// The lookup this replaced: filter the whole set, take the longest match of the class.
 ///
-/// Keyed by bytes rather than by `Name`, so a probe needs no `Name` to exist. A `HashMap<Vec<u8>, _>`
-/// takes a `&[u8]` to `get`, which is what makes the lookup below allocation free.
-fn by_wire(zones: &Zones) -> HashMap<Vec<u8>, &Zone> {
+/// It is the oracle rather than a second guess at the new algorithm. A reference that walks the
+/// suffixes the same way the crate does shares whatever the crate gets wrong, and `they_agree` then
+/// proves two implementations of one mistake agree. Review found the first version of this file doing
+/// exactly that.
+///
+/// It is also the baseline of every timing below, so a run shows the change rather than needing the
+/// old numbers quoted beside it.
+fn covering_in_by_walk<'z>(zones: &'z Zones, name: &Name<'_>, origin: Origin) -> Option<&'z Zone> {
     zones
         .iter()
-        .map(|zone| {
-            let mut bytes = Vec::new();
-            zone.apex().write(&mut bytes);
-            bytes.make_ascii_lowercase();
-            (bytes, zone)
-        })
-        .collect()
+        .filter(|zone| zone.origin() == origin)
+        .filter(|zone| name.is_subdomain_of(zone.apex()))
+        .max_by_key(|zone| zone.apex().label_count())
 }
 
-/// The map lookup: walk the name upwards, and stop at the first apex the map holds of this class.
+/// The same for both classes at once, which is what `Zones::covering` answers.
 ///
-/// It answers the longest match of that class by construction, because it starts at the name itself.
-/// The walk it replaces has to see every zone before it can say which match is longest. That is right
-/// for `covering_in`, which asks one class. It is not right for `Zones::covering`, which prefers an
-/// operator zone at a shorter apex over a served one at a longer apex.
-///
-/// The name goes into the wire form once, into a buffer the caller keeps. A suffix of a name is a
-/// suffix of those bytes starting at a label boundary, so every probe after the first is an offset
-/// and a hash. A first version of this cloned a `Name` per label, which allocated once per label and
-/// measured that rather than the lookup.
-fn covering_by_map<'a>(
-    map: &HashMap<Vec<u8>, &'a Zone>,
-    scratch: &mut Vec<u8>,
-    name: &Name<'_>,
-    origin: Origin,
-) -> Option<&'a Zone> {
-    scratch.clear();
-    name.write(scratch);
-    scratch.make_ascii_lowercase();
-
-    let mut at = 0usize;
-    while at < scratch.len() {
-        if let Some(zone) = map.get(&scratch[at..])
-            && zone.origin() == origin
-        {
-            return Some(zone);
-        }
-        // Past the length byte and its label, which is the next suffix.
-        let label = *scratch.get(at)? as usize;
-        if label == 0 {
-            break;
-        }
-        at += 1 + label;
-    }
-    None
+/// `true` sorts above `false`, so any zone an operator wrote beats every zone this build serves.
+fn covering_by_walk<'z>(zones: &'z Zones, name: &Name<'_>) -> Option<&'z Zone> {
+    zones
+        .iter()
+        .filter(|zone| name.is_subdomain_of(zone.apex()))
+        .max_by_key(|zone| (zone.origin() == Origin::Operator, zone.apex().label_count()))
 }
 
-/// The two implementations answer the same for every name a case asks about, and for the edges.
+/// The indexed lookup answers what the walk answered, for every name a case asks about and the edges.
 ///
 /// Without this the benchmark compares a structure against something that does a different job, and
 /// the faster one wins by answering wrong. It runs before anything is timed.
-fn they_agree(zones: &Zones, map: &HashMap<Vec<u8>, &Zone>, names: &[Name<'static>]) {
-    let mut scratch = Vec::with_capacity(256);
+///
+/// Both readers are held: `covering_in` per class, and `covering` with its rule that an operator's
+/// zone beats a served one whatever the lengths.
+fn they_agree(zones: &Zones, names: &[Name<'static>]) {
     let mut edges: Vec<Name<'static>> = vec![
         Name::root(),
         // An apex asked for by itself, which is the shortest hit there is.
@@ -143,6 +119,8 @@ fn they_agree(zones: &Zones, map: &HashMap<Vec<u8>, &Zone>, names: &[Name<'stati
         // A name under a served zone, and one under an operator zone.
         name("42.1.168.192.in-addr.arpa"),
         name("nas.zone0.example"),
+        // Mixed case, which both readers treat as one name (RFC 1035 section 2.3.3).
+        name("NAS.Zone0.Example"),
         // A name nobody holds, and a long one nobody holds.
         name("www.example.com"),
         name("a.b.c.d.e.f.g.h.i.j.example.com"),
@@ -151,13 +129,17 @@ fn they_agree(zones: &Zones, map: &HashMap<Vec<u8>, &Zone>, names: &[Name<'stati
 
     for asked in &edges {
         for origin in [Origin::Operator, Origin::BuiltIn] {
-            let walked = zones.covering_in(asked, origin).map(Zone::apex);
-            let mapped = covering_by_map(map, &mut scratch, asked, origin).map(Zone::apex);
             assert_eq!(
-                walked, mapped,
-                "the two disagree about {asked} in the {origin:?} class"
+                zones.covering_in(asked, origin).map(Zone::apex),
+                covering_in_by_walk(zones, asked, origin).map(Zone::apex),
+                "the index and the walk disagree about {asked} in the {origin:?} class"
             );
         }
+        assert_eq!(
+            zones.covering(asked).map(Zone::apex),
+            covering_by_walk(zones, asked).map(Zone::apex),
+            "the index and the walk disagree about {asked} across both classes"
+        );
     }
 }
 
@@ -168,14 +150,26 @@ fn operator_hits(count: usize) -> Vec<Name<'static>> {
         .collect()
 }
 
-/// Private reverse names, which the built-in zones of RFC 6303 and RFC 7793 hold.
-fn built_in_hits() -> Vec<Name<'static>> {
+/// Names a zone this build serves really holds, for whichever set is served.
+///
+/// The six special names are there whatever `local_zones` says, and the private reverse zones are
+/// there only with it on. A first version asked for reverse names in both, so the case labelled a
+/// built-in hit was a miss in the smaller set, and the two groups were not measuring the same thing.
+/// Review found that.
+fn built_in_hits(served: Served) -> Vec<Name<'static>> {
     let mut out = Vec::new();
+    // Under `localhost` and `home.arpa`, which are served either way.
     for at in 0..256usize {
-        out.push(name(&format!("{}.{}.168.192.in-addr.arpa", at, at % 32)));
+        out.push(name(&format!("host{at}.localhost")));
+        out.push(name(&format!("host{at}.home.arpa")));
     }
-    for at in 64..128usize {
-        out.push(name(&format!("{at}.3.2.1.100.in-addr.arpa")));
+    if served == Served::Locally {
+        for at in 0..256usize {
+            out.push(name(&format!("{}.{}.168.192.in-addr.arpa", at, at % 32)));
+        }
+        for at in 64..128usize {
+            out.push(name(&format!("{at}.3.2.1.100.in-addr.arpa")));
+        }
     }
     out
 }
@@ -192,12 +186,11 @@ fn both_ways(
     group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
     label: &str,
     zones: &Zones,
-    map: &HashMap<Vec<u8>, &Zone>,
     names: &[Name<'static>],
     origin: Origin,
 ) {
     let mut at = 0usize;
-    group.bench_function(format!("walk/{label}"), |bench| {
+    group.bench_function(format!("indexed/{label}"), |bench| {
         bench.iter(|| {
             at = (at + 1) % names.len();
             let asked = names.get(at).expect("a name in the cycle");
@@ -205,18 +198,12 @@ fn both_ways(
         });
     });
 
-    let mut scratch = Vec::with_capacity(256);
     let mut at = 0usize;
-    group.bench_function(format!("map/{label}"), |bench| {
+    group.bench_function(format!("walked/{label}"), |bench| {
         bench.iter(|| {
             at = (at + 1) % names.len();
             let asked = names.get(at).expect("a name in the cycle");
-            black_box(covering_by_map(
-                black_box(map),
-                &mut scratch,
-                black_box(asked),
-                origin,
-            ));
+            black_box(covering_in_by_walk(zones, black_box(asked), origin));
         });
     });
 }
@@ -228,11 +215,10 @@ fn both_ways(
 fn route_both_ways(
     group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
     zones: &Zones,
-    map: &HashMap<Vec<u8>, &Zone>,
     names: &[Name<'static>],
 ) {
     let mut at = 0usize;
-    group.bench_function("walk/route-internet", |bench| {
+    group.bench_function("indexed/route-internet", |bench| {
         bench.iter(|| {
             at = (at + 1) % names.len();
             let asked = names.get(at).expect("a name in the cycle");
@@ -242,14 +228,13 @@ fn route_both_ways(
         });
     });
 
-    let mut scratch = Vec::with_capacity(256);
     let mut at = 0usize;
-    group.bench_function("map/route-internet", |bench| {
+    group.bench_function("walked/route-internet", |bench| {
         bench.iter(|| {
             at = (at + 1) % names.len();
             let asked = names.get(at).expect("a name in the cycle");
-            let first = covering_by_map(map, &mut scratch, black_box(asked), Origin::Operator);
-            let second = covering_by_map(map, &mut scratch, black_box(asked), Origin::BuiltIn);
+            let first = covering_in_by_walk(zones, black_box(asked), Origin::Operator);
+            let second = covering_in_by_walk(zones, black_box(asked), Origin::BuiltIn);
             black_box((first, second));
         });
     });
@@ -257,50 +242,22 @@ fn route_both_ways(
 
 fn one_set(criterion: &mut Criterion, operator: usize, served: Served, note: &str) {
     let zones = zones(operator, served);
-    let map = by_wire(&zones);
     let count = zones.len();
 
     let hits = operator_hits(operator);
-    let reverse = built_in_hits();
+    let inside = built_in_hits(served);
     let cold = misses();
 
-    they_agree(&zones, &map, &hits);
-    they_agree(&zones, &map, &reverse);
+    they_agree(&zones, &hits);
+    they_agree(&zones, &inside);
+    they_agree(&zones, &cold);
 
     let mut group = criterion.benchmark_group(format!("covering/{count}-zones-{note}"));
-    both_ways(
-        &mut group,
-        "operator-hit",
-        &zones,
-        &map,
-        &hits,
-        Origin::Operator,
-    );
-    both_ways(
-        &mut group,
-        "operator-miss",
-        &zones,
-        &map,
-        &cold,
-        Origin::Operator,
-    );
-    both_ways(
-        &mut group,
-        "built-in-hit",
-        &zones,
-        &map,
-        &reverse,
-        Origin::BuiltIn,
-    );
-    both_ways(
-        &mut group,
-        "built-in-miss",
-        &zones,
-        &map,
-        &cold,
-        Origin::BuiltIn,
-    );
-    route_both_ways(&mut group, &zones, &map, &cold);
+    both_ways(&mut group, "operator-hit", &zones, &hits, Origin::Operator);
+    both_ways(&mut group, "operator-miss", &zones, &cold, Origin::Operator);
+    both_ways(&mut group, "built-in-hit", &zones, &inside, Origin::BuiltIn);
+    both_ways(&mut group, "built-in-miss", &zones, &cold, Origin::BuiltIn);
+    route_both_ways(&mut group, &zones, &cold);
     group.finish();
 }
 

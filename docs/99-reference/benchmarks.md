@@ -123,13 +123,13 @@ comparison that never checks the replacement agrees is a comparison of two diffe
 built-in class for a name neither holds, which is every query for the internet. It is measured as
 those two calls rather than worked out from the halves.
 
-| Question, 113 zones, `local_zones` on | Walk     | Map     | Map is       |
-| ------------------------------------- | -------- | ------- | ------------ |
-| `route-internet`, both classes        | 616.1 ns | 83.3 ns | 7.4x faster  |
-| An operator hit                       | 107.2 ns | 25.7 ns | 4.2x faster  |
-| An operator miss                      | 80.0 ns  | 43.2 ns | 1.9x faster  |
+| Question, 113 zones, `local_zones` on  | Walk     | Map     | Map is       |
+| -------------------------------------- | -------- | ------- | ------------ |
+| `route-internet`, both classes         | 616.1 ns | 83.3 ns | 7.4x faster  |
+| An operator hit                        | 107.2 ns | 25.7 ns | 4.2x faster  |
+| An operator miss                       | 80.0 ns  | 43.2 ns | 1.9x faster  |
 | A built-in hit, a private reverse name | 808.8 ns | 42.2 ns | 19.2x faster |
-| A built-in miss                       | 537.3 ns | 43.1 ns | 12.5x faster |
+| A built-in miss                        | 537.3 ns | 43.1 ns | 12.5x faster |
 
 | Question, 153 zones, at the zone limit | Walk     | Map     | Map is       |
 | -------------------------------------- | -------- | ------- | ------------ |
@@ -173,6 +173,57 @@ that one walks the whole name and keeps the best. The overlap is reachable. An o
 above the built-in zone at `10.in-addr.arpa`. Leaving out a served zone whose apex an operator already
 holds does not prevent that.
 
+### After the index, 2026-09-21
+
+Built, on work based on commit `38bbc2b` with that tree dirty. Three runs and the medians, same
+platform and same method. `Zones::covering_in` now walks the suffixes of the query name and probes a
+map from an apex to its zone. Both readers share that one walk.
+
+The benchmark keeps the implementation this replaced and times it beside the new one. So the two
+columns below come from one run rather than from two dates. It is also the oracle. `they_agree` asserts that the index answers
+what the walk answered, for every name it times and for the edges, before anything is timed. A first version of it walked the suffixes the same way the crate does. That made
+it a second guess at the same algorithm rather than a check on it, and review found it.
+
+| Question, 113 zones, `local_zones` on | Indexed | Walked  | Change       |
+| ------------------------------------- | ------- | ------- | ------------ |
+| `route-internet`, both classes        | 84.7 ns | 639.0 ns | 7.5x faster |
+| An operator hit                       | 28.2 ns | 110.3 ns | 3.9x faster |
+| An operator miss                      | 43.2 ns | 83.9 ns  | 1.9x faster |
+| A built-in hit                        | 32.0 ns | 603.2 ns | 18.9x faster |
+| A built-in miss                       | 43.0 ns | 555.8 ns | 12.9x faster |
+
+| Question, 153 zones, at the zone limit | Indexed | Walked   | Change        |
+| -------------------------------------- | ------- | -------- | ------------- |
+| `route-internet`, both classes         | 90.5 ns | 857.1 ns | 9.5x faster   |
+| An operator hit                        | 27.8 ns | 345.7 ns | 12.4x faster  |
+| A built-in hit                         | 34.7 ns | 613.4 ns | 17.7x faster  |
+
+| Question, 16 zones, `local_zones` off | Indexed | Walked  | Change      |
+| ------------------------------------- | ------- | ------- | ----------- |
+| `route-internet`, both classes        | 86.6 ns | 93.2 ns | 1.1x faster |
+| An operator hit                       | 27.8 ns | 85.5 ns | 3.1x faster |
+| A built-in hit                        | 24.6 ns | 36.6 ns | 1.5x faster |
+| A built-in miss                       | 49.9 ns | 43.2 ns | slower      |
+
+A plain query costs 84.7 ns of zone lookup where it cost 639.0. That is 7.5 times less, and 9.5 times
+less at the zone limit. The cost no longer follows the set: 84.7 against 90.5 across 40 more zones,
+where the walk went from 639 to 857.
+
+At the phase-04 target of 100,000 queries a second that is 0.85 percent of one core rather than 6.4.
+At the limit it is 0.91 rather than 8.6. The blocking test at 371 ns a query is now four times the
+zone lookup. That is the right way round for the thing this phase was built around.
+
+One case is slower, and it is worth writing down. With `local_zones = false` the set is 16 zones: ten
+of an operator's own and the six special names, without the private reverse zones. A built-in miss
+there costs 49.9 ns against the walk's 43.2, because six zones is few enough that reading them all
+beats hashing a name. Nothing regresses per query, because the per-query number is still the better of
+the two at 86.6 against 93.2.
+
+The empty-index bug is the other thing this run found. The index was built inside a `debug_assert!`,
+so a release build evaluated none of it and every lookup answered `None`. Every test passed, because a
+test build does evaluate it. What caught it was the oracle assertion, on the first release run.
+`ci.yml` now runs `cargo test -p zone --release` as well, which is the guard for that class.
+
 `Zones::covering` has one caller outside tests, and it is not on the query path: the alias-chain
 validation inside `Zones::new`, which runs once per generation. The query path calls `covering_in`
 twice instead, because a suffix forward sits between the two classes and only the two-call form can
@@ -198,14 +249,14 @@ day. 223,233 lines, 223,220 rules, 13 ignored, 0 unsupported, 0 invalid. The rul
 exactly the 223,220 the publisher's own header declares, and the lines are what `wc -l`
 counts.
 
-| Question           | Sorted buffer | Hash table | Table is     |
-| ------------------ | ------------- | ---------- | ------------ |
-| A miss             | 31.1 ns       | 14.4 ns    | 2.2x faster  |
-| An exact hit       | 93.0 ns       | 14.9 ns    | 6.2x faster  |
-| A subtree walk     | 211 ns        | 37.2 ns    | 5.7x faster  |
-| A whole `decide`   | 371 ns        | not built  | -            |
-| Bytes for the set  | 5,159,786     | 9,059,178  | 76% more     |
-| Bytes per name     | 23.1          | 40.6       | +17.5        |
+| Question          | Sorted buffer | Hash table | Table is    |
+| ----------------- | ------------- | ---------- | ----------- |
+| A miss            | 31.1 ns       | 14.4 ns    | 2.2x faster |
+| An exact hit      | 93.0 ns       | 14.9 ns    | 6.2x faster |
+| A subtree walk    | 211 ns        | 37.2 ns    | 5.7x faster |
+| A whole `decide`  | 371 ns        | not built  | -           |
+| Bytes for the set | 5,159,786     | 9,059,178  | 76% more    |
+| Bytes per name    | 23.1          | 40.6       | +17.5       |
 
 The subtree walk is up to four searches, one per ancestor of `img.<name>`, stopping at the
 first ancestor found, which is what the matcher does. `A whole decide` is a real
