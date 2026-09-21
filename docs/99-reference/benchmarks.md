@@ -93,6 +93,91 @@ list. The loading side is unrun, because `dnsperf` was not installed on the mach
 So every `dnsperf` call and every line that reads its output waits for the first real run. That run
 needs two machines on one switch, eight cores, and that tool.
 
+## The zone lookup: a walk of the set against a walk of the name
+
+Measured 2026-09-21, on work based on commit `5cd3a92` with that tree dirty. The numbers come from
+`cargo bench -p zone`, which is `crates/zone/benches/covering.rs`.
+
+`Zones::covering_in` filters the whole set and takes the longest match. The set is an operator's
+zones plus the ones this build serves itself: 103 with `local_zones` on, and six with it off. The
+alternative is a map from an apex to its zone, probed against the suffixes of the query name. That
+walks the name rather than the set, and a name has four or five labels where the set has a hundred.
+`04-blocking-and-first-deploy/11-first-deploy-safety.md` left the choice open and said it waits for a
+number.
+
+Platform: Apple M5 Pro, 18 cores, macOS 26.6.2, `--release` through `cargo bench`. One process, one
+thread, no server running. Three runs, and the medians below.
+
+Two things about the method, because a first version of this got both wrong and review found them.
+Each case cycles through 512 names rather than repeating one, so no single hash bucket or branch
+stays hot. And the map is keyed by the wire bytes of each apex and probed with a byte slice, so a
+lookup allocates nothing: the name goes into a buffer once, and every probe after that is an offset
+and a hash. The first version cloned a `Name` per label, which measured the allocator and made the
+map look three times slower than the walk.
+
+The benchmark also asserts that the two answer the same, for every name it times and for the edges:
+the root, an apex asked for by itself, a name under a served zone, and a name nobody holds. A
+comparison that never checks the replacement agrees is a comparison of two different questions.
+
+`route-internet` is the row that matters. `Policy::route` asks the operator class and then the
+built-in class for a name neither holds, which is every query for the internet. It is measured as
+those two calls rather than worked out from the halves.
+
+| Question, 113 zones, `local_zones` on | Walk     | Map     | Map is       |
+| ------------------------------------- | -------- | ------- | ------------ |
+| `route-internet`, both classes        | 616.1 ns | 83.3 ns | 7.4x faster  |
+| An operator hit                       | 107.2 ns | 25.7 ns | 4.2x faster  |
+| An operator miss                      | 80.0 ns  | 43.2 ns | 1.9x faster  |
+| A built-in hit, a private reverse name | 808.8 ns | 42.2 ns | 19.2x faster |
+| A built-in miss                       | 537.3 ns | 43.1 ns | 12.5x faster |
+
+| Question, 153 zones, at the zone limit | Walk     | Map     | Map is       |
+| -------------------------------------- | -------- | ------- | ------------ |
+| `route-internet`, both classes         | 814.9 ns | 88.1 ns | 9.3x faster  |
+| An operator hit                        | 333.8 ns | 25.9 ns | 12.9x faster |
+| A built-in hit                         | 825.8 ns | 44.4 ns | 18.6x faster |
+
+| Question, 16 zones, `local_zones` off | Walk    | Map     | Map is      |
+| ------------------------------------- | ------- | ------- | ----------- |
+| `route-internet`, both classes        | 92.7 ns | 83.4 ns | 1.1x faster |
+| A built-in hit                        | 52.1 ns | 64.3 ns | slower      |
+| A built-in miss                       | 38.0 ns | 43.1 ns | slower      |
+
+The built-in class is where the cost is, and it is the half a first version of this benchmark never
+measured. It holds 103 zones against an operator's ten. A private reverse
+name is six labels where a forward name is three, so every one of those 103 comparisons is longer. The map does not care
+about either number.
+
+The last table is the honest limit of the case. With `local_zones = false` the set is six zones, the
+walk is 93 ns, and the map is 83 ns. There the index buys nothing, and for a built-in name it loses.
+
+**Index it.** A plain query for an internet name costs 616 ns of zone lookup in the configuration a
+new install runs. At the zone limit it costs 815 ns. The map is 83 ns either way.
+
+At the phase-04 target of 100,000 queries a second that is 6.2 percent of one core today. At the
+limit it is 8.2 percent, against the map's 0.83 percent. The comparison that decides it is in this file: a whole
+`blocklist::decide` over three sources is 371 ns a query. In the default configuration the zone lookup costs 1.7 times the
+whole blocking test that this phase was built around. Nobody noticed, because nobody measured it.
+
+Two things this does not say. A permitted client's plain query calls
+`Policy::route` once and not twice: the recursion gate calls it only for a client that is not allowed
+recursion, so the 616 ns is one route and not two. And the walk is linear in a set whose size is a
+default rather than a floor: `local_zones = false` takes it to six.
+
+Whoever writes the code has one trap to avoid, and it is a bug this repository already fixed once. A
+suffix walk that returns the first apex it finds gives the longest match. The rule is not the longest
+match. An operator's zone at a shorter apex beats a served one at a longer apex
+(`11-first-deploy-safety.md`). `covering_in` asks one class, so for it the first hit of that class is
+right, and the benchmark asserts that. `Zones::covering` asks both in order, and a map version of
+that one walks the whole name and keeps the best. The overlap is reachable. An operator zone at `in-addr.arpa` sits
+above the built-in zone at `10.in-addr.arpa`. Leaving out a served zone whose apex an operator already
+holds does not prevent that.
+
+`Zones::covering` has one caller outside tests, and it is not on the query path: the alias-chain
+validation inside `Zones::new`, which runs once per generation. The query path calls `covering_in`
+twice instead, because a suffix forward sits between the two classes and only the two-call form can
+express that. So both are needed, and one index serves both.
+
 ## The matcher: a sorted buffer against a hash table
 
 Measured 2026-09-14, on work based on commit `91541fa` with that tree dirty. The numbers come

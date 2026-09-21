@@ -213,6 +213,7 @@ A directory of scripts, and one change inside a crate.
 | `ariadne/tests/bench.rs`     | What the fixture and the record block must be true of         |
 | `.github/workflows/bench.yml`| One tiny run, so the load side is not shipped unrun           |
 | `crates/blocklist/benches/`  | The `criterion` benchmark for the matcher                     |
+| `crates/zone/benches/`       | The `criterion` benchmark for the zone lookup                 |
 
 `bench/run.sh` prints the block in the shape `docs/99-reference/benchmarks.md` already uses.
 Recording a run is then a copy rather than a formatting job.
@@ -283,12 +284,16 @@ a hash table and a binary search disagree about.
       its record is in `docs/99-reference/benchmarks.md`.
 - [x] The profile recipe, with the load beside it and a duration that matches the measured window.
       `bench/profile.sh` drives the load itself, so it cannot profile a server answering nothing.
-- [ ] Measure the zone lookup, and decide whether to index it. `Zones::covering_in` walks the whole
-      set, which is 103 built-in zones plus an operator's own, and one query walks it two to four
-      times. A map from an apex to its zone, probed against the suffixes of the query name, walks the
-      name rather than the set. The reverse load is the one that shows it, because a reverse name
-      has more labels than a forward one. `11-first-deploy-safety.md` records why this waits for a
-      number.
+- [x] Measure the zone lookup, and decide whether to index it. `crates/zone/benches/covering.rs` is
+      the measurement, and `docs/99-reference/benchmarks.md` holds it with the decision, which is to
+      index it. It is a `criterion` benchmark rather than a `dnsperf` run, because it is a question
+      about a data structure. The reverse load did show it, and this file had the reason
+      backwards. A reverse name is long, so the walk pays for its labels 103 times over. The map pays
+      once. A plain query costs 616 ns of zone lookup by walking, and 83 ns by the map. The first of
+      those is 1.7 times the whole blocking test. Writing the code is `11-first-deploy-safety.md`'s
+      open task, with the trap named there.
+      Two claims in an earlier version of this were wrong, and review found both. A permitted query
+      routes once rather than twice. And 103 served zones is a default rather than a floor.
 
 ## Testing
 
