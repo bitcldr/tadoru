@@ -50,6 +50,13 @@ pub struct Name<'a> {
 }
 
 impl<'a> Name<'a> {
+    /// The longest a name is on the wire, counting length bytes and the root byte.
+    ///
+    /// RFC 1035 section 2.3.4. Public because a reader that walks a name into a buffer of its own
+    /// needs to size it, and a copy of this number somewhere else is a copy that drifts. The zone
+    /// index in `crates/zone` is the reader this exists for.
+    pub const MAX_WIRE: usize = limit::NAME;
+
     /// The root name, a single zero byte.
     pub fn root() -> Self {
         Self {
@@ -371,6 +378,20 @@ impl<'a> Name<'a> {
     /// Wire length, counting length bytes and the root byte.
     pub fn wire_len(&self) -> usize {
         self.bytes.len()
+    }
+
+    /// The name as it goes on the wire: length-prefixed labels, ending in the root byte.
+    ///
+    /// Decompressed, validated and absolute, which is what this type holds. So a suffix of a name is
+    /// a subslice of this starting at a label boundary, and a reader that walks the suffixes of a
+    /// name needs no buffer of its own.
+    ///
+    /// Case is as it arrived. Two names that differ only in case are the same name (RFC 1035 section
+    /// 2.3.3), so a caller comparing these bytes lowercases them first. [`Name`]'s own `Hash` and
+    /// `PartialEq` do that already, and the zone index in `crates/zone` is the reader this exists for
+    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    pub fn wire(&self) -> &[u8] {
+        &self.bytes
     }
 
     pub fn is_root(&self) -> bool {
