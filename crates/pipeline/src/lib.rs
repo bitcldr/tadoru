@@ -511,11 +511,31 @@ impl Policy {
         Generation::new(running.cache_generation.value().wrapping_add(1))
     }
 
-    /// The forward for this name, and the client that spends its destinations.
+    /// Whether this record's own name is allowed to point at a private address.
     ///
-    /// `None` for a name no suffix covers, which is every name in a revision that writes no
-    /// `[[forward]]`. The two come from one place in the file, so a set and its clients cannot
-    /// drift apart without this answering `None` and the name going to the ordinary list.
+    /// One question: is the forward that covers this name the one that answered? `answering` is the
+    /// suffix of the destination the answer came from, and it is `Some` only where that forward turned
+    /// its protection off. So a match means the answer came from the destination this very name would
+    /// have been asked of, and that destination is one an operator declared answers private addresses.
+    ///
+    /// Everything else follows. A name outside the suffix cannot match, so an answer from anywhere
+    /// else carries no exemption. And `Forwards::for_name` takes the longest match, so a nested
+    /// forward keeps its own names: an unprotected parent for `home.lan` above a child for
+    /// `secure.home.lan` does not cover a name under the child, whatever the child's own setting is.
+    ///
+    /// Two versions of this were wrong, and review found both. Reading the suffix alone exempted a
+    /// name a protected child covered, and the cache kept a private address the child refuses. Adding
+    /// "and the covering forward is unprotected" fixed that one and left another: an unprotected
+    /// parent could still inject a cached address for an unprotected child's names, which is a second
+    /// destination's business (`12-reverse-forwarding.md`).
+    fn exempts(&self, answering: Option<&Name<'_>>, name: &Name<'_>) -> bool {
+        let Some(suffix) = answering else {
+            return false;
+        };
+        self.forward_for(name)
+            .is_some_and(|(forward, _)| forward.suffix() == suffix)
+    }
+
     /// Whether this server leads `name` into this network with no rebinding check on the way.
     ///
     /// The question an alias from outside has to be read against. A zone answer never reaches
@@ -575,6 +595,11 @@ impl Policy {
         LeadsTo::Outside
     }
 
+    /// The forward for this name, and the client that spends its destinations.
+    ///
+    /// `None` for a name no suffix covers, which is every name in a revision that writes no
+    /// `[[forward]]`. The two come from one place in the file, so a set and its clients cannot
+    /// drift apart without this answering `None` and the name going to the ordinary list.
     fn forward_for(&self, name: &Name<'_>) -> Option<(&ariadne_core::Forward, &Arc<Forwarder>)> {
         // The rule lives in `Forwards::for_name`, which is where it is written and tested. This
         // pairs its answer with the client built for that entry.
@@ -797,13 +822,17 @@ struct Forwarder {
     /// SERVFAIL, and a line without it sends an operator to the wrong upstream
     /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
     suffix: Option<Name<'static>>,
-    /// The subtree the rebinding check skips for an answer from this client.
+    /// The suffix this destination is allowed to answer private addresses for.
     ///
-    /// `Some` only where the entry set `rebind_protection = false`, so a forward is as guarded as
-    /// the ordinary list until an operator says otherwise. It is the suffix rather than a flag,
-    /// because the check skips the names of that subtree and still reads every other name in the
-    /// same answer. Review found a flag exempting the whole answer, which let one reply from the
-    /// destination put a private address in the cache under any name at all.
+    /// `Some` only where the entry set `rebind_protection = false`, so a forward is as guarded as the
+    /// ordinary list until an operator says otherwise. It is the suffix rather than a flag, because
+    /// the exemption reaches the names this destination answers for and no further. Review found a
+    /// flag exempting the whole answer, which let one reply put a private address in the cache under
+    /// any name at all.
+    ///
+    /// Not the whole rule, and not the whole subtree either. [`Policy::exempts`] asks whether the
+    /// forward covering a record's own name is this one, so a nested forward keeps its own names
+    /// whatever its setting is.
     exempt: Option<Name<'static>>,
     resolution: Resolution,
     upstreams: Vec<Upstream>,
@@ -2178,9 +2207,10 @@ impl DnsService {
         };
         // The subtree this destination is allowed to answer private addresses for, and `None` for
         // every other query. A `[[forward]]` to a resolver on this network exists to answer those,
-        // and an entry says so with `rebind_protection = false`. The names of that subtree pass and
-        // every other name in the same answer is still read, so one answer cannot carry a private
-        // address for a name nobody forwarded (`12-reverse-forwarding.md`).
+        // and an entry says so with `rebind_protection = false`. `Policy::exempts` is the rule: a
+        // record passes where the forward covering its own name is the one that answered. So one
+        // answer cannot carry a private address for a name nobody forwarded, and a nested forward
+        // keeps its own names (`12-reverse-forwarding.md`).
         // An alias into this network, checked before an address. The address check reads the rdata of
         // each record for one that points inside, and the rdata of a CNAME holds a name. So
         // `evil.example CNAME nas.home.arpa` carries no address and passes it, the client asks for
@@ -2212,12 +2242,11 @@ impl DnsService {
             .increment(1);
             return Rebound::Refused(Answer::code(Rcode::SERVFAIL));
         }
-        let Some((record, address)) = rebinding.inside(
-            &request.question,
-            reach,
-            &answer.records,
-            forwarder.exempt.as_ref(),
-        ) else {
+        let Some((record, address)) =
+            rebinding.inside(&request.question, reach, &answer.records, |name| {
+                policy.exempts(forwarder.exempt.as_ref(), name)
+            })
+        else {
             return Rebound::Ordinary;
         };
         if rebinding.allows(&request.question.name) {
@@ -2849,10 +2878,10 @@ enum Cut {
 /// address inside an SVCB or HTTPS hint is a gap this shares with the address rule, and it is a task
 /// of its own.
 ///
-/// An alias whose owner is inside the destination's exempt suffix is skipped, which is the same rule
-/// the address check uses. A `[[forward]]` to a router exists to answer the names of its own suffix,
-/// and a rewrite between two of them is that router's business. One from a name outside the suffix
-/// into it is not, and it is read (`12-reverse-forwarding.md`).
+/// A rewrite the exemption covers is skipped, which is [`Policy::exempts`] and the same rule the
+/// address check reads. A `[[forward]]` to a router exists to answer the names of its own suffix, and
+/// a rewrite between two of them is that router's business. One owned by a name that forward does not
+/// answer for is not, and it is read (`12-reverse-forwarding.md`).
 ///
 /// Every record of the answer, rather than the chain the question walked. A chain walk that stopped
 /// early leaves a record no rule was read against, and the rewrite can be exactly that record.
@@ -2869,11 +2898,11 @@ fn alias_inside<'a>(
         return None;
     }
     answer.records.iter().find_map(|record| {
-        if forwarder
-            .exempt
-            .as_ref()
-            .is_some_and(|suffix| record.name.is_subdomain_of(suffix))
-        {
+        // The type first, because most records in an answer are not a rewrite, and both tests after
+        // this one walk something. Review found this the other way round.
+        let rewrites =
+            matches!(&record.rdata, RData::Cname(_)) || record.record_type() == RecordType::DNAME;
+        if !rewrites || policy.exempts(forwarder.exempt.as_ref(), &record.name) {
             return None;
         }
         match &record.rdata {
@@ -8238,6 +8267,192 @@ mod tests {
             }
         });
         (local, asked)
+    }
+
+    /// A destination that answers an alias into `into`, and the private address behind it.
+    ///
+    /// It counts what it was asked, because a test that expects SERVFAIL passes on a destination that
+    /// answered nothing at all. Review found the first version of the test below able to do that.
+    async fn injecting_router(into: &'static str) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = socket.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.answers.push(Record {
+                    name: query.questions[0].name.clone().into_owned(),
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::Cname(name_of(into)),
+                });
+                reply.answers.push(Record {
+                    name: name_of(into),
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::A([192, 168, 1, 9].into()),
+                });
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        (local, asked)
+    }
+
+    /// An unprotected parent forward exempts its own names and no nested forward's names.
+    ///
+    /// The exemption is for the destination a name would be asked of. `home.lan` goes to a router with
+    /// `rebind_protection = false`, and a nested forward sends part of that subtree somewhere else. A
+    /// query inside the parent's own names is answered by the parent, and that answer carries a record
+    /// for a name the nested forward covers.
+    ///
+    /// Both settings of the child are here, because the first fix only closed one of them. A protected
+    /// child obviously refuses. An unprotected child is the subtler case: it answers private addresses
+    /// too, but for its own destination, and the parent has no business filling the cache for it.
+    ///
+    /// Each case counts the parent's queries, because SERVFAIL is also what a destination that never
+    /// answered gives.
+    #[tokio::test]
+    async fn an_unprotected_parent_exempts_only_the_names_it_answers_for() {
+        let elsewhere = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
+
+        for protected in [true, false] {
+            let (parent, asked) = injecting_router("vault.secure.home.lan").await;
+            let child = match protected {
+                true => forward_to("secure.home.lan", elsewhere),
+                false => forward_to_router("secure.home.lan", elsewhere),
+            };
+            let service = forwarding_suffixes(
+                zoned(),
+                vec![forward_to_router("home.lan", parent), child],
+                Vec::new(),
+            );
+
+            let message = answer_from(
+                &service,
+                &query_for(&wire_of("nas.home.lan"), RecordType::A),
+            )
+            .await;
+            assert_eq!(
+                asked.load(Ordering::Relaxed),
+                1,
+                "the parent was not the destination asked, so this proves nothing"
+            );
+            assert_eq!(
+                message.rcode(),
+                Rcode::SERVFAIL,
+                "the parent exempted a name a nested forward covers, protected {protected}"
+            );
+        }
+    }
+
+    /// The same, for a rewrite owned by the nested forward's own names.
+    ///
+    /// The test above puts the CNAME's owner under the parent, so the alias rule reads it through the
+    /// address at the end of the chain. Here the owner is under the child, which is the record the
+    /// exemption used to skip outright. Review found the gap.
+    #[tokio::test]
+    async fn an_unprotected_parent_cannot_rewrite_a_nested_forwards_own_name() {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let parent = socket.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                // The chain leaves the parent's own names at the first hop, so every record after it
+                // is owned by a name the child covers.
+                reply.answers.push(Record {
+                    name: query.questions[0].name.clone().into_owned(),
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::Cname(name_of("door.secure.home.lan")),
+                });
+                reply.answers.push(Record {
+                    name: name_of("door.secure.home.lan"),
+                    class: Class::IN,
+                    ttl: Ttl::new(300).unwrap(),
+                    rdata: RData::Cname(name_of("nas.example.test")),
+                });
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+
+        let elsewhere = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let service = forwarding_suffixes(
+            zoned(),
+            vec![
+                forward_to_router("home.lan", parent),
+                forward_to_router("secure.home.lan", elsewhere),
+            ],
+            Vec::new(),
+        );
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("nas.home.lan"), RecordType::A),
+        )
+        .await;
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "the parent was not asked");
+        assert_eq!(
+            message.rcode(),
+            Rcode::SERVFAIL,
+            "a record owned by a nested forward's name was exempted by the parent"
+        );
+    }
+
+    /// A nested forward takes nothing away from the parent's own names.
+    ///
+    /// The two tests above pass on a rule that exempts nothing at all, so this is the other half. The
+    /// parent still answers private addresses for the names it covers, which is the whole reason the
+    /// exemption exists.
+    #[tokio::test]
+    async fn a_nested_forward_leaves_the_parents_own_names_exempt() {
+        let (router, asked) = counting_router([192, 168, 1, 42]).await;
+        let elsewhere = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let service = forwarding_suffixes(
+            zoned(),
+            vec![
+                forward_to_router("home.lan", router),
+                forward_to("secure.home.lan", elsewhere),
+            ],
+            Vec::new(),
+        );
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("nas.home.lan"), RecordType::A),
+        )
+        .await;
+        assert_eq!(
+            message.rcode(),
+            Rcode::NOERROR,
+            "the nested forward took the exemption away from the parent's own names"
+        );
+        assert_eq!(message.answers[0].rdata, RData::A([192, 168, 1, 42].into()));
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
     }
 
     /// A router's own alias between two of its names is served, and one from outside into them is not.
