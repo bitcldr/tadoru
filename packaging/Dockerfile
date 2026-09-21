@@ -1,0 +1,61 @@
+# The container image, built in two stages so the final one holds the binary and nothing else.
+#
+# See docs/04-blocking-and-first-deploy/13-packaging-basics.md. Read what that file says about the
+# listener before you run this. The default is 127.0.0.1:5300, and a published port on a bridge
+# network cannot reach loopback inside the container. Host networking is the deployment that works
+# today, and manual/install.md says what it costs.
+
+FROM rust:1-bookworm AS build
+WORKDIR /src
+COPY . .
+# `--locked` so the image builds the dependency versions this repository tested, rather than
+# whatever is newest on the day somebody builds it.
+RUN cargo build --release --locked --bin ariadne
+# Two directories, made here because the final stage has no shell to make them with. The `COPY`
+# lines below carry them across with their owner.
+#
+# Without the first one the volume belongs to root, uid 65532 cannot write in it, and the first
+# start stops at `/data/config/bootstrap.toml: Permission denied (os error 13)`. Found by running
+# the image.
+RUN mkdir -p /seed/data /seed/run/ariadne
+
+FROM gcr.io/distroless/cc-debian12
+# `cc` rather than `scratch`, because the binary links the system C library for name resolution and
+# time. A static musl build fits `scratch` and changes how the allocator behaves, which is a
+# measurement for the benchmark harness rather than a default.
+COPY --from=build /src/target/release/ariadne /usr/bin/ariadne
+
+# One volume, holding the config root and the state root. `--data-dir /data` is the shorthand the
+# storage layout defines for exactly this: /data/config and /data/state.
+#
+# A bind mount from the host replaces this ownership with the host directory's own. Run
+# `chown -R 65532:65532` on that directory first, or the start fails the same way.
+COPY --from=build --chown=65532:65532 /seed/data /data
+VOLUME ["/data"]
+
+# The runtime directory, which holds the management socket that `ariadne health` reads. It is the
+# Linux default, so no flag names it, and shipping it owned by 65532 is what lets an unprivileged
+# user have it. The server creates a runtime directory that is not there, and uid 65532 cannot
+# create one under /run.
+#
+# It stays out of the volume for two reasons. A socket is not data, so it has no business surviving
+# the container that made it. And a bind mount is often a filesystem that cannot hold a socket at
+# all: a mount from macOS answers `the management API failed: Invalid argument (os error 22)`. The
+# container's own layer holds one anywhere. Found by running the image.
+COPY --from=build --chown=65532:65532 /seed/run/ariadne /run/ariadne
+
+# A number rather than a name, because this image holds no /etc/passwd worth reading. 65532 is the
+# `nonroot` user of the distroless images.
+USER 65532:65532
+
+# No EXPOSE. The default listener is 127.0.0.1:5300, so `EXPOSE 53` would make `docker run -P`
+# publish a port with nothing behind it. Host networking ignores EXPOSE either way. A line here
+# belongs with the container listener, which is still an open task.
+
+ENTRYPOINT ["/usr/bin/ariadne"]
+CMD ["--data-dir", "/data"]
+
+# The command is in the image, so this needs no shell and no curl. Distroless has neither. It reads
+# the default runtime directory, which is the one the server binds above.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s \
+  CMD ["/usr/bin/ariadne", "health"]

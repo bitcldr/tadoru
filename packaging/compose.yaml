@@ -1,0 +1,60 @@
+# An example compose file. Copy it, read the three notes, and change the volume path.
+#
+# Run it from this directory, because compose resolves every relative path in here against this
+# file rather than against where you stand.
+#
+# See docs/04-blocking-and-first-deploy/13-packaging-basics.md.
+
+services:
+  ariadne:
+    # Built from the checkout, because there is no published image yet. `context: ..` is the
+    # repository root, one directory up from this file, and the Dockerfile is named from there.
+    build:
+      context: ..
+      dockerfile: packaging/Dockerfile
+    # When there is a release, this replaces the block above:
+    # image: ghcr.io/bitcldr/ariadne:latest
+
+    # Host networking, because a bridge network does not answer yet. The server listens on
+    # 127.0.0.1:5300 until you name an address, and a published port cannot reach loopback inside
+    # the container. On the host's network namespace that same default answers on the host's own
+    # loopback. Name the host's address in data/config/node.toml to answer the rest of the network.
+    #
+    # What this gives up is the network namespace. The container sees every interface of the host.
+    network_mode: host
+
+    # The right to bind port 53, and nothing else. The server starts unprivileged and never drops
+    # privileges. The capability alone changes no port: `listen` in data/config/node.toml is what
+    # says 53. Leave this out while that setting names a port above 1024, because then it does
+    # nothing.
+    cap_add:
+      - NET_BIND_SERVICE
+
+    # One directory, holding the config root at data/config and the state root at data/state. It is
+    # `packaging/data` on disk, because compose reads this path from this file's own directory.
+    #
+    # Run `mkdir -p data && sudo chown -R 65532:65532 data` here before the first start. The image
+    # runs as uid 65532, a bind mount keeps the host directory's owner, and a directory this user
+    # cannot write stops the start at
+    # `/data/config/bootstrap.toml: Permission denied (os error 13)`.
+    volumes:
+      - ./data:/data
+
+    # What brings it back after a power cut. Without this, a reboot leaves the container stopped.
+    restart: unless-stopped
+
+    # The image already declares a health check that reads the management socket. This overrides the
+    # timing only, and keeps the command the image holds. `docker compose ps` shows what it said.
+    healthcheck:
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+
+# The bridge form, for when the container can name its own address. It does not answer today, and
+# the design file says which of two pieces of work fixes that. Both ports are here because a
+# resolver needs TCP as well as UDP: an answer over 512 bytes tells the client to ask again over
+# TCP, and a client that cannot reach TCP then gets nothing.
+#
+#    ports:
+#      - "53:5300/udp"
+#      - "53:5300/tcp"

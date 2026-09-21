@@ -1,0 +1,55 @@
+name: Scheduled multi-architecture image
+
+# The image for amd64 and arm64 from one build. `packaging.yml` builds the runner's own architecture
+# on every push and runs the image, which is the fast half. This is the slow half: the arm64 build
+# runs under emulation, so it compiles the whole workspace at emulated speed and takes the best part
+# of an hour.
+#
+# The arm64 image is the one that matters most, because the machine this runs on at home is often a
+# Raspberry Pi. It still runs nightly rather than on a push, so nobody waits an hour for a commit
+# that changed a comment.
+#
+# Nothing is pushed anywhere. There is no registry and no release yet, and phase 16 owns both. What
+# this job proves is that both architectures compile and that the arm64 binary starts.
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+jobs:
+  both-architectures:
+    name: amd64 and arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      # The emulator the arm64 build runs under.
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build both
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packaging/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # A build that compiles is not a build that runs. This loads the arm64 image alone and asks the
+      # binary for its version, which fails on a wrong architecture or a missing shared library.
+      - name: The arm64 image runs
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packaging/Dockerfile
+          platforms: linux/arm64
+          load: true
+          tags: ariadne:arm64
+          cache-from: type=gha
+
+      - name: Ask the arm64 binary for its version
+        run: docker run --rm --platform linux/arm64 ariadne:arm64 --version

@@ -1118,3 +1118,35 @@ Decided 2026-09-20, with the packaging of phase 04.
     an unprivileged port. Review found the draft implying otherwise. The capability is for a bare
     systemd install, and for a container an operator runs on port 53 itself.
   - Nothing in the crates changes for the unit or the image, which is the point of both.
+
+## ADR-036: The container's runtime directory is on the image, not in the data volume (supersedes part of ADR-025)
+
+Decided 2026-09-20, after the image was run rather than only written.
+
+- **Context:** ADR-025 ends with a sentence about packaging: "the packaging in phase 04 keeps the
+  socket beside the state root". `13-packaging-basics.md` then wrote `--runtime-dir /data/run`, which
+  is the state root's volume. That sentence answers one worry: a second container that mounts the
+  runtime directory without the state root. Such a container reaches the socket. The socket is a
+  write path an offline command cannot take, because offline needs the state root's lock.
+- **Decision:** the image ships `/run/ariadne` owned by uid 65532, and no flag names it. It is the
+  compiled-in Linux default (`crates/config/src/roots.rs`), so the image and the unit agree. The data
+  volume holds the config root and the state root, and nothing else.
+- **Why it is safer rather than looser:** a directory on the container's own layer cannot be mounted
+  by a second container at all. A directory inside a named volume can. So this tightens the case
+  ADR-025 was written about. The sentence it supersedes described the arrangement with the larger
+  attack surface.
+- **Why it is also the working arrangement:** two failures made the first version unusable. A
+  `VOLUME` nothing creates belongs to root. Uid 65532 cannot write, and the first start stopped at
+  `/data/config/bootstrap.toml: Permission denied (os error 13)`. Distroless has no shell, so the
+  build stage makes the directories and `COPY --chown` carries them across. And a bind mount is often
+  a filesystem that cannot hold a unix socket. A mount from macOS answers `the management API failed:
+  Invalid argument (os error 22)`. That is a server which serves DNS and refuses every management
+  command.
+- **Consequences:**
+  - A socket does not survive the container that made it, which is right for a thing that is not
+    data. A restart reuses the container layer, so the file is still there, and the server takes the
+    name back because nothing answers on it.
+  - A deployment that replaces `/run` with its own mount has to make that mount writable by uid
+    65532. Nothing ships such an arrangement.
+  - ADR-025's peer-credential check is untouched. Which uid can call is the same question wherever
+    the socket lives.
