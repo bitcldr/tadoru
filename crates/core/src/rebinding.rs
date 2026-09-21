@@ -97,21 +97,29 @@ impl Rebinding {
     /// The record's class is not read. An address record outside class IN is a record no resolver
     /// has a use for, and refusing an answer that carries one costs nothing.
     ///
-    /// `exempt` is a suffix whose own names are allowed to point inside, and `None` where there is
-    /// none. A suffix an operator forwards to a resolver on this network is one: the forward exists
-    /// to answer private addresses for the names that resolver handed out. It reaches one subtree
-    /// and no further. A record for a name outside the suffix is still refused, so one answer
-    /// cannot carry a private address for a name the destination was not asked about, and the cache
-    /// cannot then hand that record to a query nobody forwarded
-    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). Review found the first draft
-    /// exempting the whole answer.
+    /// `exempt` decides, per record, whether that name is allowed to point inside. It answers `false`
+    /// for every name on an ordinary server.
+    ///
+    /// A suffix an operator forwards to a resolver on this network is the case it exists for: the
+    /// forward is there to answer private addresses for the names that resolver handed out. A record
+    /// for a name the exemption does not cover is still refused, so one answer cannot carry a private
+    /// address for a name the destination was not asked about, and the cache cannot then hand that
+    /// record to a query nobody forwarded (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    /// Review found the first draft exempting the whole answer.
+    ///
+    /// A predicate rather than the suffix itself, because the answer needs a fact this crate does not
+    /// hold. Two nested forwards can disagree: an unprotected parent for `home.lan` above a protected
+    /// child for `secure.home.lan`. Reading the parent's suffix alone exempted a record under the
+    /// child, which the child would have refused, and the cache kept it. Only a caller that holds the
+    /// forwards can say which one covers a record's own name, and this crate holds none. Review of
+    /// the alias rule in `11-first-deploy-safety.md` found it.
     #[must_use]
     pub fn inside<'a>(
         &self,
         question: &Question<'_>,
         reach: Reach<'_>,
         records: &'a [Record<'a>],
-        exempt: Option<&Name<'_>>,
+        exempt: impl Fn(&Name<'_>) -> bool,
     ) -> Option<(&'a Record<'a>, IpAddr)> {
         if !self.on {
             return None;
@@ -122,7 +130,7 @@ impl Rebinding {
             {
                 return None;
             }
-            if exempt.is_some_and(|suffix| record.name.is_subdomain_of(suffix)) {
+            if exempt(&record.name) {
                 return None;
             }
             let address = address_of(&record.rdata)?;
@@ -354,7 +362,7 @@ mod tests {
         let question = question("tracker.example.com", RecordType::A);
         let records = vec![record("tracker.example.com", address("192.168.1.1"))];
         let (found, inside) = rebinding
-            .inside(&question, Reach::Walked(&[]), &records, None)
+            .inside(&question, Reach::Walked(&[]), &records, |_| false)
             .expect("the answer points inside");
         assert_eq!(found.rdata, address("192.168.1.1"));
         assert_eq!(inside, "192.168.1.1".parse::<IpAddr>().expect("an address"));
@@ -377,14 +385,15 @@ mod tests {
         let records = vec![record("tablet.home.lan", address("192.168.1.42"))];
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, Some(&suffix))
+                .inside(&question, Reach::Walked(&[]), &records, |name| name
+                    .is_subdomain_of(&suffix))
                 .is_none(),
             "the suffix is what the forward is for"
         );
         // The same answer with no exemption is refused, so the exemption is what let it through.
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, None)
+                .inside(&question, Reach::Walked(&[]), &records, |_| false)
                 .is_some()
         );
 
@@ -394,7 +403,9 @@ mod tests {
         let reached = [&target];
         let records = vec![record("evil.example.com", address("192.168.1.1"))];
         let (found, _) = rebinding
-            .inside(&question, Reach::Walked(&reached), &records, Some(&suffix))
+            .inside(&question, Reach::Walked(&reached), &records, |name| {
+                name.is_subdomain_of(&suffix)
+            })
             .expect("a name outside the suffix is still refused");
         assert_eq!(found.name, target);
     }
@@ -413,7 +424,7 @@ mod tests {
         ];
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, None)
+                .inside(&question, Reach::Walked(&[]), &records, |_| false)
                 .is_none()
         );
     }
@@ -426,7 +437,7 @@ mod tests {
         let target = name("internal.example.net");
         let records = vec![record("internal.example.net", address("10.0.0.5"))];
         let (found, _) = rebinding
-            .inside(&question, Reach::Walked(&[&target]), &records, None)
+            .inside(&question, Reach::Walked(&[&target]), &records, |_| false)
             .expect("the chain ends inside");
         assert_eq!(found.name, target);
     }
@@ -442,12 +453,12 @@ mod tests {
         let records = vec![record("past.the.walk.example.net", address("10.0.0.5"))];
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, None)
+                .inside(&question, Reach::Walked(&[]), &records, |_| false)
                 .is_none(),
             "the walk reached nothing, so this record belongs to no chain it read"
         );
         let (found, _) = rebinding
-            .inside(&question, Reach::Unknown, &records, None)
+            .inside(&question, Reach::Unknown, &records, |_| false)
             .expect("an unknown chain reads every record");
         assert_eq!(found.name, name("past.the.walk.example.net"));
     }
@@ -460,7 +471,7 @@ mod tests {
         let records = vec![record("tracker.example.com", address("192.168.1.1"))];
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, None)
+                .inside(&question, Reach::Walked(&[]), &records, |_| false)
                 .is_none()
         );
     }
@@ -494,7 +505,7 @@ mod tests {
         let records = vec![record("nas.example.com", address("192.168.1.5"))];
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, None)
+                .inside(&question, Reach::Walked(&[]), &records, |_| false)
                 .is_some()
         );
     }
@@ -510,13 +521,13 @@ mod tests {
         let text = question("www.example.com", RecordType::TXT);
         assert!(
             rebinding
-                .inside(&text, Reach::Walked(&[]), &records, None)
+                .inside(&text, Reach::Walked(&[]), &records, |_| false)
                 .is_none()
         );
         let addresses = question("www.example.com", RecordType::A);
         assert!(
             rebinding
-                .inside(&addresses, Reach::Walked(&[]), &records, None)
+                .inside(&addresses, Reach::Walked(&[]), &records, |_| false)
                 .is_some(),
             "the question that asks for the address gets the check"
         );
@@ -530,7 +541,7 @@ mod tests {
         let records = vec![record("www.example.com", address("fd00::1"))];
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, None)
+                .inside(&question, Reach::Walked(&[]), &records, |_| false)
                 .is_some()
         );
     }
@@ -546,7 +557,7 @@ mod tests {
         )];
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, None)
+                .inside(&question, Reach::Walked(&[]), &records, |_| false)
                 .is_none()
         );
     }

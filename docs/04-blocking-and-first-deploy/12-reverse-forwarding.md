@@ -181,8 +181,23 @@ and nothing checked.
 
 What is built has two parts. `rebind_protection` is a key per forward, `true` unless the entry says
 otherwise, so a forward is as guarded as the ordinary upstream list by default. And the exemption is
-the suffix rather than the answer: `Rebinding::inside` takes the subtree to skip, and every name
-outside it in the same answer is still read.
+per record rather than per answer, so every name the exemption does not cover in the same answer is
+still read.
+
+One question decides whether a record's name is covered: is the forward that covers that name the one
+that answered? A match means the answer came from the destination that name goes to. And an
+operator declared that destination answers private addresses. A name outside the
+suffix cannot match, so an answer from anywhere else carries no exemption. And `Forwards::for_name`
+takes the longest match, so a nested forward keeps its own names whatever its own setting is.
+
+Two narrower versions of that were wrong, and review found both. A suffix test alone exempted a name a
+protected child covered, and the cache kept a private address the child refuses. Adding "and the
+covering forward is unprotected" closed that and left a second. An unprotected parent still put a
+cached address under an unprotected child's names, which is another destination's business.
+
+So `Rebinding::inside` takes a predicate rather than a subtree. The answer needs a fact `core` does
+not hold, because it has no forwards. `Policy::exempts` in `pipeline` is the rule, and the alias rule
+of `11-first-deploy-safety.md` reads the same one.
 
 The cost is a second line in the common case. A forward to a router needs `rebind_protection =
 false` beside it, or every name under the suffix answers SERVFAIL. That is a loud failure with a log
@@ -297,8 +312,9 @@ target's own suffix names, rather than to the ordinary list. The first draft ask
 
 `Forwarder` gains two names. `suffix` is what a log line says. A router that stops answering makes
 every name under its suffix SERVFAIL, and a line without the suffix sends an operator to the wrong
-upstream. `exempt` is the subtree the rebinding check skips, and it is set only where the entry asked
-for that.
+upstream. `exempt` is the subtree an answer from this destination is read
+against, and it is set only where the entry asked for that. It is half of the rule rather than the
+rule: `Policy::exempts` also asks which forward covers each record's own name.
 
 Each entry is stored beside the client built for it, rather than in a second list read by the same
 index. Review found the pair able to drift apart without a sound.
@@ -377,15 +393,19 @@ missing.
 - [x] `Origin` on a zone, so the set says which zones an operator wrote and which this build
       serves. `Zones::covering_in` asks for one class, and `Zones::covering` reads the class before
       the apex length.
-- [ ] The rebinding exemption asked per record rather than per destination. `Rebinding::inside` skips
-      a record whose owner is under the exempt suffix, and the exempt suffix is the one the answering
-      forward names. Two nested forwards with different settings then disagree. An unprotected parent
-      for `home.lan` exempts a record for a name under a protected child for `secure.home.lan`. The
-      cache then keeps it for a query the child reads. Reaching it needs a hostile or a
-      broken parent destination, because `Forwards::for_name` sends a query for the child's names to
-      the child. The fix is to ask which forward covers each record's own name, which `core` cannot
-      do: it holds no forwards. So the exemption moves to the caller in `pipeline`, or `inside` takes
-      a predicate. Review of `11-first-deploy-safety.md`'s alias rule found it.
+- [x] The rebinding exemption asked per record rather than per destination. One question now: is the
+      forward that covers a record's own name the one that answered? Then the answer came from the
+      destination that name goes to, and an operator declared that destination answers private
+      addresses. A nested forward keeps its own names, because `Forwards::for_name`
+      takes the longest match.
+      `Rebinding::inside` takes a predicate rather than a suffix, because the answer needs a fact
+      `core` does not hold: it has no forwards. `Policy::exempts` is the rule, and the alias rule of
+      `11-first-deploy-safety.md` reads the same one.
+      Two narrower versions were wrong and review found both. A suffix test alone exempted a name a
+      protected child covered. Adding "and the covering forward is unprotected" left an unprotected
+      parent able to fill the cache for an unprotected child's names. Three tests hold it. The protected child and the unprotected one.
+      A rewrite owned by the child's own name. And the parent's own names still exempt, because the
+      first two pass on a rule that exempts nothing.
 - [ ] `[[forward]]` through the JSON body of `PATCH /api/server`, which needs that body to write a
       table. Every array of tables is file text today, so this is one change for seven settings and
       not this feature's own. `03-config-store-and-api/09-http-api.md` owns the shape of that body, and

@@ -233,10 +233,11 @@ three answers of this crate's own tests.
 
 Two edges follow from the same reasoning. A query for the CNAME record itself is answered. The chain is not
 followed and nothing connects to an alias (RFC 1034 section 4.3.2), which is the rule the address
-check already reads. And a router's own alias between two names of its forwarded
-suffix is served, because that suffix is what `rebind_protection = false` exempts. An alias from a
-name outside the suffix into it is not exempt. So one answer cannot carry an alias for a name nobody
-forwarded (`12-reverse-forwarding.md`).
+check already reads. And a router's own alias between two names it answers for is
+served, because that is what `rebind_protection = false` exempts. An alias owned by a name that router
+does not answer for is not exempt, and `Policy::exempts` is the one rule both checks read. So one
+answer cannot carry an alias for a name nobody forwarded there
+(`12-reverse-forwarding.md`).
 
 `ariadne_core::points_inside` is public for this, so the two halves of one protection cannot disagree
 about what inside means. A second copy of the ranges is a second copy that drifts.
