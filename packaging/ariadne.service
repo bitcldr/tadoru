@@ -1,0 +1,72 @@
+# The systemd unit. Install it at /etc/systemd/system/ariadne.service, or let
+# packaging/install.sh do it.
+#
+# See docs/04-blocking-and-first-deploy/13-packaging-basics.md for the reasoning behind the
+# privilege lines and the two writable roots.
+
+[Unit]
+Description=Ariadne DNS and DHCP server
+Documentation=https://github.com/bitcldr/ariadne
+# A listener on a fixed address needs that address to exist. This server refuses a wildcard, so
+# there is no listener that needs no address.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ariadne
+Group=ariadne
+# No roots on the command line. The compiled-in defaults for Linux are /etc/ariadne,
+# /var/lib/ariadne and /run/ariadne, which are the ones this unit creates and allows.
+ExecStart=/usr/bin/ariadne
+Restart=on-failure
+RestartSec=2s
+
+# Port 53 without root. The binary starts unprivileged and never drops privileges: this one
+# capability is the whole right it needs, and it is the right to bind a privileged port.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+# AF_INET and AF_INET6 for DNS, AF_UNIX for the management socket. AF_NETLINK is the one nothing
+# obvious asks for: a blocklist fetch resolves the name of a list server through the system C
+# library, and that library reads the local addresses over a netlink socket to sort what it
+# returns. Blocking the family leaves it guessing at a step nothing in this server can see. The
+# capability set above leaves the process unable to change anything it reads there, so allowing
+# it costs little.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+# Both roots, because the config root is written rather than only read. The config manager
+# projects the running generation into it, and it picks a hand edit up from it. A unit that
+# leaves /etc/ariadne read-only breaks the write path on the first change.
+#
+# Do not replace these with ConfigurationDirectory= and StateDirectory=. systemd mounts a
+# ConfigurationDirectory read-only for the service, which is the failure this comment prevents.
+ReadWritePaths=/etc/ariadne /var/lib/ariadne
+
+# bootstrap.toml names the state root and the runtime root, and it belongs to root at 0644 so the
+# service reads it and does not write it. The file's own mode is not enough: the service owns the
+# directory around it, so it can unlink the file and put its own there. This mount makes the file
+# read-only whatever the directory allows. The leading `-` is for the usual case, which is no
+# bootstrap.toml at all.
+ReadOnlyPaths=-/etc/ariadne/bootstrap.toml
+
+# /run/ariadne, made at every start and removed at every stop. The management socket lives here
+# at mode 0660, and the group that reaches it is this unit's group.
+RuntimeDirectory=ariadne
+RuntimeDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

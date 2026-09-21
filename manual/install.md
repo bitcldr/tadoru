@@ -1,8 +1,16 @@
 # Install and run
 
-Build it with `cargo`, run the binary, and it writes its own configuration on the first
-start. There is no release binary and no package yet, so a build from source is the only
-way in.
+Three ways in, and all three build the binary first. There is no release binary and no package
+yet.
+
+| Way              | Pick it when                                                       |
+| ---------------- | ------------------------------------------------------------------ |
+| A container      | You already run containers, and you want one file to keep          |
+| The systemd unit | This machine is a Linux server, and the server must survive a boot |
+| From a checkout  | You are trying it out, or changing it                              |
+
+The container and the unit both keep the server running after a power cut. A checkout does not:
+it dies with the terminal.
 
 ## What you need
 
@@ -23,7 +31,117 @@ checkout that is `./target/release/ariadne`, or put it on your path once:
 export PATH="$PWD/target/release:$PATH"
 ```
 
-## The first start
+## A container
+
+Build the image from a checkout, make the directory it writes to, and start it:
+
+```bash
+docker build -f packaging/Dockerfile -t ariadne:local .
+mkdir -p data
+sudo chown -R 65532:65532 data
+docker run -d --name ariadne --restart unless-stopped \
+  --network host -v ./data:/data ariadne:local
+```
+
+Four things in that command need the reason said.
+
+The image runs as user 65532, which is why you own the directory to that number first. A bind
+mount keeps the host directory's owner. A directory the container cannot write stops the first
+start at `/data/config/bootstrap.toml: Permission denied (os error 13)`.
+
+One directory holds everything you keep: `data/config` is the config root and `data/state` is
+the state root. The management socket is not in there, because a socket is not something to keep.
+
+`--restart unless-stopped` is what brings the server back after a reboot. Without it a power cut
+leaves the container stopped, and nothing says so until somebody asks a name.
+
+`--network host` is the part to think about. The server listens on `127.0.0.1:5300` until you
+name an address, and a published port cannot reach loopback inside a container. On the host's
+network namespace that same default answers on the host's own loopback. Name the host's address
+in `data/config/node.toml` to answer the rest of your network. What you give up is the
+network namespace: the container sees every interface of the host. A bridge network with
+`-p 53:5300` does not answer yet.
+
+To answer on port 53, change two things. Name port 53 in `listen`, and add the capability that
+lets an unprivileged process bind it. The capability on its own changes no port.
+
+```bash
+sudo sed -i 's/^# *listen = .*/listen = ["127.0.0.1:53"]/' data/config/node.toml
+docker rm -f ariadne
+docker run -d --name ariadne --restart unless-stopped \
+  --network host --cap-add NET_BIND_SERVICE -v ./data:/data ariadne:local
+```
+
+The `docker rm -f` is there because the name is taken by the container you already started. That
+capability is the right to bind a privileged port, and it is the only privilege the server takes.
+It never runs as root. While `listen` names a port above 1024, leave the flag out.
+
+`packaging/compose.yaml` is the same thing as a compose file. Run it from the `packaging`
+directory, because compose reads its relative paths from where that file is. The image also
+declares its own health check, so `docker ps` says healthy or unhealthy without you asking.
+
+```bash
+docker exec ariadne /usr/bin/ariadne health
+```
+
+The first start also writes a one-time setup token, because nobody can use the management API
+yet. It is in the directory you mounted, and "The first start" below says what it is for.
+
+```bash
+sudo cat data/state/setup-token
+```
+
+## The systemd unit
+
+`packaging/install.sh` creates the service account, both roots, and the unit. It does not start
+the service, because the first start writes files and mints a token you have to read.
+
+```bash
+cargo build --release
+sudo ./packaging/install.sh --binary target/release/ariadne
+sudo systemctl enable ariadne
+sudo systemctl start ariadne
+sudo ariadne health
+```
+
+The service runs as the `ariadne` account and never as root. It gets one capability,
+`CAP_NET_BIND_SERVICE`, which is the right to bind port 53. The rest of the filesystem is
+read-only to it. It writes three places: `/etc/ariadne`, `/var/lib/ariadne`, and its own
+`/run/ariadne`. That last one holds the management socket and goes away with the service. It also
+gets a private `/tmp` that no other process sees.
+
+One file inside the config root stays read-only even to the service: `bootstrap.toml`, which
+names the other two roots. It belongs to root, and only you change it.
+
+Running the script twice is safe, and it is not a no-op. It makes the account and the two roots
+only where they are absent, and an existing root keeps its own owner and mode. It always replaces
+the binary and the unit, which is what makes it the upgrade path. After an upgrade, run `sudo
+systemctl restart ariadne`. A running service keeps the old binary until it stops.
+
+`journalctl -u ariadne` is the log. `systemctl status ariadne` says whether it is running, and
+`ariadne health` says whether it is serving. The two answer different questions: a process that
+is up and a server that answers are not the same thing.
+
+### When there is a release
+
+There is no release yet, so the two ways above build the binary. A release will be a tarball and
+a checksum, and installing it will be four steps:
+
+```bash
+curl -fsSLO https://example.invalid/ariadne-linux-amd64.tar.gz
+curl -fsSLO https://example.invalid/ariadne-linux-amd64.tar.gz.sha256
+sha256sum -c ariadne-linux-amd64.tar.gz.sha256
+tar xzf ariadne-linux-amd64.tar.gz && sudo ./install.sh
+```
+
+There is no one-line `curl | sh` form and there will not be one. A script piped from a URL runs
+whatever answers that URL at that moment. You cannot read it first, and no checksum says you got
+what the project published. The third step above is the one that form skips.
+
+## From a checkout
+
+Run the binary and name a directory for it to write. Nothing else is installed, and deleting
+that directory undoes the whole thing.
 
 ```bash
 ariadne --data-dir ./data --runtime-dir ./data/run
@@ -32,6 +150,10 @@ ariadne --data-dir ./data --runtime-dir ./data/run
 The server runs in the foreground and holds the terminal. Open a second terminal for the
 commands below. To stop the server, press Ctrl-C in its own terminal.
 
+## The first start
+
+This part is the same whichever of the three ways you took.
+
 The first start writes the configuration files, adopts them as revision 1, and serves. A
 start after that reads them and changes nothing. Every setting is in the files, commented
 out at its default, with prose above it saying what it does and which values it takes.
@@ -39,16 +161,23 @@ out at its default, with prose above it saying what it does and which values it 
 Out of the box the server answers on `127.0.0.1:5300` and forwards nothing, so every name
 it does not hold itself gets NXDOMAIN. Port 5300 rather than 53, because 53 needs a
 privilege a development run does not have. Name `127.0.0.1:53` in `node.toml` and the server
-binds it wherever the operating system allows that, which means as root or with
-`CAP_NET_BIND_SERVICE`. The packaging that grants it is not built yet.
+binds it wherever the operating system allows that, which means with `CAP_NET_BIND_SERVICE`.
+The unit grants it, and a container gets it from `--cap-add NET_BIND_SERVICE`. From a checkout
+you grant it once with `sudo setcap cap_net_bind_service=+ep target/release/ariadne`, and a
+rebuild drops it again.
 
 The first start also writes a one-time setup token, because nobody can use the management
 API yet. It goes to a file at mode 0600 in the state root, and the server prints it to a
 terminal only. A secret printed to a log lives in `journalctl` and in `docker logs` for as
 long as those are kept. [accounts.md](accounts.md) says what to do with it.
 
+Where the file is depends on which way you installed, because each one puts the state root
+somewhere else.
+
 ```bash
-cat ./data/state/setup-token
+cat ./data/state/setup-token            # from a checkout
+sudo cat data/state/setup-token         # a container, in the directory you mounted
+sudo cat /var/lib/ariadne/setup-token   # the systemd unit
 ```
 
 ## Who the server resolves for

@@ -1,0 +1,17 @@
+# What the image build does not need. Every path here keeps the build context small and keeps a
+# change to it from invalidating the cache.
+#
+# `**/target/` rather than `target/`, because each `fuzz/` directory is its own cargo workspace with
+# its own build output. Those alone were 370 MB of context the build threw away.
+**/target/
+**/fuzz/
+.git/
+.github/
+.remember/
+bench/
+data/
+docs/
+manual/
+packaging/
+# The Dockerfile itself still reaches the build, because `-f` names it outside these rules. A COPY
+# from `packaging/` would not, so add nothing here that the image needs.
