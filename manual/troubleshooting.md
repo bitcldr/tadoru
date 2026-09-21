@@ -483,6 +483,46 @@ line names the target rather than your own name.
 
 The counter `dns_refused_total` with `reason="rebinding"` counts these answers.
 
+## SERVFAIL, and the log says the alias points into this network
+
+The same protection, for an answer that carries no address at all. A name on the internet can be an
+alias at a name this server answers itself, and then the address arrives one query later:
+
+```
+WARN refused an answer whose alias points into this network question=evil.example.com owner=evil.example.com target=nas.home.arpa
+```
+
+This rule closes an attack that works in two steps. The answer for `evil.example.com` holds a CNAME and no
+address, so the check that reads addresses finds nothing to refuse. Your browser takes the alias and asks this
+server for `nas.home.arpa`. Your own zone answers that with a private address, and nothing reads a
+zone's answer, because a zone is your own data. The page is still `evil.example.com`. Its script now reaches that
+machine with the access it has to the page itself.
+
+Where this server leads a target into your network, the answer is refused. Three things do that. Your own zone
+holding an address on your network. An alias of its own that leads to one. Or a suffix you send to a
+router with `rebind_protection = false` on the `[[forward]]`.
+
+A target in an empty zone is served. The zones this server answers for the private reverse ranges and
+for `test` and `invalid` hold no address, so an alias there leads nowhere. `localhost` is not one of
+those: it answers `127.0.0.1`, so an alias at it is refused.
+
+A router's own alias between two names of its own suffix is served. That suffix is what
+`rebind_protection = false` exempts, and an alias inside it is the router's business. An alias from a
+name outside the suffix into it is not, and it is refused.
+
+Asking for the `CNAME` record itself is answered. A client that asks what an alias is gets told,
+because nothing connects to an answer like that.
+
+`rebind_allow` covers this the same way it covers an address. Name the value from `question` in the
+log line. `rebind_protection = false` turns both off together, because they are one protection.
+
+With `store_names = false` the line carries `target` alone. That name is on your own network, and
+whoever wrote the hostile answer chose it rather than anybody browsing. So the setting keeps it.
+`question` is the browsed name and it goes. To write the exception you need `question`, so turn
+`store_names` on for as long as it takes to read one line.
+
+The counter is the same: `dns_refused_total` with `reason="rebinding"`.
+
 ## Nothing resolves
 
 Forwarding is off by default, so every name the server does not hold itself answers
