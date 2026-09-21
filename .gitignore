@@ -8,4 +8,12 @@ CLAUDE.local.md
 /fuzz/artifacts
 .DS_Store
 passphrase
+# Python leaves this beside bench/queries.py the first time anything imports it.
+__pycache__/
+# What a profiler drops where it was started. bench/profile.sh writes into its scratch directory,
+# and a run by hand from here does not.
+/cargo-flamegraph.trace
+/perf.data
+/perf.data.old
+/flamegraph.svg
 *.tar.gz

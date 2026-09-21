@@ -1,0 +1,11 @@
+# The upstream, which holds the fixture zone and answers what the server under test asks for. See
+# docs/04-blocking-and-first-deploy/14-benchmark-harness.md.
+#
+# For the cached target this instance can be on the same machine. After the prefill pass it answers
+# nothing, so it takes no CPU during the measured window. For the mixed target it belongs on a
+# third machine: 5 percent of 100,000 queries a second is 5,000 queries a second reaching it, and on
+# the same machine that competes with the server being measured.
+
+listen = ["127.0.0.1:5301"]
+allow_recursion = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+metrics_listen = ""
