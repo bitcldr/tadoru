@@ -33,6 +33,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [4509](https://datatracker.ietf.org/doc/html/rfc4509)                                              | SHA-256 in DS records                                  | 07         | planned |
 | [4592](https://datatracker.ietf.org/doc/html/rfc4592)                                              | Wildcards in the DNS                                   | 09         | planned |
 | [4635](https://datatracker.ietf.org/doc/html/rfc4635)                                              | HMAC SHA TSIG Algorithm Identifiers                    | 10         | planned |
+| [4074](https://datatracker.ietf.org/doc/html/rfc4074)                                              | Common Misbehavior Against DNS Queries for IPv6 Addresses | 05         | planned |
 | [4697](https://datatracker.ietf.org/doc/html/rfc4697)                                              | Observed DNS Resolution Misbehavior                    | 05         | planned |
 | [5155](https://datatracker.ietf.org/doc/html/rfc5155)                                              | NSEC3 Hashed Authenticated Denial of Existence         | 07, 11     | planned |
 | [5358](https://datatracker.ietf.org/doc/html/rfc5358)                                              | Preventing Use of Recursive Nameservers in Attacks     | 04, 05     | partial |
@@ -93,7 +94,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [9460](https://datatracker.ietf.org/doc/html/rfc9460)                                              | SVCB and HTTPS Records                                 | 09         | planned |
 | [9462](https://datatracker.ietf.org/doc/html/rfc9462)                                              | Discovery of Designated Resolvers (DDR)                | 08         | planned |
 | [9471](https://datatracker.ietf.org/doc/html/rfc9471)                                              | DNS Glue Requirements in Referral Responses            | 05         | planned |
-| [9520](https://datatracker.ietf.org/doc/html/rfc9520)                                              | Negative Caching of DNS Resolution Failures            | 02         | planned |
+| [9520](https://datatracker.ietf.org/doc/html/rfc9520)                                              | Negative Caching of DNS Resolution Failures            | 02, 05     | planned |
 | [9609](https://datatracker.ietf.org/doc/html/rfc9609)                                              | Initializing a Resolver with Priming Queries           | 05         | planned |
 | [5011](https://datatracker.ietf.org/doc/html/rfc5011)                                              | Automated Trust Anchor Updates (added in gap analysis) | 07         | planned |
 | [draft-vixie-dnsext-dns0x20](https://datatracker.ietf.org/doc/html/draft-vixie-dnsext-dns0x20-00)  | 0x20 Case Randomization                                | 05         | planned |
