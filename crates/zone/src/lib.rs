@@ -362,6 +362,24 @@ pub enum Shape {
     /// the same way (RFC 6761 section 6.3). A question for another type answers NODATA, because
     /// the name exists and the file holds the other records for the apex alone.
     Addresses,
+    /// No name here exists, the apex included.
+    ///
+    /// `local` and `onion` are this shape, and they are the two names a document requires it for. RFC
+    /// 6762 section 22.1 item 4 asks a unicast server for NXDOMAIN under `local`, because multicast DNS
+    /// resolves those names and this server does not speak it. RFC 7686 section 2 item 4 requires it
+    /// for `onion`, because Tor resolves those and a server that is not adapted to Tor must say the
+    /// name is not there.
+    ///
+    /// Every question answers NXDOMAIN, the SOA included. The zone holds a SOA for the authority
+    /// section of that answer rather than as something a question reaches. A zone here is the device
+    /// that makes a name answer locally, and not a claim that the name exists.
+    ///
+    /// `test` and `invalid` are [`Shape::Written`], which answers their apex with its own SOA and NS.
+    /// That is a recorded deviation from RFC 6761 rather than an oversight, and
+    /// `04-blocking-and-first-deploy/11-first-deploy-safety.md` holds both sides of it. The reverse
+    /// zones of RFC 6303 keep it because section 3 of that document makes the apex its own exception:
+    /// "with the obvious exception of queries for the zone name itself".
+    Nothing,
 }
 
 /// The reserved name this apex sits inside, where a zone of an operator's own cannot take it.
@@ -390,8 +408,10 @@ pub fn reserved_apex(name: &Name<'_>) -> Option<&'static str> {
 /// with the authority records that prove no DS record exists. That proof lives in the `arpa` zone,
 /// so a zone this build wrote cannot carry it, and the question has to leave the machine.
 ///
-/// RFC 6303 section 3 asks for no such exception, so the reverse zones and the names of RFC 6761
-/// answer their own apex whatever the question is.
+/// RFC 6303 section 3 asks for no such exception, so the reverse zones answer their own apex whatever
+/// the question is. `test` does too. `invalid`, `local` and `onion` answer nothing at their own apex
+/// either, which [`Shape::Nothing`] is for, and that is a different rule from this one: it is about
+/// what a name means rather than about where a proof lives.
 ///
 /// Here rather than in `pipeline` for the reason [`under_localhost`] is here: it is knowledge about
 /// a name, and this crate is where the served names live. The caller adds the question type and the
@@ -877,6 +897,13 @@ impl Zone {
                 false => Found::Missing,
             };
         };
+
+        // A zone whose names do not exist answers so for its own apex as well. The record it holds
+        // there is the SOA a negative answer carries, and not something a question reaches
+        // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+        if self.shape == Shape::Nothing {
+            return Found::Missing;
+        }
 
         // ANY answers with everything the name holds, including a CNAME. A client that sends
         // it wants what is there, and answering NODATA for a name with records reads as a

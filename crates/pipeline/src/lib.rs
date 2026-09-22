@@ -4340,6 +4340,102 @@ mod tests {
         }
     }
 
+    /// The apex of `local` and `onion` answers NXDOMAIN, and nothing goes upstream.
+    ///
+    /// A name a document says does not exist answers that, and its own apex is such a name.
+    /// [RFC 6762](https://datatracker.ietf.org/doc/html/rfc6762) section 22.1 item 4 asks a unicast
+    /// server for NXDOMAIN under `local`, and
+    /// [RFC 7686](https://datatracker.ietf.org/doc/html/rfc7686) section 2 item 4 requires it for
+    /// `onion`.
+    ///
+    /// The answer still carries the zone's SOA, so a resolver knows how long the absence holds (RFC
+    /// 2308 section 2.1). A counting upstream proves the built-in zone answered rather than a
+    /// forwarder: a query that left the machine for one of these names is the failure this prevents.
+    #[tokio::test]
+    async fn the_apex_of_local_and_onion_answers_nxdomain() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 9]).await;
+        let service = serving(served_zones_from(&[]), vec![upstream]);
+
+        for (wire, text) in [
+            (b"\x05local\x00".as_slice(), "local."),
+            (b"\x05onion\x00".as_slice(), "onion."),
+        ] {
+            // Every type, the SOA included. The zone holds one for the authority section, and a
+            // question for it is still a question about a name that is not there.
+            for qtype in [
+                RecordType::A,
+                RecordType::AAAA,
+                RecordType::SOA,
+                RecordType::NS,
+                RecordType::MX,
+                RecordType::ANY,
+            ] {
+                let message = answer_from(&service, &query_for(wire, qtype)).await;
+                assert_eq!(message.rcode(), Rcode::NXDOMAIN, "{text} {qtype:?}");
+                assert!(message.answers.is_empty(), "{text} {qtype:?} holds nothing");
+                assert!(message.flags.authoritative(), "{text} is our own answer");
+                assert_eq!(
+                    message.authorities.len(),
+                    1,
+                    "{text} {qtype:?} carries one record"
+                );
+                assert_eq!(
+                    message.authorities[0].record_type(),
+                    RecordType::SOA,
+                    "{text} {qtype:?} carries a SOA"
+                );
+            }
+
+            // And a name under the apex answers the same way, which it did before this rule.
+            let mut under = b"\x04deep".to_vec();
+            under.extend_from_slice(wire);
+            let message = answer_from(&service, &query_for(&under, RecordType::A)).await;
+            assert_eq!(message.rcode(), Rcode::NXDOMAIN, "deep.{text}");
+        }
+
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            0,
+            "a query for a name that does not exist left the machine"
+        );
+    }
+
+    /// The apex of `test`, `invalid` and `home.arpa` answers its own records, which is deliberate.
+    ///
+    /// Not every special name answers that it is absent. RFC 6761 recommends an immediate negative
+    /// answer for every `invalid` query, and this build answers the apex's own SOA and NS instead. The
+    /// design file holds both sides of that: a server that serves a zone and then denies that zone's
+    /// SOA contradicts itself, and the shipped resolvers answer these names the same way. This test
+    /// pins the deviation so it stays a decision rather than becoming a surprise.
+    #[tokio::test]
+    async fn the_apex_of_test_invalid_and_home_arpa_answers_its_own_records() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 9]).await;
+        let service = serving(served_zones_from(&[]), vec![upstream]);
+
+        for (wire, text) in [
+            (b"\x04test\x00".as_slice(), "test."),
+            (b"\x07invalid\x00".as_slice(), "invalid."),
+            (b"\x04home\x04arpa\x00".as_slice(), "home.arpa."),
+        ] {
+            let message = answer_from(&service, &query_for(wire, RecordType::SOA)).await;
+            assert_eq!(message.rcode(), Rcode::NOERROR, "{text} SOA");
+            assert_eq!(message.answers.len(), 1, "{text} answers its own SOA");
+            assert_eq!(message.answers[0].record_type(), RecordType::SOA, "{text}");
+
+            let message = answer_from(&service, &query_for(wire, RecordType::A)).await;
+            assert_eq!(message.rcode(), Rcode::NOERROR, "{text} A is NODATA");
+            assert!(message.answers.is_empty(), "{text} holds no address");
+
+            // A name under it is not there, which is what keeps the query at home.
+            let mut under = b"\x04deep".to_vec();
+            under.extend_from_slice(wire);
+            let message = answer_from(&service, &query_for(&under, RecordType::A)).await;
+            assert_eq!(message.rcode(), Rcode::NXDOMAIN, "deep.{text}");
+        }
+
+        assert_eq!(asked.load(Ordering::Relaxed), 0, "a query left the machine");
+    }
+
     /// `localhost` and every name under it answer loopback, and nothing goes upstream.
     ///
     /// [RFC 6761](https://datatracker.ietf.org/doc/html/rfc6761) section 6.3 gives the whole
