@@ -469,6 +469,10 @@ IPv6 ranges are `::1`, `fe80::/10` and `fc00::/7`. An IPv4 address written as an
 it is. The two addresses `0.0.0.0` and `::` are the exception: an upstream that filters a name
 answers with one of them, and that answer is served.
 
+Those are the ranges this server holds itself. The prefixes you write in `rebind_inside` are
+refused beside them, which is where a global IPv6 prefix from your provider belongs. Until you
+write yours, an answer carrying an address on your own IPv6 network is served.
+
 `owner` is the name that carried the address, which is the last hop of an alias chain rather than
 the name you asked for. `question` is the name the server asked the upstream for.
 
@@ -479,7 +483,8 @@ If the answer is one you expect, name it in `rebind_allow` in `server.toml`. Use
 `question` in the log line, which is the name the server asked for. One name per entry, and a name
 under an entry is not covered by it. An allowed answer goes to the client that asked and is not
 cached, so each client that asks costs one query to the upstream. To turn the check off for every
-name, set `rebind_protection = false`. [configuration.md](configuration.md) holds both settings.
+name, set `rebind_protection = false`. [configuration.md](configuration.md) holds all three
+settings.
 
 A name your own zone answers is never refused this way. A private address is the point of a name
 like `nas.home.arpa`. Write the name in a zone rather than allow it as an exception.
@@ -507,6 +512,10 @@ machine with the access it has to the page itself.
 Where this server leads a target into your network, the answer is refused. Three things do that. Your own zone
 holding an address on your network. An alias of its own that leads to one. Or a suffix you send to a
 router with `rebind_protection = false` on the `[[forward]]`.
+
+An address on your network means the ranges above and the prefixes you wrote in `rebind_inside`.
+One setting decides it for both rules. A global IPv6 prefix of your own covers your zone's answers
+as well as the answers that arrive from outside.
 
 A target in an empty zone is served. The zones this server answers for the private reverse ranges and
 for `test` and `invalid` hold no address, so an alias there leads nowhere. `localhost` is not one of

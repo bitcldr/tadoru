@@ -97,6 +97,14 @@ pub struct Server {
     /// Names whose private answers are expected, so the check lets them through. At most 64,
     /// and empty by default. One name per entry, and a name under an entry is not covered by it.
     pub rebind_allow: Option<Vec<String>>,
+    /// Addresses and prefixes this network calls its own, added to the ranges the check already
+    /// holds. At most 16, and empty by default. Write the global IPv6 prefix your provider
+    /// delegates to you here, such as `2001:db8:1234::/56`. It reaches the inside of one network
+    /// only, so no default can name it. An entry can be one address instead of a prefix. Three
+    /// entries are refused: a prefix of length zero, which holds every address of its family, a
+    /// range inside the part of IPv6 that holds an IPv4 address, which you write in its IPv4 form
+    /// instead, and the same entry twice. `0.0.0.0` and `::` stay served whatever you write here.
+    pub rebind_inside: Option<Vec<String>>,
     /// Whether this server answers the 97 reverse zones of RFC 6303 and RFC 7793 itself. They are
     /// the reverse names of the addresses that no name on the public internet answers for: the
     /// private ranges, the shared address space a carrier hands out, loopback, link-local, the
