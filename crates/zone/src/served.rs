@@ -184,8 +184,8 @@ pub(crate) fn special() -> Result<Vec<Zone>, ZoneError> {
         one("test", id_of("test"), EMPTY, Shape::Written)?,
         one("invalid", id_of("invalid"), EMPTY, Shape::Written)?,
         one("home.arpa", id_of("home.arpa"), EMPTY, Shape::Written)?,
-        one("local", id_of("local"), EMPTY, Shape::Written)?,
-        one("onion", id_of("onion"), EMPTY, Shape::Written)?,
+        one("local", id_of("local"), EMPTY, Shape::Nothing)?,
+        one("onion", id_of("onion"), EMPTY, Shape::Nothing)?,
     ])
 }
 
@@ -508,6 +508,124 @@ mod tests {
             panic!("ANY answers what is there");
         };
         assert_eq!(records.len(), 2, "one address of each family");
+    }
+
+    /// Nothing exists at `local` or `onion`, their own apexes included.
+    ///
+    /// These two are the names a document requires it for. RFC 6762 section 22.1 item 4 asks a unicast
+    /// server for NXDOMAIN under `local`, and RFC 7686 section 2 item 4 requires it for `onion`.
+    ///
+    /// Every type is asked, the SOA included. The zone holds a SOA for the authority section of the
+    /// answer, and a question for it is still a question about a name that is not there.
+    #[test]
+    fn nothing_exists_at_the_apex_of_local_and_onion() {
+        let zones = built();
+        for apex in ["local", "onion"] {
+            let zone = zones
+                .iter()
+                .find(|zone| *zone.apex() == name(apex))
+                .unwrap_or_else(|| panic!("the {apex} zone"));
+            for rtype in [
+                RecordType::A,
+                RecordType::AAAA,
+                RecordType::SOA,
+                RecordType::NS,
+                RecordType::TXT,
+                RecordType::ANY,
+            ] {
+                assert_eq!(
+                    zone.look_up(zone.apex(), rtype),
+                    Found::Missing,
+                    "{apex} answered something for {rtype} at its own apex"
+                );
+            }
+            // And the zone still holds the SOA that a negative answer carries.
+            assert_eq!(zone.negative_soa().name, *zone.apex());
+        }
+    }
+
+    /// `test`, `invalid` and `home.arpa` answer their own apex, which is a recorded deviation.
+    ///
+    /// RFC 6761 recommends an immediate negative answer for every `invalid` query, and this build
+    /// answers `invalid. SOA`, `invalid. NS` and `invalid. ANY` positively. The design file holds both
+    /// sides: a server that serves a zone and then denies that zone's SOA contradicts itself, and the
+    /// shipped resolvers answer these names the same way. This test pins the deviation so it stays a
+    /// decision rather than becoming a surprise.
+    ///
+    /// `home.arpa` is not a deviation at all. It is the name a network uses for itself, and an
+    /// operator's own zone replaces this one.
+    #[test]
+    fn the_apex_of_test_invalid_and_home_arpa_answers_its_own_records() {
+        let zones = built();
+        for apex in ["test", "invalid", "home.arpa"] {
+            let zone = zones
+                .iter()
+                .find(|zone| *zone.apex() == name(apex))
+                .unwrap_or_else(|| panic!("the {apex} zone"));
+            for rtype in [RecordType::SOA, RecordType::NS] {
+                assert!(
+                    matches!(zone.look_up(zone.apex(), rtype), Found::Data(_)),
+                    "{apex} stopped answering its own {rtype}"
+                );
+            }
+            assert_eq!(
+                zone.look_up(zone.apex(), RecordType::A),
+                Found::NoData,
+                "{apex} holds no address"
+            );
+            assert_eq!(
+                zone.look_up(&name(&format!("something.{apex}")), RecordType::A),
+                Found::Missing,
+                "{apex} answered for a name under it"
+            );
+        }
+    }
+
+    /// `localhost` answers addresses, and its own SOA and NS beside them.
+    ///
+    /// RFC 6761 section 6.3 makes every name under it loopback, so the apex and the names below both
+    /// answer addresses. A question for another type is the negative answer that section asks for.
+    ///
+    /// `localhost. SOA` and `localhost. NS` are the other half of the recorded deviation: the section
+    /// asks for a negative answer to every question that is not an address, and these two answer their
+    /// records. The design file holds the reason, and this test pins it.
+    #[test]
+    fn localhost_answers_addresses_and_its_own_records() {
+        let zones = built();
+        let zone = zones
+            .iter()
+            .find(|zone| *zone.apex() == name("localhost"))
+            .expect("the localhost zone");
+
+        for asked in [name("localhost"), name("db.localhost")] {
+            for family in [RecordType::A, RecordType::AAAA] {
+                assert!(
+                    !matches!(zone.look_up(&asked, family), Found::Missing | Found::NoData),
+                    "{asked} answered nothing for {family}"
+                );
+            }
+            for other in [RecordType::MX, RecordType::TXT, RecordType::SRV] {
+                assert_eq!(
+                    zone.look_up(&asked, other),
+                    Found::NoData,
+                    "{asked} answered something for {other}"
+                );
+            }
+        }
+
+        // The deviation, at the apex alone. A name under it holds no records of its own, so the same
+        // two questions there are the negative answer the section asks for.
+        for rtype in [RecordType::SOA, RecordType::NS] {
+            assert!(
+                matches!(zone.look_up(zone.apex(), rtype), Found::Data(_)),
+                "localhost stopped answering its own {rtype}"
+            );
+            assert_eq!(
+                zone.look_up(&name("db.localhost"), rtype),
+                Found::NoData,
+                "db.localhost answered a {rtype} of its own"
+            );
+        }
     }
 
     /// `test` and `invalid` are empty zones, so a name under them does not exist.
