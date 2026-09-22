@@ -38,9 +38,10 @@ are DNSSEC-aware from the start (ADR-009), even though validation lands in phase
    technique; for recursion prefer dropping abusive prefixes, TC only for borderline
    cases, because TCP retries can amplify load.
 8. `08-ecs.md` - EDNS Client Subnet (RFC 7871): prefix lengths, overrides, cache key
-   interaction. Also the inbound direction: a trusted DNS proxy may assert a client
-   subnet, which feeds the asserted-identity field of the client model (ADR-015).
-   Untrusted sources are ignored, never trusted by default.
+   interaction. Also the inbound direction: a trusted DNS proxy claims a client
+   subnet, which fills the `delegated` field of the client model (ADR-033, which
+   renamed what ADR-015 called asserted identity). Untrusted sources are ignored,
+   and nothing is trusted by default.
 9. `09-outbound-network.md` - source address selection (multi-homed hosts), IPv6 mode
    (disabled/enabled/preferred), max concurrent resolutions.
 
