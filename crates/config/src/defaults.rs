@@ -280,6 +280,23 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # rebind_allow = []
 
+#: Addresses and prefixes this network calls its own, added to the ranges above.
+#: A provider that delegates a global IPv6 prefix to your house puts your own
+#: machines on global addresses, and no default can guess which prefix you got.
+#: Write it here, such as 2001:db8:1234::/56.
+#:
+#: One address or one prefix per entry, and at most 16 of them. A prefix of
+#: length zero is refused, because it holds every address of its family. An IPv4
+#: range written as an IPv6 one is refused too. Write the IPv4 form, which is
+#: what this check reads such an answer as.
+#:
+#: 0.0.0.0 and :: stay served whatever you write here, the same as above.
+#:
+#: The alias rule reads this list as well, so an answer from outside whose alias
+#: leads to one of these addresses is refused the same way.
+
+# rebind_inside = []
+
 #: }}}
 
 #: Local zones {{{
@@ -951,7 +968,7 @@ mod tests {
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 5);
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            15
+            16
         );
     }
 

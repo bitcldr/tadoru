@@ -162,6 +162,13 @@ impl Server {
     /// else.
     pub const MAX_REBIND_ALLOW: usize = 64;
 
+    /// How many prefixes `rebind_inside` may hold.
+    ///
+    /// Smaller than the name list above, because a house has one delegated prefix and perhaps a
+    /// second range of its own. A file naming sixteen of them is a file describing something this
+    /// setting is not for, and every answer from outside reads the whole list.
+    pub const MAX_REBIND_INSIDE: usize = 16;
+
     /// How many `[[forward]]` entries this file may hold.
     ///
     /// Every entry is a suffix test on every name no zone covers, so this bounds the work a
@@ -406,6 +413,84 @@ impl Server {
             }
         };
 
+        // A prefix rather than a name, because it is read against the address an answer carries.
+        // Checked here for the same reason `allow_recursion` is: a prefix that is not one has to
+        // fail the revision rather than widen nothing.
+        let inside = match raw.rebind_inside {
+            None => Vec::new(),
+            Some(entries) => {
+                if entries.len() > Self::MAX_REBIND_INSIDE {
+                    return Err(ConfigError::invalid(
+                        file,
+                        "rebind_inside",
+                        format!(
+                            "holds {} entries, and this file carries {}",
+                            entries.len(),
+                            Self::MAX_REBIND_INSIDE
+                        ),
+                    ));
+                }
+                let mut inside: Vec<ariadne_core::IpNet> = Vec::with_capacity(entries.len());
+                for entry in &entries {
+                    let range = ariadne_core::IpNet::parse(entry).ok_or_else(|| {
+                        ConfigError::invalid(
+                            file,
+                            "rebind_inside",
+                            format!("{entry} is not an address or a prefix"),
+                        )
+                    })?;
+                    // A prefix of length zero holds every address of its family, so it turns every
+                    // answer of that family into a refusal. That is a server that resolves nothing
+                    // for half the internet, and no operator writes it on purpose.
+                    if range.prefix() == 0 {
+                        return Err(ConfigError::invalid(
+                            file,
+                            "rebind_inside",
+                            format!(
+                                "{range} holds every address of its family, and this server \
+                                 would refuse every answer that carries one"
+                            ),
+                        ));
+                    }
+                    // An entry inside the part of IPv6 that holds an IPv4 address is refused, and
+                    // the test is whether the range overlaps either of those two spaces rather
+                    // than what its own address converts to. `points_inside` reads the IPv4 address
+                    // out of such an answer and asks the IPv4 ranges, so an entry written that way
+                    // answers one spelling of an address and not the other. Review found an entry
+                    // like `::ffff:10.0.0.0/104` accepted and doing nothing, and then found the
+                    // first fix reading the entry's own address, which `::fffe:0:0/95` walks past.
+                    //
+                    // `::` and `::1` fall in that space and are refused with the rest. Both are
+                    // decided by the rule itself whatever an entry says: `::1` is loopback and
+                    // always inside, and `::` is always served, so an entry for either buys
+                    // nothing. The same refusal `check::not_mapped_ipv4` gives a listener, for the
+                    // same reason: one spelling per rule.
+                    if embeds_ipv4(&range) {
+                        return Err(ConfigError::invalid(
+                            file,
+                            "rebind_inside",
+                            format!(
+                                "{range} is inside the part of IPv6 that holds an IPv4 address. \
+                                 This check reads such an answer as the IPv4 address it carries, \
+                                 so write that range in its IPv4 form instead"
+                            ),
+                        ));
+                    }
+                    // The rule `allow_recursion` follows. A range named twice is read twice and
+                    // means once, so it is a typo rather than a list an operator meant to write.
+                    if inside.contains(&range) {
+                        return Err(ConfigError::invalid(
+                            file,
+                            "rebind_inside",
+                            format!("{range} is named twice, and one prefix holds an address once"),
+                        ));
+                    }
+                    inside.push(range);
+                }
+                inside
+            }
+        };
+
         Ok(Self {
             forwarders,
             resolution_deadline: Duration::from_millis(deadline_ms),
@@ -420,6 +505,7 @@ impl Server {
                 raw.rebind_protection
                     .unwrap_or_else(|| defaults.rebinding.is_on()),
                 allowed,
+                inside,
             ),
             local_zones: match raw.local_zones {
                 None => defaults.local_zones,
@@ -662,6 +748,26 @@ fn as_millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Whether an IPv6 range reaches into the part of IPv6 that holds an IPv4 address.
+///
+/// Two spaces: `::ffff:0:0/96` is the mapped form, and `::/96` is the deprecated compatible one.
+/// `ariadne_core::Rebinding::points_inside` reads the IPv4 address out of an answer written either
+/// way, so a `rebind_inside` entry that reaches one of these spaces answers one spelling of an
+/// address and not the other.
+///
+/// Two prefixes overlap where either one holds the other's first address, which is what this asks.
+/// Reading the entry's own address instead let `::fffe:0:0/95` through, and that range holds every
+/// mapped IPv4 address. Review found it.
+fn embeds_ipv4(range: &ariadne_core::IpNet) -> bool {
+    if matches!(range.address(), std::net::IpAddr::V4(_)) {
+        return false;
+    }
+    ["::ffff:0:0/96", "::/96"]
+        .iter()
+        .filter_map(|text| ariadne_core::IpNet::parse(text))
+        .any(|space| space.contains(range.address()) || range.contains(space.address()))
+}
+
 impl Default for Server {
     /// The values the server runs on when the file says nothing.
     ///
@@ -709,6 +815,14 @@ impl From<&Server> for raw::Server {
                 server
                     .rebinding
                     .allowed()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
+            rebind_inside: Some(
+                server
+                    .rebinding
+                    .inside()
                     .iter()
                     .map(ToString::to_string)
                     .collect(),
@@ -828,6 +942,97 @@ mod tests {
         assert_eq!(
             parse(&text).unwrap().rebinding.allowed().len(),
             Server::MAX_REBIND_ALLOW,
+            "the cap itself is permitted"
+        );
+    }
+
+    /// The prefixes an operator calls inside, read and kept in the order they were written.
+    #[test]
+    fn the_prefixes_this_network_calls_inside_are_read() {
+        let server = parse(
+            r#"
+            rebind_inside = ["2001:db8:1234::/56", "198.51.7.0/24", "198.51.100.7"]
+            "#,
+        )
+        .unwrap();
+        let written: Vec<String> = server
+            .rebinding
+            .inside()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            written,
+            ["2001:db8:1234::/56", "198.51.7.0/24", "198.51.100.7"]
+        );
+        // A missing setting is an empty list rather than a default prefix.
+        assert!(parse("").unwrap().rebinding.inside().is_empty());
+
+        // And the list survives the way back to the file's own shape, which is what the write path
+        // and `GET /api/server` both answer with. A value that reads and does not write back is a
+        // setting an operator loses on their next edit.
+        let text = toml::to_string(&raw::Server::from(&server)).unwrap();
+        assert_eq!(parse(&text).unwrap().rebinding, server.rebinding);
+        assert!(text.contains("2001:db8:1234::/56"), "{text}");
+    }
+
+    /// Every refusal, each read for the reason it gives rather than for failing.
+    ///
+    /// The word beside each entry is the part of the message that says which rule refused it. A
+    /// test that asks only whether the parse failed passes on an entry refused for the wrong
+    /// reason, and two of these entries are refused by rules that arrived later than they did.
+    ///
+    /// The zero-length prefix is the one worth its own line. It holds every address of its family,
+    /// so a server that took it refuses every answer that carries one.
+    #[test]
+    fn a_rebind_prefix_that_cannot_work_is_refused() {
+        for (text, because) in [
+            (
+                "rebind_inside = [\"not an address\"]",
+                "not an address or a prefix",
+            ),
+            (
+                "rebind_inside = [\"192.168.1.42/24\"]",
+                "not an address or a prefix",
+            ),
+            (
+                "rebind_inside = [\"0.0.0.0/0\"]",
+                "every address of its family",
+            ),
+            ("rebind_inside = [\"::/0\"]", "every address of its family"),
+            (
+                "rebind_inside = [\"::ffff:10.0.0.0/104\"]",
+                "holds an IPv4 address",
+            ),
+            // The range the first version of this rule walked past. It holds every mapped IPv4
+            // address and its own base address converts to nothing, so the refusal reads the
+            // overlap rather than the entry's own address.
+            (
+                "rebind_inside = [\"::fffe:0:0/95\"]",
+                "holds an IPv4 address",
+            ),
+            ("rebind_inside = [\"::1\"]", "holds an IPv4 address"),
+            ("rebind_inside = [\"::/64\"]", "holds an IPv4 address"),
+            (
+                "rebind_inside = [\"10.0.0.0/8\", \"10.0.0.0/8\"]",
+                "named twice",
+            ),
+        ] {
+            let error = parse(text).unwrap_err().to_string();
+            assert!(error.contains("rebind_inside"), "{text}: {error}");
+            assert!(error.contains(because), "{text}: {error}");
+        }
+        let many: Vec<String> = (0..=Server::MAX_REBIND_INSIDE)
+            .map(|n| format!("\"2001:db8:{n:x}::/64\""))
+            .collect();
+        let error = parse(&format!("rebind_inside = [{}]", many.join(", ")))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("rebind_inside"), "{error}");
+        let text = format!("rebind_inside = [{}]", many[..many.len() - 1].join(", "));
+        assert_eq!(
+            parse(&text).unwrap().rebinding.inside().len(),
+            Server::MAX_REBIND_INSIDE,
             "the cap itself is permitted"
         );
     }

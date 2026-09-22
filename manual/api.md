@@ -423,6 +423,9 @@ curl -s --unix-socket $S -H "$A" \
   "rebind_allow": [
     "nas.example.com"
   ],
+  "rebind_inside": [
+    "2001:db8:1234::/56"
+  ],
   "rebind_protection": true,
   "resolution_deadline_ms": 3000,
   "retention_days": 30,
@@ -453,6 +456,7 @@ Role: `operator` or `admin`.
 | body | `maximum_ttl` | integer | no | The longest, in seconds, so a week-long answer cannot pin a name that changed. 60 to 604800, and 86400 by default. |
 | body | `minimum_ttl` | integer | no | The shortest time to live an answer is stored with, in seconds. 0 to 86400, and 0 by default. It must not exceed `maximum_ttl`. |
 | body | `rebind_allow` | array of string | no | Names whose private answers are expected, so the check lets them through. At most 64, and empty by default. One name per entry, and a name under an entry is not covered by it. |
+| body | `rebind_inside` | array of string | no | Addresses and prefixes this network calls its own, added to the ranges the check already holds. At most 16, and empty by default. Write the global IPv6 prefix your provider delegates to you here, such as `2001:db8:1234::/56`. It reaches the inside of one network only, so no default can name it. An entry can be one address instead of a prefix. Three entries are refused: a prefix of length zero, which holds every address of its family, a range inside the part of IPv6 that holds an IPv4 address, which you write in its IPv4 form instead, and the same entry twice. `0.0.0.0` and `::` stay served whatever you write here. |
 | body | `rebind_protection` | boolean | no | Whether an answer from outside that points at a private address is refused. On by default. It is what stops a name on the internet becoming a way to reach the router. |
 | body | `resolution_deadline_ms` | integer | no | How long one resolution takes at most, across every attempt, in milliseconds. 100 to 10000, and 3000 by default. |
 | body | `retention_days` | integer | no | How long a query log row is kept, in days. 1 to 3650, and 30 by default. |
@@ -1798,6 +1802,7 @@ One revision, as the history shows it.
 | `maximum_ttl` | integer | no | The longest, in seconds, so a week-long answer cannot pin a name that changed. 60 to 604800, and 86400 by default. |
 | `minimum_ttl` | integer | no | The shortest time to live an answer is stored with, in seconds. 0 to 86400, and 0 by default. It must not exceed `maximum_ttl`. |
 | `rebind_allow` | array of string | no | Names whose private answers are expected, so the check lets them through. At most 64, and empty by default. One name per entry, and a name under an entry is not covered by it. |
+| `rebind_inside` | array of string | no | Addresses and prefixes this network calls its own, added to the ranges the check already holds. At most 16, and empty by default. Write the global IPv6 prefix your provider delegates to you here, such as `2001:db8:1234::/56`. It reaches the inside of one network only, so no default can name it. An entry can be one address instead of a prefix. Three entries are refused: a prefix of length zero, which holds every address of its family, a range inside the part of IPv6 that holds an IPv4 address, which you write in its IPv4 form instead, and the same entry twice. `0.0.0.0` and `::` stay served whatever you write here. |
 | `rebind_protection` | boolean | no | Whether an answer from outside that points at a private address is refused. On by default. It is what stops a name on the internet becoming a way to reach the router. |
 | `resolution_deadline_ms` | integer | no | How long one resolution takes at most, across every attempt, in milliseconds. 100 to 10000, and 3000 by default. |
 | `retention_days` | integer | no | How long a query log row is kept, in days. 1 to 3650, and 30 by default. |

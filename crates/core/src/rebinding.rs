@@ -4,6 +4,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use dns_proto::{Name, Question, RData, Record, RecordType};
 
+use crate::IpNet;
+
 /// Whether an answer from outside may point at a private address, and which names may.
 ///
 /// DNS rebinding turns a name on the internet into a way to reach a machine on the network that
@@ -13,10 +15,11 @@ use dns_proto::{Name, Question, RData, Record, RecordType};
 ///
 /// The addresses this refuses are the ranges no name on the internet can reach: private,
 /// loopback, link-local, unique-local, carrier-grade NAT, benchmarking and the locally usable
-/// transition range. [`points_inside`] lists them. The recursion access list of
-/// [`crate::Recursion`] holds a shorter list, and the two are separate on purpose: one says which
-/// clients this server works for, and this one says which addresses an answer from outside must
-/// not carry. An operator who widens one has not widened the other.
+/// transition range. [`Rebinding::points_inside`] lists them, and an operator adds their own
+/// prefixes to it. The recursion access list of [`crate::Recursion`] holds a shorter list, and the
+/// two are separate on purpose: one says which clients this server works for, and this one says
+/// which addresses an answer from outside must not carry. An operator who widens one has not
+/// widened the other.
 ///
 /// `0.0.0.0` and `::` are the one exception inside those ranges. A filtering upstream answers
 /// `0.0.0.0` for a name it blocks, which is what this server's own `zero` mode answers, so
@@ -35,13 +38,19 @@ use dns_proto::{Name, Question, RData, Record, RecordType};
 pub struct Rebinding {
     on: bool,
     allowed: Vec<Name<'static>>,
+    inside: Vec<IpNet>,
 }
 
 impl Rebinding {
-    /// The setting, and the names whose private answers an operator expects.
+    /// The setting, the names whose private answers an operator expects, and the prefixes this
+    /// network calls its own.
     #[must_use]
-    pub fn new(on: bool, allowed: Vec<Name<'static>>) -> Self {
-        Self { on, allowed }
+    pub fn new(on: bool, allowed: Vec<Name<'static>>, inside: Vec<IpNet>) -> Self {
+        Self {
+            on,
+            allowed,
+            inside,
+        }
     }
 
     /// Whether the check runs at all.
@@ -54,6 +63,61 @@ impl Rebinding {
     #[must_use]
     pub fn allowed(&self) -> &[Name<'static>] {
         &self.allowed
+    }
+
+    /// The prefixes an operator added, in the order they were written.
+    #[must_use]
+    pub fn inside(&self) -> &[IpNet] {
+        &self.inside
+    }
+
+    /// Whether this address belongs to this network rather than to the internet.
+    ///
+    /// The built-in ranges this module lists, plus the prefixes an operator wrote. One family of
+    /// address needs that second half, because no constant can name it: the global IPv6 prefix a
+    /// provider delegates to one house. `2001:db8:1234::/56` is inside that house and outside every
+    /// other one.
+    ///
+    /// The unspecified address is outside whatever the setting says, and that order matters. A
+    /// filtering upstream answers `0.0.0.0` for a name it blocks, so an operator prefix that held
+    /// `0.0.0.0` or `::` would turn every such answer into a failure. The exception belongs to the
+    /// rule rather than to the list, so a setting cannot spell it away.
+    ///
+    /// An operator's IPv4 prefix reads an IPv4 address written as an IPv6 one, the same as the
+    /// built-in ranges do. An upstream that answers `::ffff:10.1.2.3` points at the machine
+    /// `10.1.2.3` answers for, and a rule that read one spelling and not the other would be refused
+    /// by writing the address the other way. Review found it.
+    ///
+    /// Public because the pipeline asks the same question about a name this server answers itself.
+    /// An alias from outside into a local zone hands a client an address one query later, and the
+    /// rule that refuses it has to mean the same thing by "inside" as the address check does. A
+    /// second copy of the ranges is a second copy that drifts, and an operator's prefix that
+    /// reached one half and not the other is the same defect with a setting behind it
+    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    #[must_use]
+    pub fn points_inside(&self, address: IpAddr) -> bool {
+        if unspecified(address) {
+            return false;
+        }
+        points_inside(address) || self.holds(address)
+    }
+
+    /// Whether one of this operator's own prefixes holds the address.
+    ///
+    /// Both spellings, for the reason [`Rebinding::points_inside`] gives. The IPv6 form is asked
+    /// first, so a prefix an operator wrote as an IPv6 range is read as one.
+    fn holds(&self, address: IpAddr) -> bool {
+        if self.inside.iter().any(|range| range.contains(address)) {
+            return true;
+        }
+        match address {
+            IpAddr::V4(_) => false,
+            IpAddr::V6(six) => six.to_ipv4().is_some_and(|four| {
+                self.inside
+                    .iter()
+                    .any(|range| range.contains(IpAddr::V4(four)))
+            }),
+        }
     }
 
     /// Whether an answer for this name may point inside.
@@ -75,6 +139,9 @@ impl Rebinding {
     }
 
     /// The record in this answer that points inside the network, and the address it carries.
+    ///
+    /// The name says what the caller does with it. The caller refuses such an answer whole, unless
+    /// the allow list covers the question, and then it serves the answer and caches nothing.
     ///
     /// The allow list is not read here, and [`Rebinding::allows`] is the caller's to ask. An
     /// allowed answer reaches the client and must still stay out of a shared cache, so the two
@@ -114,7 +181,7 @@ impl Rebinding {
     /// forwards can say which one covers a record's own name, and this crate holds none. Review of
     /// the alias rule in `11-first-deploy-safety.md` found it.
     #[must_use]
-    pub fn inside<'a>(
+    pub fn refuses<'a>(
         &self,
         question: &Question<'_>,
         reach: Reach<'_>,
@@ -134,7 +201,7 @@ impl Rebinding {
                 return None;
             }
             let address = address_of(&record.rdata)?;
-            points_inside(address).then_some((record, address))
+            self.points_inside(address).then_some((record, address))
         })
     }
 }
@@ -172,7 +239,7 @@ impl Default for Rebinding {
     /// On because the answers it refuses are answers no name on the internet has a use for, and a
     /// first deploy gets the protection without asking for it.
     fn default() -> Self {
-        Self::new(true, Vec::new())
+        Self::new(true, Vec::new(), Vec::new())
     }
 }
 
@@ -192,7 +259,7 @@ fn address_of(rdata: &RData<'_>) -> Option<IpAddr> {
     }
 }
 
-/// Whether this address is inside the network rather than on the internet.
+/// Whether this address is inside the network by a rule this build holds.
 ///
 /// An IPv4 address written as an IPv6 one is read as the IPv4 address it is, in both the mapped
 /// form `::ffff:192.168.1.5` and the deprecated compatible form `::192.168.1.5`. An upstream that
@@ -204,22 +271,38 @@ fn address_of(rdata: &RData<'_>) -> Option<IpAddr> {
 /// `::1` and `::` pass the IPv4 test as `0.0.0.1` and `0.0.0.0`, so the IPv6 ranges are read first
 /// and the loopback one catches `::1` before the embedded form can call it a global address.
 ///
-/// Two families of address are outside this list and need a setting to reach, which the design file
-/// holds as later work: the global IPv6 prefix a provider delegates to one house, and the NAT64
-/// prefix a network translates IPv4 through. Both are inside for one network and outside for the
-/// next, so no constant here can name them.
-/// Whether an address belongs to this network rather than to the internet.
+/// One family of address is outside this list and no constant can name it: the global IPv6 prefix a
+/// provider delegates to one house. It is inside for that house and outside for the next.
+/// [`Rebinding::points_inside`] adds those prefixes from the configuration, and every caller asks
+/// that method rather than this function, so an operator's prefix cannot reach one check and miss
+/// the other.
 ///
-/// Public because the pipeline asks the same question about a name this server answers itself. An
-/// alias from outside into a local zone hands a client a private address one query later, and the
-/// rule that refuses it has to mean the same thing by "inside" as the rule here does. A second copy
-/// of these ranges is a second copy that drifts
-/// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+/// A NAT64 prefix is a third thing and this list does not hold it. An address inside such a prefix
+/// carries an IPv4 address in its low bits (RFC 6052), and whether it points inside is whatever
+/// that embedded address says. `64:ff9b::203.0.113.5` is a public server reached through a
+/// translator, and `64:ff9b::192.168.1.5` is the router. Calling the whole prefix inside refuses
+/// every IPv4-only site for a client on a NAT64 network, which review found in the first version of
+/// the setting. The design file holds the task.
 #[must_use]
-pub fn points_inside(address: IpAddr) -> bool {
+fn points_inside(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(four) => inside_v4(four),
         IpAddr::V6(six) => inside_v6(six) || six.to_ipv4().is_some_and(inside_v4),
+    }
+}
+
+/// Whether this address is the unspecified one, in any spelling.
+///
+/// `0.0.0.0`, `::`, and the two IPv6 forms that hold `0.0.0.0`. A filtering upstream answers one of
+/// these for a name it blocks, which is what this server's own `zero` mode answers, so every one of
+/// them is served. [`Rebinding::points_inside`] asks this before it asks anything else, so an
+/// operator prefix cannot make one of them a refusal.
+fn unspecified(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(four) => four.is_unspecified(),
+        IpAddr::V6(six) => {
+            six.is_unspecified() || six.to_ipv4().is_some_and(|four| four.is_unspecified())
+        }
     }
 }
 
@@ -355,6 +438,106 @@ mod tests {
         }
     }
 
+    /// A prefix an operator wrote is inside, and the built-in ranges stay inside beside it.
+    ///
+    /// `2001:db8:1234::/56` is the reason the setting exists: it is what a provider delegates to
+    /// one house, so it is a global prefix no constant in this module can name. The IPv4 entry
+    /// beside it is there because the setting takes both families.
+    #[test]
+    fn a_prefix_an_operator_wrote_points_inside() {
+        let house = Rebinding::new(
+            true,
+            Vec::new(),
+            vec![
+                IpNet::parse("2001:db8:1234::/56").expect("a prefix"),
+                IpNet::parse("198.51.7.0/24").expect("a prefix"),
+                IpNet::parse("198.51.100.7").expect("an address"),
+            ],
+        );
+        for inside in [
+            "2001:db8:1234::1",
+            "2001:db8:1234:ff::5",
+            "198.51.100.7",
+            "198.51.7.7",
+            // An IPv4 address an upstream wrote as an IPv6 one is the IPv4 address it is, so an
+            // operator's IPv4 prefix reads both spellings. Review found the second one served.
+            "::ffff:198.51.7.7",
+            "::198.51.7.7",
+            // The built-in ranges are still inside. A setting that added and replaced would turn
+            // every private answer into a served one.
+            "192.168.1.1",
+            "::1",
+        ] {
+            let address: IpAddr = inside.parse().expect("an address");
+            assert!(
+                house.points_inside(address),
+                "{inside} is inside this house"
+            );
+        }
+        for outside in [
+            // One bit past the delegated prefix.
+            "2001:db8:1235::1",
+            "2001:db8::1",
+            "198.51.8.1",
+            "198.51.100.6",
+            "203.0.113.5",
+            "::ffff:203.0.113.5",
+            // The unspecified address stays served whatever a prefix says, because a filtering
+            // upstream answers it for a name it blocks.
+            "0.0.0.0",
+            "::",
+            "::ffff:0.0.0.0",
+        ] {
+            let address: IpAddr = outside.parse().expect("an address");
+            assert!(!house.points_inside(address), "{outside} is not inside");
+        }
+        // And a server with no setting reads none of them as inside.
+        for outside in ["2001:db8:1234::1", "198.51.7.7", "198.51.100.7"] {
+            let address: IpAddr = outside.parse().expect("an address");
+            assert!(
+                !Rebinding::default().points_inside(address),
+                "{outside} is outside with no setting"
+            );
+        }
+    }
+
+    /// An answer that carries an address in one of those prefixes is refused.
+    ///
+    /// The whole point of the setting. A global address that reaches the inside of this house is
+    /// refused the way `192.168.1.1` is, and the record comes back so the log can name it.
+    #[test]
+    fn an_answer_inside_an_operator_prefix_is_refused() {
+        let house = Rebinding::new(
+            true,
+            Vec::new(),
+            vec![IpNet::parse("2001:db8:1234::/56").expect("a prefix")],
+        );
+        let question = question("tracker.example.com", RecordType::AAAA);
+        let records = vec![record("tracker.example.com", address("2001:db8:1234::10"))];
+        let (found, inside) = house
+            .refuses(&question, Reach::Walked(&[]), &records, |_| false)
+            .expect("the answer points inside this house");
+        assert_eq!(found.rdata, address("2001:db8:1234::10"));
+        assert_eq!(
+            inside,
+            "2001:db8:1234::10".parse::<IpAddr>().expect("an address")
+        );
+        // The same answer on a server that did not write the prefix is served.
+        assert!(
+            Rebinding::default()
+                .refuses(&question, Reach::Walked(&[]), &records, |_| false)
+                .is_none(),
+            "no setting, no refusal"
+        );
+        // And the allow list still covers it, because that list is read against the name.
+        let allowed = Rebinding::new(
+            true,
+            vec![name("tracker.example.com")],
+            vec![IpNet::parse("2001:db8:1234::/56").expect("a prefix")],
+        );
+        assert!(allowed.allows(&question.name), "the name is allowed");
+    }
+
     /// An answer for the question's own name that points inside is found.
     #[test]
     fn an_answer_that_points_inside_is_found() {
@@ -362,7 +545,7 @@ mod tests {
         let question = question("tracker.example.com", RecordType::A);
         let records = vec![record("tracker.example.com", address("192.168.1.1"))];
         let (found, inside) = rebinding
-            .inside(&question, Reach::Walked(&[]), &records, |_| false)
+            .refuses(&question, Reach::Walked(&[]), &records, |_| false)
             .expect("the answer points inside");
         assert_eq!(found.rdata, address("192.168.1.1"));
         assert_eq!(inside, "192.168.1.1".parse::<IpAddr>().expect("an address"));
@@ -385,7 +568,7 @@ mod tests {
         let records = vec![record("tablet.home.lan", address("192.168.1.42"))];
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, |name| name
+                .refuses(&question, Reach::Walked(&[]), &records, |name| name
                     .is_subdomain_of(&suffix))
                 .is_none(),
             "the suffix is what the forward is for"
@@ -393,7 +576,7 @@ mod tests {
         // The same answer with no exemption is refused, so the exemption is what let it through.
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, |_| false)
+                .refuses(&question, Reach::Walked(&[]), &records, |_| false)
                 .is_some()
         );
 
@@ -403,7 +586,7 @@ mod tests {
         let reached = [&target];
         let records = vec![record("evil.example.com", address("192.168.1.1"))];
         let (found, _) = rebinding
-            .inside(&question, Reach::Walked(&reached), &records, |name| {
+            .refuses(&question, Reach::Walked(&reached), &records, |name| {
                 name.is_subdomain_of(&suffix)
             })
             .expect("a name outside the suffix is still refused");
@@ -424,7 +607,7 @@ mod tests {
         ];
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, |_| false)
+                .refuses(&question, Reach::Walked(&[]), &records, |_| false)
                 .is_none()
         );
     }
@@ -437,7 +620,7 @@ mod tests {
         let target = name("internal.example.net");
         let records = vec![record("internal.example.net", address("10.0.0.5"))];
         let (found, _) = rebinding
-            .inside(&question, Reach::Walked(&[&target]), &records, |_| false)
+            .refuses(&question, Reach::Walked(&[&target]), &records, |_| false)
             .expect("the chain ends inside");
         assert_eq!(found.name, target);
     }
@@ -453,12 +636,12 @@ mod tests {
         let records = vec![record("past.the.walk.example.net", address("10.0.0.5"))];
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, |_| false)
+                .refuses(&question, Reach::Walked(&[]), &records, |_| false)
                 .is_none(),
             "the walk reached nothing, so this record belongs to no chain it read"
         );
         let (found, _) = rebinding
-            .inside(&question, Reach::Unknown, &records, |_| false)
+            .refuses(&question, Reach::Unknown, &records, |_| false)
             .expect("an unknown chain reads every record");
         assert_eq!(found.name, name("past.the.walk.example.net"));
     }
@@ -466,12 +649,12 @@ mod tests {
     /// The setting off reads nothing.
     #[test]
     fn the_check_off_reads_nothing() {
-        let rebinding = Rebinding::new(false, Vec::new());
+        let rebinding = Rebinding::new(false, Vec::new(), Vec::new());
         let question = question("tracker.example.com", RecordType::A);
         let records = vec![record("tracker.example.com", address("192.168.1.1"))];
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, |_| false)
+                .refuses(&question, Reach::Walked(&[]), &records, |_| false)
                 .is_none()
         );
     }
@@ -479,7 +662,7 @@ mod tests {
     /// A named exception is allowed, and only that name.
     #[test]
     fn an_exception_covers_one_name() {
-        let rebinding = Rebinding::new(true, vec![name("nas.example.com")]);
+        let rebinding = Rebinding::new(true, vec![name("nas.example.com")], Vec::new());
         assert!(rebinding.allows(&name("nas.example.com")));
         assert!(
             !rebinding.allows(&name("other.nas.example.com")),
@@ -490,7 +673,7 @@ mod tests {
     /// An exception is read case-insensitively, the way every name comparison is.
     #[test]
     fn an_exception_ignores_case() {
-        let rebinding = Rebinding::new(true, vec![name("nas.example.com")]);
+        let rebinding = Rebinding::new(true, vec![name("nas.example.com")], Vec::new());
         assert!(rebinding.allows(&name("NAS.Example.COM")));
     }
 
@@ -500,12 +683,12 @@ mod tests {
     /// know that the answer points inside. Review found the two decisions folded into one.
     #[test]
     fn an_exception_still_points_inside() {
-        let rebinding = Rebinding::new(true, vec![name("nas.example.com")]);
+        let rebinding = Rebinding::new(true, vec![name("nas.example.com")], Vec::new());
         let question = question("nas.example.com", RecordType::A);
         let records = vec![record("nas.example.com", address("192.168.1.5"))];
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, |_| false)
+                .refuses(&question, Reach::Walked(&[]), &records, |_| false)
                 .is_some()
         );
     }
@@ -521,13 +704,13 @@ mod tests {
         let text = question("www.example.com", RecordType::TXT);
         assert!(
             rebinding
-                .inside(&text, Reach::Walked(&[]), &records, |_| false)
+                .refuses(&text, Reach::Walked(&[]), &records, |_| false)
                 .is_none()
         );
         let addresses = question("www.example.com", RecordType::A);
         assert!(
             rebinding
-                .inside(&addresses, Reach::Walked(&[]), &records, |_| false)
+                .refuses(&addresses, Reach::Walked(&[]), &records, |_| false)
                 .is_some(),
             "the question that asks for the address gets the check"
         );
@@ -541,7 +724,7 @@ mod tests {
         let records = vec![record("www.example.com", address("fd00::1"))];
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, |_| false)
+                .refuses(&question, Reach::Walked(&[]), &records, |_| false)
                 .is_some()
         );
     }
@@ -557,7 +740,7 @@ mod tests {
         )];
         assert!(
             rebinding
-                .inside(&question, Reach::Walked(&[]), &records, |_| false)
+                .refuses(&question, Reach::Walked(&[]), &records, |_| false)
                 .is_none()
         );
     }
