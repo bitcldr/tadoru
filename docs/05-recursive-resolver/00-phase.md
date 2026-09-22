@@ -23,7 +23,10 @@ are DNSSEC-aware from the start (ADR-009), even though validation lands in phase
 2. `02-root-priming.md` - RFC 9609 priming queries, root hints management.
 3. `03-qname-minimization.md` - RFC 9156.
 4. `04-case-randomization.md` - 0x20 (draft-vixie-dnsext-dns0x20), plus RFC 5452
-   resilience: port randomization, UDP socket pool with excluded ports.
+   resilience: port randomization, UDP socket pool with excluded ports. DNS cookies
+   (RFC 7873) are the stronger answer to the same attack and no file here owns them.
+   `01-wire-format-and-transports/04-edns.md` lists them as possible hardening for this
+   phase, and that decision is still open.
 5. `05-ns-selection.md` - latency-based name server selection, concurrency,
    RFC 4697 misbehavior avoidance.
 6. `06-recursion-acl.md` - deny/allow/private-only/ACL modes. The locally served zones of
