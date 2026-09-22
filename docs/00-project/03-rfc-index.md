@@ -117,5 +117,6 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 
 | Spec                                                                          | Title                                               | Phase  | Status  |
 | ----------------------------------------------------------------------------- | --------------------------------------------------- | ------ | ------- |
+| [RFC 6724](https://datatracker.ietf.org/doc/html/rfc6724)                     | Default Address Selection for IPv6                  | 05     | planned |
 | [PROXY protocol](https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt) | HAProxy PROXY protocol v1 and v2                    | 08     | planned |
 | [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)                     | ACME (Automatic Certificate Management Environment) | 08, 09 | planned |

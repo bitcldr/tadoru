@@ -236,6 +236,11 @@ The chosen address has a smoothed time, and where the wait passes three times it
 address in the order gets the same question. An address with no sample never hedges, because
 there is no number to be three times.
 
+There is one exception and another file owns it. `09-outbound-network.md` races the two families
+of a server with no measurement, once, to learn which one answers. It is a hedge without a sample
+by this file's rules, and it follows every other rule here: a permit before each send, the first
+useful answer winning, and the loser measured.
+
 The budget is a permit taken before each send rather than a count added afterwards. One
 exchange can spend more than one transmission, because an EDNS retry or a fallback to TCP
 happens inside it. Counting afterwards lets two exchanges pass a bound that neither one
