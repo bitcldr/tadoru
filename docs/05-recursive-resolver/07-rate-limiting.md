@@ -1,0 +1,411 @@
+# Rate limiting
+
+## What
+
+A client inside the access list is allowed to ask. This file decides how much. Each client prefix gets a number of queries a minute and a
+smaller number of resolutions a minute. A prefix past either number is dropped rather than
+answered.
+
+Two numbers rather than one, because the two costs are not alike. Answering from the cache is a
+lookup. Starting a walk is up to 64 queries, several sockets and a second of waiting. A limit
+that counts both the same is either too tight for the cheap case or too loose for the expensive
+one.
+
+The bypass list holds the prefixes no limit applies to. That is the operator's own monitoring,
+and whatever machine has a reason to ask a thousand times a minute.
+
+## Why
+
+`06-recursion-acl.md` decides who. Without this file, everybody it allows can spend the whole
+server.
+
+One client is enough. A machine on the network runs a scanner, or a piece of malware asks for a
+thousand random names under one domain a second. In the forwarding mode that is a thousand
+queries a second at one upstream. In the recursive mode each miss walks from the root. So it
+is tens of thousands of queries a second, aimed at the root, at a registry, and at whatever zone
+the names are under. This server becomes the attack.
+
+The second reason is the server itself. Sockets, the in-flight table, the delegation store and
+the budget are all finite, and a client that fills them makes every other client wait. A limit
+is what keeps one client's flood from being everybody's outage.
+
+The third reason is what the phase file already notes. Dropping is the right answer for a recursive server and
+truncation is not. A truncated answer invites a retry over TCP, and a flood of TCP connections
+costs more than the flood of queries did.
+
+## Spec
+
+No RFC defines rate limiting for a recursive resolver. What exists is one technique and two
+documents that touch the edges, and this file says which is which.
+
+### The technique
+
+Response Rate Limiting, by Paul Vixie and Vernon Schryver, is the design every authoritative
+server implements. It counts responses per client prefix and drops what is over
+the limit. It then answers a small share of the dropped ones truncated, so a real client behind a
+shared prefix has a way through. That share is what the implementations call the slip.
+
+It is a technique rather than a standard. It was written for an authoritative server, whose
+answers are cheap and whose attacker is using it as a reflector. A recursive server has the
+opposite problem: the answer is expensive and the attacker is inside the access list.
+
+So this file takes the shape and changes two things. The limit counts what costs, which is a
+resolution rather than a response. And a dropped query is dropped, with no truncated share,
+which is what the phase file already argued.
+
+### What the documents say
+
+[RFC 5452](https://datatracker.ietf.org/doc/html/rfc5452) section 10 recommends that services
+generating many DNS queries per connection be rate limited, and it names email servers. That is
+advice to whoever runs such a service rather than a rule for a resolver, and it is the closest
+any standard comes.
+
+[RFC 9520](https://datatracker.ietf.org/doc/html/rfc9520) section 3.2 requires a cache of
+resolution failures, and asks for a measure against a flood of failures filling it. A limit per
+client prefix is one such measure, and the failure cache is the other. They work on different
+things: the cache stops repeated work on one name, and this file stops one client from asking
+about a million names.
+
+### What a spoofed source does to any of this
+
+A limit keyed on a source address is a way to deny service to whoever owns that address. An
+attacker who can forge a source sends a flood as the victim, the victim reaches the limit, and
+the victim stops being answered.
+
+Two things reduce it here and neither one removes it. The access list means a forged source has
+to be inside a network this operator named, which is a much smaller set than the internet. And
+DNS cookies ([RFC 7873](https://datatracker.ietf.org/doc/html/rfc7873)) prove a client is where
+it says it is, which is why `04-case-randomization.md` names them as unowned work.
+
+The honest statement is that a rate limit on a recursive resolver protects the server and the
+internet. It is not a defense a client can rely on.
+
+## Design
+
+### What is counted
+
+Three limits, and each one answers a different attack.
+
+A rate of queries a minute, which is the cheap case and a generous number. A rate of
+resolutions a minute, which is the expensive case. And a count of resolutions in flight at
+once, which is the burst neither rate catches.
+
+```rust
+/// What one client has spent this minute, and what it is spending now.
+struct Spend {
+    /// Queries of any kind, cached or not.
+    queries: u32,
+    /// Resolutions started, which is what a miss costs.
+    resolutions: u32,
+    /// The start of the window those two count in.
+    since: Instant,
+    /// Resolutions running right now. Up and down rather than up alone.
+    in_flight: u16,
+}
+```
+
+A resolution means becoming the leader of a single-flight slot, which is
+`02-forwarder-and-cache/04-request-coalescing.md`. A query that joins a slot somebody else opened costs
+nothing more than the answer. So it counts as a query and not as a resolution.
+Both the recursive and the forwarding modes count, because a forwarded miss also spends this
+server's sockets and time. The recursive one costs more, which is what the two rates are for.
+
+The in-flight count is the one that bounds a burst. A fixed window lets a client send two
+windows' worth across a boundary, which is twice the rate for one moment. Twice 100 resolutions
+is 12800 queries leaving this server at once. Review found that. A cap of 10 resolutions in flight per client bounds the
+instant cost whatever the window does. It is also the cheapest of the three to enforce: one
+counter up before a walk and down after it.
+
+The three numbers are a starting point rather than a measurement. A browser and a laptop
+together ask tens of queries a minute, so 1000 queries covers about a hundred machines behind
+one address. A hundred resolutions a minute is a machine meeting a hundred new names a minute. A browser
+does that on a busy page, and a scanner does it for ever. Ten in flight is more than
+any client needs and far less than this server can hold. `14-benchmark-harness.md` in phase 04
+is the tool that turns these into measured numbers, and a task below says so.
+
+### Two keys, not one
+
+Every limit is counted twice: once for the client's own address, and once for the prefix
+around it. Both have to pass.
+
+```
+address      one /32 or one /128
+prefix       a /24 for IPv4, a /56 for IPv6
+```
+
+The prefix is the shape Response Rate Limiting uses. On its own it lets one infected machine
+spend the budget of every other machine beside it. The per-address limit keeps a neighbour's flood off this
+client. The per-prefix limit keeps a client with a whole `/64` from multiplying itself. Review found the prefix alone.
+
+The prefix limits are eight times the address limits: 8000 queries, 800 resolutions, 80 in
+flight. A `/24` holds 254 machines and a `/56` holds 256 networks. Eight times one machine's budget is
+generous for a home network, and still far below what a flood needs.
+
+The order of the two tests matters. The address is tested and charged first, and only a query
+that passed it is charged to the prefix. Charging both at once lets one address spend the
+prefix budget and deny every neighbour, which is the thing two keys exist to prevent. Review
+found it.
+
+### The table
+
+A bounded map from key to `Spend`, holding 65536 entries. That is a few megabytes, and more
+addresses than any network this server is for.
+
+The eviction is the interesting part. Least recently used is the obvious rule and it is wrong
+here: an attacker who invents a million keys evicts the entry of the client being limited, and that
+client starts again with a clean window. Review found it.
+
+So an entry that is over any of its limits is pinned until its window ends. Eviction picks the
+least recently used entry that is under half of every limit. An attacker sitting just below a
+limit can otherwise force their own entry out and start a fresh window, and review found that
+one too.
+
+Where no entry is under half, nothing is evicted. A key with no entry is admitted and charged to
+one shared bucket instead, which carries the limits of one address. So a table an attacker filled
+costs the untracked clients one shared budget between them. It neither denies them nor lets them
+through unmeasured.
+
+### What happens to a query over a limit
+
+Over UDP, nothing. The query is dropped, no answer goes out, and a counter moves.
+
+Dropping rather than REFUSED, because REFUSED is an answer and an answer is what an attacker
+using this server as a reflector wants. Dropping rather than truncating, for the reason the
+phase file gives: a truncated answer invites a connection, and a flood of TCP connections is
+worse than the flood of datagrams.
+
+Over TCP the answer is REFUSED, and the connection closes after it. Silence is wrong there and
+review found it. The connection already cost this server its state, so
+saying nothing protects nothing. A client that gets silence on a stream waits for its own
+timeout rather than learning anything. REFUSED is 12 bytes more than nothing and it ends the exchange.
+
+A legitimate client behind a limited prefix retries, and its retry is dropped too while the
+window lasts. That is the cost, and it is why the numbers are generous rather than tight.
+
+### One expensive name, asked again and again
+
+A client can ask for one name that fails expensively. The walk spends its budget, the failure
+is this server's own rather than the network's, and `01-iterative-resolution.md` says such a
+failure is not cached. So the next query for that name walks again.
+
+A rate limit catches the hundredth of those and not the second. So one more rule, and it is a
+rate limit rather than a cached denial: one resolution ends by spending its budget, hitting its
+deadline, or being refused for capacity. For one second after it, the same client prefix asking
+the same name and type is answered SERVFAIL without a new walk.
+
+One second is the floor RFC 9520 section 3.2 sets for a failure entry, and scoping it to the
+client keeps feature 01's rule intact: the name is not denied to anybody else.
+
+It does store something, and an earlier draft of this file said otherwise. The entry is the
+client prefix, the name and the type, in a bounded table of its own with the least recently used
+entry evicted. The scope is the prefix rather than the address, so a client with a whole `/64`
+cannot walk the same failing name once per address. What it is not is a cached denial: nothing
+about the name is visible to another client, and the entry lives one second.
+
+### Connections, not only queries
+
+A client can also spend this server's TCP slots rather than its queries. The server holds a bounded number of connections. One
+client opening all of them is a denial of service no query rate sees, because those connections
+send nothing.
+
+So the per-address and per-prefix keys carry two more counts. Connections open at once, with a
+small cap, and a connection past it closed rather than read from. And connections accepted in
+the window, because opening and closing in a loop never reaches the first cap and costs an
+accept every time. Review found the churn.
+
+### The bypass list
+
+```toml
+# node.toml
+# rate_bypass = ["192.168.1.10", "10.0.5.0/24"]
+```
+
+A prefix in this list is never counted and never dropped. It is for the monitoring box that
+asks every name every minute, and for a mail server whose own rate is somebody else's problem.
+
+In `node.toml` rather than `server.toml`, because the addresses of a machine's own neighbours
+are node-local, which is the same reason `allow_recursion` lives there. The same 64-entry bound
+and the same `IpNet` parsing as that list.
+
+### Where each check happens
+
+The query count is charged per datagram, at the transport, before the bytes are parsed. The
+address comes from the socket rather than from the message, so nothing has to be understood
+first. A flood of malformed packets then costs a key its
+budget exactly as a flood of queries does. Review found that a check after parsing pays for the
+parse first.
+
+Everything else happens at the top of the request. The pipeline reads two things about a client
+there, before it decides anything: whether the access list allows recursion, and which group the
+client is in. The rest of the rate check goes beside the first of
+those. So it runs before the group lookup and before any lookup of a name.
+
+The access list is applied inside the decision, and the rate limit is applied at the top,
+because the two answer differently. A client outside the access list gets REFUSED, which is a
+decision about a name. A client over its rate gets silence, which is a decision about the
+client, and there is nothing to decide about the name at all.
+
+The resolution counter is written later, at the moment a query becomes the leader of a
+single-flight slot. That is after the cache read and after the coalescing decision, so a cache
+hit and a waiter both cost nothing against it.
+
+The permit and the slot are taken together, under the lock that `InFlight` already holds. A check before the insert lets a query denied its permit
+create a slot anyway. Then fifty waiters park behind a leader that is never going to ask. Review
+found that.
+
+A client that has spent its resolution budget is still answered from the cache. That is the
+point of counting the two apart: the flood stops, and the client keeps reading the names it
+already asked for.
+
+### What an operator sees
+
+Two counters under the `dns_` prefix, one per limit, and each one labelled by which limit was
+reached. One log line per prefix per window at warning level, naming the prefix and which limit
+it hit, and never one line per dropped query: a flood that produces a log line per query is a
+flood of log lines.
+
+Two settings beside the bypass list:
+
+```toml
+# server.toml
+# rate_queries_per_minute = 1000
+# rate_resolutions_per_minute = 100
+```
+
+Zero on either one turns that limit off, which an operator with one client and a reason does.
+`manual/configuration.md` gains all three rows, and `manual/troubleshooting.md` gains the case an
+operator meets: a client that stopped being answered, with no refusal to see, and the counter
+that says why.
+
+## Tasks
+
+- [ ] `Spend` with the three counts and the window, and the fixed one-minute window per key
+      starting at that key's first query.
+- [ ] Two keys per client: the address, and the prefix around it, which is a `/24` for IPv4 and
+      a `/56` for IPv6. Both have to pass.
+- [ ] The bounded table of 65536 entries. An entry over any limit is pinned until its window
+      ends. Eviction picks the least recently used entry under half of every limit. A key with no
+      entry is charged to one shared bucket where nothing can be evicted.
+- [ ] The address tested and charged before the prefix, so one address cannot spend its
+      neighbours' budget.
+- [ ] The query count charged per datagram at the transport, before the bytes are parsed, so a
+      flood of malformed packets costs the same as a flood of queries.
+- [ ] The rest of the check beside the access list at the top of a request, so it runs before the
+      group lookup and before any name is looked up.
+- [ ] The resolution count written where a query becomes a single-flight leader, in both the
+      recursive and the forwarding modes, so a cache hit and a waiter cost nothing. The permit and
+      the slot are taken under one lock, or a denied leader collects waiters.
+- [ ] The in-flight count up before a walk and down after it, with its own cap.
+- [ ] A client over its resolution limit still answered from the cache.
+- [ ] A query over a limit dropped over UDP, and answered REFUSED with the connection closed
+      over TCP.
+- [ ] The one-second suppression after a resolution that spent its budget, hit its deadline, or
+      was refused for capacity. It is keyed by the client prefix, the name and the type, in a
+      bounded table with the least recently used entry evicted.
+- [ ] A per-key cap on connections open at once, with a connection past it closed rather than
+      read, and a count of connections accepted in the window so churn costs the same budget.
+- [ ] `rate_bypass` in `node.toml`, 64 entries at most, parsed by `IpNet` like
+      `allow_recursion`.
+- [ ] `rate_queries_per_minute`, `rate_resolutions_per_minute`, `rate_resolutions_in_flight` and
+      `rate_connections` in `server.toml`, with zero turning one off, and rows in
+      `manual/configuration.md`.
+- [ ] Counters per limit, and one log line per key per window rather than one per query.
+- [ ] `manual/troubleshooting.md` gains the silent client, because there is no refusal to read
+      over UDP.
+- [ ] Measure the four defaults with the load the `bench/` directory runs, which
+      `04-blocking-and-first-deploy/14-benchmark-harness.md` documents, and write the numbers
+      down. They are a starting point until then, and this task says so.
+
+## Testing
+
+**The counters, as a unit test over one table.**
+
+- **A key under every limit is answered.** 999 queries in a window, all answered.
+- **A key over the query limit is dropped**, and nothing goes out.
+- **Two addresses in one `/24` share the prefix limit** and keep their own address limits, which
+  is what two keys buy.
+- **One address cannot spend its neighbour's budget.** One address at ten times its own limit
+  leaves the address beside it answered, because a query denied by the address limit is never
+  charged to the prefix.
+- **An IPv6 client is counted by its `/56` and by its `/128`**, so a client with a whole `/64`
+  cannot multiply itself.
+- **The window resets.** A key at its limit is answered again after a minute.
+- **Windows are not aligned.** Two keys that started at different times reset at different
+  times.
+
+**The table.**
+
+- **A million keys leave the table at its bound.**
+- **A key over its limit is not evicted.** The test fills the table with fresh keys while one key
+  is over, and that key is still over at the end. Least recently used eviction fails this, which
+  is the point of it.
+- **A key just under its limit is not evicted either.** The same test with a key at 90 percent of
+  its limit, which is the attack of forcing your own entry out.
+- **A full table of pinned entries charges a new key to the shared bucket**, and that bucket has
+  its own limits rather than none.
+
+**The three limits apart.**
+
+- **A thousand cached answers spend no resolution budget.** The cache is warm, the query counter
+  reaches a thousand, and the resolution counter is zero.
+- **A waiter spends no resolution budget.** Fifty clients ask one cold name at once, one becomes
+  the leader, and the count is one.
+- **A hundred misses spend the resolution budget**, and the hundred and first is dropped although
+  the query limit is nowhere near.
+- **A cached answer is still answered while the resolution limit is spent.**
+- **Eleven resolutions at once is ten.** The eleventh is dropped although both rates have room,
+  which is the burst the window misses.
+- **A forwarded miss counts as a resolution** as well as a recursive one.
+
+**The transports.**
+
+- **Over UDP a limited query gets silence.**
+- **Over TCP it gets REFUSED and the connection closes.**
+- **A key past its connection cap has the next connection closed** without a query being read.
+- **Opening and closing in a loop spends the window's connection count**, so churn does not get
+  round the cap.
+
+**The one expensive name.**
+
+- **A second query for a name whose walk spent its budget is answered SERVFAIL without a walk.**
+  The fixture receives nothing for that second query.
+- **A third query a second later walks again.**
+- **Another client is not affected.** The suppression is per client prefix, so a second client
+  asking the same name starts its own walk.
+
+**The bypass list.**
+
+- **A bypassed key is never dropped**, at ten times every limit.
+- **A bypassed key is not counted at all**, so it does not fill the table.
+
+**The order.**
+
+- **A client outside the access list gets REFUSED rather than silence**, whatever its rate.
+- **A limited client inside the access list gets silence**, and no group lookup happens, which
+  the counter of group lookups proves.
+- **A malformed datagram spends the query budget.** A thousand bytes of rubbish from one key
+  reaches the limit, and the parser is never called, which a counter proves.
+- **A denied leader collects no waiters.** One client at its in-flight cap asks a cold name, and a
+  second client asking the same name starts its own resolution rather than parking.
+
+**The log.**
+
+- **A flood produces one line per window**, not one per query.
+
+## References
+
+- Response Rate Limiting, by Paul Vixie and Vernon Schryver. The technique this file takes the
+  prefix shape from. Written for authoritative servers, and the differences are in the Spec
+  section.
+- [RFC 5452](https://datatracker.ietf.org/doc/html/rfc5452) section 10 - the closest a standard
+  comes, which is advice about services that generate many queries.
+- [RFC 9520](https://datatracker.ietf.org/doc/html/rfc9520) section 3.2 - the failure cache and
+  its own bound, which is the other half of this protection.
+- [RFC 7873](https://datatracker.ietf.org/doc/html/rfc7873) - DNS cookies, which tell a real
+  client from a forged source, and which nobody owns yet.
+- `06-recursion-acl.md` - who is allowed to ask, and the place in the order this check sits
+  beside.
+- `01-iterative-resolution.md` - the budget of one resolution, which is what makes a miss
+  expensive.
+- `05-ns-selection.md` - the other limits, which are about what this server does to one zone
+  rather than what one client does to this server.
