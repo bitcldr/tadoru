@@ -169,6 +169,12 @@ impl Server {
     /// setting is not for, and every answer from outside reads the whole list.
     pub const MAX_REBIND_INSIDE: usize = 16;
 
+    /// How many NAT64 prefixes `rebind_nat64` may hold.
+    ///
+    /// A network translates through one, and RFC 6147 allows a resolver to know more than one. Four
+    /// leaves room for a network in the middle of a change.
+    pub const MAX_REBIND_NAT64: usize = 4;
+
     /// How many `[[forward]]` entries this file may hold.
     ///
     /// Every entry is a suffix test on every name no zone covers, so this bounds the work a
@@ -491,6 +497,139 @@ impl Server {
             }
         };
 
+        // A different rule from the list above, so a different setting. An address inside one of
+        // these prefixes carries an IPv4 address, and that address is what the check reads.
+        let nat64 = match raw.rebind_nat64 {
+            None => Vec::new(),
+            Some(entries) => {
+                if entries.len() > Self::MAX_REBIND_NAT64 {
+                    return Err(ConfigError::invalid(
+                        file,
+                        "rebind_nat64",
+                        format!(
+                            "holds {} entries, and this file carries {}",
+                            entries.len(),
+                            Self::MAX_REBIND_NAT64
+                        ),
+                    ));
+                }
+                let mut nat64: Vec<ariadne_core::IpNet> = Vec::with_capacity(entries.len());
+                for entry in &entries {
+                    let range = ariadne_core::IpNet::parse(entry).ok_or_else(|| {
+                        ConfigError::invalid(
+                            file,
+                            "rebind_nat64",
+                            format!("{entry} is not a prefix"),
+                        )
+                    })?;
+                    // RFC 6052 section 2.2 defines where the IPv4 address sits for six prefix
+                    // lengths and no others. A length outside that list gives the check nowhere to
+                    // read the address from, so it is refused here rather than ignored there.
+                    if matches!(range.address(), std::net::IpAddr::V4(_))
+                        || !NAT64_PREFIX_LENGTHS.contains(&range.prefix())
+                    {
+                        return Err(ConfigError::invalid(
+                            file,
+                            "rebind_nat64",
+                            format!(
+                                "{range} is not a NAT64 prefix. It has to be an IPv6 prefix of \
+                                 length 32, 40, 48, 56, 64 or 96, which is where RFC 6052 puts \
+                                 the IPv4 address"
+                            ),
+                        ));
+                    }
+                    if nat64.contains(&range) {
+                        return Err(ConfigError::invalid(
+                            file,
+                            "rebind_nat64",
+                            format!("{range} is named twice, and one prefix holds an address once"),
+                        ));
+                    }
+                    // The well-known prefix is defined at one length (RFC 6052 section 2.1), and
+                    // section 3.1 forbids it with a non-global IPv4 address. An entry that reaches
+                    // it at another length is a prefix no translator uses. The local-use prefixes
+                    // of RFC 8215 do not reach it, so this refuses none of those.
+                    let well_known =
+                        ariadne_core::IpNet::parse(WELL_KNOWN_NAT64).ok_or_else(|| {
+                            ConfigError::invalid(
+                                file,
+                                "rebind_nat64",
+                                String::from("the well-known prefix did not read back"),
+                            )
+                        })?;
+                    if overlapping(&range, &well_known) && range != well_known {
+                        return Err(ConfigError::invalid(
+                            file,
+                            "rebind_nat64",
+                            format!(
+                                "{range} reaches the well-known prefix, which is {WELL_KNOWN_NAT64} and no other length"
+                            ),
+                        ));
+                    }
+                    // The octet RFC 6052 reserves has to be clear. At 96 it is part of the prefix,
+                    // so an entry can fill it, and then no address of that prefix is one the
+                    // document allows. At the shorter lengths it sits outside the prefix and the
+                    // reading ignores it, which is deliberate.
+                    if range.prefix() == 96 && reserved_octet_of(&range) != 0 {
+                        return Err(ConfigError::invalid(
+                            file,
+                            "rebind_nat64",
+                            format!(
+                                "{range} fills the octet RFC 6052 section 2.2 reserves, which is bits 64 to 71, and no translated address carries it"
+                            ),
+                        ));
+                    }
+                    // A NAT64 prefix has to be one of the three kinds a translator can have, and
+                    // this is written as a list of what is allowed rather than a list of what is
+                    // not. The refused half is every other part of IPv6: multicast, link-local,
+                    // unique-local, loopback and the space that already holds an IPv4 address. The
+                    // NAT64 rule is read before the built-in ranges, so an entry in one of those
+                    // would decide an address by what it carries and serve what the ranges refuse.
+                    // Review found multicast accepted, and then the same hole under `fe80::/10`.
+                    if !nat64_space(&range) {
+                        return Err(ConfigError::invalid(
+                            file,
+                            "rebind_nat64",
+                            format!(
+                                "{range} is not a prefix a translator can have. It has to be {WELL_KNOWN_NAT64}, or inside {LOCAL_USE_NAT64} (RFC 8215), or a global unicast prefix inside {GLOBAL_UNICAST}"
+                            ),
+                        ));
+                    }
+                    // Two prefixes that overlap read the address out of different octets, so the
+                    // answer would depend on which entry came first in the file. Review found the
+                    // order deciding whether a translated address was public or private.
+                    if let Some(first) = nat64.iter().find(|held| overlapping(held, &range)) {
+                        return Err(ConfigError::invalid(
+                            file,
+                            "rebind_nat64",
+                            format!(
+                                "{range} and {first} hold the same addresses, and each one reads a different address out of them"
+                            ),
+                        ));
+                    }
+                    // A NAT64 prefix that swallows a `rebind_inside` prefix turns that entry off,
+                    // because the NAT64 rule is read first and decides the answer by the address it
+                    // reads out. The two settings then say opposite things about one range. The
+                    // other nesting is the usual one and is allowed: a network-specific NAT64 prefix
+                    // sits inside the delegation an operator called their own. Review found this
+                    // one.
+                    if let Some(swallowed) = inside.iter().find(|held| {
+                        range.contains(held.address()) && range.prefix() <= held.prefix()
+                    }) {
+                        return Err(ConfigError::invalid(
+                            file,
+                            "rebind_nat64",
+                            format!(
+                                "{range} holds {swallowed}, which rebind_inside names, and a translated address is read before that list. Narrow this prefix to the one your translator uses"
+                            ),
+                        ));
+                    }
+                    nat64.push(range);
+                }
+                nat64
+            }
+        };
+
         Ok(Self {
             forwarders,
             resolution_deadline: Duration::from_millis(deadline_ms),
@@ -506,6 +645,7 @@ impl Server {
                     .unwrap_or_else(|| defaults.rebinding.is_on()),
                 allowed,
                 inside,
+                nat64,
             ),
             local_zones: match raw.local_zones {
                 None => defaults.local_zones,
@@ -748,6 +888,57 @@ fn as_millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// The prefix a translator uses where an operator gave it none of their own (RFC 6052 section 2.1).
+const WELL_KNOWN_NAT64: &str = "64:ff9b::/96";
+
+/// The prefix RFC 8215 sets aside for a translator inside one network.
+const LOCAL_USE_NAT64: &str = "64:ff9b:1::/48";
+
+/// The part of IPv6 that addresses one machine on the internet, which IANA assigns as global
+/// unicast. A network-specific NAT64 prefix comes out of the operator's own allocation, so it is in
+/// here.
+const GLOBAL_UNICAST: &str = "2000::/3";
+
+/// Whether a prefix is one a translator can have.
+///
+/// Three kinds, and RFC 6052 section 2.1 with RFC 8215 name all of them: the well-known prefix, a
+/// prefix inside the local-use one, or a prefix out of the operator's own global unicast allocation.
+///
+/// Written as what is allowed. The other way round is a list of what IPv6 keeps for something else,
+/// and a range left off that list becomes a way to serve an address the rebinding check refuses,
+/// because the NAT64 rule is read first.
+fn nat64_space(range: &ariadne_core::IpNet) -> bool {
+    [WELL_KNOWN_NAT64, LOCAL_USE_NAT64, GLOBAL_UNICAST]
+        .iter()
+        .filter_map(|text| ariadne_core::IpNet::parse(text))
+        .any(|space| space.contains(range.address()) && space.prefix() <= range.prefix())
+}
+
+/// The octet an entry holds at bits 64 to 71, which RFC 6052 section 2.2 reserves.
+///
+/// Only meaningful for a prefix that reaches those bits, which of the six lengths is 96 alone.
+fn reserved_octet_of(range: &ariadne_core::IpNet) -> u8 {
+    match range.address() {
+        std::net::IpAddr::V4(_) => 0,
+        std::net::IpAddr::V6(six) => six.octets()[8],
+    }
+}
+
+/// Whether two prefixes hold any address in common.
+///
+/// Two prefixes either nest or stay apart, so one holds the other's first address wherever they
+/// meet at all. That makes the test two containment questions rather than any arithmetic.
+fn overlapping(one: &ariadne_core::IpNet, other: &ariadne_core::IpNet) -> bool {
+    one.contains(other.address()) || other.contains(one.address())
+}
+
+/// The prefix lengths a NAT64 prefix can have.
+///
+/// RFC 6052 section 2.2 gives the layout of the embedded IPv4 address for each of these and for no
+/// others. `ariadne_core::Rebinding` reads the four octets by the same table, so a length this list
+/// does not hold is a prefix the check cannot read an address out of.
+const NAT64_PREFIX_LENGTHS: [u8; 6] = [32, 40, 48, 56, 64, 96];
+
 /// Whether an IPv6 range reaches into the part of IPv6 that holds an IPv4 address.
 ///
 /// Two spaces: `::ffff:0:0/96` is the mapped form, and `::/96` is the deprecated compatible one.
@@ -823,6 +1014,14 @@ impl From<&Server> for raw::Server {
                 server
                     .rebinding
                     .inside()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
+            rebind_nat64: Some(
+                server
+                    .rebinding
+                    .nat64()
                     .iter()
                     .map(ToString::to_string)
                     .collect(),
@@ -1033,6 +1232,128 @@ mod tests {
         assert_eq!(
             parse(&text).unwrap().rebinding.inside().len(),
             Server::MAX_REBIND_INSIDE,
+            "the cap itself is permitted"
+        );
+    }
+
+    /// The NAT64 prefixes, read and held to the six lengths RFC 6052 defines.
+    #[test]
+    fn the_nat64_prefixes_are_read() {
+        let server = parse(r#"rebind_nat64 = ["64:ff9b::/96", "2001:db8:122:300::/56"]"#).unwrap();
+        let written: Vec<String> = server
+            .rebinding
+            .nat64()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(written, ["64:ff9b::/96", "2001:db8:122:300::/56"]);
+        assert!(parse("").unwrap().rebinding.nat64().is_empty());
+
+        // And it survives the way back to the file's own shape.
+        let text = toml::to_string(&raw::Server::from(&server)).unwrap();
+        assert_eq!(parse(&text).unwrap().rebinding, server.rebinding);
+    }
+
+    /// A prefix the check cannot read an address out of is refused, with the reason.
+    ///
+    /// Every length RFC 6052 section 2.2 does not define, because the embedded octets are defined
+    /// for six lengths and nowhere else. An IPv4 entry is refused for the same reason: there is
+    /// nothing to translate.
+    #[test]
+    fn a_nat64_prefix_of_another_length_is_refused() {
+        for text in [
+            "rebind_nat64 = [\"64:ff9b::/95\"]",
+            "rebind_nat64 = [\"64:ff9b::/97\"]",
+            "rebind_nat64 = [\"64:ff9b::/128\"]",
+            "rebind_nat64 = [\"::/0\"]",
+            "rebind_nat64 = [\"10.0.0.0/8\"]",
+        ] {
+            let error = parse(text).unwrap_err().to_string();
+            assert!(error.contains("rebind_nat64"), "{text}: {error}");
+            assert!(error.contains("RFC 6052"), "{text}: {error}");
+        }
+        // Each of the six is accepted, at a prefix that masks clean for that length.
+        for text in [
+            "2001:db8::/32",
+            "2001:db8:100::/40",
+            "2001:db8:122::/48",
+            "2001:db8:122:300::/56",
+            "2001:db8:122:344::/64",
+            "64:ff9b::/96",
+        ] {
+            let server = parse(&format!("rebind_nat64 = [\"{text}\"]")).unwrap();
+            assert_eq!(server.rebinding.nat64().len(), 1, "{text}");
+        }
+        // A name given twice, and one more than the file carries.
+        let twice = parse(r#"rebind_nat64 = ["64:ff9b::/96", "64:ff9b::/96"]"#)
+            .unwrap_err()
+            .to_string();
+        assert!(twice.contains("named twice"), "{twice}");
+
+        // Every other length is refused, rather than the four a list of examples would cover. A
+        // seventh length added to the code with nothing added here passed the earlier version of
+        // this test, and the reading ignores a length it does not know.
+        for prefix in (0..=128u8).filter(|prefix| !NAT64_PREFIX_LENGTHS.contains(prefix)) {
+            let text = format!("rebind_nat64 = [\"2000::/{prefix}\"]");
+            assert!(parse(&text).is_err(), "{text} was accepted");
+        }
+
+        // The rest of the refusals, each with the reason it gives. Review found every one of them.
+        for (text, because) in [
+            // The well-known prefix at another length, which no translator uses.
+            (r#"rebind_nat64 = ["64:ff9b::/32"]"#, "well-known prefix"),
+            // The reserved octet filled, at the one length that reaches it.
+            (r#"rebind_nat64 = ["64:ff9b:0:0:ff00::/96"]"#, "reserves"),
+            // Every part of IPv6 that is not a translator's to use. The IPv4-in-IPv6 space, a
+            // multicast group, link-local, unique-local and loopback. The NAT64 rule is read first,
+            // so an entry in one of these serves an address the built-in ranges refuse.
+            (r#"rebind_nat64 = ["::ffff:0:0/96"]"#, "translator can have"),
+            (r#"rebind_nat64 = ["ff0e::/32"]"#, "translator can have"),
+            (r#"rebind_nat64 = ["fe80::/64"]"#, "translator can have"),
+            (r#"rebind_nat64 = ["fc00::/32"]"#, "translator can have"),
+            (r#"rebind_nat64 = ["::/96"]"#, "translator can have"),
+            // Two that nest, where the answer would follow the file order. Both ways round, because
+            // the check reads the list as it grows.
+            (
+                r#"rebind_nat64 = ["2001:db8:122::/48", "2001:db8:122:344::/64"]"#,
+                "the same addresses",
+            ),
+            (
+                r#"rebind_nat64 = ["2001:db8:122:344::/64", "2001:db8:122::/48"]"#,
+                "the same addresses",
+            ),
+            // A NAT64 prefix that swallows a `rebind_inside` entry turns that entry off.
+            (
+                "rebind_inside = [\"2001:db8:122:344::/64\"]\nrebind_nat64 = [\"2001:db8:122::/48\"]",
+                "which rebind_inside names",
+            ),
+        ] {
+            let error = parse(text).unwrap_err().to_string();
+            assert!(error.contains("rebind_nat64"), "{text}: {error}");
+            assert!(error.contains(because), "{text}: {error}");
+        }
+
+        // The local-use prefix of RFC 8215 is accepted, and so is a NAT64 prefix inside a
+        // `rebind_inside` one, which is where a network-specific prefix lives.
+        for text in [
+            r#"rebind_nat64 = ["64:ff9b:1::/48"]"#,
+            "rebind_inside = [\"2001:db8:1234::/56\"]\nrebind_nat64 = [\"2001:db8:1234:5::/96\"]",
+        ] {
+            assert_eq!(parse(text).unwrap().rebinding.nat64().len(), 1, "{text}");
+        }
+
+        // The cap itself is permitted, and one past it is not.
+        let many: Vec<String> = (0..=Server::MAX_REBIND_NAT64)
+            .map(|n| format!("\"2001:db8:{n:x}::/48\""))
+            .collect();
+        let error = parse(&format!("rebind_nat64 = [{}]", many.join(", ")))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("rebind_nat64"), "{error}");
+        let text = format!("rebind_nat64 = [{}]", many[..many.len() - 1].join(", "));
+        assert_eq!(
+            parse(&text).unwrap().rebinding.nat64().len(),
+            Server::MAX_REBIND_NAT64,
             "the cap itself is permitted"
         );
     }

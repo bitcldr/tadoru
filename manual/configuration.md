@@ -101,6 +101,7 @@ it is about one machine.
 | `rebind_protection`      | `true`     | On or off           | Whether an answer from outside that points at a private address is refused |
 | `rebind_allow`           | `[]`       | Up to 64 names      | Names whose private answers you expect, one name per entry                 |
 | `rebind_inside`          | `[]`       | Up to 16 prefixes   | Addresses and prefixes this network calls its own, added to the ranges above |
+| `rebind_nat64`           | `[]`       | Up to 4 prefixes    | The NAT64 prefixes this network reaches IPv4 through                        |
 | `local_zones`            | `true`     | On or off           | Whether this server answers the 97 reverse names of unroutable space       |
 | `store_names`            | `true`     | On or off           | Whether the query log stores the name that was asked for                   |
 | `store_clients`          | `true`     | On or off           | Whether it stores who asked: the address, and the client name              |
@@ -204,6 +205,25 @@ length zero, because it holds every address of its family. An IPv4 range written
 because this check reads such an answer as the IPv4 address it is. And the same entry twice. The
 two addresses `0.0.0.0` and `::` stay served whatever you write, because an upstream that filters
 a name answers with one of them.
+
+`rebind_nat64` is for a network that reaches IPv4 through a translator. An address inside such a
+prefix carries an IPv4 address, at a place the length of the prefix decides. That address is what the
+check reads, and it then meets every rule above. So an address the check calls inside is refused and
+any other one is served. That is how a client behind a translator still reaches a site with no IPv6
+of its own.
+
+Write the prefix here rather than in `rebind_inside`. The two are separate settings because they are
+separate rules. Naming a NAT64 prefix in the list above refuses every IPv4-only site for your
+clients. A prefix named here wins over that list, which is what a prefix inside your own delegation
+needs.
+
+An entry is an IPv6 prefix of length 32, 40, 48, 56, 64 or 96, which is where the standard puts the
+address. The usual value is `64:ff9b::/96`. Six entries are refused. Any other length. The
+`64:ff9b::/96` prefix written at another length. A prefix outside the space a translator can use,
+which leaves the well-known one, `64:ff9b:1::/48`, and your own global addresses. A prefix that sets
+the ninth octet, which the standard keeps clear. The same entry twice. And a prefix that holds one you
+named in `rebind_inside`, because this setting is read first and that entry then does nothing. At most
+4 of them.
 
 A suffix you send somewhere with `[[forward]]` is not checked at all, and the section on
 those says why.

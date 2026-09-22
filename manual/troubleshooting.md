@@ -473,6 +473,11 @@ Those are the ranges this server holds itself. The prefixes you write in `rebind
 refused beside them, which is where a global IPv6 prefix from your provider belongs. Until you
 write yours, an answer carrying an address on your own IPv6 network is served.
 
+A NAT64 prefix goes in `rebind_nat64` instead. An address inside one carries an IPv4 address, and
+that address decides: a global one is served and a private one is refused. The log line names the
+IPv6 address that arrived. Where the IPv4 address sits inside it depends on the length of your
+prefix, and for the usual `/96` it is the last four octets.
+
 `owner` is the name that carried the address, which is the last hop of an alias chain rather than
 the name you asked for. `question` is the name the server asked the upstream for.
 
@@ -513,9 +518,10 @@ Where this server leads a target into your network, the answer is refused. Three
 holding an address on your network. An alias of its own that leads to one. Or a suffix you send to a
 router with `rebind_protection = false` on the `[[forward]]`.
 
-An address on your network means the ranges above and the prefixes you wrote in `rebind_inside`.
-One setting decides it for both rules. A global IPv6 prefix of your own covers your zone's answers
-as well as the answers that arrive from outside.
+An address on your network means three things: the ranges above, the prefixes you wrote in
+`rebind_inside`, and a translated address that carries one of those. The same settings decide it for
+both rules. A global IPv6 prefix of your own covers your zone's answers as well as the answers that
+arrive from outside.
 
 A target in an empty zone is served. The zones this server answers for the private reverse ranges and
 for `test` and `invalid` hold no address, so an alias there leads nowhere. `localhost` is not one of

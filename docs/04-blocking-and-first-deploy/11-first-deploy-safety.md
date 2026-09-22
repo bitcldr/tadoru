@@ -152,6 +152,7 @@ abuse rather than slowing it down.
 rebind_protection = true              # the default
 rebind_allow = ["nas.example.com"]    # names whose private answers are expected
 rebind_inside = ["2001:db8:1234::/56"]  # prefixes this house calls its own
+rebind_nat64 = ["64:ff9b::/96"]         # prefixes this house reaches IPv4 through
 ```
 
 An answer from outside this server's own zones is refused where a record the question reaches holds
@@ -169,24 +170,52 @@ an address in one of these ranges:
 | `0.0.0.0/8` except `0.0.0.0` itself                 | This network                                                  |
 | `::ffff:0:0/96` or `::/96` holding any of the above | An IPv4 address in IPv6 clothing                              |
 | Every prefix in `rebind_inside`                     | What this operator calls their own network                    |
+| An address in `rebind_nat64` carrying one of these  | A machine this network reaches IPv4 through a translator      |
 
 The three ranges review added are ranges IANA marks as non-global destinations. The second IPv6 form
 is the deprecated IPv4-compatible spelling, `::192.168.1.5`, which the mapped test alone misses.
 
-The last row is the operator's, because one family of address is inside one house and outside the
-next. A provider delegates a global IPv6 prefix to one customer, so `2001:db8:1234::/56` reaches that
-house and nothing else. No constant can name it.
+The last two rows are the operator's, because one family of address is inside one house and outside
+the next. `rebind_inside` holds the first of them. A provider delegates a global IPv6 prefix to one
+customer, so `2001:db8:1234::/56` reaches that house and nothing else. No constant can name it.
 
-A NAT64 prefix is not an entry for this list, and the first version of the setting said it was. An
-address in such a prefix carries an IPv4 address in its low bits, and that embedded address decides
-the answer. Calling the whole prefix inside refuses every IPv4-only site for a client on such a
-network. The task below holds the rule and the reasoning.
+`rebind_inside` takes at most 16 entries. It refuses a prefix of length zero, the same prefix twice,
+and a range inside the part of IPv6 that holds an IPv4 address. A zero-length prefix holds every
+address of its family. A server that took one refuses every answer that carries one, which is a
+server that resolves nothing for half the internet. An entry in the IPv6 spelling of an IPv4 range
+answers one spelling of an address and not the other. So it is written in its IPv4 form or not at
+all.
 
-The setting takes at most 16 entries. It refuses a prefix of length zero, the same prefix twice, and a
-range inside the part of IPv6 that holds an IPv4 address. A zero-length prefix holds every address of
-its family. A server that took one refuses every answer that carries one, which is a server that
-resolves nothing for half the internet. An entry in the IPv6 spelling of an IPv4 range answers one
-spelling of an address and not the other. So it is written in its IPv4 form or not at all.
+A NAT64 prefix is not an entry for that list, and the first version of the setting said it was. It
+gets `rebind_nat64` instead, which is a rule rather than a range. An address in such a prefix carries
+an IPv4 address inside it, at a place the prefix length decides. That embedded address is what the
+check reads. `64:ff9b::192.168.1.5` carries a private address, and `64:ff9b::203.0.113.5` carries
+a global one that the translator reaches for a client with no IPv4 of its own. Calling the whole
+prefix inside refuses the second one, which is most of the reason a network runs NAT64 at all.
+
+[RFC 6052](https://datatracker.ietf.org/doc/html/rfc6052) section 2.2 says where the four octets sit,
+for six prefix lengths and no others. An entry has to be one of those six lengths. The embedded
+address then meets the whole rule rather than the built-in ranges alone. So an operator's own
+`rebind_inside` prefix covers a NAT64 answer that carries an address in it. A NAT64 prefix is asked before the ranges, and that order is the rule rather than a detail. A
+network-specific prefix sits inside the delegation it belongs to, so the two settings hold ranges
+that nest. Asking `rebind_inside` first refused every translated address, the global ones included,
+which is the internet for a client behind that translator. Review found it.
+
+Bits 64 to 71 are the octet that document reserves and requires to be zero. At the five shorter
+lengths it sits outside the prefix, and this reads the address whatever it holds. An upstream that
+fills it is the upstream this whole file is about. At 96 the octet is part of the prefix, so an
+address that fills it is outside the prefix and reaches no translator. The configuration refuses a 96
+entry that fills it.
+
+Section 3.1 of that document forbids the well-known prefix with a non-global IPv4 address. A
+translator that follows it never produces the answer this refuses. The check is for the answer that
+does not come from the translator.
+
+`rebind_nat64` takes at most four entries. Beside the six lengths it refuses three more things. The
+well-known prefix at any other length, because RFC 6052 section 2.1 defines it at 96 alone. An entry
+in the part of IPv6 that already holds an IPv4 address. And two entries that overlap. Two such prefixes read
+the address out of different octets, so the answer follows the order of the file. The local-use prefixes of RFC 8215 do not reach the well-known one, so none of them is
+refused.
 
 Two addresses are outside the setting's reach. `0.0.0.0` and `::` are read before the list, for the
 reason the table above gives. No entry turns a filtering upstream's answer into a failure.
@@ -276,13 +305,13 @@ directly. No exception names that target. Review found it, with `allowed.example
 target.example` and the address at `target.example`. The cost is one forwarded query per client that
 asks for an allowed name.
 
-Two gaps stay open, and each one is a task below. An SVCB or HTTPS record carries `ipv4hint` and
+One gap stays open, and it is a task below. An SVCB or HTTPS record carries `ipv4hint` and
 `ipv6hint` values a client connects to. This server keeps both types as opaque bytes (RFC 3597), so
-the check cannot read them. And a NAT64 prefix needs a rule of its own. That rule reads the IPv4
-address out of the answer rather than calling the whole prefix inside.
+the check cannot read them.
 
-The third gap this file listed is closed twice over. `rebind_inside` names the prefixes no constant
-can guess, and an alias that leads into this network is refused.
+The other gaps this file listed are closed. `rebind_inside` names the prefixes no constant can guess,
+and `rebind_nat64` reads the address a translated one carries. An alias that leads into this network
+is refused.
 
 ### The zones this server answers itself
 
@@ -632,17 +661,36 @@ it.
       refusal and break every filtering upstream.
       `manual/configuration.md` gains the row and the paragraph, and `manual/troubleshooting.md`
       says the setting beside the ranges in both refusals.
-- [ ] A setting for a NAT64 prefix, which is a different rule rather than another entry in
-      `rebind_inside`. An address in such a prefix carries an IPv4 address in its low bits
-      (RFC 6052), and what decides the answer is that embedded address. `64:ff9b::203.0.113.5` is a
-      public server reached through a translator and `64:ff9b::192.168.1.5` is the router. So the
-      rule reads the IPv4 address out and asks the ordinary question about it.
+- [x] A setting for a NAT64 prefix, which is a different rule rather than another entry in
+      `rebind_inside`. An address in such a prefix carries an IPv4 address inside it (RFC 6052), and
+      what decides the answer is that embedded address. `64:ff9b::203.0.113.5` carries an address a
+      translator reaches, and `64:ff9b::192.168.1.5` carries one on this network. So the rule reads
+      the IPv4 address out and asks the ordinary question about it.
+      RFC 6052 is `partial` in the index for this, and what landed is the address format read in one
+      direction. Nothing here writes such an address, which is what DNS64 does, and phase 15 owns
+      that. RFC 8215 arrives with it, for the prefix an operator uses inside one network.
       The first version of `rebind_inside` told an operator to write the NAT64 prefix as an entry.
       That refuses every IPv4-only site for a client on such a network. Review found it, and the
       recommendation came out of every page. RFC 6052 section 3.1 forbids the
       well-known prefix with a private IPv4 address, so a compliant translator never produces the
       case this refuses. The check is for the upstream that is not compliant, which is the whole
       subject of this file.
+      `rebind_nat64` in `server.toml`, at most four entries, each an IPv6 prefix of one of the six
+      lengths RFC 6052 defines. `Rebinding::embedded_ipv4` reads the octets by that document's own
+      table, and `points_inside` asks itself about the address it gets. So the embedded address meets
+      every rule rather than the built-in ranges alone. The reserved octet is not read, because an
+      upstream that fills it is the upstream this check exists for.
+      The test data is the example table of RFC 6052 section 2.4, address for address. The reading
+      then agrees with the document rather than with itself, and the test asserts the address that
+      comes out rather than the verdict. The private half of that table is this file's own, and a
+      vector encoded wrong there reads as a global address and fails.
+      Review found four more things, all fixed. A NAT64 prefix is asked before the ranges. A
+      network-specific prefix nests inside the delegation it belongs to, and asking the ranges first
+      refused every translated address. `rebind_nat64` is in the cache generation comparison beside
+      `rebind_inside`, because it moves answers in both directions. Two entries that overlap are
+      refused, because they read the address out of different octets. Three more entries are refused. The well-known
+      prefix at a length other than 96. An entry that fills the octet RFC 6052 reserves. And one
+      inside the part of IPv6 that already holds an IPv4 address.
 - [x] An external alias into a local zone refused, so `evil.example CNAME nas.home.arpa` does not
       hand a client the private answer one query later. This was written here as a preference, and it
       is a hole in the rule above. The check reads each record's rdata for an address, and a CNAME's
@@ -782,6 +830,9 @@ it.
   answered from the cache.
 - **An operator's IPv4 prefix reads both spellings.** `::ffff:10.1.2.3` and `::10.1.2.3` against a
   prefix holding `10.1.2.3`, so one written form cannot walk past the setting.
+- **A NAT64 answer is decided by what it carries.** One prefix, two answers, and only the embedded
+  address differs. The private one is refused and the public one is served, so a client behind a
+  translator still reaches an IPv4-only site.
 - **No entry makes `0.0.0.0` a refusal.** A prefix that holds the unspecified address, and an answer
   of `0.0.0.0` served anyway. A filtering upstream sends that for a name it blocks.
 - **An unrelated private record in an answer is not refused.** An answer whose chain ends at a public

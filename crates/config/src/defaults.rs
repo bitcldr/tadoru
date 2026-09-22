@@ -297,6 +297,26 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # rebind_inside = []
 
+#: The NAT64 prefixes this network reaches IPv4 through, such as 64:ff9b::/96.
+#: An address inside one of these carries an IPv4 address, at a place the prefix
+#: length decides, and that address is what the check reads. It then meets every
+#: rule above, so an address this check calls inside is refused and any other one
+#: is served. That is how a client behind a translator reaches a site with no
+#: IPv6 of its own.
+#:
+#: This is a separate setting from the one above because it is a separate rule.
+#: Naming a NAT64 prefix above refuses every IPv4-only site for your clients.
+#: A prefix named here is read as a NAT64 one even where a range above holds it,
+#: which is what a network-specific prefix inside your own delegation needs.
+#:
+#: An entry is an IPv6 prefix of length 32, 40, 48, 56, 64 or 96, which is where
+#: RFC 6052 puts the address. At most 4 of them. Refused: any other length, the
+#: well-known prefix at another length, a prefix outside the space a translator
+#: can use, a prefix that sets the ninth octet, the same entry twice, and a
+#: prefix that holds one you named above.
+
+# rebind_nat64 = []
+
 #: }}}
 
 #: Local zones {{{
@@ -968,7 +988,7 @@ mod tests {
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 5);
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            16
+            17
         );
     }
 

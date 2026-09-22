@@ -426,6 +426,9 @@ curl -s --unix-socket $S -H "$A" \
   "rebind_inside": [
     "2001:db8:1234::/56"
   ],
+  "rebind_nat64": [
+    "64:ff9b::/96"
+  ],
   "rebind_protection": true,
   "resolution_deadline_ms": 3000,
   "retention_days": 30,
@@ -457,6 +460,7 @@ Role: `operator` or `admin`.
 | body | `minimum_ttl` | integer | no | The shortest time to live an answer is stored with, in seconds. 0 to 86400, and 0 by default. It must not exceed `maximum_ttl`. |
 | body | `rebind_allow` | array of string | no | Names whose private answers are expected, so the check lets them through. At most 64, and empty by default. One name per entry, and a name under an entry is not covered by it. |
 | body | `rebind_inside` | array of string | no | Addresses and prefixes this network calls its own, added to the ranges the check already holds. At most 16, and empty by default. Write the global IPv6 prefix your provider delegates to you here, such as `2001:db8:1234::/56`. It reaches the inside of one network only, so no default can name it. An entry can be one address instead of a prefix. Three entries are refused: a prefix of length zero, which holds every address of its family, a range inside the part of IPv6 that holds an IPv4 address, which you write in its IPv4 form instead, and the same entry twice. `0.0.0.0` and `::` stay served whatever you write here. |
+| body | `rebind_nat64` | array of string | no | The NAT64 prefixes this network reaches IPv4 through, such as `64:ff9b::/96`. At most 4, and empty by default. An address inside one of these carries an IPv4 address (RFC 6052), and that address is what the check reads: a public one is served, and a private one is refused. This is a separate setting from `rebind_inside` because it is a separate rule. An entry has to be an IPv6 prefix of length 32, 40, 48, 56, 64 or 96, which is where RFC 6052 puts the address. |
 | body | `rebind_protection` | boolean | no | Whether an answer from outside that points at a private address is refused. On by default. It is what stops a name on the internet becoming a way to reach the router. |
 | body | `resolution_deadline_ms` | integer | no | How long one resolution takes at most, across every attempt, in milliseconds. 100 to 10000, and 3000 by default. |
 | body | `retention_days` | integer | no | How long a query log row is kept, in days. 1 to 3650, and 30 by default. |
@@ -1803,6 +1807,7 @@ One revision, as the history shows it.
 | `minimum_ttl` | integer | no | The shortest time to live an answer is stored with, in seconds. 0 to 86400, and 0 by default. It must not exceed `maximum_ttl`. |
 | `rebind_allow` | array of string | no | Names whose private answers are expected, so the check lets them through. At most 64, and empty by default. One name per entry, and a name under an entry is not covered by it. |
 | `rebind_inside` | array of string | no | Addresses and prefixes this network calls its own, added to the ranges the check already holds. At most 16, and empty by default. Write the global IPv6 prefix your provider delegates to you here, such as `2001:db8:1234::/56`. It reaches the inside of one network only, so no default can name it. An entry can be one address instead of a prefix. Three entries are refused: a prefix of length zero, which holds every address of its family, a range inside the part of IPv6 that holds an IPv4 address, which you write in its IPv4 form instead, and the same entry twice. `0.0.0.0` and `::` stay served whatever you write here. |
+| `rebind_nat64` | array of string | no | The NAT64 prefixes this network reaches IPv4 through, such as `64:ff9b::/96`. At most 4, and empty by default. An address inside one of these carries an IPv4 address (RFC 6052), and that address is what the check reads: a public one is served, and a private one is refused. This is a separate setting from `rebind_inside` because it is a separate rule. An entry has to be an IPv6 prefix of length 32, 40, 48, 56, 64 or 96, which is where RFC 6052 puts the address. |
 | `rebind_protection` | boolean | no | Whether an answer from outside that points at a private address is refused. On by default. It is what stops a name on the internet becoming a way to reach the router. |
 | `resolution_deadline_ms` | integer | no | How long one resolution takes at most, across every attempt, in milliseconds. 100 to 10000, and 3000 by default. |
 | `retention_days` | integer | no | How long a query log row is kept, in days. 1 to 3650, and 30 by default. |
