@@ -176,26 +176,29 @@ and fresh glue. The parent is one step up the same store, and the root is the la
 ### What gets cached, and from where
 
 [RFC 2181](https://datatracker.ietf.org/doc/html/rfc2181) section 5.4.1 ranks data by how
-far it can be trusted. Data from the answer section of an authoritative reply ranks
-highest. Data from the authority section of such a reply is next. Glue ranks lowest, and
-the document says a resolver must never let low-ranked data replace higher-ranked data.
+far it can be trusted. Data from the answer section of an authoritative reply ranks highest.
+Data from the authority section of such a reply is next. Additional data, which is where
+glue arrives, ranks below both. The document says a resolver must never let low-ranked data
+replace higher-ranked data.
 
 This build keeps the rule in two halves, and each half is a different mechanism.
 
-The first half is structural. Parent-side data, which is the NS set of a referral and the
-glue with it, goes in a store of its own inside `resolver`. The answer cache never holds
-it. So a client's question can never be answered out of glue, because no code path runs
-from one to the other.
+The first half is structural. A referral's NS set and the glue with it go in a store of
+their own inside `resolver`. The answer cache never holds either. So a client's question
+can never be answered out of glue, because no code path runs from one to the other.
 
-The second half is a preference, and it needs the data to exist. An authoritative reply
-carries the zone's own NS set in its authority section, and that set is the zone speaking
-about itself. The walk stores it as authoritative rather than dropping it, which is where
-the higher-ranked copy comes from. A zone's answer for one name therefore improves the
-delegation for every later name in it.
+The second half is a rank on every set in that store. A set of a lower rank never replaces
+one of a higher rank, and the walk reads the highest rank it holds.
 
-When the walk needs the servers of a zone, it reads the authoritative copy first and the
-parent-side one second. So authoritative data outranks parent-side data, which is what the
-document asks for.
+Four ranks, and the middle two are the pair the document leaves together. An NS set in the
+authority section of an authoritative reply arrives two ways. The zone itself sends it,
+about itself, in a reply for a name it owns. Or the parent sends it, as a referral. Both are
+authority-section data, and they are not equally good: only the first is the zone speaking
+about its own servers. Review found the two collapsed into one rank, where a later referral
+overwrote the better copy.
+
+So an authoritative reply's own NS set is stored at the `Zone` rank rather than dropped. A
+zone's answer for one name therefore improves the delegation for every later name in it.
 
 Each side keeps whole record sets with their own lifetimes rather than a flattened list of
 addresses. A referral's NS set and each glue set expire on their own clocks, and mixing
@@ -305,28 +308,41 @@ hand-written message.
 pub struct Delegation {
     /// The apex of the zone these servers answer for.
     apex: Name<'static>,
-    /// The NS set, with its own lifetime and its own source.
+    /// The NS set, with its own lifetime and its own rank.
     servers: Known<RecordSet>,
     /// Addresses known for those names, one set per name and type. Each carries
-    /// its own lifetime and its own source, because the NS set can come from the
+    /// its own lifetime and its own rank, because the NS set can come from the
     /// parent while an address came from the zone itself.
     addresses: Vec<Known<RecordSet>>,
     /// What is known about signing at this cut.
     signer: Signer,
 }
 
-/// One record set, with where it came from and when it dies.
+/// One record set, with how far it is trusted and when it dies.
 struct Known<T> {
     value: T,
     expires_at: Instant,
     source: Source,
 }
 
+/// How far a record set can be trusted, which is the ranking of RFC 2181
+/// section 5.4.1. A set of a lower rank never replaces one of a higher rank.
+///
+/// Ordered, so the comparison is the derive rather than a table.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Source {
-    /// The authority section of a referral, or the glue with it.
-    ParentSide,
-    /// An answer with AA set from the zone itself, which outranks the above.
-    Authoritative,
+    /// Everything else a reply carries: glue, and the addresses of a priming
+    /// response. Never served to a client.
+    Additional,
+    /// The authority section of a reply from the parent zone, which is a
+    /// referral's NS set.
+    Parent,
+    /// The authority section of a reply from the zone the set is about. The zone
+    /// naming its own servers.
+    Zone,
+    /// The answer section of a reply with AA set. The zone speaking about a name
+    /// it owns, which is the highest there is.
+    Answer,
 }
 
 /// What this cut says about DNSSEC. Every value is `Unknown` in this phase, and
@@ -430,7 +446,7 @@ fallback to TCP on a truncated reply. And the retry for a server that dislikes a
 record. None of them is different for a name server. The forwarding path keeps its
 own behavior on top of the same exchange.
 
-### Why parent-side data is not in the answer cache
+### Why a referral's data is not in the answer cache
 
 Two stores rather than one, and the reason is the ranking rule of RFC 2181 section 5.4.1.
 
@@ -440,10 +456,10 @@ only one of them is ever served to a client. Holding them apart makes the worst 
 impossible: no code path runs from glue to a client, because the answer cache never holds
 glue.
 
-The ranking between the two is then a read order rather than a field. Each record set in
-the store carries where it came from, and the walk reads an authoritative set before a
-parent-side one. A referral cannot replace a set the zone itself answered with, and the
-same holds for a name server's addresses.
+The ranking inside the store is then a field rather than a second store. Each record set
+carries its rank, and the walk reads the highest it holds. A referral cannot replace a set the
+zone itself answered with. An address out of an additional section cannot replace one a
+zone answered with.
 
 It also keeps the two crates' jobs clean. `cache` stores what gets served, and it knows
 nothing about zone cuts. `resolver` knows about zone cuts, and it depends on `cache` rather
@@ -577,8 +593,8 @@ apex, one for the NS set, and one per glue set that survives the rules.
 - [ ] `walk.rs` with the shared state: what is spent and the names being resolved. The
       records collected across restarts are per question and stay out of it, so a nested
       lookup's aliases cannot reach the client's answer.
-- [ ] An authoritative reply's own NS set stored as authoritative, which is where the
-      higher-ranked copy comes from.
+- [ ] An authoritative reply's own NS set stored at the `Authority` rank, which is where
+      the higher-ranked copy comes from.
 - [ ] A delegation whose every address expired dropped rather than repaired, so the walk
       goes back to the parent for a fresh referral.
 - [ ] `iterate.rs` with the loop: ask, read, act, repeat. `Iteration` holds immutable
@@ -593,9 +609,10 @@ apex, one for the NS set, and one per glue set that survives the rules.
       octets, and the synthesized CNAME kept in the answer.
 - [ ] Address lookups for a name server outside the child zone, with the cycle set and the
       shared query count.
-- [ ] The read order that makes authoritative data outrank parent-side data. Each set in
-      the store carries its source, and an authoritative one is read first, for an NS set
-      and for a name server's addresses.
+- [ ] The four ranks on every set in the store, and the rule that a lower rank never
+      replaces a higher one. It holds for an NS set and for a name server's addresses. The
+      two authority-section ranks are apart, so a referral cannot overwrite the copy a zone
+      gave about itself.
 - [ ] A failure cached only where the network caused it, for `failure_ttl` seconds, through
       the failure cache this build already has. A spent budget, a deadline and a capacity
       refusal are this server's own and are not cached (RFC 9520 section 3).
@@ -675,8 +692,10 @@ this test wrote, and the store is seeded with the root by hand. Then:
 - **A second name in the same zone sends one query.** The delegations are known, so the
   walk skips the root and `com` and asks `example.com` alone. Asking for the same name
   again proves the answer cache rather than the store.
-- **An authoritative NS set outranks a referral's copy.** The walk asks the zone for its
-  own NS records, and the next resolution uses that set rather than the parent's.
+- **A higher rank outranks a lower one.** The walk asks the zone for its own NS records,
+  and the next resolution uses that set rather than the parent's. A later referral does not
+  overwrite it either, which is the two authority ranks staying apart. An address from an
+  additional section does not replace one a zone answered with.
 - **A name server with no usable glue is resolved separately**, and the query count says so.
 - **A referral loop ends at the query bound**, with a failure rather than a hang. The
   count of queries sent is the number that fires, because a referral costs one.
