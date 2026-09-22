@@ -39,17 +39,28 @@ pub struct Rebinding {
     on: bool,
     allowed: Vec<Name<'static>>,
     inside: Vec<IpNet>,
+    nat64: Vec<IpNet>,
 }
 
 impl Rebinding {
-    /// The setting, the names whose private answers an operator expects, and the prefixes this
-    /// network calls its own.
+    /// The setting, the names whose private answers an operator expects, the prefixes this network
+    /// calls its own, and the prefixes it reaches IPv4 through.
+    ///
+    /// The last two are separate lists because they are separate rules. A prefix in `inside` is
+    /// inside. A prefix in `nat64` holds an address that carries another address, and the one it
+    /// carries is what decides (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
     #[must_use]
-    pub fn new(on: bool, allowed: Vec<Name<'static>>, inside: Vec<IpNet>) -> Self {
+    pub fn new(
+        on: bool,
+        allowed: Vec<Name<'static>>,
+        inside: Vec<IpNet>,
+        nat64: Vec<IpNet>,
+    ) -> Self {
         Self {
             on,
             allowed,
             inside,
+            nat64,
         }
     }
 
@@ -69,6 +80,12 @@ impl Rebinding {
     #[must_use]
     pub fn inside(&self) -> &[IpNet] {
         &self.inside
+    }
+
+    /// The NAT64 prefixes an operator added, in the order they were written.
+    #[must_use]
+    pub fn nat64(&self) -> &[IpNet] {
+        &self.nat64
     }
 
     /// Whether this address belongs to this network rather than to the internet.
@@ -99,7 +116,60 @@ impl Rebinding {
         if unspecified(address) {
             return false;
         }
+        // A NAT64 prefix is asked first, and it decides the answer on its own. Such an address is a
+        // translated one and nothing else, so the address it carries is the whole question. Asking
+        // the ranges first let a delegated prefix in `inside` swallow a NAT64 prefix written inside
+        // it, which is where a network-specific prefix lives, and then every translated public
+        // address was refused. Review found it.
+        if let IpAddr::V6(six) = address {
+            if let Some(four) = self.embedded_ipv4(six) {
+                return self.points_inside(IpAddr::V4(four));
+            }
+        }
         points_inside(address) || self.holds(address)
+    }
+
+    /// The IPv4 address a NAT64 address carries, where one of this network's NAT64 prefixes holds
+    /// it.
+    ///
+    /// A translator turns an IPv4 address into an IPv6 one by putting the four octets inside a
+    /// prefix, and RFC 6052 section 2.2 says where they go for each of the six prefix lengths it
+    /// allows. So the question about such an address is the question about the address it carries.
+    /// `64:ff9b::203.0.113.5` carries a global address the translator reaches, and
+    /// `64:ff9b::192.168.1.5` carries an address on this network.
+    ///
+    /// That is why a NAT64 prefix is not an entry in the list above. Calling the whole prefix inside
+    /// refuses every IPv4-only site for a client on such a network, which review found in the first
+    /// version of the setting.
+    ///
+    /// Bits 64 to 71 are the octet RFC 6052 reserves and requires to be zero. At the five shorter
+    /// lengths that octet sits outside the prefix, and this reads the address whatever it holds,
+    /// because an upstream that fills it is the upstream this check exists for. At 96 the octet is
+    /// part of the prefix, so an address that fills it is outside the prefix and is not a translated
+    /// address at all: no translator answers to it. The configuration refuses a 96 entry that fills
+    /// it, so the prefix an operator writes always has it clear.
+    ///
+    /// A prefix length the document does not allow answers `None`, so a value that walked past the
+    /// configuration refuses nothing rather than reading the wrong octets. The configuration also
+    /// refuses two prefixes that overlap, because the answer would then depend on which one was
+    /// written first.
+    fn embedded_ipv4(&self, six: Ipv6Addr) -> Option<Ipv4Addr> {
+        let prefix = self
+            .nat64
+            .iter()
+            .find(|range| range.contains(IpAddr::V6(six)))?
+            .prefix();
+        let octet = six.octets();
+        let four = match prefix {
+            32 => [octet[4], octet[5], octet[6], octet[7]],
+            40 => [octet[5], octet[6], octet[7], octet[9]],
+            48 => [octet[6], octet[7], octet[9], octet[10]],
+            56 => [octet[7], octet[9], octet[10], octet[11]],
+            64 => [octet[9], octet[10], octet[11], octet[12]],
+            96 => [octet[12], octet[13], octet[14], octet[15]],
+            _ => return None,
+        };
+        Some(Ipv4Addr::from(four))
     }
 
     /// Whether one of this operator's own prefixes holds the address.
@@ -239,7 +309,7 @@ impl Default for Rebinding {
     /// On because the answers it refuses are answers no name on the internet has a use for, and a
     /// first deploy gets the protection without asking for it.
     fn default() -> Self {
-        Self::new(true, Vec::new(), Vec::new())
+        Self::new(true, Vec::new(), Vec::new(), Vec::new())
     }
 }
 
@@ -278,9 +348,9 @@ fn address_of(rdata: &RData<'_>) -> Option<IpAddr> {
 /// the other.
 ///
 /// A NAT64 prefix is a third thing and this list does not hold it. An address inside such a prefix
-/// carries an IPv4 address in its low bits (RFC 6052), and whether it points inside is whatever
-/// that embedded address says. `64:ff9b::203.0.113.5` is a public server reached through a
-/// translator, and `64:ff9b::192.168.1.5` is the router. Calling the whole prefix inside refuses
+/// carries an IPv4 address inside it (RFC 6052), and whether it points inside is whatever
+/// that embedded address says. `64:ff9b::203.0.113.5` carries a global address a translator reaches,
+/// and `64:ff9b::192.168.1.5` carries a private one. Calling the whole prefix inside refuses
 /// every IPv4-only site for a client on a NAT64 network, which review found in the first version of
 /// the setting. The design file holds the task.
 #[must_use]
@@ -453,6 +523,7 @@ mod tests {
                 IpNet::parse("198.51.7.0/24").expect("a prefix"),
                 IpNet::parse("198.51.100.7").expect("an address"),
             ],
+            Vec::new(),
         );
         for inside in [
             "2001:db8:1234::1",
@@ -501,6 +572,170 @@ mod tests {
         }
     }
 
+    /// A NAT64 address is read as the IPv4 address it carries, at every prefix length.
+    ///
+    /// The six lengths are RFC 6052 section 2.2, and the octets sit in a different place for each
+    /// one, so each gets a case. The public column is the example table of section 2.4 of that
+    /// document, address for address, because a vector this test wrote itself proves the reading
+    /// agrees with itself rather than with the document.
+    ///
+    /// Each case runs both ways, and the public one is the half that matters most. A translator
+    /// carries an IPv4-only website as well as the router, so a rule that called the whole prefix
+    /// inside would refuse the internet for every client behind it.
+    ///
+    /// The private column is this file's own, and it is the same layout with `10.0.0.1` in the
+    /// embedded octets. A vector encoded wrong there reads as some other address, which is public,
+    /// and the assertion fails. So a mistake in this table cannot pass quietly.
+    #[test]
+    fn a_nat64_address_is_read_as_the_address_it_carries() {
+        for (prefix, public, private) in [
+            ("2001:db8::/32", "2001:db8:c000:221::", "2001:db8:a00:1::"),
+            (
+                "2001:db8:100::/40",
+                "2001:db8:1c0:2:21::",
+                "2001:db8:10a:0:1::",
+            ),
+            (
+                "2001:db8:122::/48",
+                "2001:db8:122:c000:2:2100::",
+                "2001:db8:122:a00:0:100::",
+            ),
+            (
+                "2001:db8:122:300::/56",
+                "2001:db8:122:3c0:0:221::",
+                "2001:db8:122:30a:0:1::",
+            ),
+            (
+                "2001:db8:122:344::/64",
+                "2001:db8:122:344:c0:2:2100::",
+                "2001:db8:122:344:a:0:100:0",
+            ),
+            (
+                "2001:db8:122:344::/96",
+                "2001:db8:122:344::192.0.2.33",
+                "2001:db8:122:344::10.0.0.1",
+            ),
+        ] {
+            let translated = Rebinding::new(
+                true,
+                Vec::new(),
+                Vec::new(),
+                vec![IpNet::parse(prefix).unwrap_or_else(|| panic!("{prefix} is a prefix"))],
+            );
+            let public: IpAddr = public.parse().expect("an address");
+            let private: IpAddr = private.parse().expect("an address");
+            // The address itself rather than the verdict. Two embedded octets swapped give another
+            // public address and another private one, so a verdict alone passes on a wrong reading.
+            // Review found that.
+            for (address, embedded) in [(public, "192.0.2.33"), (private, "10.0.0.1")] {
+                let IpAddr::V6(six) = address else {
+                    unreachable!("the vectors are IPv6 addresses")
+                };
+                assert_eq!(
+                    translated.embedded_ipv4(six).map(IpAddr::V4),
+                    Some(embedded.parse::<IpAddr>().expect("an address")),
+                    "{prefix} carries {embedded}"
+                );
+            }
+            assert!(
+                !translated.points_inside(public),
+                "{prefix} carries 192.0.2.33, which is a global address"
+            );
+            assert!(
+                translated.points_inside(private),
+                "{prefix} carries 10.0.0.1, which is on this network"
+            );
+            // With no setting neither one is read, because these are global addresses.
+            assert!(!Rebinding::default().points_inside(public));
+            assert!(!Rebinding::default().points_inside(private));
+        }
+
+        // The well-known prefix at the length it is defined with, which is what an operator writes.
+        let well_known = Rebinding::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            vec![IpNet::parse("64:ff9b::/96").expect("a prefix")],
+        );
+        for (text, inside) in [
+            ("64:ff9b::192.168.1.5", true),
+            ("64:ff9b::127.0.0.1", true),
+            ("64:ff9b::203.0.113.5", false),
+            ("64:ff9b::8.8.8.8", false),
+            // One prefix over, which the setting does not name.
+            ("64:ff9c::192.168.1.5", false),
+        ] {
+            let address: IpAddr = text.parse().expect("an address");
+            assert_eq!(well_known.points_inside(address), inside, "{text}");
+        }
+    }
+
+    /// A NAT64 prefix inside a range this operator calls their own still reads the address.
+    ///
+    /// Where a provider delegates `2001:db8:1234::/56`, a network-specific NAT64 prefix sits inside
+    /// it, which is what RFC 6052 section 2.1 expects an operator to use. So the two settings hold
+    /// ranges that nest, and the NAT64 rule has to win. Asking the ranges first refused every
+    /// translated address, the public ones included, which is the internet for a client behind that
+    /// translator. Review found it.
+    #[test]
+    fn a_nat64_prefix_inside_a_delegated_one_still_reads_the_address() {
+        let house = Rebinding::new(
+            true,
+            Vec::new(),
+            vec![IpNet::parse("2001:db8:1234::/56").expect("a prefix")],
+            vec![IpNet::parse("2001:db8:1234:5::/96").expect("a prefix")],
+        );
+        // Translated, and a global address on the far side.
+        let site: IpAddr = "2001:db8:1234:5::203.0.113.5".parse().expect("an address");
+        assert!(
+            !house.points_inside(site),
+            "a translated global address is served, or the client reaches no IPv4 site at all"
+        );
+        // Translated, and a machine on this network on the far side.
+        let router: IpAddr = "2001:db8:1234:5::192.168.1.1".parse().expect("an address");
+        assert!(house.points_inside(router), "a translated private address");
+        // Not translated, and inside the delegated prefix, so the range decides.
+        let machine: IpAddr = "2001:db8:1234:9::10".parse().expect("an address");
+        assert!(
+            house.points_inside(machine),
+            "the delegated prefix holds it"
+        );
+    }
+
+    /// The octet RFC 6052 reserves is not read, and the embedded address meets the whole rule.
+    ///
+    /// Section 2.2 requires bits 64 to 71 to be zero, and an upstream that sets them is the upstream
+    /// this check exists for. So the address is read whatever that octet holds.
+    ///
+    /// The embedded address then meets every rule rather than the built-in ranges alone, so an
+    /// operator's own `rebind_inside` prefix covers a NAT64 answer that carries an address in it.
+    #[test]
+    fn a_nat64_address_is_read_whatever_the_reserved_octet_holds() {
+        let translated = Rebinding::new(
+            true,
+            Vec::new(),
+            vec![IpNet::parse("198.51.7.0/24").expect("a prefix")],
+            vec![IpNet::parse("2001:db8:122:344::/64").expect("a prefix")],
+        );
+        // `10.0.0.1` in the embedded octets, with `ff` in the reserved one ahead of them.
+        let sneaky: IpAddr = "2001:db8:122:344:ff0a:0:100:0".parse().expect("an address");
+        assert!(
+            translated.points_inside(sneaky),
+            "the octet is not a way in"
+        );
+        // `198.51.7.7`, which only this operator's own prefix calls inside.
+        let theirs: IpAddr = "2001:db8:122:344:c6:3307:700:0"
+            .parse()
+            .expect("an address");
+        assert!(
+            translated.points_inside(theirs),
+            "the embedded address meets the whole rule"
+        );
+        // And a public one in the same prefix is still served.
+        let public: IpAddr = "2001:db8:122:344:c0:2:2100::".parse().expect("an address");
+        assert!(!translated.points_inside(public));
+    }
+
     /// An answer that carries an address in one of those prefixes is refused.
     ///
     /// The whole point of the setting. A global address that reaches the inside of this house is
@@ -511,6 +746,7 @@ mod tests {
             true,
             Vec::new(),
             vec![IpNet::parse("2001:db8:1234::/56").expect("a prefix")],
+            Vec::new(),
         );
         let question = question("tracker.example.com", RecordType::AAAA);
         let records = vec![record("tracker.example.com", address("2001:db8:1234::10"))];
@@ -534,6 +770,7 @@ mod tests {
             true,
             vec![name("tracker.example.com")],
             vec![IpNet::parse("2001:db8:1234::/56").expect("a prefix")],
+            Vec::new(),
         );
         assert!(allowed.allows(&question.name), "the name is allowed");
     }
@@ -649,7 +886,7 @@ mod tests {
     /// The setting off reads nothing.
     #[test]
     fn the_check_off_reads_nothing() {
-        let rebinding = Rebinding::new(false, Vec::new(), Vec::new());
+        let rebinding = Rebinding::new(false, Vec::new(), Vec::new(), Vec::new());
         let question = question("tracker.example.com", RecordType::A);
         let records = vec![record("tracker.example.com", address("192.168.1.1"))];
         assert!(
@@ -662,7 +899,7 @@ mod tests {
     /// A named exception is allowed, and only that name.
     #[test]
     fn an_exception_covers_one_name() {
-        let rebinding = Rebinding::new(true, vec![name("nas.example.com")], Vec::new());
+        let rebinding = Rebinding::new(true, vec![name("nas.example.com")], Vec::new(), Vec::new());
         assert!(rebinding.allows(&name("nas.example.com")));
         assert!(
             !rebinding.allows(&name("other.nas.example.com")),
@@ -673,7 +910,7 @@ mod tests {
     /// An exception is read case-insensitively, the way every name comparison is.
     #[test]
     fn an_exception_ignores_case() {
-        let rebinding = Rebinding::new(true, vec![name("nas.example.com")], Vec::new());
+        let rebinding = Rebinding::new(true, vec![name("nas.example.com")], Vec::new(), Vec::new());
         assert!(rebinding.allows(&name("NAS.Example.COM")));
     }
 
@@ -683,7 +920,7 @@ mod tests {
     /// know that the answer points inside. Review found the two decisions folded into one.
     #[test]
     fn an_exception_still_points_inside() {
-        let rebinding = Rebinding::new(true, vec![name("nas.example.com")], Vec::new());
+        let rebinding = Rebinding::new(true, vec![name("nas.example.com")], Vec::new(), Vec::new());
         let question = question("nas.example.com", RecordType::A);
         let records = vec![record("nas.example.com", address("192.168.1.5"))];
         assert!(

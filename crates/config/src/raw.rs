@@ -105,6 +105,12 @@ pub struct Server {
     /// range inside the part of IPv6 that holds an IPv4 address, which you write in its IPv4 form
     /// instead, and the same entry twice. `0.0.0.0` and `::` stay served whatever you write here.
     pub rebind_inside: Option<Vec<String>>,
+    /// The NAT64 prefixes this network reaches IPv4 through, such as `64:ff9b::/96`. At most 4, and
+    /// empty by default. An address inside one of these carries an IPv4 address (RFC 6052), and that
+    /// address is what the check reads: a public one is served, and a private one is refused. This is
+    /// a separate setting from `rebind_inside` because it is a separate rule. An entry has to be an
+    /// IPv6 prefix of length 32, 40, 48, 56, 64 or 96, which is where RFC 6052 puts the address.
+    pub rebind_nat64: Option<Vec<String>>,
     /// Whether this server answers the 97 reverse zones of RFC 6303 and RFC 7793 itself. They are
     /// the reverse names of the addresses that no name on the public internet answers for: the
     /// private ranges, the shared address space a carrier hands out, loopback, link-local, the
