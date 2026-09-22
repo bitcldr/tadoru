@@ -166,9 +166,15 @@ Loopback addresses in the file do not make it allowed. Every name under `localho
 AAAA, and a zone with one name answers nothing for the next one. `localhost` means the computer that
 asks, to every program on every client, and a zone that says otherwise breaks them quietly.
 
-Your own zone does take over every other name this server answers for itself: the reverse names of
-the private ranges, `test`, `invalid`, `home.arpa`, `local` and `onion`. [configuration.md](configuration.md) has the `local_zones`
-setting that sends the reverse names upstream instead.
+A zone for `onion` is refused the same way, and for a different reason. Tor resolves those names, and
+a server that answers them itself takes a name out of Tor's hands. A `[[forward]]` is how you reach a
+resolver that speaks it. This server still answers `onion` names. The answer is always
+that the name is not there, which is what tells a program to ask Tor.
+
+Your own zone does take over the rest of what this server answers for itself: the reverse names of
+the private ranges, `test`, `invalid`, `home.arpa` and `local`. [configuration.md](configuration.md)
+has the `local_zones` setting that sends the reverse names upstream instead, and
+[zones.md](zones.md) lists what each of them answers until you write one.
 
 ## A `[[forward]]` the server will not take
 
