@@ -288,11 +288,13 @@ name-server address, whatever the transport was and however many datagrams arriv
 attacker who floods one resolution with mismatching datagrams earns one strike rather than a
 hundred.
 
-The mark expires in an hour. It lives on the server entry in the delegation store beside its
-addresses, and `05-ns-selection.md` takes ownership of that whole per-server record. In the
-forwarding mode there is no delegation store, so the mark lives on that upstream's health
-record instead. That record is where this crate already keeps what it learned about an
-upstream.
+The mark expires in an hour. It lives in the table of what this server learned about each
+address, which `05-ns-selection.md` defines and owns. Not on the delegation. A delegation holds address record
+sets that expire and get replaced whole, and that throws the mark away with them. In the forwarding mode the mark lives on that upstream's health record instead. That record
+is where this crate already keeps what it learned about an upstream.
+
+The strike count needs a window as well as a number, so the table holds both, and
+`05-ns-selection.md` gives the fields.
 
 ### What does not trigger any of this
 
@@ -422,8 +424,8 @@ signed.
 - [ ] The mark for a server that does not copy the case. A mismatch over TCP marks it at
       once, because that is proof. A mismatch over UDP earns one strike per resolution per
       address, and three strikes inside an hour mark it as well. The mark expires in an hour.
-      It lives on the server entry in the delegation store, or on the upstream's health record
-      in the forwarding mode.
+      It lives in the per-address table of `05-ns-selection.md`, or on the upstream's health
+      record in the forwarding mode.
 - [ ] `case_randomization` in `server.toml`, on by default, with its row in
       `manual/configuration.md`.
 - [ ] `exclude_ports` in `node.toml`. Where the list is not empty, the port is picked at
