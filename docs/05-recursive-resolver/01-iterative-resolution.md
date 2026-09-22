@@ -532,8 +532,9 @@ Which family to ask for, and how many servers to try at once, belong to other fi
 `09-outbound-network.md` owns the family and the source address, and `05-ns-selection.md`
 owns the order and the concurrency. Until those land, this file needs a rule of its own, so
 it has the simplest one: walk the list in the order it was given, ask for A and AAAA
-records of a name server's name, and use whichever answers first. That rule is written in
-one place so feature 09 replaces it rather than hunting for it.
+records of a name server's name, and use whichever answers first.
+`09-outbound-network.md` now holds that rule as its `enabled` mode, with the bounds a race
+needs.
 
 ### Where the pipeline hooks in
 
