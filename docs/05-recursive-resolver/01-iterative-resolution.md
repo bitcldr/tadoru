@@ -260,8 +260,9 @@ changes with this work: it stops being only a forwarder.
 
 Five new files, each with one job.
 
-`step.rs` holds the reader, which is the part with no IO in it. It takes a reply, the
-effective name, the question type and the zone just asked, and says what the reply is:
+`step.rs` holds the reader, which is the part with no IO in it. It takes a reply, the name
+and type that went out, the zone just asked, and which of the two kinds of query it was. It
+says what the reply is:
 
 ```rust
 enum Step {
@@ -273,13 +274,18 @@ enum Step {
     Restart { effective: Name<'static>, records: Vec<Record<'static>> },
     /// The name does not exist, or holds nothing of this type.
     Denied(Denial),
+    /// The reply says the walk can stop shortening the name and ask the real
+    /// question. Only a shortened query gets this, and a DNAME is not one of them:
+    /// it rewrites the client's name too (`03-qname-minimization.md`).
+    StopShortening,
     /// This server said nothing about the name. Ask the next one.
     Useless(Useless),
 }
 
 struct Denial {
-    /// The name the denial is about, which is the effective name rather than the
-    /// client's, and the zone that said it.
+    /// The name the denial is about, which is the name that went out rather than
+    /// the client's. For a shortened query that is the outbound name
+    /// (`03-qname-minimization.md`). The apex is the zone that said it.
     name: Name<'static>,
     apex: Name<'static>,
     kind: DenialKind,
@@ -298,9 +304,15 @@ enum DenialKind {
 ```
 
 `Useless` names the reason, because an operator reading a log line needs to know whether a
-server sent a sideways referral or failed to answer. `Step::read` takes borrowed data and returns a value, and
-it touches no socket and no store. So every rule in the Spec section is a unit test with a
-hand-written message.
+server sent a sideways referral or failed to answer. `Step::read` takes borrowed data and
+returns a value, and it touches no socket and no store. So every rule in the Spec section is
+a unit test with a hand-written message.
+
+The kind of query changes two of the rules, and `03-qname-minimization.md` is why. A query
+that carries the whole name gets the rules above. A query that carries a shortened name is
+asking whether a zone cut is there. So an alias or a positive answer at that shortened name
+means "stop shortening" rather than "restart" or "done". A reader that read the two alike
+restarts the walk at an alias belonging to a name the client never asked about.
 
 `delegation.rs` holds what the walk learns about the namespace:
 
