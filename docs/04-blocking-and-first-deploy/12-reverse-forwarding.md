@@ -337,7 +337,7 @@ three. So the longest apex alone gave every name under `10.in-addr.arpa` to a zo
 it. The rule is that an operator's file wins wherever it covers a name, which
 `11-first-deploy-safety.md` states and `manual/configuration.md` publishes.
 
-`Shape` cannot stand in for the marker: every served zone but `localhost` is `Shape::Written`,
+`Shape` cannot stand in for the marker: the reverse zones and `home.arpa` are `Shape::Written`,
 which is what an operator's zone is as well.
 
 ### Refusals this file did not list
