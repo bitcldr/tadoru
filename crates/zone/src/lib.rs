@@ -364,8 +364,9 @@ pub enum Shape {
     Addresses,
     /// No name here exists, the apex included.
     ///
-    /// `local` and `onion` are this shape, and they are the two names a document requires it for. RFC
-    /// 6762 section 22.1 item 4 asks a unicast server for NXDOMAIN under `local`, because multicast DNS
+    /// `test`, `invalid`, `local` and `onion` are this shape: the four names that resolve to nothing
+    /// anywhere. RFC 6761 asks for an immediate negative answer for `test` and for `invalid`. RFC 6762
+    /// section 22.1 item 4 asks a unicast server for NXDOMAIN under `local`, because multicast DNS
     /// resolves those names and this server does not speak it. RFC 7686 section 2 item 4 requires it
     /// for `onion`, because Tor resolves those and a server that is not adapted to Tor must say the
     /// name is not there.
@@ -374,11 +375,10 @@ pub enum Shape {
     /// section of that answer rather than as something a question reaches. A zone here is the device
     /// that makes a name answer locally, and not a claim that the name exists.
     ///
-    /// `test` and `invalid` are [`Shape::Written`], which answers their apex with its own SOA and NS.
-    /// That is a recorded deviation from RFC 6761 rather than an oversight, and
-    /// `04-blocking-and-first-deploy/11-first-deploy-safety.md` holds both sides of it. The reverse
-    /// zones of RFC 6303 keep it because section 3 of that document makes the apex its own exception:
-    /// "with the obvious exception of queries for the zone name itself".
+    /// `home.arpa` is [`Shape::Written`] instead, because an operator is expected to write a zone
+    /// there and the built-in one is a placeholder. The reverse zones of RFC 6303 keep that shape too,
+    /// because section 3 of that document makes the apex its own exception: "with the obvious exception
+    /// of queries for the zone name itself".
     Nothing,
 }
 
@@ -409,9 +409,9 @@ pub fn reserved_apex(name: &Name<'_>) -> Option<&'static str> {
 /// so a zone this build wrote cannot carry it, and the question has to leave the machine.
 ///
 /// RFC 6303 section 3 asks for no such exception, so the reverse zones answer their own apex whatever
-/// the question is. `test` does too. `invalid`, `local` and `onion` answer nothing at their own apex
-/// either, which [`Shape::Nothing`] is for, and that is a different rule from this one: it is about
-/// what a name means rather than about where a proof lives.
+/// the question is. `test`, `invalid`, `local` and `onion` answer nothing at their own apex, which
+/// [`Shape::Nothing`] is for, and that is a different rule from this one: it is about what a name
+/// means rather than about where a proof lives.
 ///
 /// Here rather than in `pipeline` for the reason [`under_localhost`] is here: it is knowledge about
 /// a name, and this crate is where the served names live. The caller adds the question type and the
@@ -429,8 +429,8 @@ pub fn ds_goes_upstream(name: &Name<'_>) -> bool {
 /// to a zone an operator wrote. So the set has to tell the two apart, and a lookup that answers
 /// with a zone is not enough on its own (`12-reverse-forwarding.md`).
 ///
-/// [`Shape`] is a different question and cannot stand in for this. Every served zone but
-/// `localhost` is [`Shape::Written`], which is what an operator's zone is as well.
+/// [`Shape`] is a different question and cannot stand in for this. The reverse zones and `home.arpa`
+/// are [`Shape::Written`], which is what an operator's zone is as well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Origin {
     /// A zone an operator wrote, from `zones/` in the config root.
