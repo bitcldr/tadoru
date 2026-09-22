@@ -151,6 +151,7 @@ abuse rather than slowing it down.
 # server.toml, because it is about answers rather than about this machine.
 rebind_protection = true              # the default
 rebind_allow = ["nas.example.com"]    # names whose private answers are expected
+rebind_inside = ["2001:db8:1234::/56"]  # prefixes this house calls its own
 ```
 
 An answer from outside this server's own zones is refused where a record the question reaches holds
@@ -167,9 +168,33 @@ an address in one of these ranges:
 | `192.0.0.0/29`                                      | The locally usable part of the protocol assignments           |
 | `0.0.0.0/8` except `0.0.0.0` itself                 | This network                                                  |
 | `::ffff:0:0/96` or `::/96` holding any of the above | An IPv4 address in IPv6 clothing                              |
+| Every prefix in `rebind_inside`                     | What this operator calls their own network                    |
 
 The three ranges review added are ranges IANA marks as non-global destinations. The second IPv6 form
 is the deprecated IPv4-compatible spelling, `::192.168.1.5`, which the mapped test alone misses.
+
+The last row is the operator's, because one family of address is inside one house and outside the
+next. A provider delegates a global IPv6 prefix to one customer, so `2001:db8:1234::/56` reaches that
+house and nothing else. No constant can name it.
+
+A NAT64 prefix is not an entry for this list, and the first version of the setting said it was. An
+address in such a prefix carries an IPv4 address in its low bits, and that embedded address decides
+the answer. Calling the whole prefix inside refuses every IPv4-only site for a client on such a
+network. The task below holds the rule and the reasoning.
+
+The setting takes at most 16 entries. It refuses a prefix of length zero, the same prefix twice, and a
+range inside the part of IPv6 that holds an IPv4 address. A zero-length prefix holds every address of
+its family. A server that took one refuses every answer that carries one, which is a server that
+resolves nothing for half the internet. An entry in the IPv6 spelling of an IPv4 range answers one
+spelling of an address and not the other. So it is written in its IPv4 form or not at all.
+
+Two addresses are outside the setting's reach. `0.0.0.0` and `::` are read before the list, for the
+reason the table above gives. No entry turns a filtering upstream's answer into a failure.
+
+`Rebinding::points_inside` is the one place that answers the question, and both halves of the rule
+ask it. A setting that reached the address check and missed the alias check is the same
+drift a second copy of the ranges causes. It arrives through configuration rather than through
+code.
 
 `0.0.0.0` and `::` are **not** in that list, and review found the first draft refusing
 them. A filtering upstream answers `0.0.0.0` for a name it blocks, which is what this
@@ -239,8 +264,10 @@ does not answer for is not exempt, and `Policy::exempts` is the one rule both ch
 answer cannot carry an alias for a name nobody forwarded there
 (`12-reverse-forwarding.md`).
 
-`ariadne_core::points_inside` is public for this, so the two halves of one protection cannot disagree
-about what inside means. A second copy of the ranges is a second copy that drifts.
+`Rebinding::points_inside` answers what inside means, for both halves of one protection, so the two
+cannot disagree. A second copy of the ranges is a second copy that drifts. It is a method rather than
+a free function, because `rebind_inside` puts part of the answer in the configuration. The free
+function of that name is private now.
 
 An allowed answer goes to the clients that asked and no further. The cache is keyed by name and
 shared by every client. The resolver stores the set at the end of a chain under that set's own
@@ -249,12 +276,13 @@ directly. No exception names that target. Review found it, with `allowed.example
 target.example` and the address at `target.example`. The cost is one forwarded query per client that
 asks for an allowed name.
 
-Three gaps stay open, and each one is a task below. An SVCB or HTTPS record carries `ipv4hint` and
-`ipv6hint` values a client connects to. This server keeps both types as opaque bytes (RFC 3597),
-so the check cannot read them. A globally scoped IPv6 prefix from a provider is inside
-one house and outside the next, and so is a NAT64 prefix. Both need a setting rather than a
-constant. An upstream that answers `evil.example CNAME nas.home.arpa` and nothing else carries no address
-for the check to read. A client that follows the alias reaches the local zone.
+Two gaps stay open, and each one is a task below. An SVCB or HTTPS record carries `ipv4hint` and
+`ipv6hint` values a client connects to. This server keeps both types as opaque bytes (RFC 3597), so
+the check cannot read them. And a NAT64 prefix needs a rule of its own. That rule reads the IPv4
+address out of the answer rather than calling the whole prefix inside.
+
+The third gap this file listed is closed twice over. `rebind_inside` names the prefixes no constant
+can guess, and an alias that leads into this network is refused.
 
 ### The zones this server answers itself
 
@@ -395,8 +423,11 @@ pub enum Reach<'a> {
 }
 
 impl Rebinding {
+    /// Whether this address belongs to this network, by a built-in range or an operator's prefix.
+    pub fn points_inside(&self, address: IpAddr) -> bool;
+
     /// The first record that points inside, and the address it carries.
-    pub fn inside<'a>(
+    pub fn refuses<'a>(
         &self,
         question: &Question<'_>,
         reach: Reach<'_>,
@@ -503,8 +534,9 @@ zones at `db.localhost` break both rules, and the message that names `localhost`
 operator can act on. Review found the two checks interleaved, where the file order decided which
 came out.
 
-`Rebinding::inside` returns the offending record and the address it carries, so the log line names
-the address rather than saying an answer was refused. The check sits in `fetch`. That is the one
+`Rebinding::refuses` returns the offending record and the address it carries, so the log line names
+the address rather than saying an answer was refused. The caller refuses such an answer unless
+`rebind_allow` covers the question, which is why the allow list is not read there. The check sits in `fetch`. That is the one
 place an upstream answer enters this server, and the check is above both the cache write and the
 `bypass` return. So one test covers the leader, every waiter behind it, the cache, and a query
 with CD or DO set.
@@ -520,10 +552,17 @@ line names that target, so an operator writes the name the log shows.
 
 A change from off to on moves the cache generation. A lookup reads the cache without reading the
 rule, so an entry the cache took while the check was off keeps answering past the check. Turning the
-check on has to leave those entries behind. Nothing else about the setting moves it. While the check
-is on, an answer that points inside is refused or served uncached. So the cache holds nothing a
-narrower `rebind_allow` has to refuse later. So an edit to the list keeps the cache, and an operator who
-reorders two names does not cost every client a slow answer. Review found the first rule flushing for
+check on has to leave those entries behind. A change to `rebind_inside` moves it for the same reason. An
+address the setting now calls this network's own can already be in the cache, under a name that
+reached it. Review found that one.
+
+`rebind_allow` does not move it, and the direction of the edit is the difference. While the check is
+on, an answer that points inside is refused or served uncached. So the cache holds nothing a narrower
+`rebind_allow` has to refuse later. An edit to the list keeps the cache, and an operator who reorders
+two names does not cost every client a slow answer. `rebind_inside` runs the other way, because it
+makes the check refuse more than it did. A prefix that leaves the setting widens what is served and
+needs no flush. The rule reads the whole list rather than the direction of the change. One
+flush on a rare edit costs less than a rule that has to be right about which way it went. Review found the first rule flushing for
 a reordered list, and it found the reason written here false: a rebinding refusal never reaches
 `Cache::fail`. The generation is read once per reload rather than per answer, so the rule costs the
 hot path nothing.
@@ -564,7 +603,9 @@ it.
 - [x] A refused answer dropped rather than cached, and the query answered SERVFAIL with the address
       in the log. Where `store_names` is on, the log line carries the name as well.
 - [x] The cache generation moved by the change from off to on, so an entry the cache took while the
-      check was off does not answer past it. An edit to `rebind_allow` alone keeps the cache.
+      check was off does not answer past it. An edit to `rebind_inside` moves it as well, because
+      that edit makes the check refuse more than it did. Review found the first version keeping the
+      cache. An edit to `rebind_allow` alone keeps the cache.
 - [ ] `ipv4hint` and `ipv6hint` in an SVCB or HTTPS record read by the check. It needs those two
       types parsed in `dns-proto` first, because they are opaque bytes there today, and phase 09
       brings them. Until then an address inside a hint reaches a client without being read. A
@@ -572,8 +613,36 @@ it.
       Nothing bounds the gap. The check reads the records of the
       type the question asked for. The answer carries every record the upstream sent, so a hint
       rides in an answer for another type. Review found the earlier claim of a bound.
-- [ ] A setting for the prefixes this house calls inside: a routed IPv6 prefix from a provider, and a
-      NAT64 prefix. Both are global addresses that reach the inside of one network only.
+- [x] A setting for the prefixes this house calls inside. The one it exists for is the routed IPv6
+      prefix a provider delegates, which reaches the inside of one network only.
+      `rebind_inside` in `server.toml`, beside the two settings it belongs with, and at most 16
+      entries. It lands in `Rebinding` rather than beside the check, so `Rebinding::points_inside`
+      is the one answer both halves of the rule read. The free function of that name is private now.
+      The method that was called `inside` is `refuses`, which is what its own doc comments already
+      called it.
+      A prefix of length zero is refused, and that is the one value worth a rule of its own. It
+      holds every address of its family. A server that took it refuses every answer from outside and
+      resolves nothing. A duplicate is refused the way `allow_recursion` refuses one. An IPv4 range
+      written as an IPv6 one is refused too, the way `check::not_mapped_ipv4` refuses a listener
+      spelled that way. The check reads such an answer as the IPv4 address it is, so an entry in the
+      other family matches nothing. Review found it accepted and doing nothing.
+      Two more things review found. An operator's IPv4 prefix now reads both spellings of an
+      address, so `::ffff:10.1.2.3` cannot walk past a prefix that holds `10.1.2.3`. And the
+      unspecified address is answered before the list is read, so no entry can turn `0.0.0.0` into a
+      refusal and break every filtering upstream.
+      `manual/configuration.md` gains the row and the paragraph, and `manual/troubleshooting.md`
+      says the setting beside the ranges in both refusals.
+- [ ] A setting for a NAT64 prefix, which is a different rule rather than another entry in
+      `rebind_inside`. An address in such a prefix carries an IPv4 address in its low bits
+      (RFC 6052), and what decides the answer is that embedded address. `64:ff9b::203.0.113.5` is a
+      public server reached through a translator and `64:ff9b::192.168.1.5` is the router. So the
+      rule reads the IPv4 address out and asks the ordinary question about it.
+      The first version of `rebind_inside` told an operator to write the NAT64 prefix as an entry.
+      That refuses every IPv4-only site for a client on such a network. Review found it, and the
+      recommendation came out of every page. RFC 6052 section 3.1 forbids the
+      well-known prefix with a private IPv4 address, so a compliant translator never produces the
+      case this refuses. The check is for the upstream that is not compliant, which is the whole
+      subject of this file.
 - [x] An external alias into a local zone refused, so `evil.example CNAME nas.home.arpa` does not
       hand a client the private answer one query later. This was written here as a preference, and it
       is a hole in the rule above. The check reads each record's rdata for an address, and a CNAME's
@@ -584,7 +653,7 @@ it.
       What refuses it is what the target resolves to here, rather than which zone covers it. The 103
       served zones are empty, and an alias into one leads nowhere. `localhost` is the
       exception and the sharpest case, at 127.0.0.1. The Spec section above has the rule, the two
-      edges and the reason `ariadne_core::points_inside` is public.
+      edges and the reason `Rebinding::points_inside` is one method.
 - [x] The 33 RFC 6303 zones as empty zones with an apex SOA and NS, and the three RFC 6761 names.
       103 zones in `zone::served`, appended by `Zones::new` after the limit test, so they cost an
       operator none of their 50. `local_zones` governs the reverse zones alone and gets its row in
@@ -705,6 +774,16 @@ it.
 - **A private address in an answer for a public name is refused**, with SERVFAIL, no records, and a
   log line naming the address.
 - **A refused answer never reaches the cache.** Ask twice and assert the upstream was asked twice.
+- **One `rebind_inside` prefix refuses an address and an alias.** The address half reads an answer
+  carrying an address in the prefix. The alias half reads an alias into a zone that answers with one.
+  Both are served on a server that wrote no prefix, so the setting is what refused them.
+- **A prefix that arrives leaves the cache behind.** Warm a public answer under no setting. Then
+  reload with a prefix that holds its address, and assert the second query is refused rather than
+  answered from the cache.
+- **An operator's IPv4 prefix reads both spellings.** `::ffff:10.1.2.3` and `::10.1.2.3` against a
+  prefix holding `10.1.2.3`, so one written form cannot walk past the setting.
+- **No entry makes `0.0.0.0` a refusal.** A prefix that holds the unspecified address, and an answer
+  of `0.0.0.0` served anyway. A filtering upstream sends that for a name it blocks.
 - **An unrelated private record in an answer is not refused.** An answer whose chain ends at a public
   address is served, even where another record in it holds a private one. Assert both records are
   still there, because an answer with one quietly dropped passes a response code test.

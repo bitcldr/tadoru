@@ -464,11 +464,19 @@ impl Policy {
     ///
     /// Turning the rebinding check on moves it too. An entry the cache took while the check was off
     /// is an answer the check now refuses, and a lookup reads the cache without reading the rule, so
-    /// those entries have to be left behind. Nothing else about the check moves it: while the check
-    /// is on, no answer that points inside is stored at all, not even an allowed one. So a
-    /// `rebind_allow` that gains or loses a name has nothing in the cache to hide, and an edit that
-    /// only reorders the list flushes nothing. Review found the earlier rule threw the cache away
-    /// for a reordered list (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    /// those entries have to be left behind. A change to `rebind_inside` moves it for the same
+    /// reason: an address the setting now calls this network's own is an address the cache can be
+    /// holding from before, under a name that reached it. Review found that one.
+    ///
+    /// `rebind_allow` does not move it, and the difference is which way the edit runs. While the
+    /// check is on, no answer that points inside is stored at all, not even an allowed one. So a
+    /// name that arrives in `rebind_allow` has nothing in the cache to hide, and an edit that only
+    /// reorders the list flushes nothing. Review found the earlier rule threw the cache away for a
+    /// reordered list. `rebind_inside` runs the other way, because it makes the check refuse more
+    /// than it did. A prefix that leaves the setting widens what is served and needs no flush, and
+    /// this reads the whole list rather than the direction, because one flush on a rare edit costs
+    /// less than a rule that has to be right about which way it went
+    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
     /// The whole map from suffix to destination is part of that identity, not only the ordinary
     /// list. Two destinations can answer one name differently, which is what a router answering for
     /// `home.lan` means, so an answer fetched under the old map is not an answer under the new one.
@@ -477,6 +485,7 @@ impl Policy {
     /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
     fn cache_generation_after(running: &Self, settings: &Settings) -> Generation {
         let protection_arrived = !running.settings.rebinding.is_on() && settings.rebinding.is_on();
+        let inside_moved = running.settings.rebinding.inside() != settings.rebinding.inside();
         // The map rather than the list, so writing the same entries in another order keeps the
         // cache. A route is decided by the longest matching suffix, which no order changes, and
         // throwing the cache away for an edit that changed nothing is what review found for
@@ -505,6 +514,7 @@ impl Policy {
         if running.settings.forwarding.upstreams == settings.forwarding.upstreams
             && map_of(&running.settings) == map_of(settings)
             && !protection_arrived
+            && !inside_moved
         {
             return running.cache_generation;
         }
@@ -576,7 +586,7 @@ impl Policy {
             .zones
             .covering_in(name, zone::Origin::Operator)
         {
-            return LeadsTo::of(zone.look_up(name, qtype));
+            return LeadsTo::of(zone.look_up(name, qtype), &self.settings.rebinding);
         }
         // A forward beats a zone this build serves, which is what `route` does. An operator who sends
         // `home.arpa` to their router has a router answering it, and the empty zone behind that
@@ -590,7 +600,7 @@ impl Policy {
             };
         }
         if let Some(zone) = self.settings.zones.covering_in(name, zone::Origin::BuiltIn) {
-            return LeadsTo::of(zone.look_up(name, qtype));
+            return LeadsTo::of(zone.look_up(name, qtype), &self.settings.rebinding);
         }
         LeadsTo::Outside
     }
@@ -2243,7 +2253,7 @@ impl DnsService {
             return Rebound::Refused(Answer::code(Rcode::SERVFAIL));
         }
         let Some((record, address)) =
-            rebinding.inside(&request.question, reach, &answer.records, |name| {
+            rebinding.refuses(&request.question, reach, &answer.records, |name| {
                 policy.exempts(forwarder.exempt.as_ref(), name)
             })
         else {
@@ -2985,13 +2995,15 @@ enum LeadsTo {
 impl LeadsTo {
     /// What a zone's answer means for the rule.
     ///
-    /// `ariadne_core::points_inside` decides what inside means, so this rule and the rule that reads
-    /// addresses cannot drift apart. NODATA and a name the zone does not hold lead nowhere, which is
-    /// what every empty served zone answers.
-    fn of(found: zone::Found<'_>) -> Self {
+    /// `Rebinding::points_inside` decides what inside means, so this rule and the rule that reads
+    /// addresses cannot drift apart. That is also where an operator's own prefixes arrive, and a
+    /// routed IPv6 prefix a zone answers with is inside for the same reason a private address is.
+    /// NODATA and a name the zone does not hold lead nowhere, which is what every empty served zone
+    /// answers.
+    fn of(found: zone::Found<'_>, rebinding: &ariadne_core::Rebinding) -> Self {
         match found {
-            zone::Found::Data(records) => Self::from_records(records),
-            zone::Found::Made(records) => Self::from_records(&records),
+            zone::Found::Data(records) => Self::from_records(records, rebinding),
+            zone::Found::Made(records) => Self::from_records(&records, rebinding),
             zone::Found::Alias(record) => match &record.rdata {
                 RData::Cname(target) => Self::Alias(target.clone().into_owned()),
                 // A zone answers `Alias` for a CNAME and nothing else, so this arm is unreachable
@@ -3002,8 +3014,11 @@ impl LeadsTo {
         }
     }
 
-    fn from_records(records: &[Record<'_>]) -> Self {
-        match records.iter().any(record_points_inside) {
+    fn from_records(records: &[Record<'_>], rebinding: &ariadne_core::Rebinding) -> Self {
+        match records
+            .iter()
+            .any(|record| record_points_inside(record, rebinding))
+        {
             true => Self::Inside,
             false => Self::Outside,
         }
@@ -3011,10 +3026,10 @@ impl LeadsTo {
 }
 
 /// Whether one record holds an address that belongs to this network.
-fn record_points_inside(record: &Record<'_>) -> bool {
+fn record_points_inside(record: &Record<'_>, rebinding: &ariadne_core::Rebinding) -> bool {
     match &record.rdata {
-        RData::A(four) => ariadne_core::points_inside(std::net::IpAddr::V4(*four)),
-        RData::Aaaa(six) => ariadne_core::points_inside(std::net::IpAddr::V6(*six)),
+        RData::A(four) => rebinding.points_inside(std::net::IpAddr::V4(*four)),
+        RData::Aaaa(six) => rebinding.points_inside(std::net::IpAddr::V6(*six)),
         _ => false,
     }
 }
@@ -11658,6 +11673,136 @@ mod tests {
         );
     }
 
+    /// A prefix an operator calls inside reaches both halves of the rule from one setting.
+    ///
+    /// `rebind_inside` exists for the IPv6 prefix a provider delegates to one house. Those are
+    /// global addresses, so the built-in ranges cannot name them, and both halves of the rule have
+    /// to read the setting. The address half refuses an answer that carries such an address. The
+    /// alias half refuses an alias into a zone that answers with one. A setting that reached one
+    /// half and missed the other is the drift `Rebinding::points_inside` exists to stop
+    /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    ///
+    /// One prefix for both halves, and it is the size a provider delegates. The zone here answers
+    /// inside that prefix, so the same `/56` decides both cases, and each case is asked again on a
+    /// server that wrote no prefix. Review found the first version using two prefixes of different
+    /// sizes, which proved less than it looked.
+    #[tokio::test]
+    async fn a_prefix_this_house_wrote_is_refused_as_an_address_and_as_an_alias() {
+        const DELEGATED: &str = "2001:db8:1234::/56";
+        let zones = zones_from(&[(
+            "house-test",
+            "house.test.",
+            "$TTL 300\n\
+             @   IN SOA ns.house.test. admin.house.test. ( 1 3600 600 604800 300 )\n\
+             @   IN NS  ns.house.test.\n\
+             nas IN AAAA 2001:db8:1234:5::10\n",
+        )]);
+        let housed_here = |check: ariadne_core::Rebinding, upstream: Upstream| {
+            let service = service();
+            service.reload(
+                1,
+                Settings {
+                    forwarding: Forwarding::to(vec![upstream]),
+                    rebinding: check,
+                    zones: Arc::clone(&zones),
+                    ..settings()
+                },
+            );
+            service
+        };
+        let house = ariadne_core::Rebinding::new(
+            true,
+            Vec::new(),
+            vec![ariadne_core::IpNet::parse(DELEGATED).expect("a prefix this test wrote")],
+        );
+
+        // The address half. A global address inside the delegated prefix is refused.
+        let answer = || vec![address6_of("tracker.example.com", "2001:db8:1234:5::10")];
+        let query = query_for(&wire_of("tracker.example.com"), RecordType::AAAA);
+        let (upstream, _) = answering_upstream(answer()).await;
+        let service = housed_here(house.clone(), upstream);
+        assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::SERVFAIL);
+
+        // The same answer with no setting is served, so the prefix is what refused it.
+        let (upstream, _) = answering_upstream(answer()).await;
+        let service = housed_here(ariadne_core::Rebinding::default(), upstream);
+        let message = answer_from(&service, &query).await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(message.answers.len(), 1);
+
+        // The alias half. The zone answers `2001:db8:1234:5::10` for this name, so an alias into it
+        // leads inside once the same prefix says that address is this house's.
+        let alias_query = query_for(&wire_of("evil.example.com"), RecordType::AAAA);
+        let aliased = || vec![alias("evil.example.com", "nas.house.test")];
+        let (upstream, _) = answering_upstream(aliased()).await;
+        let service = housed_here(house, upstream);
+        assert_eq!(
+            answer_from(&service, &alias_query).await.rcode(),
+            Rcode::SERVFAIL,
+            "the alias led to an address this house calls its own"
+        );
+
+        // And the same alias with no setting is served, because the zone's AAAA is a public address.
+        let (upstream, _) = answering_upstream(aliased()).await;
+        let service = housed_here(ariadne_core::Rebinding::default(), upstream);
+        assert_eq!(
+            answer_from(&service, &alias_query).await.rcode(),
+            Rcode::NOERROR,
+            "no setting, and the target's own address is public"
+        );
+    }
+
+    /// A prefix that arrives leaves the answers cached before it behind.
+    ///
+    /// The cache is read without reading the rule, so an answer stored while the setting was empty
+    /// keeps answering past a setting that now refuses it. `cache_generation_after` moves the
+    /// generation for the same reason it moves it when the check goes from off to on. Review found
+    /// the first version keeping the cache, and an answer that outlived the fix by its whole time to
+    /// live (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+    #[tokio::test]
+    async fn a_prefix_that_arrives_leaves_the_cache_behind() {
+        let (upstream, asked) = answering_upstream(vec![address6_of(
+            "tracker.example.com",
+            "2001:db8:1234:5::10",
+        )])
+        .await;
+        let service = service();
+        let empty = Settings {
+            forwarding: Forwarding::to(vec![upstream]),
+            ..settings()
+        };
+        service.reload(1, empty.clone());
+        let query = query_for(&wire_of("tracker.example.com"), RecordType::AAAA);
+
+        assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::NOERROR);
+        assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the second answer came from the cache"
+        );
+
+        service.reload(
+            2,
+            Settings {
+                rebinding: ariadne_core::Rebinding::new(
+                    true,
+                    Vec::new(),
+                    vec![
+                        ariadne_core::IpNet::parse("2001:db8:1234::/56")
+                            .expect("a prefix this test wrote"),
+                    ],
+                ),
+                ..empty
+            },
+        );
+        assert_eq!(
+            answer_from(&service, &query).await.rcode(),
+            Rcode::SERVFAIL,
+            "the cache answered past the prefix that arrived"
+        );
+    }
+
     /// The same alias, one hop further along a chain.
     ///
     /// A chain is where the address check reads every record rather than the question alone, and the
@@ -11708,7 +11853,8 @@ mod tests {
     /// the same setting that excuses an address excuses the alias that leads to one.
     #[tokio::test]
     async fn rebind_allow_covers_an_alias_into_a_local_zone() {
-        let allowed = ariadne_core::Rebinding::new(true, vec![name_of("mine.example.com")]);
+        let allowed =
+            ariadne_core::Rebinding::new(true, vec![name_of("mine.example.com")], Vec::new());
         let (upstream, _) =
             answering_upstream(vec![alias("mine.example.com", "nas.example.test")]).await;
         let service = housed(allowed, upstream);
@@ -11731,7 +11877,10 @@ mod tests {
     async fn the_check_off_serves_an_alias_into_a_local_zone() {
         let (upstream, _) =
             answering_upstream(vec![alias("evil.example.com", "nas.example.test")]).await;
-        let service = housed(ariadne_core::Rebinding::new(false, Vec::new()), upstream);
+        let service = housed(
+            ariadne_core::Rebinding::new(false, Vec::new(), Vec::new()),
+            upstream,
+        );
 
         let message = answer_from(
             &service,
@@ -11952,7 +12101,8 @@ mod tests {
     /// `rebind_allow` lets a named exception through, and only that name.
     #[tokio::test]
     async fn rebind_allow_covers_one_name() {
-        let allowed = ariadne_core::Rebinding::new(true, vec![name_of("nas.example.com")]);
+        let allowed =
+            ariadne_core::Rebinding::new(true, vec![name_of("nas.example.com")], Vec::new());
 
         let (upstream, _) =
             answering_upstream(vec![address_of("nas.example.com", [192, 168, 1, 5])]).await;
@@ -11991,7 +12141,8 @@ mod tests {
     /// asking the chain's target directly, which no exception names. Review found this open.
     #[tokio::test]
     async fn an_allowed_answer_is_cached_for_nobody() {
-        let allowed = ariadne_core::Rebinding::new(true, vec![name_of("nas.example.com")]);
+        let allowed =
+            ariadne_core::Rebinding::new(true, vec![name_of("nas.example.com")], Vec::new());
         let (upstream, asked) = answering_upstream(vec![
             alias("nas.example.com", "box.example.net"),
             address_of("box.example.net", [192, 168, 1, 5]),
@@ -12058,7 +12209,10 @@ mod tests {
         ];
 
         let (upstream, _) = answering_upstream(answer.clone()).await;
-        let service = housed(ariadne_core::Rebinding::new(false, Vec::new()), upstream);
+        let service = housed(
+            ariadne_core::Rebinding::new(false, Vec::new(), Vec::new()),
+            upstream,
+        );
         let message = answer_from(
             &service,
             &query_for(&wire_of("evil.example.com"), RecordType::A),
@@ -12142,7 +12296,7 @@ mod tests {
             answering_upstream(vec![address_of("tracker.example.com", [192, 168, 1, 1])]).await;
         let off = Settings {
             forwarding: Forwarding::to(vec![upstream]),
-            rebinding: ariadne_core::Rebinding::new(false, Vec::new()),
+            rebinding: ariadne_core::Rebinding::new(false, Vec::new(), Vec::new()),
             ..settings()
         };
         let service = service();
@@ -12186,6 +12340,7 @@ mod tests {
             rebinding: ariadne_core::Rebinding::new(
                 true,
                 vec![name_of("nas.example.com"), name_of("printer.example.com")],
+                Vec::new(),
             ),
             ..settings()
         };
@@ -12201,6 +12356,7 @@ mod tests {
                 rebinding: ariadne_core::Rebinding::new(
                     true,
                     vec![name_of("printer.example.com"), name_of("nas.example.com")],
+                    Vec::new(),
                 ),
                 ..first
             },

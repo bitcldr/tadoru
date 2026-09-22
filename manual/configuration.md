@@ -100,6 +100,7 @@ it is about one machine.
 | `failure_ttl`            | `60`       | 1 to 300 s          | How long a resolution failure is remembered (RFC 9520)                     |
 | `rebind_protection`      | `true`     | On or off           | Whether an answer from outside that points at a private address is refused |
 | `rebind_allow`           | `[]`       | Up to 64 names      | Names whose private answers you expect, one name per entry                 |
+| `rebind_inside`          | `[]`       | Up to 16 prefixes   | Addresses and prefixes this network calls its own, added to the ranges above |
 | `local_zones`            | `true`     | On or off           | Whether this server answers the 97 reverse names of unroutable space       |
 | `store_names`            | `true`     | On or off           | Whether the query log stores the name that was asked for                   |
 | `store_clients`          | `true`     | On or off           | Whether it stores who asked: the address, and the client name              |
@@ -191,6 +192,18 @@ For an alias that leaves your own zone, that is the target rather than the name 
 typed. The log line for a refusal names it, so copy the name from there. A name under an entry
 is not covered by it, and an allowed answer is served without being cached.
 [troubleshooting.md](troubleshooting.md) has the refusal and the ranges it covers.
+
+`rebind_inside` is for the addresses on your network that look global. A provider that
+delegates an IPv6 prefix to your house puts your own machines on global addresses. No default
+can guess which prefix you got. Write it here, in the form `2001:db8:1234::/56`. Then an answer
+from the internet carrying one of those addresses is refused the same way a `192.168.1.5` answer
+is.
+
+An entry is one address or one prefix, of either family. Three entries are refused. A prefix of
+length zero, because it holds every address of its family. An IPv4 range written as an IPv6 one,
+because this check reads such an answer as the IPv4 address it is. And the same entry twice. The
+two addresses `0.0.0.0` and `::` stay served whatever you write, because an upstream that filters
+a name answers with one of them.
 
 A suffix you send somewhere with `[[forward]]` is not checked at all, and the section on
 those says why.
