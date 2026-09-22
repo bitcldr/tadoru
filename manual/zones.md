@@ -170,24 +170,24 @@ domain to the internet.
 Some names never reach the internet, because no resolver out there holds a true answer for them. This
 server answers them itself.
 
-| Name                              | What it answers                                            |
-| --------------------------------- | ---------------------------------------------------------- |
-| `localhost`, and every name under | `127.0.0.1` and `::1`. Any other type is NOERROR and empty  |
-| `local`, `onion`                  | NXDOMAIN, the name itself included                          |
-| `test`, `invalid`                 | NOERROR and empty at the name, NXDOMAIN below it            |
-| `home.arpa`                       | The same, until you write a zone for it                     |
-| The private reverse ranges        | The same. `local_zones = false` sends these upstream        |
+| Name                                | What it answers                                            |
+| ----------------------------------- | ---------------------------------------------------------- |
+| `localhost`, and every name under   | `127.0.0.1` and `::1`. Any other type is NOERROR and empty  |
+| `test`, `invalid`, `local`, `onion` | NXDOMAIN, the name itself included                          |
+| `home.arpa`                         | NOERROR and empty, until you write a zone for it            |
+| The private reverse ranges          | The same. `local_zones = false` sends these upstream        |
 
-`local` and `onion` answer that the name is not there, the name itself included. `local` belongs to
-multicast DNS and `onion` belongs to Tor, so a program asking this server for one of them is asking
-the wrong place. Being told the name is absent sends it to the right one.
+Four names answer that the name is not there, the name itself included. `test` and `invalid` are
+reserved for names that resolve nowhere. `local` belongs to multicast DNS and `onion` belongs to Tor,
+so a program asking this server for one of them is asking the wrong place. Being told the name is
+absent sends it to the right one.
 
-The rest answer that the name is there and holds nothing. `test` and `invalid` resolve to nothing on the
-internet either. Answering with their own records, rather than with an absence, is what the shipped
-resolvers do.
+`home.arpa` and the reverse ranges answer that the name is there and holds nothing, which leaves room
+for the zone you write for it.
 
 Every negative answer here carries the SOA of the built-in zone, so a resolver knows how long the
-absence holds. None of these names sends a query off this machine.
+absence holds. None of these names sends a query off this machine, unless you point a forwarder at
+one of them yourself.
 
 Your own zone takes over any of them except two. You cannot write a zone for `localhost`, and you
 cannot write one for `onion`. [troubleshooting.md](troubleshooting.md) says why for each.
