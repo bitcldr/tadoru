@@ -29,7 +29,7 @@ pub use forward::{Dnssec, Forward, Forwards};
 pub use identity::{Delegated, Derived, Identity, Observed};
 pub use ip_net::IpNet;
 pub use key::{CacheKey, Generation};
-pub use rebinding::{Reach, Rebinding, points_inside};
+pub use rebinding::{Reach, Rebinding};
 pub use recursion::Recursion;
 pub use secret::Secret;
 pub use switch::Switch;
