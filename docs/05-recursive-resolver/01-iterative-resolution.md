@@ -1,0 +1,744 @@
+# Iterative resolution
+
+## What
+
+The server answers a question by asking the servers that hold the name. It starts at the
+root and reads the delegation it gets back. Then it asks the servers that delegation
+names. It repeats until a server answers for the name itself. This walk is the resolution
+algorithm of [RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034) section 4.3.2, and
+this file builds the state machine that runs it.
+
+Today the server forwards. It hands the whole question to a resolver somebody else runs
+and passes the answer back. That code stays, because forwarding is the recommended mode
+until phase 07 validation lands (ADR-009). The two live side by side, and one setting
+picks between them.
+
+A walk is a loop over four states. The server knows a set of name servers for some zone
+above the name. It asks one of them. The reply is an answer, a referral to a zone further
+down, an alias to follow, or nothing useful. A referral replaces the set and the loop goes
+again, one zone cut deeper each time.
+
+## Why
+
+Three reasons, and the first is the one that matters to whoever runs this.
+
+A forwarder sees every question this network asks. It also decides what each name means.
+An operator who runs their own resolver for privacy and then forwards to a public one moves
+the problem rather than solving it. A server that walks from the root asks each zone's own
+servers, and no single party sees the whole picture.
+
+DNSSEC ([DNS Security Extensions](https://datatracker.ietf.org/doc/html/rfc4033))
+validation needs the walk. A proof runs from the root down through each delegation. The
+records that carry it are the DS and DNSKEY records at each zone cut. A forwarded answer
+arrives with no way to say which zone produced it, so the chain cannot be rebuilt from it.
+Phase 07 adds that step, and it needs this file's output.
+
+A forwarder is also one point of failure and one point of policy. It goes down, or it
+filters, or it lies, and every name on this network follows.
+
+The honest statement goes the other way as well. Until phase 07 lands, iteration trades trust in one
+resolver for trust in every network path to every name server. That is why
+the mode is off by default and why `manual/configuration.md` says so beside the setting.
+
+## Spec
+
+The rules below are the ones this file implements. Each is written out, so nobody needs
+to open the document to start.
+
+### The algorithm
+
+RFC 1034 section 4.3.2 gives four steps. This file follows them in the same order.
+
+1. Answer from local data where there is any. A zone this server holds answers first, and
+   the cache answers next (`04-blocking-and-first-deploy/11-first-deploy-safety.md` owns
+   the zone half of that order).
+2. Find the best servers to ask. That is the name servers of the closest zone at or above
+   the current name that this server knows about. With nothing else known, it is the root.
+3. Send the question to those servers until one replies.
+4. Read the reply and act on what it is.
+
+Step 4 has five outcomes. An answer ends the walk. A denial ends it as well. It is an answer of its own kind,
+because it needs a lifetime and a proof that an answer does not.
+A referral replaces the server set and sends the walk back to step 3, one zone deeper. An
+alias restarts the algorithm at another name and keeps the records already collected.
+Anything else says nothing about the name, so the next server in the set gets the
+question.
+
+The name the walk works on is not always the name the client asked for. An alias replaces
+it. This file calls that the effective name, and every rule below reads the effective name
+rather than the original one. `03-qname-minimization.md` adds a third name, which is the
+shorter one sent to a server on the way down. The three stay separate from the start.
+
+### Reading one reply
+
+The reply is classified in one order, and the order is the rule. Reading these tests in
+another order is how a resolver either loops or accepts a lie.
+
+**The answer section first, for an alias.** A CNAME
+([canonical name](https://datatracker.ietf.org/doc/html/rfc1034)) at the effective name
+comes before everything else. A server can send an alias and then a referral for its
+target in one message. A resolver that tests for a referral first reads that message as a
+delegation of the original name.
+
+Three rules come with the alias. A question for a CNAME record is answered with the CNAME
+rather than followed. The alias is what the client asked for (RFC 1034 section 4.3.2
+step 3a). The same holds for an ANY question. The alias counts only with AA set,
+since a referral can carry a CNAME in its answer section to send the walk elsewhere.
+
+The alias is then collected, and the effective name becomes the target. Records for that
+new name in the same message are taken only where the answering zone's apex is an ancestor
+of it. A server authoritative for the alias is not authoritative for its target. So
+anything else needs a new query, and the walk starts it from the closest known delegation.
+
+A chain can end in a denial inside the same reply. A server answers `a CNAME b` and then
+NXDOMAIN, and that response code is about `b` rather than about `a`
+(RFC 2308 section 2.1). So the denial test runs against the new effective name, under the
+same bailiwick rule. The outcome is a denial of the target, with the alias collected.
+Reading that reply as a restart throws the denial away and asks again for a name already
+denied.
+
+**Then the answer, for records of the type asked for.** Records at the effective name of
+the type asked for are the answer. An ANY question takes every type at that name. The AA
+(authoritative answer) bit says the server owns the zone, and only an answer with AA set
+ends the walk. An answer without it is a server talking about a zone it does not hold.
+
+**Then a denial.** NXDOMAIN says the name does not exist. NOERROR with no answer records
+and a SOA record in the authority section is NODATA
+([RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 2.2). The name exists
+and holds nothing of this type. Both are answers, and both need AA set.
+
+The outcome carries the denied name, which kind it is, the zone that said it, and the SOA.
+The SOA is what gives the lifetime, so a denial that arrives without one answers the
+client and is not cached (RFC 2308 section 5). That is a server sending less than the
+document asks for, and the answer is still true.
+
+**Then a referral.** NS records in the authority section, no SOA, and AA clear. The owner
+of those NS records is the apex of the child zone.
+
+**Anything left says nothing.** A failure code, an empty message, a reply to another
+question, or a referral that breaks a rule below. The walk asks the next server.
+
+The SOA is what separates NODATA from a referral, which is why the denial test runs first.
+A message with both is a server contradicting itself, and the denial is the safer reading.
+
+### Rules a referral must pass
+
+A referral moves the walk, so a hostile one moves it somewhere the attacker chose. Five
+rules, and every one of them refuses a real attack.
+
+**One NS set, of class IN.** The authority section holds one NS record set at one owner.
+Records at two owners are two delegations in one message, which no zone produces. Every
+record the walk reads has to be class IN. A record of another class is not part of this
+namespace, and no test below looks at its class again.
+
+The OPT record is the exception, and it is not a record about a name. Its class field
+carries the payload size the sender accepts
+([RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891) section 6.1.2), so a class test
+over it means nothing. The walk reads it through the EDNS half of the message and never as
+data.
+
+**The child apex is a strict subdomain of the zone just asked.** A referral that names the
+same zone again is a loop. One that names a zone above is a step backwards. Both are
+refused, and the server that sent it is treated as having said nothing.
+
+**The child apex is an ancestor of the effective name.** The name itself counts as one. A
+referral sideways names a zone the effective name is not inside. That is an answer about somebody
+else's namespace. This test reads the effective name, so an alias followed earlier moves
+it.
+
+**Glue is kept for the named servers alone.** An address record in a referral is kept under two
+conditions. Its owner is one of the NS targets of that same set. And that owner is at or
+below the child apex. The first condition refuses an address for a name nobody delegated
+to. The second is the bailiwick rule. An address for a name outside the child zone is
+another zone's data, so this zone does not get to assert it.
+
+**A name server named outside the child zone is used by name.** Its address is resolved
+separately. That costs one resolution and refuses the classic
+poisoning trick. There a server answers with an address for a name it has no business
+answering for. A later
+release can make sibling glue a setting for an operator who wants the speed.
+
+[RFC 9471](https://datatracker.ietf.org/doc/html/rfc9471) section 3 requires a referral to
+carry glue for every name server whose name is inside the child zone. A referral that
+names such a server and carries no address for it is broken. The address lives in the zone
+the referral leads to, so nothing else supplies it. The walk treats it as one name server
+it cannot use rather than as a failure, because another server in the set can answer.
+
+A name server whose own name is an alias is unusable. RFC 2181 section 10.3 says an NS
+record must point at a name with address records, and a CNAME there has no defined
+meaning. The walk drops that server rather than following the alias.
+
+A delegation whose every address expired is dropped rather than repaired. The addresses of
+a name server inside the child zone can only come from that zone, and reaching that zone
+needs an address. So the walk goes back to the parent, which answers with a fresh referral
+and fresh glue. The parent is one step up the same store, and the root is the last stop.
+
+### What gets cached, and from where
+
+[RFC 2181](https://datatracker.ietf.org/doc/html/rfc2181) section 5.4.1 ranks data by how
+far it can be trusted. Data from the answer section of an authoritative reply ranks
+highest. Data from the authority section of such a reply is next. Glue ranks lowest, and
+the document says a resolver must never let low-ranked data replace higher-ranked data.
+
+This build keeps the rule in two halves, and each half is a different mechanism.
+
+The first half is structural. Parent-side data, which is the NS set of a referral and the
+glue with it, goes in a store of its own inside `resolver`. The answer cache never holds
+it. So a client's question can never be answered out of glue, because no code path runs
+from one to the other.
+
+The second half is a preference, and it needs the data to exist. An authoritative reply
+carries the zone's own NS set in its authority section, and that set is the zone speaking
+about itself. The walk stores it as authoritative rather than dropping it, which is where
+the higher-ranked copy comes from. A zone's answer for one name therefore improves the
+delegation for every later name in it.
+
+When the walk needs the servers of a zone, it reads the authoritative copy first and the
+parent-side one second. So authoritative data outranks parent-side data, which is what the
+document asks for.
+
+Each side keeps whole record sets with their own lifetimes rather than a flattened list of
+addresses. A referral's NS set and each glue set expire on their own clocks, and mixing
+them into one lifetime throws away the shorter one.
+
+### Aliases
+
+A CNAME answer for a question of another type restarts the algorithm at the target. The
+records seen so far stay in the answer. So the client gets the same chain one server gives
+it (RFC 1034 section 4.3.2 step 4a).
+
+A DNAME ([redirection for a subtree](https://datatracker.ietf.org/doc/html/rfc6672))
+rewrites the effective name. Three rules come with it. The rewrite applies to a name
+strictly below the DNAME owner and never to the owner itself (RFC 6672 section 2.2). The
+result can pass 255 octets, and then the answer is YXDOMAIN rather than a longer name
+(section 3.4.1). The DNAME record stays in the answer. The CNAME beside
+it stays as well. Where the server sent none, this server makes it, because a client that
+does not know DNAME needs it (RFC 6672 section 3.4.1).
+
+Both kinds of alias spend from one restart count. A chain that alternates between them is
+still one chain.
+
+### Where a denial reaches
+
+[RFC 8020](https://datatracker.ietf.org/doc/html/rfc8020) says NXDOMAIN for a name means
+no name below it exists either. So the walk stops rather than trying a longer name, and
+the cache can answer a longer name from that denial.
+
+Two limits come with it. The denial has to arrive with AA set from a server of the zone
+that holds the name, because only that zone can say it. And it reaches down only as far as
+the next zone cut or DNAME the walk knows about. Below a cut a different zone answers, and
+the parent never spoke for it.
+
+### Bounds
+
+Nothing in the documents gives a number, and every document says there has to be one.
+[RFC 9520](https://datatracker.ietf.org/doc/html/rfc9520) section 3 requires a resolver to
+bound the queries one resolution sends and to remember a failure rather than repeat it.
+The numbers this build uses are in the Design section, with the reason for each.
+
+One rule about remembering. A failure the network caused is cached. A failure this server
+caused is not. A spent budget, a deadline the client's own timeout ended, or a refusal
+made because the resolver is at capacity says nothing about the name. Caching one of those
+denies a name that works.
+
+### Class
+
+IN ([internet](https://datatracker.ietf.org/doc/html/rfc1035)) only. A question of another
+class is refused before it reaches the walk, which is what the server does today. Inside
+the walk, every record read from a reply is tested as well. A reply is not a question, so
+nothing else looks at its class.
+
+## Design
+
+Crate `resolver`, which already owns asking somebody else a question. Its description
+changes with this work: it stops being only a forwarder.
+
+### The modules
+
+Five new files, each with one job.
+
+`step.rs` holds the reader, which is the part with no IO in it. It takes a reply, the
+effective name, the question type and the zone just asked, and says what the reply is:
+
+```rust
+enum Step {
+    /// A server answered for the name, with AA set.
+    Answered,
+    /// A zone further down, with the glue that survived the rules.
+    Referred(Delegation),
+    /// Follow this name and start again, keeping the records collected so far.
+    Restart { effective: Name<'static>, records: Vec<Record<'static>> },
+    /// The name does not exist, or holds nothing of this type.
+    Denied(Denial),
+    /// This server said nothing about the name. Ask the next one.
+    Useless(Useless),
+}
+
+struct Denial {
+    /// The name the denial is about, which is the effective name rather than the
+    /// client's, and the zone that said it.
+    name: Name<'static>,
+    apex: Name<'static>,
+    kind: DenialKind,
+    /// `None` where the server sent no SOA. Then the client gets the answer and
+    /// the cache gets nothing, because the lifetime comes from that record
+    /// (RFC 2308 section 5).
+    soa: Option<RecordSet>,
+}
+
+enum DenialKind {
+    /// No name below this one exists either (RFC 8020).
+    NoName,
+    /// The name exists and holds nothing of this type.
+    NoData,
+}
+```
+
+`Useless` names the reason, because an operator reading a log line needs to know whether a
+server sent a sideways referral or failed to answer. `Step::read` takes borrowed data and returns a value, and
+it touches no socket and no store. So every rule in the Spec section is a unit test with a
+hand-written message.
+
+`delegation.rs` holds what the walk learns about the namespace:
+
+```rust
+pub struct Delegation {
+    /// The apex of the zone these servers answer for.
+    apex: Name<'static>,
+    /// The NS set, with its own lifetime and its own source.
+    servers: Known<RecordSet>,
+    /// Addresses known for those names, one set per name and type. Each carries
+    /// its own lifetime and its own source, because the NS set can come from the
+    /// parent while an address came from the zone itself.
+    addresses: Vec<Known<RecordSet>>,
+    /// What is known about signing at this cut.
+    signer: Signer,
+}
+
+/// One record set, with where it came from and when it dies.
+struct Known<T> {
+    value: T,
+    expires_at: Instant,
+    source: Source,
+}
+
+enum Source {
+    /// The authority section of a referral, or the glue with it.
+    ParentSide,
+    /// An answer with AA set from the zone itself, which outranks the above.
+    Authoritative,
+}
+
+/// What this cut says about DNSSEC. Every value is `Unknown` in this phase, and
+/// phase 07 produces the other two (ADR-009).
+enum Signer {
+    /// Nobody looked yet.
+    Unknown,
+    /// The parent published DS records, with the signature over them.
+    Signed { ds: RecordSet, signature: RecordSet },
+    /// The parent proved there are no DS records, and this is that proof.
+    ///
+    /// A vector rather than one set. A proof can need an NSEC3 record, its
+    /// signature, and a second pair for an opt-out span, so one record set
+    /// cannot hold it. Phase 07 owns the shape, and this phase stores none.
+    Unsigned { proof: Vec<RecordSet> },
+}
+```
+
+`Signer` is a closed enum rather than an optional record set, because "there are no DS
+records" and "nobody looked" are different facts. A validator has to tell them apart, and
+an option cannot hold the proof that goes with the first one.
+
+`delegations.rs` holds the store, which is a bounded map from an apex to its `Delegation`.
+It takes the shard-and-evict shape the answer cache uses, with a byte bound of its own. Its one
+interesting method answers the question step 2 asks:
+
+```rust
+/// The deepest zone at or above this name whose servers are known, for a
+/// question of this type.
+pub fn closest(&self, name: &Name<'_>, qtype: RecordType, now: Instant)
+    -> Option<Delegation>;
+```
+
+The question type is a parameter because of one record type. A DS record lives in the parent zone
+([RFC 4035](https://datatracker.ietf.org/doc/html/rfc4035) section 3.1.4.1). So a DS
+question at `example.com` goes to the servers of `com` rather than to the servers of
+`example.com`. Phase 07 asks those questions, and the rule belongs here because it
+decides which server the walk picks.
+
+`walk.rs` holds the state of one resolution, which is the part that changes:
+
+```rust
+/// What one question has spent, and what it is in the middle of. Shared with
+/// every nested address lookup, so no nesting multiplies the work.
+struct Walk {
+    spent: Spent,
+    /// Names whose addresses this resolution is already resolving, so a cycle
+    /// between two zones ends.
+    resolving: Vec<Name<'static>>,
+}
+
+/// The records collected across alias restarts, for one question.
+///
+/// Not in `Walk`, and that is the point. A nested lookup meets aliases of its
+/// own on the way to an address, and those records belong to nobody's answer.
+/// Sharing one collection leaks them into what the client reads.
+struct Collected(Vec<Record<'static>>);
+```
+
+`iterate.rs` holds the driver. `Iteration` owns the limits, the transport and a handle to
+the store. All of it is immutable, so one `Iteration` serves every query at once:
+
+```rust
+pub struct Iteration {
+    exchange: Exchange,
+    delegations: Arc<Delegations>,
+    limits: Limits,
+}
+
+impl Iteration {
+    pub async fn resolve(
+        &self,
+        request: &Request<'_>,
+        cache: &Cache,
+        deadline: Instant,
+    ) -> Result<Message<'static>, IterationError>;
+}
+```
+
+`resolve` makes one `Walk` and lends it downwards, so a nested address lookup spends from
+the same budget as the walk that needed it.
+
+### The transport this needs
+
+The existing `UpstreamClient` sends a query and reads a reply, and two things about it are
+wrong for a walk.
+
+`Request::from_query` sets RD (recursion desired), because every query this server sends
+today asks a resolver to do the work. A query to a name server has RD clear. Asking an
+authoritative server to recurse is a question it cannot answer, and some refuse it.
+
+`UpstreamClient::resolve` treats a reply with no answer records as a failure and moves on.
+A referral is exactly that reply, so the walk needs the message rather than a verdict.
+
+So this file extracts an `Exchange`: one question to one address, with the flags the caller
+chose. It answers with the message that arrived and with the number of queries it sent.
+That count matters, because one exchange can send three: the first, a second without EDNS
+for a server that refused the first, and a third over TCP after a truncated reply. A walk that charged itself one for each exchange sends
+three times the queries its own bound allows. Three things stay where they are. The socket pool. The
+fallback to TCP on a truncated reply. And the retry for a server that dislikes an OPT
+record. None of them is different for a name server. The forwarding path keeps its
+own behavior on top of the same exchange.
+
+### Why parent-side data is not in the answer cache
+
+Two stores rather than one, and the reason is the ranking rule of RFC 2181 section 5.4.1.
+
+A delegation is what this server learned about the shape of the namespace. An answer is
+what a zone said about a name. They expire differently, they are trusted differently, and
+only one of them is ever served to a client. Holding them apart makes the worst case
+impossible: no code path runs from glue to a client, because the answer cache never holds
+glue.
+
+The ranking between the two is then a read order rather than a field. Each record set in
+the store carries where it came from, and the walk reads an authoritative set before a
+parent-side one. A referral cannot replace a set the zone itself answered with, and the
+same holds for a name server's addresses.
+
+It also keeps the two crates' jobs clean. `cache` stores what gets served, and it knows
+nothing about zone cuts. `resolver` knows about zone cuts, and it depends on `cache` rather
+than the reverse, which is the rule `docs/00-project/01-architecture.md` states.
+
+The cost is that a restart loses the store. Nothing persists it, and no later phase is
+promised here, because a snapshot of it needs a store boundary of its own (ADR-022).
+Priming (`02-root-priming.md`) rebuilds the top of the tree in one query, and the rest
+rebuilds as queries arrive.
+
+### The budget
+
+Every number is per resolution, and a nested address lookup spends from the same ones.
+
+| Bound            | Value | Why                                                              |
+| ---------------- | ----- | ---------------------------------------------------------------- |
+| Queries sent     | 64    | The hard bound RFC 9520 section 3 asks for, and the one that fires. Every send counts: a retry, a TCP attempt after a truncated reply, an EDNS retry, and every query of a nested address lookup |
+| Alias restarts   | 12    | CNAME and DNAME together. A chain of four is common behind a content network, and twelve is past any real one |
+| Address lookups  | 8     | Each one is a resolution of its own. Eight name servers with no usable address is a zone nobody can resolve |
+| Replies refused  | 16    | A server answering with what the rules refuse is spending our budget. After sixteen the walk stops asking rather than reading more of them |
+| Wall clock       | The deadline the caller passes | The pipeline allows 4 seconds for a whole query, so a walk finishes inside that. One number an operator can reason about, and a count plus a timeout multiplies into a number nobody predicted |
+
+There is no separate count of referrals, and the first draft had one. Every referral
+followed costs a query, so the query bound fires first and a second number is dead. Depth
+is bounded by the rules rather than by a count: each referral goes strictly deeper, and a
+name holds at most 127 labels.
+
+The alias bound is not the zone reader's `zone::MAX_CHAIN`, which is 8. That number is
+checked while one operator's own file compiles, and this one crosses zones nobody here
+controls. Two numbers, because they answer two questions.
+
+The per-address transmission count in `resolution.rs` already bounds what one server
+receives from one resolution, and it applies here unchanged.
+
+The store carries bounds of its own, because a hostile namespace writes into it. A byte
+budget for the whole store, a count of name servers per delegation, and a count of address
+sets per name server. A referral naming two hundred servers is refused rather than stored.
+
+A bound that is hit ends the resolution with a failure. Whether that failure is cached is
+the rule in the Spec section: the network's failures are, and this server's are not.
+
+### Finding a name server's address
+
+A name server named outside the child zone has no usable glue. Its address needs a
+resolution of its own, which is the same state machine one level down. That brings two
+problems.
+
+The first is a cycle. `ns.example.org` answers for `example.com`, and `ns.example.com`
+answers for `example.org`. The walk holds a set of the names it is resolving addresses
+for. A name already in that set is skipped rather than followed. The set is per
+resolution, so it costs one small allocation and depth cannot defeat it.
+
+The second is the budget. An address lookup spends from the same query count as the walk
+that needed it, so a chain of them cannot multiply the work. The address lookup count
+bounds how many start at all.
+
+Which family to ask for, and how many servers to try at once, belong to other files.
+`09-outbound-network.md` owns the family and the source address, and `05-ns-selection.md`
+owns the order and the concurrency. Until those land, this file needs a rule of its own, so
+it has the simplest one: walk the list in the order it was given, ask for A and AAAA
+records of a name server's name, and use whichever answers first. That rule is written in
+one place so feature 09 replaces it rather than hunting for it.
+
+### Where the pipeline hooks in
+
+`Route::Upstream` in `pipeline` is the arm for every name no zone and no `[[forward]]`
+covers. It gains a second destination, and a setting decides which:
+
+```toml
+# server.toml
+resolution = "forward"   # the default: hand the question to `forwarders`
+# resolution = "recurse" # walk from the root
+```
+
+The configuration reader turns the setting and the list into one value rather than keeping
+two:
+
+```rust
+enum Resolving {
+    /// Hand the question to these.
+    Forward(Vec<Upstream>),
+    /// Walk from the root.
+    Recurse,
+}
+```
+
+So the invalid state does not exist downstream. One file is refused: `recurse` together with a non-empty
+`forwarders` list. An operator who wrote both means one of them, and the file cannot say
+which. Writing `forwarders = []` beside `recurse` is allowed, since
+that says the same thing twice rather than two things. A `[[forward]]` for a suffix stays
+valid in both modes, because it is about one suffix rather than about everything else.
+
+`forward` stays the default until phase 07 validation lands, which ADR-009 asks for.
+
+The RA (recursion available) bit follows what the server can do. Today one function
+answers that, and it is named `forwards_anything`, which stops being the question once
+recursion exists. It is renamed, and its answer widens to include the recursive mode.
+
+### Concurrency and allocation
+
+One walk is one task, and it asks one server at a time. Asking several at once is
+`05-ns-selection.md`, and it belongs there because the choice of which to ask is that
+file's subject. The loop keeps one owned `Name` for the effective name and one for the
+current zone apex, and borrows every reply. So a referral costs one allocation for the
+apex, one for the NS set, and one per glue set that survives the rules.
+
+## Tasks
+
+- [ ] `Exchange`: one question to one address, RD clear, answering with the message that
+      arrived rather than a verdict. It also answers with how many queries it sent, because
+      an EDNS retry and a TCP retry happen inside it. The forwarding path keeps its
+      behavior on top of it.
+- [ ] `step.rs` with `Step::read`, in the order the Spec section gives: alias, answer,
+      denial, referral, useless. Every outcome carries what the caller needs. `Denied` holds
+      the name, the kind, the zone that said it, and the SOA where there is one.
+- [ ] The alias rules: AA required, a CNAME or ANY question answered rather than followed,
+      and records for the new name taken from the same message only where the answering
+      zone covers it.
+- [ ] The referral rules in that reader. One NS set at one owner. Class IN on every record
+      read, with the OPT record read as EDNS rather than as data. A strict subdomain of the
+      zone asked. An ancestor of the effective name. Glue kept only for a named server at
+      or below the child apex.
+- [ ] A missing in-domain address left as one unusable name server rather than a failure.
+      A name server whose own name is an alias is dropped (RFC 2181 section 10.3).
+- [ ] The reach of a denial: AA required, and a stop at the next known cut or DNAME.
+      RFC 8020 then denies no name a child zone answers.
+- [ ] `delegation.rs` with `Delegation`, `Source` and `Signer`. `Signer::Unknown` is the
+      only value this phase produces, and the type holds room for the other two (ADR-009).
+- [ ] `delegations.rs` with the bounded store, its byte budget and its per-entry counts.
+      `closest` takes the question type, so a DS question starts at the parent.
+- [ ] `walk.rs` with the shared state: what is spent and the names being resolved. The
+      records collected across restarts are per question and stay out of it, so a nested
+      lookup's aliases cannot reach the client's answer.
+- [ ] An authoritative reply's own NS set stored as authoritative, which is where the
+      higher-ranked copy comes from.
+- [ ] A delegation whose every address expired dropped rather than repaired, so the walk
+      goes back to the parent for a fresh referral.
+- [ ] `iterate.rs` with the loop: ask, read, act, repeat. `Iteration` holds immutable
+      limits, and `resolve` makes one `Walk` and lends it to every nested lookup.
+- [ ] The five bounds, with the table above beside them in the code, and the store's own
+      byte and per-entry counts.
+- [ ] The interim rule for which address to ask for, in one place, so
+      `09-outbound-network.md` replaces it rather than hunting for it.
+- [ ] Alias restarts that keep the records already collected, for CNAME and DNAME together
+      on one count.
+- [ ] DNAME rewriting: strictly below the owner, YXDOMAIN where the result passes 255
+      octets, and the synthesized CNAME kept in the answer.
+- [ ] Address lookups for a name server outside the child zone, with the cycle set and the
+      shared query count.
+- [ ] The read order that makes authoritative data outrank parent-side data. Each set in
+      the store carries its source, and an authoritative one is read first, for an NS set
+      and for a name server's addresses.
+- [ ] A failure cached only where the network caused it, for `failure_ttl` seconds, through
+      the failure cache this build already has. A spent budget, a deadline and a capacity
+      refusal are this server's own and are not cached (RFC 9520 section 3).
+- [ ] A name inside a zone already known unresolvable answered from that failure rather
+      than walked again, which is what stops one broken zone costing a query per name.
+- [ ] The `resolution` setting in `server.toml`, read into `Resolving` so the invalid state
+      does not exist downstream. `forward` is the default. A file that writes `recurse`
+      beside a non-empty `forwarders` is refused. Its row goes in
+      `manual/configuration.md`.
+- [ ] `forwards_anything` renamed, and the RA bit set in the recursive mode through it.
+- [ ] The crate description in `crates/resolver/Cargo.toml` rewritten, because the crate
+      stops being only a forwarder.
+- [ ] A fuzz target for `Step::read`, since it reads a message from a server nobody here
+      controls. It goes in `crates/resolver/fuzz`, a new cargo workspace beside the three
+      that exist.
+- [ ] `docs/00-project/03-rfc-index.md` rows for every document this file implements, with
+      the status the code earns.
+- [ ] The root delegation comes from the store rather than from a constant here, because
+      `02-root-priming.md` owns the hints and the priming query. Tests seed it by hand.
+
+## Testing
+
+The reader and the walk are tested apart, because one has no IO and the other is all IO.
+
+**The reader, over hand-built messages.** One test per rule, and each message is one this
+test wrote:
+
+- **An answer ends it.** Records of the type asked for, at the effective name, AA set.
+- **An answer without AA does not end it.** The same message with the bit clear is a server
+  talking about a zone it does not hold.
+- **An alias is read before a referral.** A message holds a CNAME in the answer section and
+  a referral for its target. It reads as a restart rather than as a delegation.
+- **A referral moves it.** NS records in the authority section, empty answer, AA clear, and
+  the child apex below the zone asked.
+- **NODATA is not a referral.** NOERROR with AA, an empty answer, a SOA in the authority
+  section, and no NS records read as a delegation.
+- **A denial with no SOA answers and does not cache.** The outcome carries no lifetime, so
+  nothing is stored and the client still gets the truth.
+- **A CNAME question is answered rather than followed**, and so is an ANY question.
+- **An alias without AA is not followed.** A referral carrying a CNAME in its answer
+  section does not move the effective name.
+- **Records for the new name are taken from the same message only in bailiwick.** A server
+  authoritative for the alias and not for its target costs a new query.
+- **An OPT record does not fail the class test**, because its class field is a payload
+  size.
+- **A message with a SOA and NS records reads as a denial**, which is the safer of the two
+  readings.
+- **NXDOMAIN stops the walk**, and its denial covers a longer name, but only down to the
+  next known cut.
+- **A referral to the same zone is refused**, which is the loop a hostile server tries.
+- **A referral to a zone above is refused**, which is the step backwards.
+- **A sideways referral is refused**, against the effective name rather than the client's,
+  so an alias followed earlier moves the test with it.
+- **Two NS owners in one authority section are refused**, because no zone sends two
+  delegations in one message.
+- **A record of another class is not read**, in the NS set, the SOA, the alias and the glue.
+- **Glue for a name nobody delegated to is dropped**, even inside the child zone.
+- **Glue outside the child zone is dropped.** A referral to `example.com` carrying an
+  address for `ns.example.net` keeps the name server and drops the address.
+- **A referral with no glue for an in-domain server** leaves that server unusable and the
+  others usable.
+- **A name server whose name is a CNAME is dropped.**
+- **An alias restarts the walk**, and the CNAME stays in the final answer.
+- **A DNAME rewrites the name**, applies only below its owner, and answers YXDOMAIN where
+  the result passes 255 octets.
+- **A DNAME with no CNAME beside it gets one**, built here, because a client that does not
+  know the type needs it.
+- **A chain that ends in NXDOMAIN in one reply reads as a denial of the target**, with the
+  alias collected, rather than as a restart.
+
+**The walk, against a namespace this test serves.** A fixture holds three servers on
+loopback: a root, a `com` server, and an `example.com` server. Each answers from a table
+this test wrote, and the store is seeded with the root by hand. Then:
+
+- **A name three cuts deep resolves**, in two referrals and one answer: the root refers to
+  `com`, `com` refers to `example.com`, and that zone answers.
+- **A second name in the same zone sends one query.** The delegations are known, so the
+  walk skips the root and `com` and asks `example.com` alone. Asking for the same name
+  again proves the answer cache rather than the store.
+- **An authoritative NS set outranks a referral's copy.** The walk asks the zone for its
+  own NS records, and the next resolution uses that set rather than the parent's.
+- **A name server with no usable glue is resolved separately**, and the query count says so.
+- **A referral loop ends at the query bound**, with a failure rather than a hang. The
+  count of queries sent is the number that fires, because a referral costs one.
+- **A name server that points at itself ends**, because the cycle set holds its name.
+- **A nested lookup's aliases stay out of the client's answer.** A name server's name is an
+  alias of another name, and the answer the client reads holds neither record.
+- **Expired glue sends the walk back to the parent**, which answers with a fresh referral,
+  and the name resolves.
+- **A dead name server costs one timeout and the walk still answers**, because another
+  server in the set replies.
+- **A zone whose every name server is dead fails inside the deadline**, and that failure is
+  cached, so the second query sends nothing.
+- **A spent budget is not cached.** The same name resolves on the next query once the
+  namespace behaves, which is what separates our failures from the network's.
+- **A server that keeps sending refused replies stops being asked** at the refused-reply
+  bound.
+- **A referral naming two hundred servers is refused** rather than stored, and the store's
+  byte budget holds under a namespace built to fill it.
+
+**Fuzzing.** `Step::read` takes bytes from a machine on the internet, so it gets a target
+of its own. The seeds are a referral, an answer, a NODATA and a truncated message. The
+rules are the ones every parser here follows, plus one of this file's own. Never panic, and
+never return an outcome holding a record the bailiwick rule refuses.
+
+**Differential testing.** This is where the project starts comparing itself with another
+resolver, which is the correctness net a from-scratch walk needs. The same question goes to
+this server and to Unbound, and the two answers are compared by response code and by
+record set. It is a script rather than a `cargo test`, because it needs the internet and
+another program, and `docs/05-recursive-resolver/00-phase.md` names it as a phase goal.
+
+**By hand, against a running server.**
+
+```bash
+# With resolution = "recurse" and no forwarders.
+dig @127.0.0.1 -p 5300 www.example.com A        # NOERROR, from the root down
+dig @127.0.0.1 -p 5300 nothing.example.com A    # NXDOMAIN, with example.com's SOA
+dig @127.0.0.1 -p 5300 example.com MX +noall +authority   # NODATA, with the SOA
+```
+
+## References
+
+- [RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034) section 4.3.2 - the algorithm
+  this file implements.
+- [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) sections 7.1 and 7.2 - what a
+  resolver does with a reply.
+- [RFC 2181](https://datatracker.ietf.org/doc/html/rfc2181) section 5.4.1 - the ranking of
+  data. Section 10.3 - a name server's name is not an alias.
+- [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 2 - NODATA against a
+  referral.
+- [RFC 8020](https://datatracker.ietf.org/doc/html/rfc8020) - how far a denial reaches.
+- [RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672) sections 2.2 and 3.4.1 - DNAME
+  in a resolver, and the name that grew too long.
+- [RFC 9471](https://datatracker.ietf.org/doc/html/rfc9471) section 3 - glue a referral has
+  to carry.
+- [RFC 9520](https://datatracker.ietf.org/doc/html/rfc9520) section 3 - bounds, and
+  remembering a failure.
+- [RFC 4035](https://datatracker.ietf.org/doc/html/rfc4035) section 3.1.4.1 - why a DS
+  question goes to the parent.
+- `02-root-priming.md` - where the first server set comes from.
+- `03-qname-minimization.md` - sending less of the name to each server on the way down.
+- `05-ns-selection.md` - which server of a set to ask, and how many at once.
+- `09-outbound-network.md` - which address family to ask from, and from which address.
+- `02-forwarder-and-cache/01-upstream-client.md` - the transport this reuses.
+- `04-blocking-and-first-deploy/12-reverse-forwarding.md` - the routing arm this adds a
+  destination to.
