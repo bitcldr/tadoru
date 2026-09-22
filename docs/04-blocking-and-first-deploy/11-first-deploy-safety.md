@@ -298,6 +298,7 @@ The names of [RFC 6761](https://datatracker.ietf.org/doc/html/rfc6761) are answe
 | `localhost` and any name under it  | `127.0.0.1` and `::1` for the address types, NODATA for others  |
 | `test`, `invalid`                  | The apex answers its own SOA and NS, and NODATA for other types |
 | Any name under `test` or `invalid` | NXDOMAIN with the SOA                                           |
+| `local`, `onion`, and any name under either | NXDOMAIN with the SOA, the apex included               |
 
 Names **under** `localhost` matter: `db.localhost` is a loopback name too, and section 6.3 of that
 document says a resolver answers it the same way. Review found the first draft covering only the
@@ -326,7 +327,19 @@ resolver answers NXDOMAIN for all of these names, which says nothing about the q
 from the root, and it serves no locally served zone at all.
 
 Two reviews asked for NXDOMAIN for every type at these names. That is stronger than either section
-asks for `localhost`. The checklist carries the RFC-literal variant as an open task.
+asks for `localhost`. What shipped splits the difference along the normative line.
+
+`local` and `onion` answer NXDOMAIN for every question, their own apexes included.
+`Shape::Nothing` is the zone shape that does it. RFC 6762 section 22.1 item 4 asks a unicast server
+for that under `local`. RFC 7686 section 2 item 4 requires it for `onion`. A zone here is the
+device that makes a name answer locally, rather than a claim that the name exists. So denying its SOA
+denies nothing the document allows to exist.
+
+`invalid` keeps its apex, and that is the deviation this file records. Section 6.4.4 recommends rather
+than requires, and the resolver this section cites answers the apex the same way. The
+self-contradiction argument above applies where no document overrides it. So the five positive answers
+stay five: `invalid. SOA`, `invalid. NS`, `invalid. ANY`, `localhost. SOA` and `localhost. NS`. A test
+pins each one, so the deviation stays a decision rather than becoming a surprise.
 
 `localhost` is the one name an operator's own zone cannot take over at all. A revision with a zone
 at `localhost`, or at any name under it, is refused. The first version allowed a zone whose every
@@ -557,6 +570,13 @@ it.
       in the log. Where `store_names` is on, the log line carries the name as well.
 - [x] The cache generation moved by the change from off to on, so an entry the cache took while the
       check was off does not answer past it. An edit to `rebind_allow` alone keeps the cache.
+- [ ] A zone at `invalid` refused, the way one at `localhost` and one at `onion` already are. RFC 6761
+      section 6.4 says the RDATA of that name cannot be modified by local configuration, which is what
+      an operator's own zone there does. `reserved_apex` names two, and this adds the third. Review
+      found it while reading that section for the apex answer above.
+      `local` is the open question beside it. RFC 6762 gives the name to multicast DNS, and a managed
+      network that serves those names over unicast DNS is a thing people run. So the answer for `local`
+      is a decision rather than a reading, and it belongs with whoever runs this.
 - [ ] `ipv4hint` and `ipv6hint` in an SVCB or HTTPS record read by the check. It needs those two
       types parsed in `dns-proto` first, because they are opaque bytes there today, and phase 09
       brings them. Until then an address inside a hint reaches a client without being read. A
@@ -594,14 +614,19 @@ it.
 - [x] A zone at `localhost` refused where the name is read, in `config::zones::validate_meta`, so
       `ariadne config validate` on one zone directory refuses what the write path refuses. The
       message names `zone.toml` and the `name` setting.
-- [ ] The RFC-literal answer at the apex of `localhost`, `invalid`, `local` and `onion`: NXDOMAIN
-      for every `invalid`, `local` and `onion` question, and a negative answer for every non-address
-      question at `localhost`. RFC 6761 sections 6.4.4 and 6.3.4 recommend it. RFC 6762 section 22.1
-      item 4 asks for it, and RFC 7686 section 2 item 4 requires it. This build answers the apex of
-      each with a SOA instead, which is NOERROR rather than NXDOMAIN. It needs a third shape,
-      because the zone still has to hold the SOA a negative answer carries. The paragraph above this
-      list says why those answers stay for now, and RFC 6303 section 3 blesses the same exception
-      for its own zones: "with the obvious exception of queries for the zone name itself".
+- [x] The RFC-literal answer at the apex, for the two names a document requires it for. `local` and
+      `onion` answer NXDOMAIN for every question, their own apexes included, and `Shape::Nothing` is
+      the third zone shape that does it. The zone still holds the SOA that answer carries. RFC 6762
+      section 22.1 item 4 asks a unicast server for that under `local`. RFC 7686 section 2 item 4
+      requires it for `onion`.
+      `invalid` keeps its apex, against the first reading of this task. Section 6.4.4 recommends rather
+      than requires, and the resolver this file cites answers the apex the same way. A zone that denies
+      its own SOA contradicts itself where no document says otherwise. The Spec section above holds
+      both sides, and the five positive answers it lists stay five.
+      `localhost` needed no change, and its two positive answers are the other half of that five.
+      Six tests now pin all of it, at both layers: what a zone answers, and what a client receives.
+      Each asks every type, because the SOA is the question the shape decides. A counting upstream
+      proves nothing left the machine.
 - [x] A way to send `test` to a forwarder. RFC 6761 section 6.2 allows it: "unless configured
       otherwise by an administrator". The same sentence is absent for `localhost` in section 6.3,
       which is why that name stays. A `[[forward]]` for `test` is that route: the suffix is accepted
@@ -704,8 +729,9 @@ it.
 - **A reordered `rebind_allow` keeps the cache.** Warm a public answer, reload with the two names
   swapped, and assert the second query still comes from the cache.
 - **A local zone's private addresses are never refused**, whatever the rebinding setting says.
-- **Each empty zone answers as a zone.** Its apex answers a SOA, a name inside it answers NXDOMAIN
-  with the SOA, and the apex asked for A answers NODATA.
+- **Each empty zone answers as a zone.** Its apex answers a SOA. A name inside it answers NXDOMAIN
+  with the SOA, and the apex asked for A answers NODATA. `local` and `onion` are the exception: they
+  answer NXDOMAIN for every question, their own apex included.
 - **`localhost` and `db.localhost` both answer loopback**, and `something.test` answers NXDOMAIN.
 - **A zone that answers `localhost` as a non-loopback address is refused**, and so is a zone at
   `localhost` or under it with loopback addresses alone.
