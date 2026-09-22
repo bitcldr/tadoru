@@ -4340,11 +4340,12 @@ mod tests {
         }
     }
 
-    /// The apex of `local` and `onion` answers NXDOMAIN, and nothing goes upstream.
+    /// The apex of the four names that resolve nowhere answers NXDOMAIN, and nothing goes upstream.
     ///
-    /// A name a document says does not exist answers that, and its own apex is such a name.
-    /// [RFC 6762](https://datatracker.ietf.org/doc/html/rfc6762) section 22.1 item 4 asks a unicast
-    /// server for NXDOMAIN under `local`, and
+    /// `test`, `invalid`, `local` and `onion` all answer that the name is not there, and that includes
+    /// the name itself. [RFC 6761](https://datatracker.ietf.org/doc/html/rfc6761) asks for an immediate
+    /// negative answer for the first two, [RFC 6762](https://datatracker.ietf.org/doc/html/rfc6762)
+    /// section 22.1 item 4 asks a unicast server for NXDOMAIN under `local`, and
     /// [RFC 7686](https://datatracker.ietf.org/doc/html/rfc7686) section 2 item 4 requires it for
     /// `onion`.
     ///
@@ -4352,11 +4353,13 @@ mod tests {
     /// 2308 section 2.1). A counting upstream proves the built-in zone answered rather than a
     /// forwarder: a query that left the machine for one of these names is the failure this prevents.
     #[tokio::test]
-    async fn the_apex_of_local_and_onion_answers_nxdomain() {
+    async fn the_apex_of_a_name_that_resolves_nowhere_answers_nxdomain() {
         let (upstream, asked) = counting_upstream([203, 0, 113, 9]).await;
         let service = serving(served_zones_from(&[]), vec![upstream]);
 
         for (wire, text) in [
+            (b"\x04test\x00".as_slice(), "test."),
+            (b"\x07invalid\x00".as_slice(), "invalid."),
             (b"\x05local\x00".as_slice(), "local."),
             (b"\x05onion\x00".as_slice(), "onion."),
         ] {
@@ -4386,6 +4389,13 @@ mod tests {
                 );
             }
 
+            // A DS question with the DNSSEC OK bit set is answered here as well. That pair leaves
+            // the machine for `home.arpa` alone, where the proof of no DS record lives in `arpa`,
+            // and none of these four names is in that list.
+            let message = answer_from(&service, &query_with_dnssec_ok(wire, RecordType::DS)).await;
+            assert_eq!(message.rcode(), Rcode::NXDOMAIN, "{text} DS with DO");
+            assert!(message.flags.authoritative(), "{text} DS is our own answer");
+
             // And a name under the apex answers the same way, which it did before this rule.
             let mut under = b"\x04deep".to_vec();
             under.extend_from_slice(wire);
@@ -4396,42 +4406,36 @@ mod tests {
         assert_eq!(
             asked.load(Ordering::Relaxed),
             0,
-            "a query for a name that does not exist left the machine"
+            "a query for a name that resolves nowhere left the machine"
         );
     }
 
-    /// The apex of `test`, `invalid` and `home.arpa` answers its own records, which is deliberate.
+    /// The apex of `home.arpa` answers its own records, because an operator takes that name over.
     ///
-    /// Not every special name answers that it is absent. RFC 6761 recommends an immediate negative
-    /// answer for every `invalid` query, and this build answers the apex's own SOA and NS instead. The
-    /// design file holds both sides of that: a server that serves a zone and then denies that zone's
-    /// SOA contradicts itself, and the shipped resolvers answer these names the same way. This test
-    /// pins the deviation so it stays a decision rather than becoming a surprise.
+    /// It is the one name of the six a home network writes a zone for. The built-in zone is a
+    /// placeholder until then, and a placeholder that says the name is absent is the wrong
+    /// placeholder. RFC 8375 reserves the name for this and asks for no negative answer.
     #[tokio::test]
-    async fn the_apex_of_test_invalid_and_home_arpa_answers_its_own_records() {
+    async fn the_apex_of_home_arpa_answers_its_own_records() {
         let (upstream, asked) = counting_upstream([203, 0, 113, 9]).await;
         let service = serving(served_zones_from(&[]), vec![upstream]);
+        let wire = b"\x04home\x04arpa\x00".as_slice();
 
-        for (wire, text) in [
-            (b"\x04test\x00".as_slice(), "test."),
-            (b"\x07invalid\x00".as_slice(), "invalid."),
-            (b"\x04home\x04arpa\x00".as_slice(), "home.arpa."),
-        ] {
-            let message = answer_from(&service, &query_for(wire, RecordType::SOA)).await;
-            assert_eq!(message.rcode(), Rcode::NOERROR, "{text} SOA");
-            assert_eq!(message.answers.len(), 1, "{text} answers its own SOA");
-            assert_eq!(message.answers[0].record_type(), RecordType::SOA, "{text}");
+        let message = answer_from(&service, &query_for(wire, RecordType::SOA)).await;
+        assert_eq!(message.rcode(), Rcode::NOERROR, "home.arpa SOA");
+        assert_eq!(message.answers.len(), 1, "home.arpa answers its own SOA");
+        assert_eq!(message.answers[0].record_type(), RecordType::SOA);
 
-            let message = answer_from(&service, &query_for(wire, RecordType::A)).await;
-            assert_eq!(message.rcode(), Rcode::NOERROR, "{text} A is NODATA");
-            assert!(message.answers.is_empty(), "{text} holds no address");
+        let message = answer_from(&service, &query_for(wire, RecordType::A)).await;
+        assert_eq!(message.rcode(), Rcode::NOERROR, "home.arpa A is NODATA");
+        assert!(message.answers.is_empty(), "home.arpa holds no address");
 
-            // A name under it is not there, which is what keeps the query at home.
-            let mut under = b"\x04deep".to_vec();
-            under.extend_from_slice(wire);
-            let message = answer_from(&service, &query_for(&under, RecordType::A)).await;
-            assert_eq!(message.rcode(), Rcode::NXDOMAIN, "deep.{text}");
-        }
+        let message = answer_from(
+            &service,
+            &query_for(b"\x03nas\x04home\x04arpa\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(message.rcode(), Rcode::NXDOMAIN, "nas.home.arpa");
 
         assert_eq!(asked.load(Ordering::Relaxed), 0, "a query left the machine");
     }
@@ -4489,31 +4493,24 @@ mod tests {
         assert_eq!(asked.load(Ordering::Relaxed), 0, "nothing went upstream");
     }
 
-    /// A name under `test` is NXDOMAIN from the built-in zone, and never goes out.
+    /// `test` is NXDOMAIN from the built-in zone, the apex included, and never goes out.
     ///
     /// [RFC 6761](https://datatracker.ietf.org/doc/html/rfc6761) section 6.2 reserves `test` for
-    /// exactly this, so a query for it is a mistake or a test rather than a name to resolve. The
-    /// apex answers NODATA instead, because the empty zone holds its own SOA and NS.
+    /// exactly this, so a query for it is a mistake or a test rather than a name to resolve. The apex
+    /// answered NODATA until the shape of these zones was settled against the server this project
+    /// follows, which answers NXDOMAIN for the name itself as well.
     #[tokio::test]
     async fn a_name_under_test_is_nxdomain_without_going_upstream() {
         let (upstream, asked) = counting_upstream([203, 0, 113, 9]).await;
         let service = serving(served_zones_from(&[]), vec![upstream]);
 
-        for (name, rcode, label) in [
-            (
-                b"\x09something\x04test\x00".as_slice(),
-                Rcode::NXDOMAIN,
-                "a name under test",
-            ),
-            (
-                b"\x04test\x00".as_slice(),
-                Rcode::NOERROR,
-                "the apex itself",
-            ),
+        for (name, label) in [
+            (b"\x09something\x04test\x00".as_slice(), "a name under test"),
+            (b"\x04test\x00".as_slice(), "the apex itself"),
         ] {
             let message = answer_from(&service, &query_for(name, RecordType::A)).await;
 
-            assert_eq!(message.rcode(), rcode, "{label}");
+            assert_eq!(message.rcode(), Rcode::NXDOMAIN, "{label}");
             assert!(message.answers.is_empty(), "{label} answers with nothing");
             assert_eq!(message.authorities.len(), 1, "{label} carries the SOA");
             assert_eq!(message.authorities[0].name.to_string(), "test.", "{label}");

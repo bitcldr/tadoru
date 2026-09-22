@@ -296,10 +296,11 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: the names of your own addresses is the reason to do it.
 #:
 #: Six names are answered here whatever this says. localhost answers 127.0.0.1
-#: and ::1, and so does every name under it, such as db.localhost. Under test,
-#: invalid, home.arpa, local and onion every name answers that it does not exist,
-#: and the five names themselves answer with a start-of-authority record and
-#: nothing else. No server on the internet holds a true answer for any of the six.
+#: and ::1, and so does every name under it, such as db.localhost. test, invalid,
+#: local and onion answer that the name does not exist, the four names themselves
+#: included. home.arpa answers with a start-of-authority record and nothing else,
+#: and every name under it does not exist. No server on the internet holds a true
+#: answer for any of the six.
 #: local belongs to multicast DNS and onion to Tor, and a client that uses either
 #: one does not ask this server. home.arpa is the one you are likely to write a
 #: zone for, and your zone replaces the empty one.

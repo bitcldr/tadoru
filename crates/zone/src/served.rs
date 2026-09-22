@@ -181,8 +181,8 @@ pub(crate) fn reverse_zones() -> Result<Vec<Zone>, ZoneError> {
 pub(crate) fn special() -> Result<Vec<Zone>, ZoneError> {
     Ok(vec![
         one("localhost", id_of("localhost"), LOOPBACK, Shape::Addresses)?,
-        one("test", id_of("test"), EMPTY, Shape::Written)?,
-        one("invalid", id_of("invalid"), EMPTY, Shape::Written)?,
+        one("test", id_of("test"), EMPTY, Shape::Nothing)?,
+        one("invalid", id_of("invalid"), EMPTY, Shape::Nothing)?,
         one("home.arpa", id_of("home.arpa"), EMPTY, Shape::Written)?,
         one("local", id_of("local"), EMPTY, Shape::Nothing)?,
         one("onion", id_of("onion"), EMPTY, Shape::Nothing)?,
@@ -510,17 +510,18 @@ mod tests {
         assert_eq!(records.len(), 2, "one address of each family");
     }
 
-    /// Nothing exists at `local` or `onion`, their own apexes included.
+    /// Nothing exists at `test`, `invalid`, `local` or `onion`, their own apexes included.
     ///
-    /// These two are the names a document requires it for. RFC 6762 section 22.1 item 4 asks a unicast
-    /// server for NXDOMAIN under `local`, and RFC 7686 section 2 item 4 requires it for `onion`.
+    /// The four names that resolve to nothing anywhere. RFC 6761 asks for an immediate negative answer
+    /// for `test` and `invalid`, RFC 6762 section 22.1 item 4 asks a unicast server for NXDOMAIN under
+    /// `local`, and RFC 7686 section 2 item 4 requires it for `onion`.
     ///
     /// Every type is asked, the SOA included. The zone holds a SOA for the authority section of the
     /// answer, and a question for it is still a question about a name that is not there.
     #[test]
-    fn nothing_exists_at_the_apex_of_local_and_onion() {
+    fn nothing_exists_at_the_apex_of_the_four_names_that_resolve_nowhere() {
         let zones = built();
-        for apex in ["local", "onion"] {
+        for apex in ["test", "invalid", "local", "onion"] {
             let zone = zones
                 .iter()
                 .find(|zone| *zone.apex() == name(apex))
@@ -544,41 +545,34 @@ mod tests {
         }
     }
 
-    /// `test`, `invalid` and `home.arpa` answer their own apex, which is a recorded deviation.
+    /// `home.arpa` answers its own apex, because an operator is expected to take it over.
     ///
-    /// RFC 6761 recommends an immediate negative answer for every `invalid` query, and this build
-    /// answers `invalid. SOA`, `invalid. NS` and `invalid. ANY` positively. The design file holds both
-    /// sides: a server that serves a zone and then denies that zone's SOA contradicts itself, and the
-    /// shipped resolvers answer these names the same way. This test pins the deviation so it stays a
-    /// decision rather than becoming a surprise.
-    ///
-    /// `home.arpa` is not a deviation at all. It is the name a network uses for itself, and an
-    /// operator's own zone replaces this one.
+    /// It is the one name of the six that a home network writes a zone for. The built-in zone is a
+    /// placeholder until then, and a placeholder that says the name does not exist is the wrong
+    /// placeholder. RFC 8375 reserves the name for this and asks for no negative answer.
     #[test]
-    fn the_apex_of_test_invalid_and_home_arpa_answers_its_own_records() {
+    fn the_apex_of_home_arpa_answers_its_own_records() {
         let zones = built();
-        for apex in ["test", "invalid", "home.arpa"] {
-            let zone = zones
-                .iter()
-                .find(|zone| *zone.apex() == name(apex))
-                .unwrap_or_else(|| panic!("the {apex} zone"));
-            for rtype in [RecordType::SOA, RecordType::NS] {
-                assert!(
-                    matches!(zone.look_up(zone.apex(), rtype), Found::Data(_)),
-                    "{apex} stopped answering its own {rtype}"
-                );
-            }
-            assert_eq!(
-                zone.look_up(zone.apex(), RecordType::A),
-                Found::NoData,
-                "{apex} holds no address"
-            );
-            assert_eq!(
-                zone.look_up(&name(&format!("something.{apex}")), RecordType::A),
-                Found::Missing,
-                "{apex} answered for a name under it"
+        let zone = zones
+            .iter()
+            .find(|zone| *zone.apex() == name("home.arpa"))
+            .expect("the home.arpa zone");
+        for rtype in [RecordType::SOA, RecordType::NS] {
+            assert!(
+                matches!(zone.look_up(zone.apex(), rtype), Found::Data(_)),
+                "home.arpa stopped answering its own {rtype}"
             );
         }
+        assert_eq!(
+            zone.look_up(zone.apex(), RecordType::A),
+            Found::NoData,
+            "home.arpa holds no address"
+        );
+        assert_eq!(
+            zone.look_up(&name("nas.home.arpa"), RecordType::A),
+            Found::Missing,
+            "home.arpa answered for a name under it"
+        );
     }
 
     /// `localhost` answers addresses, and its own SOA and NS beside them.
