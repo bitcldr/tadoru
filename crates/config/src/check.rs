@@ -148,17 +148,7 @@ pub fn not_mapped_ipv4(file: &Path, setting: &str, address: SocketAddr) -> Resul
 /// the reply, and a machine with more than one address does exactly that. The
 /// fix is to name each address, which also makes the log say what is served.
 pub fn not_a_wildcard(file: &Path, setting: &str, address: SocketAddr) -> Result<(), ConfigError> {
-    let wildcard = match address.ip() {
-        IpAddr::V4(ip) => ip.is_unspecified(),
-        // `::ffff:0.0.0.0` is the IPv4 wildcard written as an IPv6 address, and a socket bound to
-        // it takes every IPv4 address the way `0.0.0.0` does. `Ipv6Addr::is_unspecified` answers
-        // no to it, because it is not `::`. So the mapped form is asked separately, or one
-        // spelling of the wildcard walks through a rule written for it. Found by review.
-        IpAddr::V6(ip) => {
-            ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_unspecified())
-        }
-    };
-    if !wildcard {
+    if !is_wildcard(address) {
         return Ok(());
     }
     Err(ConfigError::invalid(
@@ -170,6 +160,61 @@ pub fn not_a_wildcard(file: &Path, setting: &str, address: SocketAddr) -> Result
              address instead"
         ),
     ))
+}
+
+/// Whether this address is every address rather than one.
+///
+/// `::ffff:0.0.0.0` is the IPv4 wildcard written as an IPv6 address, and a socket bound to it
+/// takes every IPv4 address the way `0.0.0.0` does. `Ipv6Addr::is_unspecified` answers no to it,
+/// because it is not `::`. So the mapped form is asked separately, or one spelling of the wildcard
+/// walks through a rule written for it. Found by review.
+fn is_wildcard(address: SocketAddr) -> bool {
+    match address.ip() {
+        IpAddr::V4(ip) => ip.is_unspecified(),
+        IpAddr::V6(ip) => {
+            ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_unspecified())
+        }
+    }
+}
+
+/// One address this server sends queries to.
+///
+/// [`address`] plus the two refusals a destination needs and a listener does not. A wildcard is
+/// not somewhere to send: as a destination `0.0.0.0` means this machine, so a list naming it is a
+/// server asking itself, which is the loop `no_forward_points_here` exists to refuse. Port zero is
+/// nowhere at all, and it fails on every send rather than when somebody wrote the file.
+///
+/// Review found `forwarders` going through neither this nor the loop check, while a
+/// `[[forward]]` destination went through the loop check alone.
+pub fn destination(
+    file: &Path,
+    setting: &str,
+    text: &str,
+    default_port: u16,
+) -> Result<SocketAddr, ConfigError> {
+    let address = self::address(file, setting, text, default_port)?;
+    if is_wildcard(address) {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "{address} is every address rather than one. As a destination it means this \
+                 machine, so a query sent there comes back here and waits for itself. Name the \
+                 resolver to ask"
+            ),
+        ));
+    }
+    if address.port() == 0 {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "{address} asks for port zero, which nothing listens on. Write the port the \
+                 resolver holds, or leave the port out to use {default_port}"
+            ),
+        ));
+    }
+    Ok(address)
 }
 
 /// Refuse port zero, which asks the operating system to choose.

@@ -92,6 +92,23 @@ generation becomes current on **this** node. That is where
 `03-config-store-and-api/04-command-write-path.md` already binds what a new generation
 needs.
 
+The check reads `forwarders` as well, and it read the `[[forward]]` entries alone. A `forwarders`
+entry that is this node is the same loop with more through it: every name no zone and no suffix
+covers goes to that list, so the server amplifies itself rather than one suffix. Found by review.
+
+Neither list takes a wildcard or a port of zero, and that refusal is in shared validation rather
+than in the preflight. `0.0.0.0` as a destination means this machine, which is the loop above in
+another spelling, and port zero is nowhere at all. Both are wrong on every node, so the file is
+where they are refused. Found by review.
+
+One window stays open on purpose. A change that drops a listening address and names that same
+address as a destination is a legal edit. The reload publishes the new policy before it stops the
+old listener. So for that moment the server has a destination it still holds. Refusing the edit
+instead means comparing against the listeners this node runs now, which forbids the change for ever
+rather than for a moment. A query in that window comes back here and joins the resolution that sent
+it, through request coalescing. So it waits out the deadline rather than multiplying. Found by
+review.
+
 What no check catches is a loop with one end elsewhere: a router that forwards `home.lan` back to
 Ariadne, or a NAT rule that sends this server's own query back to it. The log says a forwarder timed
 out, and the manual page says to look at the router.
@@ -418,6 +435,10 @@ missing.
 - [x] The two refusals: a forwarder for an apex a zone already holds, and a forwarder for a name
       inside a zone.
 - [x] The recursion list and the RD bit honored for a forwarded query.
+- [x] The self-loop check reads `forwarders` and the `[[forward]]` destinations. It read the
+      second alone, and an entry in the first is the same loop with every unanswerable name in
+      it. A wildcard and a port of zero are refused in shared validation, because they are
+      wrong on every node.
 - [x] The self-loop check, comparing whole endpoints, in the node-local preflight rather than in
       shared validation. `config::cross_file::no_forward_points_here` is the check.
       `node_refusals` in the binary is where the preflight calls it, beside the `api_listen` refusal

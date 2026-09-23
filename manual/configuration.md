@@ -118,6 +118,11 @@ because a name needs a resolver to become an address, and this list is what conf
 that resolver. With more than one upstream the fastest is preferred, and the others keep
 receiving a small share, so an upstream that recovers is noticed.
 
+Two more entries are refused. `0.0.0.0` and `::` mean every address, and as a destination
+they mean this machine, so a query sent there comes back here. A port of zero is nowhere
+at all. An entry that is one of this machine's own listening addresses is refused as the
+change is applied. That is the same check a forward's destination goes through below.
+
 ### Public services you can name
 
 Six are common choices. Each one answers the same question differently, so the table says
