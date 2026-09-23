@@ -233,6 +233,15 @@ something else. So a change to a setting the file documents and leaves commented
 replaces that line. The setting appears where its prose is, and the value a person
 reads is the value the server runs.
 
+Replacing that line is the one write that builds text rather than editing a
+document. So the value goes through two checks an edit does not need. A value is
+one TOML value and no more. `4` followed by a line break and a second setting
+parses as two. Reading the first alone took a payload that asked for two changes.
+The rewritten file also has to hold what it held plus the one setting, which
+catches a spliced table header. Either splice left the file legal TOML, so it
+validated and the change landed while the audit row named one setting. The record
+then says less than what happened, against ADR-005. Found by review.
+
 That is about content and not about timing. A person saving at the moment a
 program writes still loses the save, which ADR-014 says and
 `05-file-watcher.md` says what is done about it.

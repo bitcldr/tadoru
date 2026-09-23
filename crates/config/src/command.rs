@@ -1577,6 +1577,18 @@ fn set_in_text(
                 format!("{value} is not a value this file can hold: {error}"),
             )
         })?;
+    // One value, and nothing after it. `4\nmax_udp_payload = 512` parses as two settings
+    // here, and reading the first quietly accepted a payload that asked for two changes
+    // while the audit row named one. It also let the write below build a line with a second
+    // setting after it. A caller that sends that finds out here. Found by review.
+    if parsed.as_table().len() != 1 {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!("{value:?} is more than one value, and a change carries one"),
+        )
+        .into());
+    }
     let item = parsed
         .get("value")
         .ok_or_else(|| ConfigError::invalid(file, setting, "has no value"))?
@@ -1606,6 +1618,7 @@ fn set_in_text(
         && let Some(uncommented) = uncomment_default(text, setting, value)
         && let Ok(parsed) = uncommented.parse::<toml_edit::DocumentMut>()
         && parsed.get(setting).is_some()
+        && only_this_setting_arrived(&document, &parsed, setting)
     {
         return Ok(uncommented);
     }
@@ -1733,6 +1746,32 @@ fn uncomment_default(text: &str, setting: &str, value: &str) -> Option<String> {
         }
     }
     Some(written)
+}
+
+/// Whether the rewritten file holds what it held, plus this one setting.
+///
+/// The check on the one write that builds text rather than editing a document. Text can
+/// hold anything, and a document edit cannot: a line break in the middle of what is written
+/// puts a second setting, or a table header, on the next line.
+///
+/// The value check in [`set_in_text`] refuses every payload that reaches this today, which
+/// review pointed out. This is here for the writing rather than for the payload, so a later
+/// change to what gets written cannot quietly add a key. Its own test calls it directly, so
+/// it is not an arm nobody exercises.
+///
+/// The keys and not the values, because a value is what the change is there to alter. The
+/// top level alone, because [`uncomment_default`] writes above the first table header, so
+/// anything it splices arrives there.
+fn only_this_setting_arrived(
+    before: &toml_edit::DocumentMut,
+    after: &toml_edit::DocumentMut,
+    setting: &str,
+) -> bool {
+    after.as_table().len() == before.as_table().len() + 1
+        && after
+            .as_table()
+            .iter()
+            .all(|(key, _)| key == setting || before.get(key).is_some())
 }
 
 /// What a line ends with, which is nothing at the end of a file.
@@ -5339,6 +5378,67 @@ mod tests {
         assert!(after.contains("# max_retries = 2"), "{after}");
         let document: toml_edit::DocumentMut = after.parse().unwrap();
         assert!(document.get("max_retries").is_some(), "{after}");
+    }
+
+    /// A value that carries a line break is refused rather than cut down to its first line.
+    ///
+    /// Uncommenting builds text rather than editing a document, so whatever follows the break
+    /// used to land on its own line: a second setting, or a table header and a table under it.
+    /// Both are legal TOML, so the file validated and the change landed while the audit row
+    /// named one setting. Reading the first value alone was the other outcome, and it accepted
+    /// a payload asking for two changes. Found by review.
+    #[test]
+    fn a_value_that_is_more_than_one_value_is_refused() {
+        let text = "# max_retries = 2\n# cache_bytes = 67108864\n";
+        for value in [
+            "4\nmax_udp_payload = 512",
+            "4\n[somewhere]\nkey = 1",
+            "4 # a note\ncache_bytes = 1",
+        ] {
+            let refused = set_in_text(
+                std::path::Path::new("server.toml"),
+                text,
+                "max_retries",
+                value,
+            )
+            .expect_err("that is two settings");
+            assert!(
+                refused.to_string().contains("more than one value"),
+                "{refused}"
+            );
+        }
+
+        // The writing is held to the same promise, on its own. The value check above is what
+        // refuses these payloads today, so this calls the check the write goes through
+        // rather than reaching it through a payload. Review asked for that.
+        let before: toml_edit::DocumentMut = "max_retries = 3\n".parse().expect("legal TOML");
+        for after in [
+            "max_retries = 4\nmax_udp_payload = 512\n",
+            "max_retries = 4\n[somewhere]\nkey = 1\n",
+        ] {
+            let after: toml_edit::DocumentMut = after.parse().expect("legal TOML");
+            assert!(
+                !only_this_setting_arrived(&before, &after, "max_retries"),
+                "a second key arrived with the one that was asked for"
+            );
+        }
+        let after: toml_edit::DocumentMut = "max_retries = 3\ncache_bytes = 1\n"
+            .parse()
+            .expect("legal TOML");
+        assert!(only_this_setting_arrived(&before, &after, "cache_bytes"));
+
+        // And one value still lands, whichever way it is spelled. A multi-line array holds
+        // its line breaks inside one value, so it is not what the refusal is about.
+        let after = set_in_text(
+            std::path::Path::new("server.toml"),
+            "# forwarders = [\"1.1.1.1\"]\n",
+            "forwarders",
+            "[\n  \"1.1.1.1\",\n  \"9.9.9.9\",\n]",
+        )
+        .expect("one value, written over several lines");
+        let document: toml_edit::DocumentMut = after.parse().expect("legal TOML");
+        assert_eq!(document.as_table().len(), 1, "{after}");
+        assert!(after.contains("9.9.9.9"), "{after}");
     }
 
     /// The commit runs before the publish, so a hook sees the generation before
