@@ -419,6 +419,36 @@ pub enum Removed {
     LastAdministrator,
 }
 
+/// What redeeming a setup token did.
+///
+/// Two outcomes rather than one account, because a caller that logs "the first
+/// administrator was created" after a password was set says something untrue. Found
+/// by review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetUp {
+    /// There was no administrator, so this is the first account.
+    Created(Account),
+    /// An administrator nobody could log in as has a password again. The same
+    /// account, with its identifier and its history.
+    Mended(Account),
+}
+
+impl SetUp {
+    /// The account either way, for whoever answers the caller with it.
+    pub fn account(&self) -> &Account {
+        match self {
+            Self::Created(account) | Self::Mended(account) => account,
+        }
+    }
+
+    /// The account, taken.
+    pub fn into_account(self) -> Account {
+        match self {
+            Self::Created(account) | Self::Mended(account) => account,
+        }
+    }
+}
+
 /// What `set_password` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Replaced {
@@ -1016,7 +1046,7 @@ impl AuthStore {
         name: &str,
         verifier: &str,
         now: i64,
-    ) -> Result<Option<Account>, StoreError> {
+    ) -> Result<Option<SetUp>, StoreError> {
         allowed_name(name)?;
         short_enough("verifier", verifier)?;
 
@@ -1037,23 +1067,21 @@ impl AuthStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| StoreError::failed("redeeming a setup token", &error))?;
 
-        // Nobody who can administer may exist yet, checked **inside** the
+        // Nobody who can administer may log in yet, checked **inside** the
         // transaction. A token is only written when nobody can (ADR-008), and one
         // that was written before somebody appeared must not still work. Here rather
         // than in the caller because here it cannot race: two requests holding one
         // token are serialised by this transaction, and the second one reads the
         // first one's account. The API used to hold a lock of its own for that, and
         // it does not need one now (ADR-021).
-        let taken: i64 = transaction
-            .query_row(
-                "SELECT EXISTS (
-                     SELECT 1 FROM accounts WHERE verifier IS NOT NULL AND role = ?1
-                 )",
-                params![Role::Admin.label()],
-                |row| row.get(0),
-            )
-            .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
-        if taken == 1 {
+        //
+        // The question is whether one can log in, and this asked whether a row
+        // existed. A damaged verifier is a row that exists and answers nothing, so
+        // the start wrote a token because nobody could log in and this call refused
+        // it because somebody was there. Deleting `auth.sqlite` was the only way out
+        // and no message said so. Found by review. One function answers the question
+        // for both callers now.
+        if administrator_can_log_in_on(&transaction)? {
             return Ok(None);
         }
 
@@ -1071,51 +1099,118 @@ impl AuthStore {
             return Ok(None);
         }
 
-        // A plain insert, not an upsert. This makes the **first** account, so a name
-        // that already exists is a mistake rather than a password change: the setup
-        // token would otherwise be a way to take over an account that is already
-        // there. The failure rolls the whole thing back, so the token stays unspent
-        // and can be presented again. Found by review.
-        transaction
-            .execute(
-                "INSERT INTO accounts
-                     (id, name, role, display, verifier, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?5)",
-                params![
-                    account.id,
-                    account.name,
-                    account.role.label(),
-                    verifier,
-                    now
-                ],
+        // The row this name already holds, where that row can manage accounts. The
+        // guard above found none that can log in, so such a row is a locked-out
+        // administrator: a damaged verifier, or none at all.
+        let managers = account_managers();
+        let mut wanted: Vec<&str> = vec![name];
+        wanted.extend(&managers);
+        let locked_out: Option<(String, String, Option<String>, i64)> = transaction
+            .query_row(
+                &format!(
+                    "SELECT id, role, display, created_at FROM accounts
+                     WHERE name = ?1 AND role IN ({})",
+                    placeholders(managers.len(), 2)
+                ),
+                rusqlite::params_from_iter(wanted),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
-            .map_err(|error| {
-                if taken_name(&error) {
-                    StoreError::refused(&TAKEN_NAME)
-                } else {
-                    StoreError::failed("making the first account", &error)
-                }
-            })?;
+            .optional()
+            .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
 
-        // Its history starts here, in the same transaction. The actor is the token
-        // rather than a person: nobody was logged in to do this.
+        let (set_up, action, detail) = match locked_out {
+            // Mended rather than replaced, so the identifier and the history stay
+            // with the account. This takes over nothing: whoever holds this token
+            // already has a server no administrator can log into, and the row they
+            // are mending is one of the accounts that cannot. Without this the
+            // operator was told their own name was taken and had to guess why.
+            Some((id, label, display, created_at)) => {
+                let Some(role) = Role::from_label(&label) else {
+                    return Err(StoreError::unreadable(
+                        "accounts",
+                        id,
+                        format!("a role this build does not know: {label}"),
+                    ));
+                };
+                transaction
+                    .execute(
+                        "UPDATE accounts SET verifier = ?2, updated_at = ?3 WHERE id = ?1",
+                        params![id, verifier, now],
+                    )
+                    .map_err(|error| {
+                        StoreError::failed("mending the administrator's password", &error)
+                    })?;
+                // And the sessions opened under the old password go with it, which
+                // is the rule `set_verifier` follows for the same reason. A verifier
+                // that stopped working does not end a session that was already
+                // open, and this setting of a password must not leave one behind.
+                transaction
+                    .execute("DELETE FROM sessions WHERE account = ?1", params![id])
+                    .map_err(|error| StoreError::failed("ending an account's sessions", &error))?;
+                let mended = Account {
+                    id,
+                    name: name.to_string(),
+                    role,
+                    display,
+                    verifier: Some(verifier.to_string()),
+                    created_at,
+                    updated_at: now,
+                };
+                // No detail, which is what every other password change writes. The
+                // role did not change, and naming it here read as if it had.
+                (SetUp::Mended(mended), "password", None)
+            }
+            // Otherwise a plain insert, and never an upsert. A name that belongs to
+            // anybody else is refused: a viewer who can still log in is not this
+            // server's locked-out administrator, and a setup token must never be a
+            // way into their account. The failure rolls the whole thing back, so the
+            // token stays unspent and can be presented again. Found by review.
+            None => {
+                transaction
+                    .execute(
+                        "INSERT INTO accounts
+                             (id, name, role, display, verifier, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?5)",
+                        params![
+                            account.id,
+                            account.name,
+                            account.role.label(),
+                            verifier,
+                            now
+                        ],
+                    )
+                    .map_err(|error| {
+                        if taken_name(&error) {
+                            StoreError::refused(&TAKEN_NAME)
+                        } else {
+                            StoreError::failed("making the first account", &error)
+                        }
+                    })?;
+                let detail = Some(account.role.label().to_string());
+                (SetUp::Created(account), "create", detail)
+            }
+        };
+        let account = set_up.account();
+
+        // The history in the same transaction. The actor is the token rather than a
+        // person: nobody was logged in to do this.
         write_change(
             &transaction,
             &AccountChange {
                 at: now,
                 actor: String::from(AccountChange::SETUP),
                 actor_name: String::from(AccountChange::SETUP),
-                action: String::from("create"),
+                action: String::from(action),
                 account: account.id.clone(),
                 name: account.name.clone(),
-                detail: Some(account.role.label().to_string()),
+                detail,
             },
         )?;
 
         transaction
             .commit()
             .map_err(|error| StoreError::failed("redeeming a setup token", &error))?;
-        Ok(Some(account))
+        Ok(Some(set_up))
     }
 
     pub fn token(&self, id: &str) -> Result<Option<Token>, StoreError> {
@@ -1154,46 +1249,12 @@ impl AuthStore {
 
     /// Whether anybody who can change who exists can log in.
     ///
-    /// The question the setup token flow asks (ADR-008), and both halves of it in
-    /// one query, because they are one row now. An account with the role and no
-    /// verifier is a server nobody can administer, which is exactly when a token is
-    /// written. Asking only whether a verifier exists somewhere left a server whose
-    /// last administrator was demoted with no way back in. Found by review.
+    /// The question the setup token flow asks (ADR-008). `redeem_setup_token` asks
+    /// it again inside its own transaction, so the two share one implementation:
+    /// two copies of this question drifted apart once, and the start then wrote a
+    /// token that the redemption refused.
     pub fn administrator_can_log_in(&self) -> Result<bool, StoreError> {
-        let connection = self.locked();
-        let administrators: Vec<&str> = Role::ALL
-            .iter()
-            .filter(|role| role.may_manage_accounts())
-            .map(|role| role.label())
-            .collect();
-        let placeholders = administrators
-            .iter()
-            .enumerate()
-            .map(|(n, _)| format!("?{}", n + 1))
-            .collect::<Vec<_>>()
-            .join(", ");
-        // The verifiers themselves, because "not null" is not "a password can be checked
-        // against it". A damaged one used to answer this question yes, which is how a
-        // server nobody could log into ended up with no setup token. Found by review.
-        let mut statement = connection
-            .prepare(&format!(
-                "SELECT verifier FROM accounts
-                 WHERE verifier IS NOT NULL AND role IN ({placeholders})"
-            ))
-            .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
-        let rows = statement
-            .query_map(rusqlite::params_from_iter(administrators), |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
-        for row in rows {
-            let verifier =
-                row.map_err(|error| StoreError::failed("looking for an administrator", &error))?;
-            if ariadne_core::verifier_is_usable(&verifier) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        administrator_can_log_in_on(&self.locked())
     }
 
     /// End every session in this database, and say how many went.
@@ -1398,6 +1459,62 @@ fn write_change(
 
 /// One account row, with a role this build does not know refused rather than
 /// guessed at.
+/// The roles that can change who exists, as the labels a query matches.
+fn account_managers() -> Vec<&'static str> {
+    Role::ALL
+        .iter()
+        .filter(|role| role.may_manage_accounts())
+        .map(|role| role.label())
+        .collect()
+}
+
+/// `?1, ?2, ...` for a list of values, starting at `from`.
+fn placeholders(count: usize, from: usize) -> String {
+    (from..from + count)
+        .map(|n| format!("?{n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Whether anybody who can change who exists can log in, on this connection.
+///
+/// Both halves of the question in one query, because they are one row now. An
+/// account with the role and no verifier is a server nobody can administer, which
+/// is exactly when a setup token is written. Asking only whether a verifier exists
+/// somewhere left a server whose last administrator was demoted with no way back
+/// in. Found by review.
+///
+/// It reads the verifiers themselves, because "not null" is not "a password can be
+/// checked against it". A damaged one used to answer this question yes, which is
+/// how a server nobody could log into ended up with no setup token. Also found by
+/// review.
+///
+/// A transaction derefs to a connection, so the redemption asks this inside its
+/// own transaction and the start asks it outside one.
+fn administrator_can_log_in_on(connection: &Connection) -> Result<bool, StoreError> {
+    let managers = account_managers();
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT verifier FROM accounts
+             WHERE verifier IS NOT NULL AND role IN ({})",
+            placeholders(managers.len(), 1)
+        ))
+        .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(managers), |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
+    for row in rows {
+        let verifier =
+            row.map_err(|error| StoreError::failed("looking for an administrator", &error))?;
+        if ariadne_core::verifier_is_usable(&verifier) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn read_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Account, StoreError>> {
     let id: String = row.get(0)?;
     let label: String = row.get(2)?;
@@ -2257,6 +2374,107 @@ pub(crate) mod tests {
         ));
     }
 
+    /// The lockout. A damaged verifier leaves nobody able to log in, so the start
+    /// writes a setup token. Redeeming it asked whether an administrator row
+    /// existed rather than whether one could log in, so the damaged row refused the
+    /// token the damaged row had caused. Deleting `auth.sqlite` was the only way
+    /// out, and no message said so. Found by review.
+    #[test]
+    fn a_setup_token_mends_an_administrator_nobody_can_log_in_as() {
+        let (_dir, store) = store();
+        let damaged = made(&store, "dfisenko", Role::Admin, Some("not a verifier"));
+        assert!(!store.administrator_can_log_in().unwrap());
+        // Open before the verifier stopped working, which is the order that leaves
+        // one behind. Setting a password takes the sessions it was opened with.
+        open_session(&store, "older", &damaged, 9_000);
+        store
+            .put_token(&setup_token("setup", 1_000), Some(&by()), 100)
+            .unwrap();
+
+        let mended = store
+            .redeem_setup_token("setup", "dfisenko", verifier(), 200)
+            .unwrap()
+            .expect("the token this server's own state asked for");
+        assert_eq!(
+            store.session("older").unwrap(),
+            None,
+            "a session outlived the password that was set over it"
+        );
+
+        // The same account, so its history and everything that names it stay with
+        // it. A second account under a second name would have been the other way.
+        let SetUp::Mended(mended) = mended else {
+            panic!("it reported making an account rather than mending one");
+        };
+        assert_eq!(mended.id, damaged.id, "a second account was made");
+        assert_eq!(mended.created_at, damaged.created_at);
+        assert_eq!(mended.updated_at, 200);
+        assert_eq!(store.accounts().unwrap().len(), 1);
+        assert!(store.administrator_can_log_in().unwrap());
+        assert_eq!(
+            store.account(&damaged.id).unwrap().unwrap().verifier,
+            Some(verifier().to_string())
+        );
+        let token = store.token("setup").unwrap().unwrap();
+        assert_eq!(token.spent_at, Some(200), "the token stayed usable");
+    }
+
+    /// The mend reaches a locked-out administrator and nobody else. A viewer who can
+    /// still log in keeps their account and their role, whatever name the redemption
+    /// asks for, because a setup token must never be a way into somebody's account.
+    #[test]
+    fn a_setup_token_does_not_mend_an_account_that_cannot_administer() {
+        let (_dir, store) = store();
+        // Nobody can administer, so the guard above is not what refuses this.
+        let viewer = made(&store, "dfisenko", Role::Viewer, Some(verifier()));
+        store
+            .put_token(&setup_token("setup", 1_000), Some(&by()), 100)
+            .unwrap();
+
+        store
+            .redeem_setup_token("setup", "dfisenko", "taken over", 200)
+            .expect_err("that name belongs to somebody who can log in");
+
+        let read = store.account(&viewer.id).unwrap().unwrap();
+        assert_eq!(read.role, Role::Viewer, "the role was raised");
+        assert_eq!(
+            read.verifier.as_deref(),
+            Some(verifier()),
+            "the verifier was replaced"
+        );
+        let token = store.token("setup").unwrap().unwrap();
+        assert_eq!(token.spent_at, None, "the token was spent for nothing");
+    }
+
+    /// A locked-out administrator under one name does not stop a new one under
+    /// another. The mend is for the name the operator names, and a name nothing
+    /// holds makes an account as it always did.
+    #[test]
+    fn a_setup_token_still_makes_a_second_name_beside_a_damaged_one() {
+        let (_dir, store) = store();
+        let damaged = made(&store, "dfisenko", Role::Admin, Some("not a verifier"));
+        store
+            .put_token(&setup_token("setup", 1_000), Some(&by()), 100)
+            .unwrap();
+
+        let made = store
+            .redeem_setup_token("setup", "keeper", verifier(), 200)
+            .unwrap()
+            .expect("a name nothing holds");
+
+        let SetUp::Created(made) = made else {
+            panic!("it mended a row whose name the redemption did not give");
+        };
+        assert_ne!(made.id, damaged.id);
+        assert_eq!(made.role, Role::Admin);
+        assert_eq!(store.accounts().unwrap().len(), 2);
+        assert_eq!(
+            store.account(&damaged.id).unwrap().unwrap().verifier,
+            Some(String::from("not a verifier")),
+            "the damaged row was mended by a redemption that did not name it"
+        );
+    }
+
     /// A token that was spent makes nothing, and the spend is what stops it.
     #[test]
     fn a_spent_token_makes_nothing_even_where_nobody_can_administer() {
@@ -2299,6 +2517,9 @@ pub(crate) mod tests {
             .redeem_setup_token("setup", "dfisenko", verifier(), 200)
             .unwrap()
             .expect("it was usable");
+        let SetUp::Created(made) = made else {
+            panic!("there was nothing to mend");
+        };
         assert_eq!(made.role, Role::Admin, "the first account can administer");
         assert!(made.can_log_in());
         assert_eq!(store.account_named("dfisenko").unwrap(), Some(made));

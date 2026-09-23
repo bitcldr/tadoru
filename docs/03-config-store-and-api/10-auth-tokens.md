@@ -334,6 +334,32 @@ The way back has changed. There is no `users.toml` to hand-edit. It is
 `ariadne accounts`, which needs no credential and no stopped server, or the setup token
 that a start writes for a server nobody can administer.
 
+Both sides of that question are one function now. The start asked whether a verifier can
+be used. Redeeming the token asked whether a row existed. A damaged verifier is a row that
+exists and answers nothing. So a start wrote a token that the redemption then refused, and
+deleting `auth.sqlite` was the only way out. Found by review, one slice after the start's
+own half was fixed the same way.
+
+Redeeming under the name of a locked-out administrator mends that account. The identifier
+and the history stay with it, and only the verifier changes. It takes over nothing. The
+guard above found no administrator who can log in, so the row being mended is one nobody
+can use. Every other name that exists is still refused. A viewer who can log in holds
+their own account, and a setup token must never be a way into one. A name nothing holds
+makes an account, as it always did.
+
+Redeeming answers with which of the two it did, rather than with an account. A caller that
+reports "the first administrator was created" after a password was set says something
+untrue. The log line is what an operator reads to know what happened.
+
+The mend also ends that account's sessions, which is the rule every other password change
+follows. A verifier that stopped working does not close a session that was already open.
+
+"Usable" means a password can really be checked against it. An earlier version asked only
+whether the stored string parses, and a verifier some other program wrote parses here and
+then fails every login. That is this lockout again, arriving through the function written
+to prevent it. So the algorithm has to be one this build has the code for. Found by
+review.
+
 ### Each operation has its own outcome
 
 A change, a removal and a password each answer with their own list of what happened. One
@@ -446,6 +472,17 @@ browser automatically, and a bearer token is not.
       an account with the role and a password is what refuses a second redemption, so
       a token written for a demoted administrator still works. Two API-level guards
       for this are gone, one of which broke the recovery path.
+- [x] The start and the redemption ask that question through one function. Two copies
+      drifted: a damaged verifier made the start write a token that the redemption
+      refused, and deleting `auth.sqlite` was the only way out.
+- [x] Redeeming under the name of a locked-out administrator mends that account
+      rather than refusing the name. Its identifier and its history stay. Any other
+      name that exists is still refused, because a setup token is not a way into
+      somebody's account.
+- [x] Redeeming answers with which of the two it did, so the log line is true. The
+      mend ends that account's sessions, as every other password change does.
+- [x] A usable verifier is one this build can check a password against, not one that
+      parses. A hash some other program wrote is the lockout arriving again.
 - [x] Refuse a token identifier longer than one this server issues. It is a key in
       the map of failed attempts before the caller is known.
 - [x] Count a key longer than any credential this server accepts under one shared

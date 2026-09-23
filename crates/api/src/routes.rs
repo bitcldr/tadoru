@@ -2256,13 +2256,28 @@ async fn setup(
     .await;
 
     match redeemed {
-        Ok(Ok(Some(account))) => {
+        Ok(Ok(Some(set_up))) => {
             // The file goes with the row, so the state root does not keep a secret
             // that no longer works.
             if let Err(error) = setup_token::forget(&state.config.roots().state.path, &state.auth) {
                 tracing::warn!(%error, "the setup token was redeemed and its file stayed");
             }
-            tracing::info!(user = %account.name, "the first administrator was created");
+            // Which of the two it was. A token redeemed under the name of an
+            // administrator nobody could log in as sets a password on that account,
+            // and reporting a creation for it says something untrue. Found by
+            // review.
+            match &set_up {
+                state::SetUp::Created(account) => {
+                    tracing::info!(user = %account.name, "the first administrator was created");
+                }
+                state::SetUp::Mended(account) => {
+                    tracing::info!(
+                        user = %account.name,
+                        "the setup token set the password of an administrator nobody could log in as"
+                    );
+                }
+            }
+            let account = set_up.into_account();
             Json(Identity {
                 id: account.id,
                 user: account.name,
@@ -6238,13 +6253,19 @@ mod tests {
         let store = std::sync::Arc::clone(&state.auth);
         let router = crate::router(state);
 
-        // An administrator who can log in: the role, and something that proves it.
+        // An administrator who can log in: the role, and a verifier a password can
+        // really be checked against. Text that is not one was enough while the store
+        // asked whether a row existed, and it stands for the opposite now: a row
+        // nobody can log in as is what a setup token mends. Found by review.
+        let verifier =
+            ariadne_core::hash_password(&ariadne_core::Secret::new("a long enough passphrase"))
+                .unwrap();
         store
             .create_account(
                 "alice",
                 Role::Admin,
                 None,
-                Some("a verifier"),
+                Some(&verifier),
                 &state::Actor::nobody("test"),
                 1000,
             )
