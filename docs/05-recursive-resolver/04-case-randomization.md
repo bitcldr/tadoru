@@ -368,7 +368,7 @@ ports. A resolver with 10 source ports has thrown away the protection this file 
 
 ```toml
 # server.toml
-case_randomization = true   # the default
+# case_randomization = true   # the default
 ```
 
 On by default. The failure mode is one extra query against a rare
@@ -430,7 +430,7 @@ signed.
       `manual/configuration.md`.
 - [ ] `exclude_ports` in `node.toml`. Where the list is not empty, the port is picked at
       random from the allowed set and bound, with at most eight tries on a collision. A list
-      leaving fewer than 1000 ports is refused. Its row goes in `manual/configuration.md`.
+      leaving fewer than 4096 ports is refused. Its row goes in `manual/configuration.md`.
 - [ ] A counter for mismatches and one for unrandomised retries, and a warning line naming
       the server and the name.
 - [ ] `manual/troubleshooting.md` gains the mismatch: what the line means, that it is an

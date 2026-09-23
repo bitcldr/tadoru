@@ -2,14 +2,14 @@
 
 ## What
 
-A client inside the access list is allowed to ask. This file decides how much. Each client prefix gets a number of queries a minute and a
-smaller number of resolutions a minute. A prefix past either number is dropped rather than
-answered.
+A client inside the access list is allowed to ask. This file decides how much. Each client prefix
+gets four limits: queries a minute, resolutions a minute, resolutions in flight, and connections
+open at once. A prefix past any of them is dropped rather than answered.
 
-Two numbers rather than one, because the two costs are not alike. Answering from the cache is a
-lookup. Starting a walk is up to 64 queries, several sockets and a second of waiting. A limit
-that counts both the same is either too tight for the cheap case or too loose for the expensive
-one.
+Four limits rather than one, because the costs are not alike. Answering from the cache is a
+lookup. Starting a walk is up to 64 queries, several sockets and a second of waiting. A
+connection that sends nothing costs a slot and no queries at all. A limit that counts them the
+same is either too tight for the cheap case or too loose for the expensive one.
 
 The bypass list holds the prefixes no limit applies to. That is the operator's own monitoring,
 and whatever machine has a reason to ask a thousand times a minute.
@@ -84,11 +84,12 @@ internet. It is not a defense a client can rely on.
 
 ### What is counted
 
-Three limits, and each one answers a different attack.
+Four limits, and each one answers a different attack.
 
 A rate of queries a minute, which is the cheap case and a generous number. A rate of
-resolutions a minute, which is the expensive case. And a count of resolutions in flight at
-once, which is the burst neither rate catches.
+resolutions a minute, which is the expensive case. A count of resolutions in flight at
+once, which is the burst neither rate catches. And a cap on connections, which a section below
+owns, because a connection that sends nothing passes all three of the others.
 
 ```rust
 /// What one client has spent this minute, and what it is spending now.
@@ -101,6 +102,10 @@ struct Spend {
     since: Instant,
     /// Resolutions running right now. Up and down rather than up alone.
     in_flight: u16,
+    /// Connections accepted in that same window, so churn costs the budget.
+    connections: u32,
+    /// Connections open right now, counted the same way as `in_flight`.
+    open: u16,
 }
 ```
 
@@ -113,10 +118,10 @@ server's sockets and time. The recursive one costs more, which is what the two r
 The in-flight count is the one that bounds a burst. A fixed window lets a client send two
 windows' worth across a boundary, which is twice the rate for one moment. Twice 100 resolutions
 is 12800 queries leaving this server at once. Review found that. A cap of 10 resolutions in flight per client bounds the
-instant cost whatever the window does. It is also the cheapest of the three to enforce: one
+instant cost whatever the window does. It is also cheap to enforce: one
 counter up before a walk and down after it.
 
-The three numbers are a starting point rather than a measurement. A browser and a laptop
+The three numbers here are a starting point rather than a measurement. A browser and a laptop
 together ask tens of queries a minute, so 1000 queries covers about a hundred machines behind
 one address. A hundred resolutions a minute is a machine meeting a hundred new names a minute. A browser
 does that on a busy page, and a scanner does it for ever. Ten in flight is more than
@@ -208,10 +213,13 @@ A client can also spend this server's TCP slots rather than its queries. The ser
 client opening all of them is a denial of service no query rate sees, because those connections
 send nothing.
 
-So the per-address and per-prefix keys carry two more counts. Connections open at once, with a
-small cap, and a connection past it closed rather than read from. And connections accepted in
-the window, because opening and closing in a loop never reaches the first cap and costs an
-accept every time. Review found the churn.
+So the per-address and per-prefix keys carry two more counts. Connections open at once, capped at
+20, with a connection past it closed rather than read from. `crates/server/src/tcp.rs` holds 1000
+connections in all, so a cap of 20 per key means 50 clients fill this server rather than one.
+
+The second count is connections accepted in the window, capped at five times the first number.
+Opening and closing in a loop never reaches the open cap. It costs an accept every time, and
+review found that churn. One setting sets both numbers, so an operator has one thing to raise.
 
 ### The bypass list
 
@@ -259,27 +267,29 @@ already asked for.
 
 ### What an operator sees
 
-Two counters under the `dns_` prefix, one per limit, and each one labelled by which limit was
+One counter per limit under the `dns_` prefix, each one labelled by which limit was
 reached. One log line per prefix per window at warning level, naming the prefix and which limit
 it hit, and never one line per dropped query: a flood that produces a log line per query is a
 flood of log lines.
 
-Two settings beside the bypass list:
+Four settings beside the bypass list:
 
 ```toml
 # server.toml
 # rate_queries_per_minute = 1000
 # rate_resolutions_per_minute = 100
+# rate_resolutions_in_flight = 10
+# rate_connections = 20
 ```
 
-Zero on either one turns that limit off, which an operator with one client and a reason does.
-`manual/configuration.md` gains all three rows, and `manual/troubleshooting.md` gains the case an
+Zero on any one of them turns that limit off, which an operator with one client and a reason does.
+`manual/configuration.md` gains all five rows, and `manual/troubleshooting.md` gains the case an
 operator meets: a client that stopped being answered, with no refusal to see, and the counter
 that says why.
 
 ## Tasks
 
-- [ ] `Spend` with the three counts and the window, and the fixed one-minute window per key
+- [ ] `Spend` with the five counts and the window, and the fixed one-minute window per key
       starting at that key's first query.
 - [ ] Two keys per client: the address, and the prefix around it, which is a `/24` for IPv4 and
       a `/56` for IPv6. Both have to pass.
@@ -302,8 +312,9 @@ that says why.
 - [ ] The one-second suppression after a resolution that spent its budget, hit its deadline, or
       was refused for capacity. It is keyed by the client prefix, the name and the type, in a
       bounded table with the least recently used entry evicted.
-- [ ] A per-key cap on connections open at once, with a connection past it closed rather than
-      read, and a count of connections accepted in the window so churn costs the same budget.
+- [ ] A per-key cap of 20 connections open at once, with a connection past it closed rather than
+      read. A count of connections accepted in the window beside it, capped at five times that,
+      so churn costs the same budget. One setting sets both.
 - [ ] `rate_bypass` in `node.toml`, 64 entries at most, parsed by `IpNet` like
       `allow_recursion`.
 - [ ] `rate_queries_per_minute`, `rate_resolutions_per_minute`, `rate_resolutions_in_flight` and
@@ -344,7 +355,7 @@ that says why.
 - **A full table of pinned entries charges a new key to the shared bucket**, and that bucket has
   its own limits rather than none.
 
-**The three limits apart.**
+**The three query limits apart.** The connection cap is under the transports below.
 
 - **A thousand cached answers spend no resolution budget.** The cache is warm, the query counter
   reaches a thousand, and the resolution counter is zero.
