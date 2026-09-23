@@ -259,6 +259,17 @@ It reads `GET /api/health` over the management socket and exits zero where the a
 is serving. So a container health check is a command in the image rather than a shell pipeline with
 `curl`, which distroless does not have.
 
+A damaged `bootstrap.toml` does not stop it, and it used to. That file names the runtime root, so the
+command reads it to find the socket. A refusal there restarts a server that was answering, and the
+restart reads the same file. So a typo became an outage. The command now writes a line about the
+file and looks under the flags and the compiled-in defaults. That is where a container's socket is.
+`config validate` made the same mistake once. Found by review.
+
+The fallback names the socket it asks, and review is the reason. A machine running two servers, one
+of them configured by that file alone, has a default socket that belongs to the other one. The
+command answers about whichever server holds the socket it found, so the path is in the line. An
+exit code carries one bit and cannot say that much.
+
 What counts as healthy is narrower than the endpoint's whole answer. The endpoint carries
 `last_failure`, which is the last revision that was refused, and that stays there after
 the server recovers (`03-config-store-and-api/09-http-api.md`). A health command that
