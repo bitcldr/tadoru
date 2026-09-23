@@ -331,6 +331,13 @@ history must not delay a configuration change.
 - [x] `api` crate with `axum`, and `ApiState` holding the manager, the snapshot
       and the stores.
 - [x] Unix domain socket listener in the runtime directory, mode 0660.
+- [ ] No accept error ends this listener. It returns every error today. When the
+      API stops, `main.rs` ends the process. A caller killed between its
+      connect and this accept therefore stops the DNS server. A machine out of
+      descriptors does the same. The DNS transports hold the rule this needs
+      (`01-wire-format-and-transports/05-udp-transport.md`). That rule lives in the
+      `server` crate, and this crate does not depend on it. Review found this
+      defect beside that fix.
 - [x] Optional TCP listener, refused. Authentication was the first reason and TLS is
       the one that stands: a token on plain HTTP is a token any machine on the path
       can reuse (ADR-018).

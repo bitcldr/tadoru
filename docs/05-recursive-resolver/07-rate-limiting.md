@@ -215,7 +215,9 @@ send nothing.
 
 So the per-address and per-prefix keys carry two more counts. Connections open at once, capped at
 20, with a connection past it closed rather than read from. `crates/server/src/tcp.rs` holds 1000
-connections in all, so a cap of 20 per key means 50 clients fill this server rather than one.
+connections per listening address, so a cap of 20 per key means 50 clients fill one listener
+rather than one client. Review found the earlier reading of that number, which called 1000 the
+whole server's budget.
 
 The second count is connections accepted in the window, capped at five times the first number.
 Opening and closing in a loop never reaches the open cap. It costs an accept every time, and

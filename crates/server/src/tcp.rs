@@ -42,7 +42,11 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How many connections we serve at once.
-const MAX_CONNECTIONS: usize = 1000;
+///
+/// Public because it is one descriptor each, and `packaging/ariadne.service` has
+/// to allow this many plus the outbound sockets. A test holds the unit to the sum
+/// (`ariadne/tests/packaging.rs`).
+pub const MAX_CONNECTIONS: usize = 1000;
 
 /// How many queries one connection can have in flight.
 ///
@@ -109,10 +113,32 @@ pub async fn serve_bound(
     let Bound { address, listener } = bound;
     let listener = TcpListener::from_std(listener)?;
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut failures = crate::Failures::default();
+    // The connections belong to this listener. A `JoinSet` aborts what it holds
+    // when it is dropped, so a listener a reload retires takes its connections
+    // with it. Detached tasks outlived it and kept their descriptors, so several
+    // reloads inside the idle timeout held several times the budget. Review found
+    // it, and the UDP worker already had this shape for the same reason.
+    let mut serving = tokio::task::JoinSet::new();
     debug!(%address, "TCP listener started");
 
     loop {
-        let (stream, client) = listener.accept().await?;
+        let (stream, client) = match listener.accept().await {
+            Ok(accepted) => {
+                failures.cleared();
+                accepted
+            }
+            // The listener stays open, whatever the error was. A client that sent
+            // a reset between the handshake and this call fails one accept, and a
+            // machine out of descriptors fails every accept until something
+            // closes. Neither is this listener being finished, and returning here
+            // ends the whole process (`main.rs`), so review found a client-side
+            // reset that stopped the server.
+            Err(error) => {
+                failures.absorb("tcp", &error).await;
+                continue;
+            }
+        };
 
         // The connection's own local address, not the listener's. They differ for
         // a listener bound to a wildcard address: the listener has no address to
@@ -134,16 +160,45 @@ pub async fn serve_bound(
         // The service is cheap to clone and its clones share one socket
         // budget, which is what makes a per-connection copy safe.
         let service = service.clone();
-        tokio::spawn(async move {
-            gauge!(telemetry::TCP_CONNECTIONS).increment(1.0);
+        // Finished connections are reaped here rather than awaited. Without this
+        // the set grows for the life of the listener, which is the leak a
+        // `JoinSet` introduces if nothing ever takes from it.
+        while serving.try_join_next().is_some() {}
+        serving.spawn(async move {
+            // The gauge and the slot are held by one value and released when it
+            // drops. A cancelled connection runs no more code, so a release
+            // written after the await would not happen at all.
+            let _counted = Counted::new(permit);
             if let Err(error) =
                 serve_connection(stream, client, arrived_on, service, max_udp_payload).await
             {
                 debug!(%client, %error, "TCP connection ended");
             }
-            gauge!(telemetry::TCP_CONNECTIONS).decrement(1.0);
-            drop(permit);
         });
+    }
+}
+
+/// One connection's place in the gauge and in the connection budget.
+///
+/// Both come back on drop. That is the whole reason this type exists: a listener
+/// a reload retires cancels its connections, a cancelled task runs no more code,
+/// and a decrement written after the await would be skipped. The gauge then
+/// climbed for the life of the process.
+struct Counted {
+    /// Dropped with this value, which is what gives the slot back.
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl Counted {
+    fn new(permit: tokio::sync::OwnedSemaphorePermit) -> Self {
+        gauge!(telemetry::TCP_CONNECTIONS).increment(1.0);
+        Self { _permit: permit }
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        gauge!(telemetry::TCP_CONNECTIONS).decrement(1.0);
     }
 }
 
@@ -359,6 +414,54 @@ mod tests {
         assert_eq!(response.rcode(), Rcode::NOERROR);
         assert_eq!(response.questions.len(), 1);
         serving.abort();
+    }
+
+    /// A retired listener takes its connections with it.
+    ///
+    /// A reload aborts the listener task for an address the new configuration
+    /// dropped. Detached connection tasks outlived that and kept their
+    /// descriptors, so several reloads inside the idle timeout held several times
+    /// the budget. Review found it.
+    #[tokio::test]
+    async fn cancelling_the_listener_closes_its_connections() {
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address();
+        let serving = tokio::spawn(serve_bound(
+            bound,
+            DnsService::new().with_zones(zones()),
+            1232,
+        ));
+
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        // One answered query, so the connection is being served rather than only
+        // accepted. Otherwise this passes on a listener that never got that far.
+        let query = query_bytes(0x3344, b"\x07example\x04test\x00");
+        let mut framed = u16::try_from(query.len()).unwrap().to_be_bytes().to_vec();
+        framed.extend_from_slice(&query);
+        tokio::io::AsyncWriteExt::write_all(&mut stream, &framed)
+            .await
+            .unwrap();
+        let mut length = [0u8; 2];
+        tokio::io::AsyncReadExt::read_exact(&mut stream, &mut length)
+            .await
+            .unwrap();
+        let mut answer = vec![0u8; usize::from(u16::from_be_bytes(length))];
+        tokio::io::AsyncReadExt::read_exact(&mut stream, &mut answer)
+            .await
+            .unwrap();
+
+        serving.abort();
+
+        // The peer reads end of file, because the server's half went with the
+        // listener. Before this the connection stayed open and answered on.
+        let mut rest = [0u8; 1];
+        let read = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::io::AsyncReadExt::read(&mut stream, &mut rest),
+        )
+        .await
+        .expect("the connection closed inside two seconds");
+        assert_eq!(read.unwrap(), 0, "the connection outlived its listener");
     }
 
     fn query_bytes(id: u16, name: &[u8]) -> Vec<u8> {

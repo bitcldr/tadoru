@@ -64,6 +64,43 @@ Crate: `server`.
   phase 08 with a TLS stream substituted - keep the logic generic over
   `AsyncRead + AsyncWrite`.
 
+### A failed accept does not end the listener
+
+The accept loop returned every error, and a listener that returns ends the process.
+An aborted connection is the cheap way to trigger that. A client sends a reset
+between the handshake and the accept, macOS and the BSDs report `ECONNABORTED`
+here, and the server stopped. Review found it.
+
+The loop now follows the rule `05-udp-transport.md` describes, and
+`server/src/lib.rs` holds it for both transports. An error about one connection
+costs nothing. Any other error counts, and the first 100 in a row still accept
+again at once. Past that each failure waits a millisecond, because a loop that
+accepted nothing 100 times in a row is making no progress. An accept that works
+clears the count. Nothing here ends the listener.
+
+That threshold is the answer to an aborted connection used as an attack. A client
+that resets every connection it opens never slows this loop, whatever the volume.
+
+The wait is a millisecond and not more, because a failed accept can take a
+connection out of the kernel's queue. A good connection then waits behind every
+bad one, so a long wait turns a queue of failures into a queue of delays.
+
+### A retired listener takes its connections with it
+
+The connections run in a set the accept loop owns. A reload aborts the loop for an
+address the new configuration dropped, and dropping the set aborts the connections
+with it. Each connection held a descriptor and a slot, and detached tasks kept
+both for up to the idle timeout. So several reloads inside ten seconds held
+several times the budget, which review found.
+
+The slot and the gauge come back from one value's `Drop` rather than from a line
+after the await. A cancelled task runs no more code, so a decrement written there
+never runs, and the gauge climbs for the life of the process.
+
+Each failure increments `dns_listener_errors_total` with a `transport` label of
+`tcp`. The connection cap is what an attacker reaches first, and that has its own
+counter, so the two numbers say which limit the server met.
+
 ## Tasks
 
 - [x] Framing over the two-byte length prefix. `read_message` and `write_message`
@@ -88,10 +125,18 @@ Crate: `server`.
 - [x] Query work cannot outlive its connection. The queries run in a set that is
       cancelled when the connection ends, so abandoned work cannot build up
       outside the connection cap.
+- [x] A connection cannot outlive its listener either. The connections run in a set
+      the accept loop owns, so a reload that retires an address closes them. The
+      slot and the gauge come back on drop, because a cancelled task runs no code.
 - [x] Generic over the stream, so phase 08 passes a TLS stream to the same code.
       The tests already use an in-memory stream rather than a socket.
 - [x] Metrics: open connections as a gauge, refused connections as a counter, and
       queries and answers by transport from the pipeline.
+- [x] No accept error ends the listener. One aborted connection used to stop the
+      server, and the same rule now serves both transports (`server/src/lib.rs`).
+      A client that resets every connection costs the accept loop nothing.
+- [x] `dns_listener_errors_total` with a `transport` label, beside the counter for
+      refused connections.
 - [ ] Count the timeouts. An idle close, a read that ran out, and a peer that
       stopped reading are all invisible today, so a connection that ends badly
       looks like one that ended well.
