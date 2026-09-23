@@ -218,21 +218,6 @@ fn bind(address: SocketAddr, share_address: bool) -> io::Result<std::net::UdpSoc
     Ok(socket.into())
 }
 
-/// True for an error that describes a past datagram rather than this socket.
-///
-/// A UDP socket reports these from the error queue. The socket itself is still
-/// usable, so the worker continues.
-fn is_transient(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::ConnectionRefused
-            | io::ErrorKind::ConnectionReset
-            | io::ErrorKind::HostUnreachable
-            | io::ErrorKind::NetworkUnreachable
-            | io::ErrorKind::Interrupted
-    )
-}
-
 /// Read, hand the query to a task, and do it again.
 ///
 /// Phase 01 answered inline, because the pipeline did no waiting. Phase 02
@@ -258,6 +243,7 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
     // answering after the server was told to stop, which also delays the rebind
     // that a restart needs.
     let mut queries = tokio::task::JoinSet::new();
+    let mut failures = crate::Failures::default();
 
     loop {
         // The permit is taken before the read, not after. Reading first and then
@@ -269,14 +255,19 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
         };
 
         let (len, client) = match socket.recv_from(&mut query).await {
-            Ok(received) => received,
-            // ICMP from an earlier reply, reported on the next receive. It says
-            // nothing about the next datagram, so the worker keeps going.
-            Err(error) if is_transient(&error) => {
-                debug!(%error, "ignored a transient UDP receive error");
+            Ok(received) => {
+                failures.cleared();
+                received
+            }
+            // The socket stays open, whatever the error was. ICMP from an earlier
+            // reply arrives here and says nothing about the next datagram, and a
+            // machine out of buffers clears when something else finishes.
+            // Returning ends the process (`main.rs`), so a flood that filled the
+            // buffers used to stop the server rather than slow it.
+            Err(error) => {
+                failures.absorb("udp", &error).await;
                 continue;
             }
-            Err(error) => return Err(error),
         };
 
         if len > MAX_DATAGRAM {
@@ -627,14 +618,19 @@ mod tests {
     }
 
     /// An error that describes a past datagram must not remove the worker.
+    ///
+    /// The rule itself lives in `lib.rs`, because the accept loop asks the same
+    /// question. This holds it to the two errors a bounced answer arrives as.
     #[test]
-    fn a_bounced_answer_is_transient() {
-        assert!(is_transient(&io::Error::from(
+    fn a_bounced_answer_is_a_peer_error() {
+        assert!(crate::is_peer_error(&io::Error::from(
             io::ErrorKind::ConnectionRefused
         )));
-        assert!(is_transient(&io::Error::from(
+        assert!(crate::is_peer_error(&io::Error::from(
             io::ErrorKind::ConnectionReset
         )));
-        assert!(!is_transient(&io::Error::from(io::ErrorKind::AddrInUse)));
+        assert!(!crate::is_peer_error(&io::Error::from(
+            io::ErrorKind::AddrInUse
+        )));
     }
 }

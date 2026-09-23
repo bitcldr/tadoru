@@ -165,6 +165,39 @@ fn the_unit_names_no_root_on_the_command_line() {
     }
 }
 
+/// The descriptor limit covers both socket budgets the code sets.
+///
+/// systemd's default soft limit is 1024, which one busy TCP listener passes on its own. A server
+/// past the limit fails every accept, which is a transport down rather than a slow one. The
+/// listener survives that now, and this test is what keeps the condition rare: a raise of either
+/// budget past the unit fails here rather than in somebody's logs.
+///
+/// The connection budget is per listening address, which review found. So the limit is held to
+/// four of them, and the unit says that a node with more needs it raised. Review also found the
+/// first version of this counting the connections alone: a listening address costs one socket for
+/// TCP and up to 256 for the UDP workers, and both come out of the same limit.
+#[test]
+fn the_unit_allows_a_descriptor_for_every_socket() {
+    /// Listening addresses the limit has to cover. `listen` takes any number.
+    const LISTENERS: usize = 4;
+
+    let unit = packaged("ariadne.service");
+    let allowed: usize = setting(&unit, "LimitNOFILE")
+        .expect("the unit sets a descriptor limit")
+        .parse()
+        .expect("LimitNOFILE is one number");
+
+    // One listening address at its worst: the connections, the listening socket
+    // itself, and one socket per UDP worker at the top of the configured range.
+    let workers = usize::try_from(config::Node::WORKERS.1).expect("the worker range fits");
+    let each = server::tcp::MAX_CONNECTIONS + 1 + workers;
+    let sockets = LISTENERS * each + resolver::client::DEFAULT_MAX_SOCKETS;
+    assert!(
+        allowed > sockets,
+        "LimitNOFILE is {allowed}, and {LISTENERS} listeners plus the outbound sockets need {sockets}"
+    );
+}
+
 /// The address families the server actually uses, and the one that is easy to forget.
 ///
 /// AF_UNIX is the management socket. AF_NETLINK is name resolution: a blocklist fetch resolves

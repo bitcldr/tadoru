@@ -88,6 +88,51 @@ needs none of this, because an accepted connection already carries the right
 local address.
 - Response serialization writes into a pooled `Vec<u8>` cleared between uses.
 
+### A failed read does not end the worker
+
+A worker returned every error it did not recognize. When a listener returns,
+`main.rs` ends the process. So one `ENOBUFS` under a flood stopped the whole
+server. Review found it.
+
+No read error ends a worker now. Both transports share the rule, and
+`server/src/lib.rs` holds it.
+
+- An error about one peer costs nothing. The ICMP of an answer that bounced off a
+  closed port arrives here, and it says nothing about the next datagram.
+- Any other error counts. The first 100 in a row read again at once, and every
+  failure past that waits a millisecond first.
+- A read that works clears the count. A failure beside a success costs nothing
+  either.
+
+The threshold is what makes the two classes safe to get wrong. Rust names a kind
+for some of the errors about one peer and leaves the rest uncategorized. A full
+descriptor table lands there as well. Review named five errnos that Linux
+reports from `accept` and asks a caller to retry, and four of them land in the
+wrong class here. One in the wrong class costs a millisecond, and only once the
+loop has read nothing 100 times in a row.
+
+The wait is a millisecond rather than the 50 of an earlier draft, which is review
+again. A failed accept can take a connection out of the kernel's queue, so a good
+connection waits behind every bad one. A thousand of those cost a second here and
+cost 45 seconds at 50 milliseconds each. A millisecond is still 1000 attempts a
+second rather than millions, which is what keeps a stuck loop off its core.
+
+A worker never gives up. An earlier draft of this ended the worker after 30
+seconds of failures, so the process exited and a supervisor started a new one.
+Review named what that costs under descriptor pressure. The restart drops a
+thousand healthy connections, it frees nothing the machine wants, and systemd
+stops restarting a unit after five tries.
+
+What that gives up is the one error a retry cannot fix. A closed descriptor fails
+every call, and this loop tries for ever rather than reporting it. Nothing closes
+the descriptor a loop owns, so the case needs a bug here to reach. The counter
+below is the report until phase 16 gives a watchdog something to read.
+
+Every failure increments `dns_listener_errors_total`, which carries a `transport`
+label. A run of them writes one warning at the start and another every 10000
+failures. One line per failure is a second denial of service this server performs
+on itself.
+
 ### Config and lifecycle
 
 - Listen addresses come from the config snapshot; the listener manager reconciles
@@ -115,6 +160,13 @@ local address.
 - [x] A receive error that describes an earlier datagram does not remove the
       worker. Linux reports `ECONNREFUSED` on an unconnected socket when an
       answer bounced off a closed port.
+- [x] No receive error removes the worker. The first 100 failures in a row read
+      again at once. Every failure past that waits 50 milliseconds. So a misread
+      error kind costs a working worker nothing. The rule is in
+      `server/src/lib.rs`, and its tests build the errors rather than a socket that
+      fails on demand.
+- [x] `dns_listener_errors_total` with a `transport` label, and one warning per run
+      of failures rather than one per failure.
 - [x] A send that cannot complete is abandoned after two seconds, so a full local
       send buffer does not stop the worker serving everyone else.
 - [x] Silence for a packet we cannot read, and a worker that keeps serving after
