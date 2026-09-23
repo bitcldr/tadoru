@@ -207,6 +207,20 @@ CNAME. Without the rule, a name that changed from an address to an alias keeps
 answering with the old address until that entry expires, and the cache serves a
 combination the DNS does not allow.
 
+A write displaces what it contradicts, and only that. A NODATA for the CNAME
+type says the name is not an alias, and it contradicts nothing stored beside
+it, so it displaces nothing. The first build applied the CNAME rule to that
+denial too. One query for the CNAME type then erased every cached type at the
+name. One packet from any client emptied the cache for a name of its choosing.
+Found by review.
+
+The other direction covers denials as well. A NODATA for another type also
+says the name is not an alias, so it removes a positive CNAME set the way
+records do. Two honest answers across a zone change can otherwise leave both
+stored. The cache then answers one type as an alias while it denies another. A
+write that agrees with a stored NODATA for the CNAME type leaves it in place.
+Found by review.
+
 DNSSEC lets signatures and denial records sit beside a CNAME. Nothing stores
 those until phase 07, and this rule is where the exception goes.
 
