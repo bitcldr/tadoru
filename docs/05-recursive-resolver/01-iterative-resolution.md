@@ -606,7 +606,7 @@ apex, one for the NS set, and one per glue set that survives the rules.
 - [ ] `walk.rs` with the shared state: what is spent and the names being resolved. The
       records collected across restarts are per question and stay out of it, so a nested
       lookup's aliases cannot reach the client's answer.
-- [ ] An authoritative reply's own NS set stored at the `Authority` rank, which is where
+- [ ] An authoritative reply's own NS set stored at the `Zone` rank, which is where
       the higher-ranked copy comes from.
 - [ ] A delegation whose every address expired dropped rather than repaired, so the walk
       goes back to the parent for a fresh referral.

@@ -344,7 +344,9 @@ the person who can fix it.
 
 - [ ] The health table: keyed by address, bounded, holding the smoothed time, the timeouts in a
       row with their timestamp, and the two fields `04-case-randomization.md` needs, which are a
-      strike count with a window and the mark with its expiry.
+      strike count with a window and the mark with its expiry. One more field belongs to
+      `08-ecs.md`: whether that address answered a query with an EDNS Client Subnet option, with
+      its own expiry of a day.
 - [ ] The smoothing and the weighted choice taken from `UpstreamHealth`, with the same
       constants and the reasoning cited rather than repeated. The counter that decides the share
       lives on the delegation, so one busy zone cannot spend a quiet zone's explore turns.
