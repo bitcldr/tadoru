@@ -120,13 +120,16 @@ See [docs/01-wire-format-and-transports/08-fuzzing.md](docs/01-wire-format-and-t
 ## Crates
 
 The workspace splits by concern, and the dependency direction is a rule rather than a
-habit. A crate never depends on one below it.
+habit. The rules are in the architecture page, and no rule of theirs makes a cycle.
 
 | Crate               | Holds                                                          |
 | ------------------- | -------------------------------------------------------------- |
 | `crates/dns-proto`  | The DNS wire format. No IO, no async, and it never panics on network input |
 | `crates/core`       | Shared domain types: cache keys, secrets, password and token hashing |
 | `crates/cache`      | The bounded in-memory cache, sharded and synchronous            |
+| `crates/blocklist`  | Compiles lists, entries and pattern rules into what a query is tested against. Pure |
+| `crates/blocklist-sources` | Fetches a source and keeps the sets current: HTTPS, files, the timer |
+| `crates/zone`       | The authoritative engine: it compiles a master file, then answers from it. Pure |
 | `crates/resolver`   | The upstream client, retries, and failover                      |
 | `crates/config`     | The configuration manager: files, generations, the watcher, the write path |
 | `crates/state`      | The SQLite stores, and backup and restore                       |
