@@ -306,14 +306,30 @@ fn main() -> std::process::ExitCode {
     // and before the start, because it opens no store: a supervisor runs it while the server
     // holds the lock (`13-packaging-basics.md`).
     if let Some(Command::Health { json }) = args.command.clone() {
-        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
-            Ok(bootstrap) => bootstrap,
-            Err(error) => {
-                eprintln!("ariadne: {error}");
-                return std::process::ExitCode::FAILURE;
-            }
-        };
-        let roots = Roots::resolve(&args.roots(), &bootstrap);
+        // A damaged `bootstrap.toml` does not stop the check. A supervisor runs this
+        // against a server that is already answering, so refusing here turns an edit to
+        // that file into a restart of a working server, and the restart reads the same
+        // file. A typo became an outage. `config validate` made this mistake once, and
+        // review found it here.
+        //
+        // The file still decides the runtime root where it can be read, because that is
+        // where the socket is. Where it cannot, the flags and the compiled-in defaults
+        // are what is left, and the check reports what it finds there.
+        let read = Bootstrap::read(&Roots::bootstrap_path(&args.roots()));
+        let damaged = read.as_ref().err().map(ToString::to_string);
+        let roots = Roots::resolve(&args.roots(), &read.unwrap_or_default());
+        if let Some(error) = damaged {
+            // The socket is named, because that file is what moves the runtime root. On a
+            // machine running two servers, where one of them is configured by this file
+            // alone, the socket below belongs to the other one. Review found that, and
+            // naming the path is what tells the two answers apart.
+            eprintln!("ariadne health: {error}");
+            eprintln!(
+                "ariadne health: asking a socket under {} instead, which is where the flags \
+                 and the compiled-in defaults put it",
+                roots.runtime.path.display()
+            );
+        }
         return cli::health(&roots, json);
     }
 
