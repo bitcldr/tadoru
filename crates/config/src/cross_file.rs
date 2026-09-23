@@ -76,6 +76,10 @@ pub fn check(
 /// The comparison is the whole endpoint, the address and the port. `127.0.0.1:5300` and
 /// `127.0.0.1:53` are two servers on one machine, and only one of them is this one.
 ///
+/// It reads both lists. `forwarders` is where every name no zone and no suffix covers goes, so an
+/// entry of this node's own is the same loop with more traffic through it: every unanswerable query
+/// re-enters this server and amplifies itself. Review found the check reading `[[forward]]` alone.
+///
 /// What this cannot catch is a loop with one end elsewhere: a router that forwards the suffix back
 /// here, or a rule that rewrites the destination. The log says the forward timed out, and
 /// `manual/troubleshooting.md` says to look at the router.
@@ -84,7 +88,22 @@ pub fn no_forward_points_here(
     server: &Server,
     node: &crate::node::Node,
 ) -> Result<(), ConfigError> {
-    let mine: Vec<(std::net::IpAddr, u16)> = node.listen().iter().copied().map(endpoint).collect();
+    let mine: Vec<(std::net::IpAddr, u16, u32)> =
+        node.listen().iter().copied().map(endpoint).collect();
+    for (at, destination) in server.forwarders().iter().enumerate() {
+        if !mine.contains(&endpoint(*destination)) {
+            continue;
+        }
+        return Err(ConfigError::invalid(
+            &root.join(crate::server::FILE),
+            &format!("forwarders[{at}]"),
+            format!(
+                "names {destination}, which is this server's own listener. Every name no zone \
+                 holds comes back here and waits for itself. Name the resolver that answers for \
+                 this network, or empty the list to answer nothing but your own names"
+            ),
+        ));
+    }
     for (at, forward) in server.forwards().iter().enumerate() {
         let Some(mine) = forward
             .to()
@@ -107,21 +126,34 @@ pub fn no_forward_points_here(
     Ok(())
 }
 
-/// One endpoint as its address and its port alone, with an IPv4 address written as an IPv6 one
-/// turned back into the IPv4 address it is.
+/// One endpoint as what decides which socket it names: the address, the port, and the scope where
+/// the scope is part of the address.
 ///
 /// `SocketAddr` equality reads more than that, so two spellings of one endpoint compare unequal.
 /// A `SocketAddrV6` carries a scope id and a flow label, so `[::1%7]:5300` and `[::1]:5300` are two
 /// values for one socket. And `[::ffff:127.0.0.1]:5300` reaches the socket `127.0.0.1:5300` holds.
 /// Review found a forward written either way walking past the check above.
-fn endpoint(address: std::net::SocketAddr) -> (std::net::IpAddr, u16) {
-    let ip = match address.ip() {
-        std::net::IpAddr::V6(six) => six
-            .to_ipv4_mapped()
-            .map_or(std::net::IpAddr::V6(six), std::net::IpAddr::V4),
-        four => four,
+///
+/// A link-local address is the exception, and review found that too. `fe80::1%7` and `fe80::1%8`
+/// are one address on two links, which are two machines (RFC 4007 section 6). Dropping the scope
+/// there would refuse a forwarder on one link because this node listens on the other. So the scope
+/// is read for a link-local address and ignored everywhere else, where it names nothing.
+fn endpoint(address: std::net::SocketAddr) -> (std::net::IpAddr, u16, u32) {
+    let (ip, scope) = match address {
+        std::net::SocketAddr::V6(six) => {
+            let ip = six.ip();
+            let scope = match ip.is_unicast_link_local() {
+                true => six.scope_id(),
+                false => 0,
+            };
+            let ip = ip
+                .to_ipv4_mapped()
+                .map_or(std::net::IpAddr::V6(*ip), std::net::IpAddr::V4);
+            (ip, scope)
+        }
+        std::net::SocketAddr::V4(four) => (std::net::IpAddr::V4(*four.ip()), 0),
     };
-    (ip, address.port())
+    (ip, address.port(), scope)
 }
 
 /// A `[[forward]]` that a zone of this server's own already answers is a refused revision.
@@ -398,6 +430,90 @@ mod tests {
                 "{elsewhere} is not a listener of this node"
             );
         }
+    }
+
+    /// `forwarders` is the same loop with every unanswerable name in it, and the check read
+    /// `[[forward]]` alone. Found by review.
+    #[test]
+    fn a_forwarder_pointing_at_this_node_is_refused() {
+        let node = node_from("listen = [\"127.0.0.1:5300\", \"192.168.1.5:53\"]\n");
+
+        for mine in [
+            "127.0.0.1:5300",
+            "192.168.1.5:53",
+            "[::ffff:192.168.1.5]:53",
+        ] {
+            let server = server(&format!("forwarders = [\"{mine}\"]\n"));
+            let error = no_forward_points_here(root(), &server, &node)
+                .expect_err("that destination is this server");
+            assert_eq!(error.setting.as_deref(), Some("forwarders[0]"));
+            assert_eq!(error.file, root().join(crate::server::FILE));
+            assert!(error.to_string().contains(mine), "{error}");
+        }
+
+        // The entry is named, so a list of several says which one.
+        let second = server("forwarders = [\"192.168.1.1\", \"127.0.0.1:5300\"]\n");
+        let error = no_forward_points_here(root(), &second, &node)
+            .expect_err("the second entry names this server");
+        assert_eq!(error.setting.as_deref(), Some("forwarders[1]"));
+
+        // And an upstream this machine does not listen on is nobody's business here.
+        let other = server("forwarders = [\"192.168.1.1\", \"127.0.0.1:53\"]\n");
+        assert!(no_forward_points_here(root(), &other, &node).is_ok());
+    }
+
+    /// A destination is one address with a port, so neither list takes a wildcard or port zero.
+    /// `0.0.0.0` as a destination means this machine, which is the loop above by another spelling,
+    /// and port zero is nowhere at all. Found by review.
+    #[test]
+    fn a_destination_is_not_a_wildcard_and_not_port_zero() {
+        for text in ["0.0.0.0", "[::]:53", "[::ffff:0.0.0.0]:53", "192.168.1.1:0"] {
+            let raw: crate::raw::Server =
+                toml::from_str(&format!("forwarders = [\"1.1.1.1\", \"{text}\"]\n"))
+                    .expect("valid TOML");
+            let error = Server::validate(raw, Path::new(crate::server::FILE))
+                .expect_err("that is not somewhere to send a query");
+            // The entry, not the list. Review found the first version naming the list,
+            // which leaves an operator with eight addresses counting them.
+            assert_eq!(error.setting.as_deref(), Some("forwarders[1]"));
+
+            let raw: crate::raw::Server = toml::from_str(&format!(
+                "[[forward]]\nsuffix = \"home.lan\"\nto = [\"1.1.1.1\", \"{text}\"]\n"
+            ))
+            .expect("valid TOML");
+            let error = Server::validate(raw, Path::new(crate::server::FILE))
+                .expect_err("that is not somewhere to send a query");
+            assert_eq!(error.setting.as_deref(), Some("forward[0].to[1]"));
+        }
+    }
+
+    /// A scope id is part of a link-local address and of nothing else. `fe80::1%7` and `fe80::1%8`
+    /// are one address on two links, so they are two machines (RFC 4007 section 6). Review found
+    /// the comparison dropping the scope everywhere, which refuses a forwarder on another link.
+    #[test]
+    fn a_link_local_forwarder_on_another_link_is_not_this_node() {
+        let node = node_from("listen = [\"[fe80::1%7]:53\"]\n");
+
+        let same = server("forwarders = [\"[fe80::1%7]:53\"]\n");
+        assert!(
+            no_forward_points_here(root(), &same, &node).is_err(),
+            "the same address on the same link is this node"
+        );
+
+        let elsewhere = server("forwarders = [\"[fe80::1%8]:53\"]\n");
+        assert!(
+            no_forward_points_here(root(), &elsewhere, &node).is_ok(),
+            "one address on two links is two machines"
+        );
+
+        // And a scope on an address that is not link-local still names nothing, which is the
+        // earlier finding this must not undo.
+        let loopback = node_from("listen = [\"[::1]:5300\"]\n");
+        let scoped = server("forwarders = [\"[::1%7]:5300\"]\n");
+        assert!(
+            no_forward_points_here(root(), &scoped, &loopback).is_err(),
+            "a scope on the loopback address is another spelling of one socket"
+        );
     }
 
     /// The refusal names the entry the mistake is in, where one of several destinations is ours.
