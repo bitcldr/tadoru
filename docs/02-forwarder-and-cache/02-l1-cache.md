@@ -131,6 +131,13 @@ pub struct CacheKey {
 }
 ```
 
+Folding the name is the half of RFC 4343 this phase owns: two spellings of one
+name are one entry, so a lookup for `WWW.example` reaches what `www.example`
+stored. The answer keeps the spelling the client sent, which `01-dns-message-format.md`
+does. The other half is phase 05's, where a query is sent with a spelling of this
+server's choosing (`05-recursive-resolver/04-case-randomization.md`). So the RFC
+index reads `partial` for it rather than `planned`.
+
 **The key has no record type.** Every type for one name lives in one value, so a
 name-wide denial and a per-type answer cannot be written independently and
 cannot disagree. `03-negative-caching.md` has the interleaving that forced this.
