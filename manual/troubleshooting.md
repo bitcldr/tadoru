@@ -553,3 +553,23 @@ NXDOMAIN. Name some upstreams in `forwarders`, which
 To tell a resolution problem from a listener problem, ask for a name one of your zones holds.
 A zone answers with no upstream at all, so an answer there means the listener is fine.
 [zones.md](zones.md) has the two files a zone needs.
+
+## A listener that cannot read or accept
+
+The log says `a listener cannot read or accept`. The machine ran out of something every new
+socket needs, and that is file descriptors almost always. The listener keeps trying, so the
+server answers again as soon as the machine recovers. It never stops the server for this.
+
+```bash
+# How often a read or an accept failed, by transport.
+curl -s http://127.0.0.1:9153/metrics | grep dns_listener_errors_total
+```
+
+One warning covers the start of a run, and one more comes every 10000 failures. The counter is
+where the size of the problem shows.
+
+The way out is a higher descriptor limit for the service. The packaged unit allows 8192, which
+covers four listening addresses plus 1024 outbound sockets. Each listening address holds up to
+1000 TCP connections, one listening socket, and one socket per UDP worker. A unit somebody wrote
+by hand often carries the default of 1024, and one busy listener passes that on its own. A node
+listening on more than four addresses needs more than 8192.
