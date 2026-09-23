@@ -291,8 +291,12 @@ impl Server {
             None => defaults.forwarders,
             Some(entries) => {
                 let mut forwarders = Vec::with_capacity(entries.len());
-                for entry in &entries {
-                    forwarders.push(check::address(file, "forwarders", entry, DNS_PORT)?);
+                // The index is in the setting, so a refusal about the third entry says
+                // three rather than leaving an operator to read the whole list. Review
+                // found the first version naming the list alone.
+                for (at, entry) in entries.iter().enumerate() {
+                    let setting = format!("forwarders[{at}]");
+                    forwarders.push(check::destination(file, &setting, entry, DNS_PORT)?);
                 }
                 forwarders
             }
@@ -738,8 +742,11 @@ fn forwards(
             ));
         }
         let mut to = Vec::with_capacity(destinations.len());
-        for text in destinations {
-            to.push(check::address(file, &setting, text, DNS_PORT)?);
+        for (which, text) in destinations.iter().enumerate() {
+            // Both indexes, because an entry holds up to eight destinations and a
+            // refusal that names the entry alone leaves the operator counting.
+            let one = format!("{setting}[{which}]");
+            to.push(check::destination(file, &one, text, DNS_PORT)?);
         }
         // The first destination on its own, because `Forward::new` takes it that way and an entry
         // with none cannot be built. The refusal above is what makes this `Some`.
@@ -1615,9 +1622,11 @@ mod tests {
                 "forward[0].to",
                 "holds no address",
             ),
+            // The index of the address, because this refusal is about one of up to eight
+            // rather than about the list. The three above are about the list itself.
             case(
                 "[[forward]]\nsuffix = \"home.lan\"\nto = [\"router.example.com\"]\n",
-                "forward[0].to",
+                "forward[0].to[0]",
                 "is not an address",
             ),
             case(
