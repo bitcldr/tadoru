@@ -101,6 +101,10 @@ If you are locked out anyway, there are two ways back. Use
 password, no credential, and no stopped server. Or, for a server nobody can administer at
 all, let a start write a setup token and redeem it.
 
+Give that redemption the name you cannot log in as. It mends that account rather than
+refusing the name: the same account, the same history, and a new password. Give it another
+name instead, and you get a second administrator beside the one you cannot use.
+
 A state root from an earlier build does not open, and that is the other way to lose the
 accounts. This project has no release, so such a root is a development one: `auth.sqlite`
 records a schema version this build refuses, and deleting that file is the way on. A start
