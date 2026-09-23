@@ -2,8 +2,12 @@
 
 ## Crate map
 
-Cargo workspace. Arrows show allowed dependency direction. A crate must never depend on
-anything to its left on the same row or on anything below it.
+Cargo workspace. The tree is a map of what each crate holds, and the rules under it are
+what say which crate depends on which. Reading the order as the direction is wrong in at
+least one place: `blocklist-sources` sits above `config` and depends on it, which the rules
+below explain. What no rule allows is a cycle, and the two pure crates at the top depend on
+nothing but each other. Review found the sentence here claiming an order the map does not
+carry.
 
 ```
 ariadne/
