@@ -10,8 +10,8 @@ says it is full.
 
 The first two have a value an operator writes, and the third has a cap. All three are small, and this file exists
 because the earlier files kept pointing at it: `04-case-randomization.md` left several source
-addresses here, and `05-ns-selection.md` left the choice of family and put an interim rule in
-place until this file replaced it.
+addresses here, and `01-iterative-resolution.md` left the choice of family and put an interim rule
+in place until this file replaced it.
 
 ## Why
 
@@ -142,7 +142,7 @@ node.
 
 ```toml
 # server.toml
-# max_concurrent_resolutions = 512
+# max_concurrent_resolutions = 256
 ```
 
 One global number, and 256 by default. The reason for that value is the socket budget, and the
@@ -196,19 +196,19 @@ with broken IPv6, which is the family.
 
 ## Tasks
 
-- [ ] `outbound_addresses` in `node.toml`, empty by default, at most 64 entries, parsed by
-      `IpNet` like `allow_recursion`, and refused at read time where the machine does not hold an
-      address it names.
+- [ ] `outbound_addresses` in `node.toml`, empty by default, at most 64 entries, each read as an
+      `IpAddr` rather than as the `IpNet` of `allow_recursion`, and refused at read time where the
+      machine does not hold an address it names.
 - [ ] A socket binding one of those addresses, chosen at random per query from the entries of the
       destination's family, which is what RFC 5452 section 9.2 recommends.
 - [ ] A destination family with no address in the list left to the kernel rather than failing.
 - [ ] `ipv6` in `server.toml` with `enabled`, `disabled` and `preferred`, and its row in
       `manual/configuration.md`.
 - [ ] `enabled` asking both families of an unmeasured server and taking whichever answers first,
-      which replaces the interim rule of `05-ns-selection.md`.
+      which replaces the interim rule of `01-iterative-resolution.md`.
 - [ ] `disabled` dropping every IPv6 address from the order that file produces.
 - [ ] `preferred` sending the first query of an unmeasured server over IPv6 alone.
-- [ ] `max_concurrent_resolutions` in `server.toml`, 512 by default, with a row in
+- [ ] `max_concurrent_resolutions` in `server.toml`, 256 by default, with a row in
       `manual/configuration.md` naming the socket budget it comes from.
 - [ ] A query past the cap answered SERVFAIL rather than dropped or queued, and that failure not
       cached, which is the rule `07-rate-limiting.md` states.
@@ -277,8 +277,9 @@ with broken IPv6, which is the family.
   a bound socket overrides.
 - [RFC 9520](https://datatracker.ietf.org/doc/html/rfc9520) section 3.1 - the three tries per
   address, which this file does not change.
-- `05-ns-selection.md` - the order of a zone's addresses, and the interim family rule this file
-  replaces.
+- `05-ns-selection.md` - the order of a zone's addresses, and the no-hedge-without-a-sample rule
+  this file is the exception to.
+- `01-iterative-resolution.md` - the interim family rule this file replaces.
 - `04-case-randomization.md` - the other half of RFC 5452, and where several addresses were left
   for this file.
 - `07-rate-limiting.md` - the per-client limits, which are about one client rather than about the
