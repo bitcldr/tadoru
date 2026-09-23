@@ -117,7 +117,11 @@ impl Node {
     /// How many UDP workers can be asked for. Past the top the sockets cost
     /// more than the parallelism returns, and a typed-in 10000 is a mistake
     /// either way. Zero is the file's way of writing "one per core".
-    const WORKERS: (u32, u32) = (0, 256);
+    ///
+    /// Public because each worker is one socket and one descriptor, so the
+    /// descriptor limit in `packaging/ariadne.service` has to allow the top of
+    /// this range per listening address (`ariadne/tests/packaging.rs`).
+    pub const WORKERS: (u32, u32) = (0, 256);
 
     /// Every setting whose prose in the default file must state a range, and
     /// the range it must state. Read by the test that checks the words against

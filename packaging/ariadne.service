@@ -22,6 +22,13 @@ ExecStart=/usr/bin/ariadne
 Restart=on-failure
 RestartSec=2s
 
+# One descriptor per TCP connection and one per outbound socket. The connection budget is 1000
+# per listening address, and the outbound budget is 1024 for the process. systemd's own default
+# soft limit is 1024, which one busy listener passes on its own, and a server at the limit fails
+# every accept. This number covers four listening addresses. A node that listens on more than
+# four needs it raised. A test holds it above the budgets the code sets.
+LimitNOFILE=8192
+
 # Port 53 without root. The binary starts unprivileged and never drops privileges: this one
 # capability is the whole right it needs, and it is the right to bind a privileged port.
 AmbientCapabilities=CAP_NET_BIND_SERVICE

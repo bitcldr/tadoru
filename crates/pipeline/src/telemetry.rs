@@ -69,6 +69,13 @@ pub const TCP_CONNECTIONS: &str = "dns_tcp_connections_open";
 /// TCP connections refused because the server is at its limit.
 pub const TCP_REFUSED: &str = "dns_tcp_connections_refused_total";
 
+/// Reads and accepts that failed, by `transport`.
+///
+/// A listener goes on after one of these, so nothing else says they happened. A
+/// run of them is a machine out of descriptors or out of buffers, and that is a
+/// server about to answer nothing (`01-wire-format-and-transports/05-udp-transport.md`).
+pub const LISTENER_ERRORS: &str = "dns_listener_errors_total";
+
 /// The configuration generation the server is answering under.
 ///
 /// A gauge rather than a counter: it is a number to read, not one to add up. It
@@ -107,6 +114,7 @@ mod tests {
         TRUNCATED,
         TCP_CONNECTIONS,
         TCP_REFUSED,
+        LISTENER_ERRORS,
         REFUSED,
         FORWARD_FAILURES,
         RUNNING_REVISION,
@@ -120,6 +128,7 @@ mod tests {
         MALFORMED,
         TRUNCATED,
         TCP_REFUSED,
+        LISTENER_ERRORS,
         REFUSED,
         FORWARD_FAILURES,
     ];
