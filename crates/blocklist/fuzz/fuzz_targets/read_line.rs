@@ -53,8 +53,10 @@ fn check(read: Line, reading: Reading) {
     let (name, subtree) = match read {
         Line::Block { name, subtree }
         | Line::Allow { name, subtree }
-        // A cancellation names a rule, so its name is held to the same rules as one.
-        | Line::Cancel { name, subtree } => (name, subtree),
+        // A cancellation names a rule, so its name is held to the same rules as one. Which
+        // side it cancels does not change what the name has to be, so `allow` is ignored
+        // here rather than named.
+        | Line::Cancel { name, subtree, .. } => (name, subtree),
         Line::Ignored | Line::Unsupported(_) | Line::Invalid(_) => return,
     };
 
