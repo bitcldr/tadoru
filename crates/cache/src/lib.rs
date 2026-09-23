@@ -194,15 +194,32 @@ impl NameEntry {
     /// unlikely: there is no pair of writes to order.
     fn put(&mut self, rtype: RecordType, value: Value, ttl: Ttl, expires_at: Instant, tick: u64) {
         // A CNAME excludes every other type at the same name (RFC 1034
-        // section 3.6.2, restated in RFC 2181 section 10.1), so storing one
-        // clears the rest and storing anything else clears the CNAME. Without
-        // that, a name that changed from an address to an alias would keep
-        // answering with the old address until the old entry expired. DNSSEC
-        // lets signatures and denial records sit beside a CNAME; nothing stores
-        // those until phase 07, and this rule is where the exception will go.
+        // section 3.6.2, restated in RFC 2181 section 10.1). So a positive
+        // CNAME set clears everything stored beside it, and every other write
+        // removes a positive CNAME set: records of another type and a NODATA
+        // of one both say the name is not an alias. Without that, a name that
+        // changed either way would answer one type as an alias and another
+        // with what it held before, until the older entry expired. DNSSEC
+        // lets signatures and denial records sit beside a CNAME; nothing
+        // stores those until phase 07, and this rule is where the exception
+        // will go.
+        //
+        // A write displaces what it contradicts, and only that. A NODATA for
+        // the CNAME type contradicts nothing stored beside it, so it displaces
+        // nothing: applying the CNAME rule to it let one query for
+        // (name, CNAME) erase every cached type at the name, an eviction any
+        // client can order with one packet. And a stored NODATA for the CNAME
+        // type agrees with every non-CNAME write, so those leave it in place.
+        // Both found by review.
         if rtype == RecordType::CNAME {
-            self.types.clear();
-        } else {
+            if matches!(value, Value::Positive(_)) {
+                self.types.clear();
+            }
+        } else if self
+            .types
+            .get(&RecordType::CNAME)
+            .is_some_and(|cname| matches!(cname.value, Value::Positive(_)))
+        {
             self.types.remove(&RecordType::CNAME);
         }
 
@@ -1718,6 +1735,70 @@ mod tests {
         cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now);
 
         assert!(cache.get(&key(EXAMPLE), RecordType::CNAME, now).is_none());
+        assert!(cache.get(&key(EXAMPLE), RecordType::A, now).is_some());
+    }
+
+    /// A write displaces what it contradicts. A NODATA for the CNAME type says
+    /// the name is not an alias, which contradicts nothing stored beside it.
+    /// Clearing on it let one query for (name, CNAME) erase every cached type
+    /// at the name, an eviction any client can order with one packet. Found by
+    /// review.
+    #[test]
+    fn a_denied_cname_leaves_the_other_types_alone() {
+        let cache = cache();
+        let now = Instant::now();
+        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 2), now);
+        cache.insert(Generation::INITIAL, mail(EXAMPLE, 300), now);
+        assert!(deny_type(&cache, EXAMPLE, RecordType::CNAME, 300, now));
+
+        let hit = cache
+            .get(&key(EXAMPLE), RecordType::A, now)
+            .expect("the denial evicted the addresses");
+        assert!(matches!(hit.value, Value::Positive(_)));
+        assert!(cache.get(&key(EXAMPLE), RecordType::MX, now).is_some());
+        let denied = cache
+            .get(&key(EXAMPLE), RecordType::CNAME, now)
+            .expect("the denial itself");
+        assert!(matches!(denied.value, Value::NoRecordsOfThisType(_)));
+    }
+
+    /// A NODATA for another type also says the name is not an alias, because a
+    /// denial is stated past the end of any alias chain (RFC 2308 section 1).
+    /// So it removes a cached CNAME the way records of another type do. Two
+    /// honest answers across a zone change can otherwise leave both stored,
+    /// and the cache then answers one type as an alias while it denies
+    /// another. Found by review.
+    #[test]
+    fn a_denied_type_removes_a_cached_alias() {
+        let cache = cache();
+        let now = Instant::now();
+        cache.insert(Generation::INITIAL, alias(EXAMPLE, 300), now);
+        assert!(deny_type(&cache, EXAMPLE, RecordType::A, 300, now));
+
+        assert!(
+            cache.get(&key(EXAMPLE), RecordType::CNAME, now).is_none(),
+            "the alias outlived the denial that contradicts it"
+        );
+        let denied = cache
+            .get(&key(EXAMPLE), RecordType::A, now)
+            .expect("the denial itself");
+        assert!(matches!(denied.value, Value::NoRecordsOfThisType(_)));
+    }
+
+    /// Records of another type and a NODATA for the CNAME type agree: the name
+    /// is not an alias. Storing the records keeps the denial, because a write
+    /// displaces only what it contradicts. Found by review.
+    #[test]
+    fn a_record_leaves_a_denied_cname_in_place() {
+        let cache = cache();
+        let now = Instant::now();
+        assert!(deny_type(&cache, EXAMPLE, RecordType::CNAME, 300, now));
+        cache.insert(Generation::INITIAL, addresses(EXAMPLE, 300, 1), now);
+
+        let denied = cache
+            .get(&key(EXAMPLE), RecordType::CNAME, now)
+            .expect("the addresses evicted the denial they agree with");
+        assert!(matches!(denied.value, Value::NoRecordsOfThisType(_)));
         assert!(cache.get(&key(EXAMPLE), RecordType::A, now).is_some());
     }
 

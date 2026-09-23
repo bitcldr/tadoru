@@ -122,15 +122,29 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
         }
 
         // Otherwise the chain goes on, through the one alias it is allowed.
-        //
-        // Two aliases at one name is a reply the DNS does not allow. Which of
-        // them the chain follows would be a guess, and a cache that guessed
-        // would serve both to whoever asked for the alias next.
-        let [alias] = aliases[..] else {
-            return denied(reply, question, &wanted, sets);
+        let alias = match aliases[..] {
+            // No alias and nothing of the type asked for. The chain ended here,
+            // and a denial is what such a reply carries.
+            [] => return denied(reply, question, &wanted, sets),
+            [alias] => alias,
+            // Two aliases at one name is a reply the DNS does not allow. Which of
+            // them the chain follows would be a guess, and a cache that guessed
+            // would serve both to whoever asked for the alias next.
+            //
+            // Reading it as a denial is a guess as well, and that is what this
+            // branch did. It manufactured a NODATA, or an NXDOMAIN, for a
+            // question the reply never answered. The denial then displaced the
+            // alias this server already held for the name, because a denial of
+            // one type says the name is not an alias. So one malformed reply
+            // emptied a name. Nothing from such a reply is kept, which is the
+            // position the guard above takes for the other malformed shape.
+            // Review found it.
+            _ => return Cacheable::default(),
         };
+        // A record of type CNAME whose rdata is not one. Reading that as a
+        // denial is the same guess, so the same answer: nothing is kept.
         let RData::Cname(target) = &alias.rdata else {
-            return denied(reply, question, &wanted, sets);
+            return Cacheable::default();
         };
 
         // A name that points at itself is a loop, and a chain that returns to a
@@ -625,6 +639,53 @@ mod tests {
         assert_eq!(kept.sets.len(), 1, "the alias itself is worth keeping");
         let denial = kept.denial.expect("a denial");
         assert_eq!(denial.name, name(CDN), "the denial named the alias");
+    }
+
+    /// Two aliases at one name is a reply the DNS does not allow, and it is not a
+    /// denial either. This branch used to read one as a NODATA for the type that
+    /// was asked for. That denial says the name is not an alias, so the cache
+    /// dropped the alias it held for the name: one malformed reply emptied it.
+    /// Found by review.
+    #[test]
+    fn two_aliases_at_one_name_are_not_a_denial() {
+        let asked = question(WWW, RecordType::A);
+        let mut answered = reply(&asked, vec![alias(WWW, CDN), alias(WWW, BANK)]);
+        answered.authorities.push(soa(3_600, 300));
+
+        let kept = cacheable(&answered, &asked);
+        assert!(kept.denial.is_none(), "a malformed reply became a denial");
+        assert!(kept.sets.is_empty(), "nothing from such a reply is kept");
+    }
+
+    /// The same shape with NXDOMAIN, which denies every type rather than one. It
+    /// cleared every cached type at the name.
+    #[test]
+    fn two_aliases_with_nxdomain_are_not_a_denial_either() {
+        let asked = question(WWW, RecordType::A);
+        let mut answered = reply(&asked, vec![alias(WWW, CDN), alias(WWW, BANK)]);
+        answered.set_rcode(Rcode::NXDOMAIN);
+        answered.authorities.push(soa(3_600, 300));
+
+        let kept = cacheable(&answered, &asked);
+        assert!(kept.denial.is_none(), "a malformed reply became a denial");
+        assert!(kept.sets.is_empty(), "nothing from such a reply is kept");
+    }
+
+    /// Two aliases further down a chain are the same reply, and the links the
+    /// chain already walked go with it. Keeping them would leave the cache
+    /// holding half of a reply this server refused to read.
+    #[test]
+    fn two_aliases_past_the_first_link_drop_the_whole_reply() {
+        let asked = question(WWW, RecordType::A);
+        let mut answered = reply(
+            &asked,
+            vec![alias(WWW, CDN), alias(CDN, BANK), alias(CDN, WWW)],
+        );
+        answered.authorities.push(soa(3_600, 300));
+
+        let kept = cacheable(&answered, &asked);
+        assert!(kept.denial.is_none(), "a malformed reply became a denial");
+        assert!(kept.sets.is_empty(), "the first link outlived the reply");
     }
 
     /// A positive answer carries no denial, whatever its authority section

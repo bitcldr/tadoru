@@ -133,6 +133,15 @@ This is how Technitium does it. Its cached negative is a record whose payload
 keeps the response code, the answer section, and the authority section together,
 so a hit reconstructs the reply rather than inventing one.
 
+A chain that cannot be followed ends nowhere, so it carries no denial either. Two
+aliases at one name is a reply the DNS does not allow. `02-l1-cache.md` already
+refuses its records rather than guess which of them to follow. The denial half of
+the same reply was still read. It was read at the queried name, rather than at an
+end the chain never reached. That manufactured a NODATA, or an NXDOMAIN, for a
+question the reply never answered. The denial then displaced the alias this server
+held for that name, so one malformed reply emptied it. Nothing from such a reply
+is kept now. Review found it.
+
 ### NXDOMAIN covers every type, and one entry per name gives that for free
 
 An NXDOMAIN says the name does not exist at all, so it answers a later question
@@ -197,9 +206,14 @@ touch one value:
 
 - An NXDOMAIN clears every entry in `types`. The name has ceased to exist.
 - A positive or NODATA answer clears `denial`. The name exists after all.
-- A CNAME clears every other type, and any other type clears a CNAME. RFC 1034
-  section 3.6.2 says a name with a CNAME has no other data, so keeping both
-  would let one lookup say alias and another say address.
+- A positive CNAME clears every other type, and every other write removes a
+  positive CNAME. Records of another type and a NODATA of one both say the
+  name is not an alias. RFC 1034 section 3.6.2 says a name with a CNAME holds no
+  other data. Keeping both lets one lookup say alias and another say address.
+  A denial of the CNAME type contradicts nothing stored beside it, so
+  it displaces nothing. A write that agrees with it leaves it in place. The
+  first build applied the CNAME rule to that denial as well. One packet from any
+  client then emptied the cache for a name of its choosing. Found by review.
 
 This also removes the second lookup the earlier draft described, and the
 insertion timestamp it needed. The cost is that the shard is chosen by name, so
@@ -286,6 +300,10 @@ outage is a query every 60 seconds per name, forever.
       for, and an SOA in the authority section.
 - [x] Lifetime from the smaller of the SOA TTL and the SOA MINIMUM field.
 - [x] Refuse to cache a negative answer with no SOA in the authority section.
+- [x] Refuse to read a denial out of a reply whose chain cannot be followed. Two
+      aliases at one name is a reply the DNS does not allow, so neither half of it
+      is kept. Reading one as a denial named the queried name, and that denial
+      then displaced the alias the cache held for it.
 - [x] Cap the negative lifetime. It goes through the same clamp as a positive
       answer, so an operator's ceiling applies to both. A separate negative cap
       waits for the configuration file in phase 03; this file's 15 minute
