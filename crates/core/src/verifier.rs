@@ -82,7 +82,15 @@ pub fn verify_password(password: &Secret, verifier: &str) -> Result<bool, Verifi
 /// row holding a verifier nobody can present answers "yes" to that question by existing,
 /// and the answer is wrong: nobody can log in with it. Found by review.
 pub fn verifier_is_usable(verifier: &str) -> bool {
-    PasswordHash::new(verifier).is_ok()
+    let Ok(parsed) = PasswordHash::new(verifier) else {
+        return false;
+    };
+    // And the algorithm is one this build can check a password against. The syntax
+    // alone said yes to a verifier some other program wrote, such as `$scrypt$...`,
+    // which parses here and then fails every login. That is the lockout this
+    // function exists to prevent, arriving through the function itself. Found by
+    // review.
+    argon2::Algorithm::try_from(parsed.algorithm.as_str()).is_ok()
 }
 
 /// A token, as the string that is stored for it.
@@ -196,6 +204,27 @@ mod tests {
         assert!(verifier.contains("$m=19456,t=2,p=1$"), "{verifier}");
         // And the password itself is nowhere in it.
         assert!(!verifier.contains("passphrase"));
+    }
+
+    /// Usable means a password can really be checked against it, not that it looks
+    /// like a hash. A verifier some other program wrote parses as PHC and then fails
+    /// every login, which is the lockout this question exists to prevent. Found by
+    /// review.
+    #[test]
+    fn only_a_verifier_this_build_can_check_is_usable() {
+        assert!(verifier_is_usable(
+            &hash_password(&Secret::new("a long enough passphrase")).unwrap()
+        ));
+        assert!(!verifier_is_usable("not a PHC string"));
+        assert!(!verifier_is_usable(""));
+
+        // Well formed, and for an algorithm this build has no code for.
+        let elsewhere = "$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CmdRSCdEBsjjJxD+iCs5E";
+        assert!(
+            PasswordHash::new(elsewhere).is_ok(),
+            "the case is a verifier that parses"
+        );
+        assert!(!verifier_is_usable(elsewhere));
     }
 
     /// A verifier this build cannot read is an error and not a wrong password.

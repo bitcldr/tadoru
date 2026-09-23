@@ -28,8 +28,8 @@ pub mod owner;
 pub mod telemetry;
 
 pub use auth::{
-    Account, AccountChange, Actor, AuthStore, Change, Changed, Removed, Replaced, Session, Token,
-    TokenKind,
+    Account, AccountChange, Actor, AuthStore, Change, Changed, Removed, Replaced, Session, SetUp,
+    Token, TokenKind,
 };
 pub use control::{
     ControlStore, MAX_AUDIT_ROWS, MAX_GENERATION_BYTES, MAX_TEXT, Outcome, Recorded,
