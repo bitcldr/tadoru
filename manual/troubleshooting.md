@@ -222,6 +222,13 @@ The line names two settings, and the second one is yours. Every refusal from thi
 way, because the stage reports against the config root and the check inside it reports against the
 file. The `api_listen` refusal looks the same.
 
+`forwarders` goes through the same check, and its refusal names the entry as `forwarders[0]`.
+An entry there that is this server is worse than one on a forward. Every name no zone holds
+goes to that list.
+
+Neither list takes `0.0.0.0`, `::` or a port of zero. Those are refused at the file rather
+than at the change, because they are wrong on any machine.
+
 The address and the port are both compared, so `127.0.0.1:53` and `127.0.0.1:5300` are two
 endpoints and only one of them is this server. Two spellings of one endpoint are caught as well: an
 IPv4 address written as an IPv6 one reaches the same socket, and a scope id does not change which

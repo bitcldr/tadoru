@@ -63,8 +63,11 @@ pub struct Node {
 pub struct Server {
     /// Where to send a question this server cannot answer. An address with a port after
     /// it, or without one to default to 53. A name is refused, because resolving one
-    /// needs the resolver this list configures. Empty by default, which answers
-    /// NXDOMAIN for every name this server does not hold.
+    /// needs the resolver this list configures. A wildcard address and a port of zero
+    /// are refused as well: neither is somewhere to send a query, and a wildcard means
+    /// this machine. An entry that is one of this machine's own listening addresses is
+    /// refused as the change is applied. Empty by default, which answers NXDOMAIN for
+    /// every name this server does not hold.
     pub forwarders: Option<Vec<String>>,
     /// How long one resolution takes at most, across every attempt, in milliseconds.
     /// 100 to 10000, and 3000 by default.
@@ -146,7 +149,9 @@ pub struct Forward {
     /// that is what `forwarders` already means, and so are `localhost` and `invalid`.
     pub suffix: Option<String>,
     /// Where to send a query for a name inside the suffix. An address with a port after it, or
-    /// without one to default to 53. 8 at most, and one is required.
+    /// without one to default to 53. 8 at most, and one is required. A wildcard address and a
+    /// port of zero are refused, and so is one of this machine's own listening addresses, which
+    /// is a query that comes back here and waits for itself.
     pub to: Option<Vec<String>>,
     /// Whether this suffix is validated: `validate`, which is the default, or `insecure` for a
     /// local zone with no chain to the root. A validating resolver treats unsigned data from a
