@@ -116,6 +116,30 @@ fn run(dir: &Path, runtime: &Path, arguments: &[&str]) -> (bool, String) {
     (output.status.success(), said)
 }
 
+/// A damaged `bootstrap.toml` does not stop the health check.
+///
+/// A supervisor runs `health` against a server that is answering. A refusal there restarts a
+/// working server, and the restart reads the same file, so a typo in it became an outage. The
+/// command says it could not read the file and looks for the socket anyway. Found by review.
+#[test]
+fn health_answers_with_a_damaged_bootstrap_file() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (config, runtime) = roots(dir.path());
+    let _server = start(dir.path(), &runtime);
+
+    let (ok, said) = run(dir.path(), &runtime, &["health"]);
+    assert!(ok, "{said}");
+
+    std::fs::write(config.join("bootstrap.toml"), "state_dir = [not toml\n")
+        .expect("the file this test damages");
+    let (ok, said) = run(dir.path(), &runtime, &["health"]);
+    assert!(ok, "a damaged bootstrap.toml stopped the check: {said}");
+    assert!(
+        said.contains("bootstrap.toml"),
+        "{said} says nothing about the file it could not read"
+    );
+}
+
 /// `apply` reaches a running server, and says which revision the change became.
 #[test]
 fn apply_lands_while_the_server_runs() {

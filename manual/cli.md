@@ -399,6 +399,12 @@ It says nothing about whether a client can reach your DNS port. A published port
 or a listener on an address nobody routes to, both leave this answering zero. Use `dig` against
 the address a client uses for that.
 
+A `bootstrap.toml` this command cannot read does not stop it. That file names the runtime
+directory, and a refusal here restarts a server that was answering. So the command writes two
+lines about the file and asks a socket under the flags and the built-in defaults instead. The
+second line names that directory. Read it where you run two servers on one machine: the socket
+it names belongs to whichever server put it there.
+
 Two things in the answer do not make it fail. A change that was refused in the past stays in
 the answer after the server recovers. A check that failed on it calls a server unhealthy for
 ever, because of one bad edit. A blocklist serving no rules is the other, because the server keeps
