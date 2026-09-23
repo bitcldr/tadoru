@@ -376,8 +376,10 @@ the person who can fix it.
 - [ ] `lame_interval_minutes` and `hedge` in `server.toml`, with a floor of thirty on the
       first, and rows in `manual/configuration.md`.
 - [ ] The three counters, and the lame answer in `manual/troubleshooting.md`.
-- [ ] `docs/00-project/03-rfc-index.md`: rows for RFC 4697 and RFC 4074, and RFC 9520 updated
-      for the part this delivers.
+- [x] `docs/00-project/03-rfc-index.md`: rows for RFC 4697 and RFC 4074. Both landed with this
+      file, and the task stayed unticked. Found by review.
+- [ ] `docs/00-project/03-rfc-index.md`: RFC 9520 credited for the part this file delivers. Its
+      row reads `partial` for phase 02's failure caching already, so this waits for the code.
 
 ## Testing
 

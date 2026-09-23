@@ -1071,9 +1071,15 @@ Decided 2026-09-19, with the size limit of the pattern rules.
     pattern. Common origin is what the check does not prove: parts of three revisions whose
     positions agree pass, and each rule there still reads its own pattern.
 
-## ADR-035: The platform grants the port, and a container names its listener with one setting
+## ADR-035: The platform grants the port, and no setting turns on a wildcard listener
 
 Decided 2026-09-20, with the packaging of phase 04.
+
+- **The heading was wrong until 2026-09-23.** It read "and a container names its listener with one
+  setting". That is the draft this decision reversed. Point 3 refuses the setting, and point 5 leaves
+  the container's listener open. A heading is what a reader meets in a list of decisions, so that was
+  the worst place for it. The rest of the entry is unchanged, as an ADR log has to be. Found by
+  review.
 
 - **Context:** port 53 is privileged, and phase 04's exit criterion said the binary drops
   privileges after binding it. Writing the unit showed that criterion is the wrong shape. Dropping
@@ -1150,3 +1156,35 @@ Decided 2026-09-20, after the image was run rather than only written.
     65532. Nothing ships such an arrangement.
   - ADR-025's peer-credential check is untouched. Which uid can call is the same question wherever
     the socket lives.
+
+## ADR-037: Randomness and a fast checksum are foundation dependencies (extends ADR-001)
+
+Decided 2026-09-23, from a reading of the whole repository against its own decisions.
+
+- **Context:** ADR-001 names the crypto primitives as "ring/RustCrypto only", and two crates outside
+  that sentence arrived in phase 02. `rand` makes a transaction identifier and a
+  source port that an attacker cannot guess, which RFC 5452 section 9.2 asks for. `blake3` is the
+  checksum on each file in a backup archive. Review read the sentence and the manifest together and
+  found they disagree. Neither crate arrived by accident, and each is justified where it is declared,
+  so the record is what was missing.
+- **Decision:** the foundation list holds these and nothing else.
+  - tokio, rustls, quinn, hyper and h3, for the runtime and the encrypted transports.
+  - axum for the management API, and nothing of it on the DNS path.
+  - ring and RustCrypto for cryptography.
+  - rustix for the filesystem calls `std` does not expose (ADR-030).
+  - `rand` for a value an attacker must not be able to guess.
+  - `blake3` for a checksum that is not a promise to anybody.
+
+  Protocol logic is still always hand-rolled, which is the part of ADR-001 that matters most.
+- **Why `rand` rather than a RustCrypto generator:** the values it makes are identifiers and ports
+  rather than keys. `rand` takes its bytes from the operating system for exactly this use. A wrapper
+  of our own over `getrandom` is code with no reader.
+- **Why `blake3` rather than SHA-256:** a backup reaches several gigabytes. The hash is there to
+  catch a truncated or swapped file rather than to resist a forger. The archive's secrets are
+  encrypted separately, with RustCrypto. SHA-256 stays where a hash is a promise to somebody else: a
+  configuration generation and a token.
+- **Consequences:**
+  - A new dependency that is neither protocol logic nor one of these needs an ADR of its own. That
+    is the rule this entry exists to restate rather than to weaken.
+  - The two crates keep the comment in `Cargo.toml` that says what each is for, because a reader
+    meets the manifest before the decisions.
