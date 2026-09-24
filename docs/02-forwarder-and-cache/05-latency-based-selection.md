@@ -34,6 +34,26 @@ There is no RFC here either. These are our rules.
   that did not answer at all look faster than one that did. Found by review.
 - A discarded reply, the mismatches from `01-upstream-client.md`, is not a
   sample. It says nothing about the upstream's speed.
+- A reply carrying a failure code is a sample at the timeout value, the same as a
+  timeout. SERVFAIL, REFUSED, NOTIMP and FORMERR are the upstream saying it cannot
+  answer, and answering that takes no time. An upstream that refuses in a millisecond
+  otherwise holds the best measurement on the table. It then takes the first attempt
+  of every resolution, ahead of one that answers in twenty. The explore share is what
+  gives it another chance. Found by review.
+- Two costs of that come with it, and both are accepted rather than unnoticed. A zone
+  whose answer is a real SERVFAIL, such as one that fails validation upstream, demotes
+  every upstream that answers about it. They are demoted together, so which one is
+  fastest does not change. And an upstream asked twice in one resolution is sampled
+  twice, which a timeout already was. Review named both.
+- Not sampling such a reply at all is the other option, and it is worse. `choose`
+  prefers an upstream with no sample over every measured one. So that one buys an upstream
+  which only ever fails a permanent place at the front.
+- Neither a timeout nor a failure code reaches the latency histogram. There is no
+  measurement in either, and a REFUSED that arrived at once is not a ten second answer.
+  The difference between the query counter and the histogram's count says how many
+  attempts nobody answered, which the metrics task below promises. Review
+  found the synthetic value going into the histogram, which made that difference always
+  zero.
 
 ### How it is summarized
 

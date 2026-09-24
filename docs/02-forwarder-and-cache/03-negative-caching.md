@@ -48,6 +48,20 @@ Source: [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 5.
 - RFC 2308 section 5 says a negative answer with no SOA record **should not** be
   cached. We treat that as a rule and do not cache it: there is nothing to say
   how long it is good for, and inventing a lifetime is inventing an answer.
+- The SOA record has to be one that can be the zone's, which RFC 2308 section 3 asks
+  for. The zone of a denied name is that name or one above it. An SOA owned by anything
+  else is a record about another zone. Reading any SOA let an upstream set this lifetime
+  from a zone nobody asked about. It also put that zone's record in the answer a client
+  reads. Found by review.
+- An NXDOMAIN needs the zone **above** the name. An SOA owned by the denied name says
+  that name is a zone apex, and an apex exists, so such an answer contradicts itself. A
+  NODATA is the opposite case. The apex of a zone with no record of one type is ordinary,
+  and its own SOA is the right one. Review found the first version of this rule taking
+  either for both.
+- What this cannot do is prove which zone. The root is above every name, so an SOA owned
+  by the root passes for any denial. Nothing in this phase holds the delegation chain that
+  says otherwise. Phase 07 proves a denial rather than believing it. Until
+  then this refuses what cannot be the zone rather than proving what is.
 - A cap applies, as it does for positive answers. RFC 2308 section 5 suggests
   one to three hours; ours is configuration with a default of 15 minutes,
   because a name that did not exist an hour ago often exists now.
