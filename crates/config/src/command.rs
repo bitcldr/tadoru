@@ -1238,7 +1238,39 @@ fn collect_into(
                 ),
             ));
         }
-        *total = total.saturating_add(metadata.len());
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        // Opened without following a link, and judged by the descriptor rather than by the
+        // name. A stat and then an open by path are two looks at a name that can change
+        // between them: a regular file at the first look and a symbolic link at the second is
+        // a read of a file outside this root, and a pipe is a read that never ends. ADR-030
+        // built the same guarantee for a `path` source, and review asked for it here.
+        let opened = open_without_following(&path)?;
+        let held = opened
+            .metadata()
+            .map_err(|error| ConfigError::unreadable(&path, &error))?;
+        if !held.is_file() {
+            return Err(ConfigError::invalid(
+                &path,
+                "configuration",
+                "is not a regular file",
+            ));
+        }
+        if held.len() > MAX_FILE_BYTES {
+            return Err(ConfigError::invalid(
+                &path,
+                "configuration",
+                format!(
+                    "is {} bytes, and one configuration file holds {MAX_FILE_BYTES}",
+                    held.len()
+                ),
+            ));
+        }
+        // The total from the same descriptor as the file's own bound. It read the earlier stat's
+        // size, so the two disagreed about a file that changed between the look and the open.
+        // Found by review.
+        *total = total.saturating_add(held.len());
         if *total > MAX_TOTAL_BYTES {
             return Err(ConfigError::invalid(
                 root,
@@ -1246,16 +1278,43 @@ fn collect_into(
                 format!("is larger than {MAX_TOTAL_BYTES} bytes in total"),
             ));
         }
-
-        let Ok(relative) = path.strip_prefix(root) else {
-            continue;
-        };
         // Bounded as it reads, not only by the size above. A file that grows between the two
         // is the race that makes a metadata check on its own a suggestion.
-        let contents = read_bounded(&path, MAX_FILE_BYTES)?;
+        let contents = read_open(opened, &path, MAX_FILE_BYTES)?;
         files.insert(relative.to_path_buf(), (contents, scope_of(relative)));
     }
     Ok(())
+}
+
+/// One file inside the config root, opened without following a link at the last step.
+///
+/// `O_NOFOLLOW` refuses the swap a walk cannot otherwise see: the entry said regular file, and
+/// the open would follow whatever the name points at now. The directories above it are ones this
+/// server made, and a swap of one of those between the `read_dir` and this open is the narrower
+/// race ADR-030's own walk closes with one descriptor per step. This walk holds the state root's
+/// lock while it runs, so the writer it would be racing is a second one nobody should have.
+#[cfg(unix)]
+fn open_without_following(path: &std::path::Path) -> Result<std::fs::File, ConfigError> {
+    use rustix::fs::{Mode, OFlags};
+
+    // `O_NONBLOCK` as well, because the kind is read from the descriptor and an open has to
+    // happen first. A regular file that became a pipe between the entry and this call would
+    // otherwise wait here for a writer, holding the one lock there is, and the check below would
+    // never run. The flag does nothing to a regular file. Found by review.
+    rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map(std::fs::File::from)
+    .map_err(|error| ConfigError::unreadable(path, &std::io::Error::from(error)))
+}
+
+/// Where the flag does not exist. Nothing ships on such a platform, and a development build
+/// there reads the file the ordinary way.
+#[cfg(not(unix))]
+fn open_without_following(path: &std::path::Path) -> Result<std::fs::File, ConfigError> {
+    std::fs::File::open(path).map_err(|error| ConfigError::unreadable(path, &error))
 }
 
 /// One file, refused past `limit` rather than read past it.
@@ -1263,9 +1322,18 @@ fn collect_into(
 /// One byte more than the limit is read, so a file exactly at the limit is accepted and one
 /// over it is refused with the difference known.
 pub(crate) fn read_bounded(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, ConfigError> {
+    let file = std::fs::File::open(path).map_err(|error| ConfigError::unreadable(path, &error))?;
+    read_open(file, path, limit)
+}
+
+/// The same, from a descriptor somebody already opened.
+fn read_open(
+    file: std::fs::File,
+    path: &std::path::Path,
+    limit: u64,
+) -> Result<Vec<u8>, ConfigError> {
     use std::io::Read as _;
 
-    let file = std::fs::File::open(path).map_err(|error| ConfigError::unreadable(path, &error))?;
     let mut contents = Vec::new();
     file.take(limit.saturating_add(1))
         .read_to_end(&mut contents)
@@ -3978,6 +4046,36 @@ mod tests {
             .submit(command("c1", replace("server.toml", "# mine\n")), 100)
             .expect_err("there is a link in the config root");
         assert!(error.to_string().contains("symbolic link"), "{error}");
+    }
+
+    /// A file the walk reads is opened without following a link.
+    ///
+    /// The entry said regular file and the open used to follow the name, so a link that arrived
+    /// between the two was read from wherever it pointed. `O_NOFOLLOW` closes that, which is
+    /// ADR-030's guarantee for a `path` source brought here. Found by review.
+    ///
+    /// The race itself cannot be written as a test without a second writer inside the lock, so
+    /// this proves the flag rather than the window: a link the walk reaches is refused whichever
+    /// check gets to it, and a file beside it still reads.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_opened_without_following_a_link() {
+        let (dir, _manager) = manager();
+        let config = dir.path().join("config");
+        std::fs::write(dir.path().join("outside.toml"), "# outside\n").unwrap();
+        let linked = config.join("linked.toml");
+        std::os::unix::fs::symlink(dir.path().join("outside.toml"), &linked).unwrap();
+
+        let refused = super::open_without_following(&linked)
+            .expect_err("a link is not a file this walk reads");
+        assert!(refused.to_string().contains("linked.toml"), "{refused}");
+
+        // The real file beside it opens and reads.
+        let plain = config.join("server.toml");
+        std::fs::write(&plain, "# mine\n").unwrap();
+        let file = super::open_without_following(&plain).expect("a plain file");
+        let bytes = super::read_open(file, &plain, 64).expect("it reads");
+        assert_eq!(bytes, b"# mine\n");
     }
 
     /// Two threads submitting at once produce two revisions, one after the

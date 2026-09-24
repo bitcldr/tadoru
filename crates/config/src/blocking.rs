@@ -280,6 +280,15 @@ pub const ANSWER_TTL_SECONDS: u32 = 2;
 ///
 /// A day. Past that an answer outlives most reasons somebody had for it, and unblocking a name stops
 /// meaning anything for the clients that hold one.
+/// The most a source url holds.
+///
+/// Every browser and server in the world stops somewhere near this, and a published blocklist url
+/// is about a hundred bytes. The number that matters is the one above it: the compiled artifact
+/// reads a text field of 4096 bytes at most, so a url this file accepts is a url that file can
+/// hold. Review found the two bounds able to disagree, which turns a long url into a cache
+/// nothing can load.
+const MAX_URL: usize = 2048;
+
 const MAX_ANSWER_TTL_SECONDS: u32 = 86_400;
 
 /// The longest interval a file can ask for, in hours.
@@ -1260,6 +1269,29 @@ fn url_of(url: &str, file: &Path, id: &SourceId) -> Result<String, ConfigError> 
             file,
             "url",
             format!("{id} names a url holding a space or a control character"),
+        ));
+    }
+    // Printable ASCII, and bounded. A URI is ASCII (RFC 3986 section 2), so a name in another
+    // script is written percent-encoded and a raw one is a URL the request builder refuses
+    // later. The bound is what keeps a URL this file accepts inside what the compiled artifact
+    // holds, so a long one cannot become a cache that nothing can load. Review found both.
+    if !text.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(ConfigError::invalid(
+            file,
+            "url",
+            format!(
+                "{id} names a url holding a byte that is not printable ASCII. A name in another                  script goes in percent-encoded"
+            ),
+        ));
+    }
+    if text.len() > MAX_URL {
+        return Err(ConfigError::invalid(
+            file,
+            "url",
+            format!(
+                "{id} names a url of {} bytes, and one holds {MAX_URL}",
+                text.len()
+            ),
         ));
     }
 

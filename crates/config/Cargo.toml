@@ -39,6 +39,10 @@ notify.workspace = true
 # without a lock, and a `watch` channel that says a new revision exists.
 arc-swap.workspace = true
 tokio = { workspace = true, features = ["sync"] }
+# The open `std` does not offer: `O_NOFOLLOW`, so reading a configuration file cannot follow a
+# link that arrived between the directory entry and the open (ADR-030). A safe wrapper, so
+# `unsafe_code = deny` stands.
+rustix.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
