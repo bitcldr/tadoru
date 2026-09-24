@@ -103,6 +103,54 @@ The rule that works follows the chain the upstream itself returned:
 A chain the upstream did not return cannot extend the set of names we accept, so
 volunteering `bank.example` still fails.
 
+The client reads the same answer section, which it did not used to. A record dropped on the way
+into the cache travelled to whoever asked. A stub that caches more than its own question then
+caches it, so the poisoning attempt fails here and lands there. The answer section a client reads
+holds the records of the names the chain reached, and no others. Found by review.
+
+Four shapes stay, which is the list above read record by record:
+
+- The records of the type asked for, at the name the chain reached.
+- The alias at each name the walk left, where its target is the next name the walk read.
+- A DNAME the answer explains, and the signature over it.
+- Every record at a name the walk read, where the question asks for any type.
+
+The type asked for is tested first, so a question for a DNAME or for a signature is answered with
+one. The two rules below are about a record that came beside the answer.
+
+A DNAME is tested rather than trusted. RFC 6672 section 3.2 sends the DNAME and the alias it
+synthesizes together, and the query path reads the rewrite out of the payload. So the pair has to
+agree. The rewrite of a name the walk read is the target of the alias at that name. RFC 6672
+section 5.3.1 has a client act on a DNAME with no alias beside it, which moves every name under the
+owner. An upstream that adds one to an answer the chain already explains gets that rewrite to the
+client, and this drops the record instead. Each DNAME is read on its own payload rather than on its
+owner, because an answer can carry two of them at one name.
+
+A signature travels with the record set it covers and with nothing else. The first field of the
+payload holds the type it covers (RFC 4034 section 3.1). So a signature of a set this took out goes
+with that set. The answer has to hold that set as well, because a signature of a set that is not
+there covers nothing. A request without the DO bit gets no signature at all, because RFC 4035 section 3.2.1
+sends them to nobody else. That bit is no way past the rule either. It says the client accepts
+DNSSEC records rather than that it validates them (RFC 3225 section 3).
+
+A question for an alias keeps the queried name alone, and the chain that alias starts is not
+followed (RFC 1034 section 4.3.2).
+
+Two shapes keep the whole answer section. A chain that did not end cleanly is one, because a scrub
+against a set of names that stops early takes the last record out.
+`04-blocking-and-first-deploy/08-cname-cloaking.md` carries the refusal such an answer earns. A
+question in every class is the other. The walk matches the class of a record against the question's,
+so it reads no chain at all.
+
+The authority and the additional sections travel as they arrived. An SOA belongs to a zone above
+the name, and an address for a mail exchange belongs to a name nobody asked for. So "the chain
+reached it" is the wrong question about them. Neither section is cached.
+
+The scrub runs after the rebinding check of
+`04-blocking-and-first-deploy/11-first-deploy-safety.md`, not before it. That check reads every
+record, and a volunteered private address is what says an upstream is hostile. A refusal for the
+whole answer is worth more than a quiet drop of the record that earned it.
+
 ## Design
 
 Crate: `cache`. It depends on `core` for the key type and on `dns-proto` for
@@ -552,6 +600,18 @@ needs a reason from a measurement.
       criterion. Twenty thousand junk names against a working set of a hundred:
       all hundred survive, and with admission removed the flood takes ninety
       four of them.
+- [x] The client reads the answer section the cache keeps, record for record.
+      `pipeline::without_volunteered` holds the rule, and it runs after the
+      rebinding check so that check still reads every record. Four shapes stay.
+      The records of the type asked for at the name the chain reached, and the
+      alias at each name the walk left. A DNAME the answer explains stays as
+      well, with the signature over it. A question for any type keeps every
+      record at a name the walk read. A signature travels with the set its
+      payload names. A chain that did not end cleanly is left alone,
+      and `04-blocking-and-first-deploy/08-cname-cloaking.md` carries the refusal
+      such an answer earns. A question in every class is left alone as well.
+      Found by review, which then found a DNAME nobody tested, a second DNAME at
+      one owner, and the DO bit standing in for validation.
 
 ## Testing
 
@@ -561,6 +621,11 @@ needs a reason from a measurement.
   because its rule threw the address away.
 - **A volunteered record is still refused.** A reply to `example.com` that also
   carries `bank.example A` stores the first and not the second.
+- **The client gets the same answer section.** That reply reaches the client with
+  the first record and not the second, and a TXT record beside the address does
+  not travel either. A DNAME travels only beside the alias it implies, and a
+  second DNAME at that owner does not. A signature travels with the set its
+  payload names, and only to a request that asked for one.
 - **The bound is the test that matters.** Insert a million distinct names and
   assert the process stays inside the configured limit. Assert the count of
   entries with the size, because a bound that holds only for small entries is
