@@ -1086,6 +1086,15 @@ impl TelemetryStore {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
         )
         .map_err(|error| StoreError::unopenable(&self.path, &error))?;
+        // The same wait every other connection takes (`open.rs`). A reader of a WAL
+        // database blocks for the moment a writer truncates the log, and without this
+        // it answers `database is locked` instead: a 500 from a route that had nothing
+        // wrong with it. This connection is opened by hand rather than through `open`,
+        // because it is read-only and runs no migration, so the pragma has to be set
+        // here as well. Found by review.
+        connection
+            .busy_timeout(crate::open::BUSY_TIMEOUT)
+            .map_err(|error| StoreError::unopenable(&self.path, &error))?;
         Ok(Reader { connection })
     }
 }
@@ -1093,6 +1102,20 @@ impl TelemetryStore {
 /// A read-only view of the query log.
 pub struct Reader {
     connection: Connection,
+}
+
+impl Reader {
+    /// How long this connection waits for a writer, in milliseconds.
+    ///
+    /// For the test that holds it to the one every other connection takes. A reader with no
+    /// wait answers `database is locked` for the moment a writer truncates the write-ahead
+    /// log, which is a 500 from a route that had nothing wrong with it. Found by review.
+    #[cfg(test)]
+    fn wait_ms(&self) -> i64 {
+        self.connection
+            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+            .unwrap_or(0)
+    }
 }
 
 /// What a range query answered, and whether it is the whole answer.
@@ -3334,6 +3357,13 @@ mod tests {
         telemetry.store.fold_now(&telemetry.log).unwrap();
 
         let reader = telemetry.store.reader().unwrap();
+        // The same wait every other connection takes. This one is opened by hand, so the
+        // pragma is set by hand as well and nothing else would say if it stopped being.
+        assert_eq!(
+            reader.wait_ms(),
+            i64::try_from(crate::open::BUSY_TIMEOUT.as_millis()).unwrap_or(i64::MAX),
+            "a reader with no wait answers `database is locked` under a writer"
+        );
         let total = reader.hourly(0, i64::MAX).unwrap()[0].queries;
         let top = reader.top(Top::Domains, 0, i64::MAX, 2).unwrap();
         assert_eq!(top.len(), 3, "{top:?}");

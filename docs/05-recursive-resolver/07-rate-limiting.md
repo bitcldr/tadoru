@@ -318,7 +318,9 @@ that says why.
       read. A count of connections accepted in the window beside it, capped at five times that,
       so churn costs the same budget. One setting sets both.
 - [ ] `rate_bypass` in `node.toml`, 64 entries at most, parsed by `IpNet` like
-      `allow_recursion`.
+      `allow_recursion`. It goes through `check::not_a_mapped_client` with every other list of
+      client rules: an IPv4 entry written as an IPv6 one matches no client, so it reads like a
+      rule and bypasses nobody. Review asked for this list by name.
 - [ ] `rate_queries_per_minute`, `rate_resolutions_per_minute`, `rate_resolutions_in_flight` and
       `rate_connections` in `server.toml`, with zero turning one off, and rows in
       `manual/configuration.md`.

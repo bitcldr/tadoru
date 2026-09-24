@@ -686,7 +686,13 @@ impl AuthStore {
     }
 
     /// What was done to the accounts, newest first.
+    ///
+    /// `limit` is capped at [`crate::MAX_AUDIT_ROWS`], which is the cap the command audit
+    /// already applies for the same reason: a number past `i64` wraps into a negative one
+    /// on the way into SQLite, and `LIMIT -1` is every row. Found by review, which saw
+    /// the cast here without the clamp beside it.
     pub fn account_changes(&self, limit: usize) -> Result<Vec<AccountChange>, StoreError> {
+        let limit = i64::try_from(limit.min(crate::MAX_AUDIT_ROWS)).unwrap_or(i64::MAX);
         let connection = self.locked();
         let mut statement = connection
             .prepare(
@@ -695,7 +701,7 @@ impl AuthStore {
             )
             .map_err(|error| StoreError::failed("reading the account history", &error))?;
         let rows = statement
-            .query_map(params![limit as i64], |row| {
+            .query_map(params![limit], |row| {
                 Ok(AccountChange {
                     at: row.get(0)?,
                     actor: row.get(1)?,
@@ -2731,6 +2737,14 @@ pub(crate) mod tests {
         let history = store.account_changes(10).unwrap();
         let actions: Vec<&str> = history.iter().map(|row| row.action.as_str()).collect();
         assert_eq!(actions, vec!["revoke-token", "token", "create"]);
+
+        // A limit past what `i64` holds is clamped rather than cast. The cast wrapped into a
+        // negative number, and `LIMIT -1` is every row. Found by review.
+        assert_eq!(
+            store.account_changes(usize::MAX).unwrap().len(),
+            actions.len(),
+            "a limit nothing can hold read something else"
+        );
         assert!(
             history
                 .iter()

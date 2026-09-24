@@ -1126,7 +1126,8 @@ fn healthy(roots: &Roots, json: bool) -> Result<String, String> {
         Some(revision) if revision > 0 => {}
         _ => {
             return Err(String::from(
-                "the server is answering and serving no revision, so it holds no configuration                  yet. A start that refused its generation looks like this, and the log says why",
+                "the server is answering and serving no revision, so it holds no configuration \
+                 yet. A start that refused its generation looks like this, and the log says why",
             ));
         }
     }
