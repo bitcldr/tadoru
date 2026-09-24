@@ -11995,14 +11995,23 @@ mod tests {
             assert_eq!(answer_from(&service, &query).await.rcode(), rcode, "{why}");
         }
 
-        // And with no setting both are served, because the prefix is a global one.
-        for text in ["64:ff9b::192.168.1.5", "64:ff9b::203.0.113.5"] {
+        // And with no setting the answers are the same, because the well-known prefix is read
+        // whether or not `rebind_nat64` names it. An address inside it carries an IPv4 address by
+        // definition, and leaving it to the setting let the private one through on a network with
+        // 464XLAT, where the client's own stack translates it. Found by review.
+        for (text, rcode) in [
+            ("64:ff9b::192.168.1.5", Rcode::SERVFAIL),
+            ("64:ff9b::203.0.113.5", Rcode::NOERROR),
+        ] {
             let (upstream, _) =
                 answering_upstream(vec![address6_of("tracker.example.com", text)]).await;
-            let service = housed(ariadne_core::Rebinding::default(), upstream);
+            let service = housed(
+                ariadne_core::Rebinding::new(true, Vec::new(), Vec::new(), Vec::new()),
+                upstream,
+            );
             assert_eq!(
                 answer_from(&service, &query).await.rcode(),
-                Rcode::NOERROR,
+                rcode,
                 "{text} with no setting"
             );
         }
@@ -12068,9 +12077,12 @@ mod tests {
     /// version comparing `rebind_inside` alone.
     #[tokio::test]
     async fn a_nat64_prefix_that_arrives_leaves_the_cache_behind() {
+        // A prefix an operator writes rather than the well-known one, which is read whatever the
+        // setting says: the answer has to be served under the first revision for this to be about
+        // the cache. The address carries `10.0.0.1` under `2001:db8:122::/48`.
         let (upstream, asked) = answering_upstream(vec![address6_of(
             "tracker.example.com",
-            "64:ff9b::192.168.1.5",
+            "2001:db8:122:a00:0:100::",
         )])
         .await;
         let service = service();
@@ -12097,7 +12109,7 @@ mod tests {
                     Vec::new(),
                     Vec::new(),
                     vec![
-                        ariadne_core::IpNet::parse("64:ff9b::/96")
+                        ariadne_core::IpNet::parse("2001:db8:122::/48")
                             .expect("a prefix this test wrote"),
                     ],
                 ),
