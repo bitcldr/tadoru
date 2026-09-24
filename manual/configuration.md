@@ -224,8 +224,12 @@ separate rules. Naming a NAT64 prefix in the list above refuses every IPv4-only 
 clients. A prefix named here wins over that list, which is what a prefix inside your own delegation
 needs.
 
+`64:ff9b::/96` is read whether you write it or not. The standard gives that prefix to every
+network with a translator. An address inside it carries an IPv4 address, wherever the answer came
+from. Write this setting for the prefix your own network uses, which nothing can guess.
+
 An entry is an IPv6 prefix of length 32, 40, 48, 56, 64 or 96, which is where the standard puts the
-address. The usual value is `64:ff9b::/96`. Six entries are refused. Any other length. The
+address. Six entries are refused. Any other length. The
 `64:ff9b::/96` prefix written at another length. A prefix outside the space a translator can use,
 which leaves the well-known one, `64:ff9b:1::/48`, and your own global addresses. A prefix that sets
 the ninth octet, which the standard keeps clear. The same entry twice. And a prefix that holds one you

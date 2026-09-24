@@ -306,6 +306,11 @@ Per request, in short:
 2. Each source the group uses, in the order the configuration names them. A source answers
    for itself: its own allow entries cancel its own block entries, and nothing else.
 
+A source with global exceptions has its allow rules read once rather than twice. The walk reads
+them to answer step 1, and then it asks that source for a block rule rather than for a decision:
+asking for a decision reads the allow rules again. Both sets are sorted and searched by bisection,
+so the second search is cheap and not free, and it happened for every query. Found by review.
+
 `06-client-groups.md` holds the order in full, with the disable switch, the bypass list, a
 group's own entries and the patterns of `07-regex-rules.md` in their places. One order in one
 file, because two files with two orders is how they come apart.
