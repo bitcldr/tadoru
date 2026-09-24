@@ -2375,18 +2375,35 @@ pub struct Login {
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "Those are not credentials this server knows"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts for that name"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
     ),
 )]
 async fn log_in(
     State(state): State<ApiState>,
+    crate::auth::FromPeer(from): crate::auth::FromPeer,
     crate::problem::Body(asked): crate::problem::Body<Login>,
 ) -> axum::response::Response {
     let now = now_seconds();
     let name = asked.user.trim().to_string();
-    if let Err(problem) = state.attempts.allow(&name) {
+    // The caller and the name together, rather than the name alone. A limiter keyed on the
+    // name is a way to lock somebody out: ten wrong passwords for a name you do not own
+    // refuse that name to whoever does. The kernel says which uid asked and a caller cannot
+    // claim one, so a guess costs the guesser their own bucket. Found by review.
+    //
+    // The kernel's word rather than the decision `FromSocket` carries. That decision holds two
+    // uids, and the group an operator grants this socket to is larger, so keying on it left
+    // every other member of the group sharing one bucket per name. Review found that as well.
+    //
+    // A connection whose uid nothing could read shares one bucket per name, which is what every
+    // caller did before. Nothing ships a listener that produces one: the socket is the only
+    // door, and `api_listen` is refused (ADR-018).
+    let guessing = match from {
+        Some(local) => format!("uid:{} {name}", local.uid),
+        None => format!("unknown {name}"),
+    };
+    if let Err(problem) = state.attempts.allow(&guessing) {
         return problem.into_response();
     }
 
@@ -2445,7 +2462,7 @@ async fn log_in(
     };
 
     let Some(account) = account.filter(|account| account.can_log_in()) else {
-        state.attempts.failed(&name);
+        state.attempts.failed(&guessing);
         return Problem::new(
             StatusCode::UNAUTHORIZED,
             "unauthenticated",
@@ -2454,7 +2471,7 @@ async fn log_in(
         )
         .into_response();
     };
-    state.attempts.succeeded(&name);
+    state.attempts.succeeded(&guessing);
 
     let (presented, whole) = ariadne_core::Presented::generate();
     let csrf = ariadne_core::Secret::generate(32);

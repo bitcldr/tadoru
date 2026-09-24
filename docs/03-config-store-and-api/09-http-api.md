@@ -313,6 +313,22 @@ change somebody made that the server refused. It is one
 indexed row, read on a blocking thread, so a poll every few seconds costs almost
 nothing.
 
+The refusal carries its own words, which name a file, a setting and a value, and the route takes
+no credentials. Review read that as an open route leaking configuration, and the exposure is real. A member of
+the socket's group reads the listen addresses, the refused setting and its value, and which
+sources are serving nothing. No account at all. That group is not the administrators: ADR-025
+says so, and the first version of this paragraph claimed otherwise.
+
+It stays open, and here is the trade. A supervisor has to ask whether the server is up, and it
+has no account to ask with. `ariadne health` is a command inside a container image, with no
+credential in it (`04-blocking-and-first-deploy/13-packaging-basics.md`). The group is granted by
+an operator, one member at a time, to whoever runs the command line. Nothing secret is in the
+answer either way, because secrets are never in configuration (ADR-012). So the worst it carries
+is a setting somebody wrote wrong, to somebody the operator let near the socket.
+
+What has to change with a network listener is in the task list below. Liveness stays open there
+and the detail moves behind a credential. On an address, the caller is whoever reached the port.
+
 ### Reads come from the snapshot, not from the files
 
 A `GET` answers from the published snapshot (`07-hot-reload.md`), which is what
@@ -341,6 +357,10 @@ history must not delay a configuration change.
 - [x] Optional TCP listener, refused. Authentication was the first reason and TLS is
       the one that stands: a token on plain HTTP is a token any machine on the path
       can reuse (ADR-018).
+- [ ] The open half of `/health` shrinks to liveness with the TLS listener of ADR-018. The
+      refused setting, its value and the listen addresses move behind a credential. On an
+      address the caller is no longer somebody an operator let near a socket. Review found the
+      open route naming a setting, and the trade is written above.
 - [ ] `GET /api/zones`, which **phase 09** brings with the authoritative zones. A route for a
       file that does not exist answers about nothing. Every other group is served: `server`,
       `node`, `accounts`, `revisions`, `queries` and `health` here, `setup`, `session` and `tokens`

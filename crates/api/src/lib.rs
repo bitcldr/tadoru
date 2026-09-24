@@ -212,6 +212,19 @@ impl Local {
     }
 }
 
+/// The uid the kernel reports, whether or not the policy trusts it.
+///
+/// [`Local`] is a decision: it exists only for a uid this server acts on. This is the raw word of
+/// the kernel, for the one thing that needs to tell callers apart without trusting any of them.
+/// That is the failed-attempt limiter: keyed on a name alone, ten wrong passwords lock out
+/// whoever owns the name, and keyed on the uid as well they lock out nobody else. A caller cannot
+/// claim a uid, because there is no header for this. Found by review, which pointed out that the
+/// group an operator grants the socket to is not the two uids [`Local`] holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Peer {
+    pub uid: u32,
+}
+
 /// The mode the socket is given.
 ///
 /// The owner and the service group, and nobody else. A management interface that
@@ -320,6 +333,11 @@ async fn serve_on(
         // carries no extension at all, so a handler cannot mistake a claim for a
         // decision.
         let local = accepted(&stream, owner);
+        // And the kernel's word about the uid, kept apart from that decision. Every connection
+        // carries it, because the limiter has to tell two untrusted callers apart.
+        let peer = stream.peer_cred().ok().map(|credential| Peer {
+            uid: credential.uid(),
+        });
         let service = app.clone();
         tokio::spawn(async move {
             let io = hyper_util::rt::TokioIo::new(stream);
@@ -333,6 +351,9 @@ async fn serve_on(
                         let service = service.clone();
                         if let Some(local) = local {
                             request.extensions_mut().insert(local);
+                        }
+                        if let Some(peer) = peer {
+                            request.extensions_mut().insert(peer);
                         }
                         async move {
                             use tower::ServiceExt as _;

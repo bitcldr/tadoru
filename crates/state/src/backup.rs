@@ -558,8 +558,38 @@ fn inside(relative: &Path) -> PathBuf {
     Path::new("state").join(relative)
 }
 
+/// The most a manifest can be, read before anything else in an archive is.
+///
+/// The manifest is read first, so it is the one part of an archive that no declared size bounds.
+/// A gzip bomb written as the manifest fills memory rather than the staging directory, which is
+/// the same attack one step earlier. Review found it.
+///
+/// An entry holds a path, a size, a hash and two words, which is about 200 bytes of JSON. Eight
+/// megabytes is tens of thousands of entries, and a state root holds a handful of databases and
+/// one directory per generation.
+const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
+
+/// How many bytes of slack one entry adds to an unpacked archive.
+///
+/// A `tar` entry is a 512 byte header and its content padded to the next 512. A path over 100
+/// bytes adds a second header and the path itself, in the GNU or the PAX form, and a long link
+/// name adds another. Four kilobytes covers all of that per entry, which is slack rather than a
+/// measurement: the bound it feeds is there to stop a bomb, not to predict a byte count. Review
+/// found 1024 too tight for a long path.
+const SLACK_PER_ENTRY: u64 = 4096;
+
 /// Read the manifest without unpacking anything else.
 pub fn manifest_of(archive: &Path) -> Result<Manifest, StoreError> {
+    manifest_and_length(archive).map(|(manifest, _)| manifest)
+}
+
+/// The same, and how many bytes the manifest took inside the archive.
+///
+/// The length is measured rather than worked out from the value, because the bytes in the archive
+/// are what the unpacking bound has to allow. Writing the value out again gives a different
+/// number: whitespace, key order and a float written another way are all free in JSON. Review
+/// found the bound reading a re-serialized length.
+fn manifest_and_length(archive: &Path) -> Result<(Manifest, u64), StoreError> {
     let file = std::fs::File::open(archive)
         .map_err(|error| StoreError::failed("opening the archive", &error))?;
     let mut reading = tar::Archive::new(flate2::read::GzDecoder::new(file));
@@ -567,17 +597,31 @@ pub fn manifest_of(archive: &Path) -> Result<Manifest, StoreError> {
         .entries()
         .map_err(|error| StoreError::failed("reading the archive", &error))?;
     for entry in entries {
-        let mut entry = entry.map_err(|error| StoreError::failed("reading the archive", &error))?;
+        let entry = entry.map_err(|error| StoreError::failed("reading the archive", &error))?;
         let path = entry
             .path()
             .map_err(|error| StoreError::failed("reading a name in the archive", &error))?
             .to_path_buf();
         if path == Path::new(MANIFEST) {
+            // One byte more than the limit, so a manifest that fills it is refused rather than
+            // read short and then rejected as broken JSON.
             let mut text = Vec::new();
             entry
+                .take(MAX_MANIFEST_BYTES + 1)
                 .read_to_end(&mut text)
                 .map_err(|error| StoreError::failed("reading the manifest", &error))?;
+            if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_MANIFEST_BYTES {
+                return Err(StoreError::failed(
+                    "reading the manifest",
+                    &Message(format!(
+                        "it is longer than {MAX_MANIFEST_BYTES} bytes, which is more entries \
+                         than a state root has"
+                    )),
+                ));
+            }
+            let read = u64::try_from(text.len()).unwrap_or(u64::MAX);
             return serde_json::from_slice(&text)
+                .map(|manifest| (manifest, read))
                 .map_err(|error| StoreError::failed("reading the manifest", &error));
         }
     }
@@ -606,7 +650,7 @@ pub fn stage(
     version: &str,
     passphrase: Option<&ariadne_core::Secret>,
 ) -> Result<Staged, StoreError> {
-    let manifest = manifest_of(archive)?;
+    let (manifest, manifest_bytes) = manifest_and_length(archive)?;
 
     // A backup from a newer server is refused, the same way a newer schema is: an
     // older build reading a newer file misreads it without saying so.
@@ -625,10 +669,46 @@ pub fn stage(
         .map_err(|error| StoreError::failed("making a place to stage the restore", &error))?;
     let file = std::fs::File::open(archive)
         .map_err(|error| StoreError::failed("opening the archive", &error))?;
-    let mut reading = tar::Archive::new(flate2::read::GzDecoder::new(file));
-    reading
-        .unpack(directory.path())
-        .map_err(|error| StoreError::failed("unpacking the archive", &error))?;
+
+    // An archive unpacks to no more than it says it holds. Compressed bytes say nothing
+    // about how many come out: a kilobyte of zeros is a gigabyte of zeros, and without a
+    // bound the staging directory fills before a single checksum is read. Review found it.
+    //
+    // The manifest is already in hand, and it names every file with its size, so the bound is
+    // the sum of those sizes and the slack `tar` adds. The slack is [`SLACK_PER_ENTRY`] for each
+    // file, the manifest itself, which is not one of the entries it lists, and the empty blocks
+    // that end an archive.
+    //
+    // A manifest that lies about a size is caught below, where each file's checksum is read.
+    // This bound is what keeps the disk from filling before that.
+    let allowed = manifest
+        .entries
+        .iter()
+        .try_fold(0u64, |sum, entry| sum.checked_add(entry.bytes))
+        .and_then(|sum| {
+            let per_entry = u64::try_from(manifest.entries.len()).ok()? * SLACK_PER_ENTRY;
+            sum.checked_add(per_entry)?
+                .checked_add(manifest_bytes)?
+                .checked_add(SLACK_PER_ENTRY)
+        })
+        .ok_or_else(|| {
+            StoreError::failed(
+                "reading the archive",
+                &Message(String::from(
+                    "its manifest says it holds more bytes than a number can hold",
+                )),
+            )
+        })?;
+    let mut reading = tar::Archive::new(flate2::read::GzDecoder::new(file).take(allowed));
+    reading.unpack(directory.path()).map_err(|error| {
+        StoreError::failed(
+            "unpacking the archive",
+            &Message(format!(
+                "{error}. An archive unpacks to at most {allowed} bytes here, which is what \
+                 its own manifest says it holds"
+            )),
+        )
+    })?;
 
     // Every path in the manifest, checked before it is joined onto anything. A
     // manifest is a file somebody can write, and `../../etc/thing` joined onto the
@@ -1741,6 +1821,33 @@ mod tests {
             .expect_err("that archive does not match its manifest");
         let name = manifest.entries[0].path.display().to_string();
         assert!(error.to_string().contains(&name), "{error}");
+    }
+
+    /// An archive unpacks to no more than its manifest says it holds.
+    ///
+    /// Compressed bytes say nothing about how many come out. Without a bound, an archive of a
+    /// kilobyte fills the staging directory before one checksum is read. Found by review.
+    #[test]
+    fn an_archive_does_not_unpack_past_what_its_manifest_says() {
+        let (dir, what) = a_server();
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+
+        // The same archive, with a manifest that understates every file. The content is the
+        // real content, so the bound is what stops the unpacking rather than a checksum.
+        let mut manifest = backed.manifest.clone();
+        for entry in &mut manifest.entries {
+            entry.bytes = 1;
+        }
+        let small = dir.path().join("understated.tar.gz");
+        rewrite_with(&archive, &small, &manifest);
+
+        let error = stage(&small, "0.1.0", what.passphrase.as_ref())
+            .expect_err("that archive holds more than it says");
+        assert!(error.to_string().contains("unpack"), "{error}");
+
+        // And the honest manifest still stages, so the bound is not one a real backup meets.
+        stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
     }
 
     /// A backup from a newer server is refused, naming both versions.

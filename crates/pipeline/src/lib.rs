@@ -1160,13 +1160,18 @@ impl DnsService {
         // awaited, so the timeout below can only cancel resolving the answer and never the
         // decision that was already made. Found by review, which is why `decide` is
         // synchronous and separate from the timed call.
+        let deciding = Deciding {
+            asker,
+            client: ctx.client.ip(),
+            held: &held,
+        };
         let (answer, applied) = match self.decide(&request, &ctx, &policy, asker, &held, recursion)
         {
             (Some(answer), applied) => (answer, applied),
             (None, applied) => {
                 let answer = match tokio::time::timeout_at(
                     deadline,
-                    self.resolve_or_answer_locally(&request, &policy, recursion),
+                    self.resolve_or_answer_locally(&request, &policy, deciding, recursion),
                 )
                 .await
                 {
@@ -1178,8 +1183,13 @@ impl DnsService {
                 // ever reads an answer the first test let through, and only where the policy ran
                 // at all: a bypassed client and a group that tests nothing are past both tests
                 // (`08-cname-cloaking.md`).
+                // `recursion` is the other half of the condition. A client this server does
+                // not resolve for is answered from a local zone without the question going
+                // through the lists, and the row still reads `applied` because no rule was
+                // skipped for them. Reading the value alone ran this test for such a client,
+                // and with the switch off as well. Found by review.
                 let answer = match applied {
-                    state::telemetry::Policy::Applied => {
+                    state::telemetry::Policy::Applied if recursion => {
                         self.cloaked(&request.questions[0], answer, asker.group, &policy, &held)
                     }
                     _ => answer,
@@ -1439,6 +1449,13 @@ impl DnsService {
                     state::telemetry::Policy::Applied,
                 );
             }
+            // `Applied` because no rule of the blocking policy was skipped for this client:
+            // the policy does not apply to them at all, which `manual/query-log.md` says this
+            // value covers. What must not happen is the answer-side test running for them, and
+            // the caller holds that rather than this value: it runs the test only where this
+            // server resolves for the client, which is where the lists read the question.
+            // Found by review, twice over: the first fix returned `Disabled` here, which
+            // contradicted the manual and still ran the test while blocking was on.
             return (None, state::telemetry::Policy::Applied);
         }
 
@@ -1476,13 +1493,17 @@ impl DnsService {
         &self,
         request: &Message<'a>,
         policy: &Arc<Policy>,
+        deciding: Deciding<'_>,
         recursion: bool,
     ) -> Answer<'a> {
         let question = &request.questions[0];
         // A transfer never arrives here: the policy step above refuses it with the other protocol
         // refusals.
         match policy.route(question, dnssec_ok(request)) {
-            Route::Zone(zone) => self.answer_in_zone(request, zone, policy, recursion).await,
+            Route::Zone(zone) => {
+                self.answer_in_zone(request, zone, policy, deciding, recursion)
+                    .await
+            }
             Route::Forwarded(forwarder) => {
                 let forwarder = Arc::clone(forwarder);
                 self.ask_elsewhere(request, policy, Some(forwarder)).await
@@ -1511,6 +1532,7 @@ impl DnsService {
         request: &Message<'a>,
         zone: &'z zone::Zone,
         policy: &'z Arc<Policy>,
+        deciding: Deciding<'_>,
         recursion: bool,
     ) -> Answer<'a> {
         let question = &request.questions[0];
@@ -1577,7 +1599,7 @@ impl DnsService {
                         }
                         Route::Forwarded(_) | Route::Upstream => {
                             return self
-                                .chase_outside(request, answer, target, policy, recursion)
+                                .chase_outside(request, answer, target, policy, deciding, recursion)
                                 .await;
                         }
                     }
@@ -1622,6 +1644,7 @@ impl DnsService {
         aliases: Vec<Record<'a>>,
         target: Name<'static>,
         policy: &Arc<Policy>,
+        deciding: Deciding<'_>,
         recursion: bool,
     ) -> Answer<'a> {
         let question = &request.questions[0];
@@ -1641,6 +1664,49 @@ impl DnsService {
         let Some(outside) = Request::from_query(request) else {
             return Answer::code(Rcode::FORMERR);
         };
+
+        // The lists, before the query leaves. A blocked name never reaches an upstream, which is
+        // the privacy half of blocking (`01-blocklist-engine.md`), and this path went out first
+        // and blocked the answer on the way back: the target of a local alias told a stranger's
+        // resolver what somebody's television asks for. Review found it.
+        //
+        // This is the answer-side test moved in front of the query it is about, so it asks the
+        // group the same question that test asks: a group with `cname_blocking` off does not
+        // block a name for being an alias target, here either (`08-cname-cloaking.md`). A
+        // bypassed client and the disable switch read as "not blocked" inside `blocked`, so each
+        // of them chases as before.
+        //
+        // What the client reads is still the answer-side test's own answer, because that runs on
+        // the way out and replaces the chain with the blocked shape for the name that was asked.
+        // This one decides whether a query leaves, not what comes back.
+        let asked = Question {
+            name: target.clone(),
+            qtype: question.qtype,
+            qclass: question.qclass,
+        };
+        // The switch is read here, because `blocked` does not: `decide` reads it above this
+        // path. Without it a local alias to a listed target stayed blocked while an operator
+        // had blocking turned off. Found by review, in the first version of this fix.
+        if !self.switch_is_off()
+            && deciding.asker.group.cname_blocking
+            && let (Some(blocked), _) = self.blocked(
+                &asked,
+                deciding.client,
+                deciding.asker.group,
+                policy,
+                deciding.held,
+            )
+        {
+            // The aliases stay in front of it. They are this server's own data and they are true,
+            // whatever the target turned out to be, and a client that asked for the name in the
+            // zone gets the chain that explains the answer.
+            return Answer {
+                records: aliases.into_iter().chain(blocked.records).collect(),
+                authoritative: true,
+                ..blocked
+            };
+        }
+
         // The target's name, and everything else the client asked for: the type, the class and
         // both DNSSEC bits. A chase that dropped them would ask a different question from the
         // one it is answering.
@@ -2426,6 +2492,21 @@ struct Asker<'a> {
     client: ariadne_core::ClientId,
     /// The group that row names.
     group: &'a Group,
+}
+
+/// Who asked, what the lists hold, and where the query came from.
+///
+/// One value rather than three parameters, because the local path passes them through two
+/// functions to reach the blocking test and each of those had run out of room. They travel
+/// together everywhere they travel at all.
+#[derive(Clone, Copy)]
+struct Deciding<'a> {
+    asker: Asker<'a>,
+    /// The address the query came from, which the bypass list reads.
+    client: std::net::IpAddr,
+    /// The compiled sets this query is answered against, held for the whole query so a refresh
+    /// cannot change them halfway (`02-atomic-list-compilation.md`).
+    held: &'a blocklist::Sources,
 }
 
 /// One answered query, as the log records it.
@@ -4127,6 +4208,116 @@ mod tests {
         assert_eq!(message.answers.len(), 1);
         assert_eq!(message.answers[0].record_type(), RecordType::CNAME);
         assert!(message.flags.authoritative());
+    }
+
+    /// A local alias whose target the lists block sends no query at all.
+    ///
+    /// The privacy half of blocking is that a blocked name never reaches an upstream
+    /// (`01-blocklist-engine.md`). This path chased first and blocked the answer on the way
+    /// back, so the target of a local alias told a stranger's resolver what somebody's
+    /// television asks for. Found by review.
+    #[tokio::test]
+    async fn a_local_alias_to_a_blocked_target_sends_nothing() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 7]).await;
+        let service =
+            blocking(&["outside.example.com"], &[], &[], &[]).with_upstreams(vec![upstream]);
+        let query = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            0,
+            "the query went out anyway"
+        );
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        // The blocked shape for the name that was asked, which the answer-side test writes on
+        // the way out. What this test is about is the query that did not leave.
+        assert!(
+            message.answers.iter().any(|record| matches!(
+                record.rdata,
+                RData::A(address) if address == std::net::Ipv4Addr::UNSPECIFIED
+            )),
+            "{:?} holds no blocked address",
+            message.answers
+        );
+
+        // And a target no list holds still goes out, so the gate is the lists rather than the
+        // chase itself.
+        let (upstream, asked) = counting_upstream([203, 0, 113, 7]).await;
+        let service =
+            blocking(&["somewhere.else.test"], &[], &[], &[]).with_upstreams(vec![upstream]);
+        answer_from(&service, &query).await;
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "the chase stopped");
+    }
+
+    /// The answer-side test does not run for a client this server does not resolve for.
+    ///
+    /// Such a client is answered from a local zone without the question going through the lists,
+    /// and the row reads `applied` because no rule was skipped for them (`manual/query-log.md`).
+    /// Reading that value alone ran the answer-side test for them, so a local alias chain came
+    /// back blocked, with the disable switch off as well. Found by review.
+    #[tokio::test]
+    async fn the_answer_side_test_does_not_run_outside_the_recursion_list() {
+        let query = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
+        // A stranger, for a name a zone of this server holds.
+        let outside = QueryContext {
+            client: "198.51.100.7:53535".parse().expect("valid address"),
+            ..context(Transport::Udp)
+        };
+
+        // With the switch on and with it off, because the row value carried both cases.
+        for switch in [
+            ariadne_core::Switch::On,
+            ariadne_core::Switch::OffUntilRestart,
+        ] {
+            let service = blocking(&["outside.example.com"], &[], &[], &[]);
+            let settings = Settings {
+                recursion: ariadne_core::Recursion::default(),
+                ..settings_of(&service)
+            };
+            let service = service
+                .built_with(settings)
+                .with_switch(Arc::new(ArcSwap::from_pointee(switch)));
+
+            let mut out = Vec::new();
+            service.handle(&query, outside, &mut out).await;
+            let message = Message::parse(&out).unwrap();
+
+            assert_eq!(message.rcode(), Rcode::NOERROR, "{switch:?}");
+            assert_eq!(
+                message.answers.len(),
+                1,
+                "{switch:?}: the alias alone, because no forwarder holds the target"
+            );
+            assert_eq!(
+                message.answers[0].record_type(),
+                RecordType::CNAME,
+                "{switch:?}"
+            );
+        }
+    }
+
+    /// The disable switch reaches the test that runs before a chase leaves.
+    ///
+    /// `blocked` does not read the switch: `decide` reads it above the path that calls it. So the
+    /// first version of the early test blocked a local alias to a listed target while an operator
+    /// had blocking turned off. Found by review.
+    #[tokio::test]
+    async fn the_switch_reaches_the_test_before_a_chase() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 7]).await;
+        let service = blocking(&["outside.example.com"], &[], &[], &[])
+            .with_upstreams(vec![upstream])
+            .with_switch(Arc::new(ArcSwap::from_pointee(
+                ariadne_core::Switch::OffUntilRestart,
+            )));
+        let query = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
+
+        let message = answer_from(&service, &query).await;
+
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "the chase was blocked");
+        assert_eq!(message.answers.len(), 2, "the alias, then the target");
+        assert_eq!(message.answers[0].record_type(), RecordType::CNAME);
     }
 
     /// With no forwarder, an alias out of the zone answers the alias alone.
