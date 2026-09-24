@@ -34,6 +34,16 @@ use crate::IpNet;
 ///
 /// In `core` for the reason [`crate::Recursion`] is: `config` checks what an operator wrote, and
 /// `pipeline` asks about an answer that arrived.
+/// Whether this address is in the well-known NAT64 prefix, `64:ff9b::/96`.
+///
+/// Read by [`Rebinding`] whether or not `rebind_nat64` names it, for the reason
+/// `embedded_ipv4` gives. Written out rather than parsed, because a prefix this file always
+/// reads should not depend on a string being read back correctly.
+fn is_well_known_nat64(six: Ipv6Addr) -> bool {
+    let parts = six.segments();
+    parts[0] == 0x0064 && parts[1] == 0xff9b && parts[2..6] == [0, 0, 0, 0]
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rebinding {
     on: bool,
@@ -154,6 +164,19 @@ impl Rebinding {
     /// refuses two prefixes that overlap, because the answer would then depend on which one was
     /// written first.
     fn embedded_ipv4(&self, six: Ipv6Addr) -> Option<Ipv4Addr> {
+        // The well-known prefix, whatever the setting says. An address inside it carries an IPv4
+        // address by definition (RFC 6052 section 2.1), so reading that address is right on every
+        // network: where no translator exists such an address reaches nothing, and refusing an
+        // answer that points there costs nothing real. Leaving it to the setting let
+        // `64:ff9b::c0a8:105` pass this check on a network with 464XLAT, and the client's own
+        // stack then turned it into `192.168.1.5`. Found by review.
+        //
+        // Section 3.1 forbids the well-known prefix with a non-global IPv4 address, so an answer
+        // of that shape is one no translator produces. Reading it and refusing it is the point.
+        if is_well_known_nat64(six) {
+            let octet = six.octets();
+            return Some(Ipv4Addr::from([octet[12], octet[13], octet[14], octet[15]]));
+        }
         let prefix = self
             .nat64
             .iter()
@@ -650,23 +673,36 @@ mod tests {
             assert!(!Rebinding::default().points_inside(private));
         }
 
-        // The well-known prefix at the length it is defined with, which is what an operator writes.
-        let well_known = Rebinding::new(
+        // The well-known prefix at the length it is defined with, which is what an operator writes,
+        // and with nothing written at all. It is read either way: an address inside it carries an
+        // IPv4 address by definition, and leaving it to the setting let `64:ff9b::c0a8:105` through
+        // on a network with 464XLAT, where the client's own stack turns it into `192.168.1.5`.
+        // Found by review.
+        let written = Rebinding::new(
             true,
             Vec::new(),
             Vec::new(),
             vec![IpNet::parse("64:ff9b::/96").expect("a prefix")],
         );
+        let unwritten = Rebinding::new(true, Vec::new(), Vec::new(), Vec::new());
         for (text, inside) in [
             ("64:ff9b::192.168.1.5", true),
             ("64:ff9b::127.0.0.1", true),
             ("64:ff9b::203.0.113.5", false),
             ("64:ff9b::8.8.8.8", false),
-            // One prefix over, which the setting does not name.
+            // One prefix over, which is not the well-known one and which no setting names.
             ("64:ff9c::192.168.1.5", false),
+            // The reserved octet filled, which puts the address outside the prefix at this
+            // length, so no translator answers to it.
+            ("64:ff9b:0:0:0:ff:c0a8:105", false),
         ] {
             let address: IpAddr = text.parse().expect("an address");
-            assert_eq!(well_known.points_inside(address), inside, "{text}");
+            assert_eq!(written.points_inside(address), inside, "written: {text}");
+            assert_eq!(
+                unwritten.points_inside(address),
+                inside,
+                "unwritten: {text}"
+            );
         }
     }
 

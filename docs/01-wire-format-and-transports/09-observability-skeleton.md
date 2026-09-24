@@ -70,6 +70,12 @@ query, which the hot-path rule above wants to avoid. The labels vary per query,
 so a pre-made handle needs one per combination. That is worth doing when the
 benchmark in phase 04 shows the cost, and not before.
 
+Each of those labels is also a fresh `String` per query, because the value is written
+with `to_string`. There are eight opcodes and a couple of dozen response codes, so one
+static string per value does it. Review read that as a defect. It is the same decision:
+the values are known, the work is small, and what says whether it matters is the
+benchmark rather than an argument. The task below carries it.
+
 A span and the event inside it are filtered apart. The span is created in
 `server` and the event in `pipeline`, so `RUST_LOG=pipeline=trace` alone loses
 the client and the transport. Use `RUST_LOG=server=trace,pipeline=trace` to see
@@ -89,6 +95,10 @@ a query with its full context.
       showed the right number and the connection gauge returned to zero. Three of
       the four answers landed under 50 microseconds, which the default buckets of
       an exporter put in a single bar.
+- [ ] One static label per response code and per opcode, rather than a `String` built for
+      each query. Every value is known at compile time. It waits on the same measurement the
+      paragraph above names, and review asked for the task to exist rather than the argument to
+      be re-made.
 - [ ] Metrics for the UDP worker: datagrams received and dropped per worker, and
       the kernel's own drop counter from `/proc/net/udp` on Linux. Needs the
       per-worker identity that phase 04 benchmarking wants anyway.
