@@ -208,6 +208,7 @@ impl Node {
                             format!("{entry} is not an address or a subnet"),
                         )
                     })?;
+                    check::not_a_mapped_client(file, "allow_recursion", entry, range.address())?;
                     // The same rule `listen` above follows. A range named twice is read twice
                     // and means once, so it is a typo in one of the two rather than a list an
                     // operator meant to write.
