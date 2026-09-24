@@ -71,12 +71,36 @@ pub enum ArtifactProblem {
     /// A field that has to be text is not.
     #[error("holds a {field} that is not text")]
     NotText { field: &'static str },
+    /// Text this server will not put in a record or a log line.
+    ///
+    /// What the fetch path accepted was bounded by what hyper accepts in a header, and a file on
+    /// disk is bounded by nothing. Review found the read applying fewer rules than the fetch, and
+    /// then found one message standing for two reasons.
+    #[error("holds a {field} that {why}")]
+    UnusableText {
+        field: &'static str,
+        why: TextProblem,
+    },
     /// The id in the file is not one this build accepts.
     #[error("names a source id this build refuses: {problem}")]
     Id { problem: crate::compile::IdProblem },
     /// One set's offsets do not describe its buffer.
     #[error("set {set} is not a set: {why}")]
     Set { set: usize, why: SetProblem },
+}
+
+/// Why a text field is not text this server keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TextProblem {
+    /// More bytes than the field holds.
+    #[error("is {bytes} bytes, and one field holds {limit}")]
+    TooLong { bytes: usize, limit: usize },
+    /// A byte outside printable ASCII. A control byte is an escape sequence somebody wrote to
+    /// move a terminal cursor, and anything above ASCII is not what a URL or an HTTP header value
+    /// is made of. Review named the second half: a control byte alone left `"café"` accepted here
+    /// and refused by the request builder later.
+    #[error("holds a byte that is not printable ASCII")]
+    NotPrintable,
 }
 
 /// Why one set's bytes are not a set.
@@ -404,6 +428,14 @@ fn text(out: &mut Vec<u8>, value: &str) {
     out.extend_from_slice(bytes);
 }
 
+/// The most one text field of an artifact holds.
+///
+/// A URL, a source id, and three values from HTTP headers. `config` refuses a source URL over
+/// 2048 bytes and the fetch path drops a header value over 1024, so this is above both: what this
+/// server writes always reads back. Review pointed out that a bound below either one turns a long
+/// URL into a cache nothing can load.
+const MAX_FIELD: usize = 4096;
+
 /// A cursor over the bytes, which refuses rather than panicking at the end of them.
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -455,7 +487,31 @@ impl<'a> Reader<'a> {
     fn text(&mut self, field: &'static str) -> Result<&'a str, ArtifactProblem> {
         let bytes = usize::try_from(self.number()?).unwrap_or(usize::MAX);
         let piece = self.take(bytes)?;
-        core::str::from_utf8(piece).map_err(|_| ArtifactProblem::NotText { field })
+        let text = core::str::from_utf8(piece).map_err(|_| ArtifactProblem::NotText { field })?;
+        // The same two rules the rest of this crate puts on text that reaches a record or a log
+        // line (`header.rs`). A control byte in a field is an escape sequence somebody wrote to
+        // move a terminal cursor, and a field of a megabyte is memory nothing asked for. The
+        // fetch path took these from a header, where hyper refuses both for it. A file on disk
+        // has nobody doing that, so the read does it. Found by review.
+        if text.len() > MAX_FIELD {
+            return Err(ArtifactProblem::UnusableText {
+                field,
+                why: TextProblem::TooLong {
+                    bytes: text.len(),
+                    limit: MAX_FIELD,
+                },
+            });
+        }
+        if !text
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+        {
+            return Err(ArtifactProblem::UnusableText {
+                field,
+                why: TextProblem::NotPrintable,
+            });
+        }
+        Ok(text)
     }
 
     /// One length-prefixed string, where nothing written means nothing was there.
@@ -538,6 +594,66 @@ mod tests {
             title: Some(String::from("HaGeZi's Multi PRO")),
             listver: Some(String::from("2026.0915.0823.41")),
         }
+    }
+
+    /// Text this server will not put in a record or a log line is refused on the way in.
+    ///
+    /// The writer trusts its caller, so these files are made by encoding a record this crate
+    /// built. The reader trusts nothing: a file on disk can be damaged or edited, and the fetch
+    /// path's own rules came from hyper refusing a header. Found by review.
+    #[test]
+    fn text_with_a_control_character_or_no_end_is_refused() {
+        let compiled = compiled(&["ads.example.com"]);
+
+        // An escape sequence in a header value, which moves a terminal cursor in a log line.
+        let sneaky = Record {
+            etag: Some(String::from("\u{1b}[2Jgone")),
+            ..record()
+        };
+        let bytes = encode(&compiled, &sneaky);
+        assert_eq!(
+            decode(&bytes).expect_err("a control character in a field"),
+            ArtifactProblem::UnusableText {
+                field: "etag",
+                why: TextProblem::NotPrintable
+            }
+        );
+
+        // And anything above ASCII, which a URL and an HTTP header value are not made of. A
+        // control byte alone left this accepted here and refused by the request builder later,
+        // which review found.
+        let wide = Record {
+            etag: Some(String::from("\"café\"")),
+            ..record()
+        };
+        assert_eq!(
+            decode(&encode(&compiled, &wide)).expect_err("bytes above ASCII"),
+            ArtifactProblem::UnusableText {
+                field: "etag",
+                why: TextProblem::NotPrintable
+            }
+        );
+
+        // And a field longer than any real one.
+        let long = "x".repeat(MAX_FIELD + 1);
+        let huge = Record {
+            etag: Some(long.clone()),
+            ..record()
+        };
+        let bytes = encode(&compiled, &huge);
+        assert_eq!(
+            decode(&bytes).expect_err("a field nothing would send"),
+            ArtifactProblem::UnusableText {
+                field: "etag",
+                why: TextProblem::TooLong {
+                    bytes: long.len(),
+                    limit: MAX_FIELD
+                }
+            }
+        );
+
+        // The ordinary record still reads back, so the bound is not one a real file meets.
+        assert!(decode(&encode(&compiled, &record())).is_ok());
     }
 
     /// What was written reads back as the same set and the same record.
