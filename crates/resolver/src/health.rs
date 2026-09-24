@@ -157,11 +157,8 @@ impl UpstreamHealth {
 
     /// Record how long an answer took.
     ///
-    /// A timeout is a sample at the timeout value, not a skipped one: an
-    /// upstream that never answers must look slow, and skipping it makes it
-    /// look like it has no history at all. A reply that failed the RFC 5452
-    /// checks is **not** a sample, because it says nothing about the upstream's
-    /// speed; the caller does not offer one.
+    /// A reply that failed the RFC 5452 checks is **not** a sample, because it says
+    /// nothing about the upstream's speed; the caller does not offer one.
     pub fn record(
         &self,
         upstream: usize,
@@ -170,16 +167,7 @@ impl UpstreamHealth {
         protocol: &'static str,
         rtt: Duration,
     ) {
-        let Some(cell) = self.cell(upstream, address) else {
-            return;
-        };
-
-        #[allow(clippy::cast_possible_truncation)]
-        let sample = u32::try_from(rtt.as_micros()).unwrap_or(u32::MAX).max(1);
-        let _ = cell.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |average| {
-            Some(blend(average, sample, self.alpha))
-        });
-
+        self.blend_in(upstream, address, rtt);
         // Both labels on one recording. Two places recording one metric name
         // with different label sets counted every query twice, which review of
         // the numbers on the wire made obvious.
@@ -189,6 +177,47 @@ impl UpstreamHealth {
             "protocol" => protocol,
         )
         .record(rtt.as_secs_f64());
+        self.count(socket, protocol);
+    }
+
+    /// Record an attempt that produced no answer, at the value it is worth.
+    ///
+    /// A timeout, or a reply carrying a failure code. The average takes the sample the caller
+    /// gives, which is the timeout: an upstream that never answers must look slow, and skipping
+    /// the sample makes it look like one with no history, which `choose` prefers over every
+    /// measured one.
+    ///
+    /// The histogram takes nothing, because there is no measurement to put in it. A REFUSED that
+    /// arrived at once is not a ten second answer, and
+    /// `02-forwarder-and-cache/05-latency-based-selection.md` reads the difference between this
+    /// counter and that histogram as the attempts nobody answered. Found by review, which saw the
+    /// synthetic value going into the histogram and the documented difference always zero.
+    pub fn record_unanswered(
+        &self,
+        upstream: usize,
+        address: usize,
+        socket: SocketAddr,
+        protocol: &'static str,
+        rtt: Duration,
+    ) {
+        self.blend_in(upstream, address, rtt);
+        self.count(socket, protocol);
+    }
+
+    /// One sample into one upstream's average.
+    fn blend_in(&self, upstream: usize, address: usize, rtt: Duration) {
+        let Some(cell) = self.cell(upstream, address) else {
+            return;
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let sample = u32::try_from(rtt.as_micros()).unwrap_or(u32::MAX).max(1);
+        let _ = cell.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |average| {
+            Some(blend(average, sample, self.alpha))
+        });
+    }
+
+    /// One attempt against one upstream, answered or not.
+    fn count(&self, socket: SocketAddr, protocol: &'static str) {
         counter!(
             telemetry::UPSTREAM_CHOSEN,
             "upstream" => socket.to_string(),

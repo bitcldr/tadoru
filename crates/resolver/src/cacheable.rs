@@ -189,7 +189,13 @@ fn denied(
         _ => return Cacheable { sets, denial: None },
     };
 
-    let Some((soa, ttl)) = authority_soa(reply, question.qclass) else {
+    // NXDOMAIN needs the zone above the name, and NODATA takes the name's own zone as well. An
+    // SOA owned by exactly the denied name says that name is a zone apex, which is a name that
+    // exists: an answer that denies its existence and carries its SOA contradicts itself. A
+    // NODATA is the opposite, and the apex of a zone with no record of one type is the ordinary
+    // case. Review found the first version taking either for both.
+    let strictly_above = rtype.is_none();
+    let Some((soa, ttl)) = authority_soa(reply, question.qclass, terminal, strictly_above) else {
         return Cacheable { sets, denial: None };
     };
 
@@ -211,11 +217,33 @@ fn denied(
 /// MINIMUM field inside it. Section 4 redefined that field as exactly this, so
 /// the two are two statements of the same thing and the smaller is the one to
 /// believe.
-fn authority_soa(reply: &Message<'_>, class: Class) -> Option<(Record<'static>, Ttl)> {
-    let record = reply
-        .authorities
-        .iter()
-        .find(|record| record.record_type() == RecordType::SOA && record.class == class)?;
+///
+/// The record has to be able to be the zone's, which RFC 2308 section 3 asks for and this took
+/// on trust. The zone of a denied name is that name or one above it, so an SOA owned by anything
+/// else is a record about another zone. Two things came out of taking any of them: the lifetime
+/// of the denial was a number an upstream chose for a zone nobody asked about, and that zone's
+/// SOA travelled to the client in the answer this rebuilds, where a stub reads it as the
+/// authority for the name it asked. Found by review.
+///
+/// What this cannot do is prove which zone. The root is above every name, so an SOA owned by the
+/// root passes for any denial, and nothing here holds the delegation chain that would say
+/// otherwise. Phase 07 validates a denial rather than believing it, and until then this refuses
+/// what cannot be the zone rather than proving what is. Review asked for that to be said rather
+/// than implied.
+///
+/// `strictly_above` is for NXDOMAIN, where the owner cannot be the denied name itself.
+fn authority_soa(
+    reply: &Message<'_>,
+    class: Class,
+    denied: &Name<'_>,
+    strictly_above: bool,
+) -> Option<(Record<'static>, Ttl)> {
+    let record = reply.authorities.iter().find(|record| {
+        record.record_type() == RecordType::SOA
+            && record.class == class
+            && denied.is_subdomain_of(&record.name)
+            && !(strictly_above && *denied == record.name)
+    })?;
     let RData::Soa(soa) = &record.rdata else {
         return None;
     };
@@ -633,7 +661,12 @@ mod tests {
         let asked = question(WWW, RecordType::A);
         let mut answered = reply(&asked, vec![alias(WWW, CDN)]);
         answered.set_rcode(Rcode::NXDOMAIN);
-        answered.authorities.push(soa(3_600, 300));
+        // The zone of the name that does not exist, which is the target's and not the alias
+        // owner's. The SOA has to be that zone's (RFC 2308 section 3), and a fixture naming the
+        // first zone was accepted until review asked for the rule.
+        let mut zone = soa(3_600, 300);
+        zone.name = name(b"\x05other\x03com\x00");
+        answered.authorities.push(zone);
 
         let kept = cacheable(&answered, &asked);
         assert_eq!(kept.sets.len(), 1, "the alias itself is worth keeping");
@@ -686,6 +719,64 @@ mod tests {
         let kept = cacheable(&answered, &asked);
         assert!(kept.denial.is_none(), "a malformed reply became a denial");
         assert!(kept.sets.is_empty(), "the first link outlived the reply");
+    }
+
+    /// The SOA of a denial has to belong to a zone the denied name is in.
+    ///
+    /// RFC 2308 section 3 says the record is the zone's. Taking any SOA let an upstream set the
+    /// lifetime of the denial from a zone nobody asked about, and put that zone's SOA in the
+    /// answer a client reads. Found by review.
+    #[test]
+    fn a_denial_takes_the_soa_of_the_denied_name_and_no_other() {
+        let asked = question(WWW, RecordType::A);
+
+        // A stranger's zone, in the authority section of a denial for this name.
+        let mut elsewhere = reply(&asked, Vec::new());
+        elsewhere.set_rcode(Rcode::NXDOMAIN);
+        let mut stranger = soa(3_600, 300);
+        stranger.name = name(BANK);
+        elsewhere.authorities.push(stranger);
+        assert!(
+            cacheable(&elsewhere, &asked).denial.is_none(),
+            "an SOA for another zone became the lifetime of this denial"
+        );
+
+        // A name above it is the zone this name is in.
+        let mut answered = reply(&asked, Vec::new());
+        answered.set_rcode(Rcode::NXDOMAIN);
+        let mut zone = soa(3_600, 300);
+        zone.name = name(b"\x07example\x03com\x00");
+        answered.authorities.push(zone);
+        let denial = cacheable(&answered, &asked)
+            .denial
+            .expect("the zone above the denied name");
+        assert_eq!(denial.ttl.seconds(), 300);
+
+        // The name itself is not, for an NXDOMAIN. An SOA owned by the denied name says that
+        // name is a zone apex, and an apex exists: the answer contradicts itself. Review found
+        // the first version of this rule taking it.
+        let mut itself = reply(&asked, Vec::new());
+        itself.set_rcode(Rcode::NXDOMAIN);
+        let mut apex = soa(3_600, 300);
+        apex.name = name(WWW);
+        itself.authorities.push(apex);
+        assert!(
+            cacheable(&itself, &asked).denial.is_none(),
+            "an NXDOMAIN carrying the name's own SOA says the name exists"
+        );
+
+        // A NODATA is the other way: the apex of a zone holding no record of one type is the
+        // ordinary case, and its own SOA is the right one.
+        let mut nodata = reply(&question(WWW, RecordType::MX), Vec::new());
+        let mut apex = soa(3_600, 300);
+        apex.name = name(WWW);
+        nodata.authorities.push(apex);
+        assert!(
+            cacheable(&nodata, &question(WWW, RecordType::MX))
+                .denial
+                .is_some(),
+            "a NODATA at an apex carries that apex's SOA"
+        );
     }
 
     /// A positive answer carries no denial, whatever its authority section

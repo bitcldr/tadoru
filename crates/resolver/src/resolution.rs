@@ -266,6 +266,20 @@ impl Resolution {
             // the RFC 5452 checks is not a sample and never reaches here.
             let target = rotated.addresses[0].socket;
             match &outcome {
+                // A reply carrying a failure code is the upstream saying it cannot
+                // answer, so it is sampled the way a timeout is: at the timeout value
+                // rather than at the clock. An upstream that refuses in a millisecond
+                // otherwise holds the best measurement on the table and takes the
+                // first attempt of every resolution, ahead of one that answers in
+                // twenty. The explore share is what gives it another chance, and the
+                // ordinary share is what it has to earn back. Found by review.
+                Ok(reply) if is_failure_code(reply.rcode()) => health.record_unanswered(
+                    chosen,
+                    address,
+                    target,
+                    rotated.protocol.label(),
+                    self.client.timeout(),
+                ),
                 Ok(_) => health.record(
                     chosen,
                     address,
@@ -278,7 +292,7 @@ impl Resolution {
                 // of the deadline, so a late attempt gives up early, and
                 // recording that as the measurement would make an upstream that
                 // did not answer at all look faster than one that did.
-                Err(UpstreamError::TimedOut { .. }) => health.record(
+                Err(UpstreamError::TimedOut { .. }) => health.record_unanswered(
                     chosen,
                     address,
                     target,
@@ -724,6 +738,41 @@ mod tests {
         assert_eq!(
             sample, timeout,
             "a retry cut short at {waited:?} was recorded as {sample:?}"
+        );
+    }
+
+    /// A failure code is sampled at the timeout, not at the clock.
+    ///
+    /// An upstream that refuses in a millisecond otherwise holds the best measurement on the
+    /// table and takes the first attempt of every resolution, ahead of one that answers in
+    /// twenty. Found by review.
+    #[tokio::test]
+    async fn a_failure_code_is_not_a_fast_sample() {
+        let refusing = Counting::bind(Reply::Code(Rcode::REFUSED)).await;
+        let upstreams = [refusing.upstream()];
+        let health = UpstreamHealth::new(&upstreams);
+
+        let timeout = Duration::from_secs(10);
+        let resolution = Resolution::new(
+            UpstreamClient::new().with_timeout(timeout),
+            RetryPolicy {
+                deadline: Duration::from_millis(500),
+                max_retries: 0,
+                backoff: Duration::from_millis(1),
+            },
+        );
+
+        let answer = resolution
+            .resolve(&Request::new(question()), &upstreams, &health)
+            .await
+            .expect("the refusal is an answer");
+        assert_eq!(answer.rcode(), Rcode::REFUSED);
+        assert_eq!(refusing.asked(), 1);
+
+        let sample = health.smoothed(0).expect("the attempt is a sample");
+        assert_eq!(
+            sample, timeout,
+            "a refusal answered at once was recorded as {sample:?}"
         );
     }
 
