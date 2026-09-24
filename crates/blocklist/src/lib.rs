@@ -172,10 +172,17 @@ pub fn decide<'a>(
         .iter()
         .find_map(|(origin, tier)| tier.blocks(*origin, key));
     for source in sources {
-        if source.scope == Exceptions::Global
-            && let Some(hit) = source.allows(key)
-        {
-            return Decision::Allowed(hit);
+        // A source whose exceptions are global has its allow rules read here, so what follows
+        // asks for a block rule rather than for a decision: `decide` reads the allow rules again,
+        // and this source was searched twice for every query. Found by review.
+        if source.scope == Exceptions::Global {
+            if let Some(hit) = source.allows(key) {
+                return Decision::Allowed(hit);
+            }
+            if blocked.is_none() {
+                blocked = source.blocks(key);
+            }
+            continue;
         }
         if blocked.is_none()
             && let Decision::Blocked(hit) = source.decide(key)

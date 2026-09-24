@@ -555,6 +555,16 @@ impl Compiled {
     pub fn allows(&self, key: &Key) -> Option<Matched<'_>> {
         self.rules.allows(Origin::Source(&self.id), key)
     }
+
+    /// The block rule that answers for this name, if one does, with no allow rule read.
+    ///
+    /// For a caller that read the allow rules already: `decide` reads them again, and a source
+    /// whose exceptions are global was searched twice for every query. The two rule sets are
+    /// sorted and searched by bisection, so the second search is cheap and not free. Found by
+    /// review.
+    pub fn blocks(&self, key: &Key) -> Option<Matched<'_>> {
+        self.rules.blocks(Origin::Source(&self.id), key)
+    }
 }
 
 /// What a revision names, and what the map of compiled sets answers to.

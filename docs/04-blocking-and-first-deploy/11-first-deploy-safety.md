@@ -211,6 +211,17 @@ Section 3.1 of that document forbids the well-known prefix with a non-global IPv
 translator that follows it never produces the answer this refuses. The check is for the answer that
 does not come from the translator.
 
+So the well-known prefix, `64:ff9b::/96`, is read whether or not `rebind_nat64` names it. An
+address inside it carries an IPv4 address by definition, and reading that address is right on
+every network: where no translator exists, such an address reaches nothing, and refusing an answer
+that points there costs nothing real. Leaving it to the setting let `64:ff9b::c0a8:105` through on
+a network with 464XLAT, where the client's own stack turns it into `192.168.1.5`. That is the whole
+bypass this file exists to close, arriving through a default. Found by review.
+
+The setting is still the place for a network-specific prefix, which nothing can guess. An operator
+who writes the well-known one changes nothing, and the configuration still holds it to the one
+length the document defines.
+
 `rebind_nat64` takes at most four entries. Beside the six lengths it refuses three more things. The
 well-known prefix at any other length, because RFC 6052 section 2.1 defines it at 96 alone. An entry
 in the part of IPv6 that already holds an IPv4 address. And two entries that overlap. Two such prefixes read
