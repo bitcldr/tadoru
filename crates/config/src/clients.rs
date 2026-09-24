@@ -398,6 +398,7 @@ pub fn validate(raw: raw::Clients, file: &Path) -> Result<Checked, ConfigError> 
                 )
             })?;
             refuse_a_link_local(net.address(), written, file, "subnets")?;
+            crate::check::not_a_mapped_client(file, "subnets", written, net.address())?;
             if net.prefix() == 0 {
                 return Err(ConfigError::invalid(
                     file,
@@ -776,6 +777,7 @@ fn one_address(written: &str, file: &Path, setting: &str) -> Result<IpAddr, Conf
         )
     })?;
     refuse_a_link_local(address, written, file, setting)?;
+    crate::check::not_a_mapped_client(file, setting, written, address)?;
     Ok(address)
 }
 

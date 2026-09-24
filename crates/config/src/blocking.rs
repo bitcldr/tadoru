@@ -613,13 +613,22 @@ impl Blocking {
         let bypass = bypass_text
             .iter()
             .map(|text| {
-                ariadne_core::IpNet::parse(text).ok_or_else(|| {
+                let net = ariadne_core::IpNet::parse(text).ok_or_else(|| {
                     ConfigError::invalid(
                         file,
                         "bypass",
                         format!("{text} is not an address or a subnet"),
                     )
-                })
+                })?;
+                crate::check::not_a_mapped_client(file, "bypass", text, net.address())?;
+                // A prefix of zero is allowed here, and `clients.toml` refuses the same
+                // prefix. The difference is deliberate: ADR-032 reads `bypass = ["0.0.0.0/0",
+                // "::/0"]` as the durable way to stop blocking for everybody, and that is half
+                // of why the disable switch may be called over the socket without an account.
+                // A review read it as a typo that turns blocking off by accident. It is that
+                // too, and the manual says so, but refusing it would take away a tool a
+                // decision is built on.
+                Ok(net)
             })
             .collect::<Result<Vec<_>, _>>()?;
 

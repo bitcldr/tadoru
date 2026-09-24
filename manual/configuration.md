@@ -71,7 +71,9 @@ allow_recursion = [
 A written list replaces the default rather than adding to it, so keep the ranges you still
 want. An entry is an address or a subnet, and a subnet whose address holds a bit outside
 its own prefix is refused: write `192.168.1.0/24` rather than `192.168.1.42/24`. One range
-named twice is refused as well. An empty list resolves for nobody, which leaves a server
+named twice is refused as well. So is an IPv4 entry written as an IPv6 one, such as
+`::ffff:192.168.1.0/120`. A client of it arrives as an IPv4 address, and the entry matches
+nothing. An empty list resolves for nobody, which leaves a server
 that answers its own zones alone.
 
 Do not write `0.0.0.0/0` or `::/0`. Each one opens this server to every client on the
@@ -425,8 +427,9 @@ decide it: `192.168.10.0/24` covers `192.168.10.0` through `192.168.10.255`. The
 be that range's own: `192.168.10.5/24` is refused, and `192.168.10.0/24` is what it means.
 
 It is meant for one machine that has to keep working while you tune the rest. A wide prefix
-bypasses many clients at once. `0.0.0.0/0` bypasses every IPv4 client this server hears from,
-which is rarely what "one machine" means.
+bypasses many clients at once. `0.0.0.0/0` bypasses every IPv4 client this server hears from, and
+`::/0` every IPv6 one, so the pair stops blocking for everybody. Two narrower ways exist:
+`blocking = false` on a group, and the timed disable over the API.
 
 ```toml
 cname_blocking = true
