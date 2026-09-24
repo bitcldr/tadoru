@@ -2194,6 +2194,10 @@ impl DnsService {
         policy: Arc<Policy>,
     ) -> Answer<'static> {
         let answer = forwarder.forward(request).await;
+        // The rebinding check reads the answer as it arrived, because a volunteered record with a
+        // private address in it is what says this upstream is hostile. A refusal for the whole
+        // answer beats a quiet drop of the record that earned it. So the scrub below runs after
+        // this and not before it.
         match self.rebound(request, &answer, &policy, forwarder) {
             Rebound::Ordinary => {}
             Rebound::Refused(refusal) => return refusal,
@@ -2202,8 +2206,9 @@ impl DnsService {
             // set at the end of the chain under its own name. Storing it would answer a later
             // question for that name, from any client, with an address an exception was written for
             // one name. Review found it.
-            Rebound::Allowed => return answer,
+            Rebound::Allowed => return without_volunteered(request, answer),
         }
+        let answer = without_volunteered(request, answer);
         if bypass {
             return answer;
         }
@@ -3134,6 +3139,224 @@ enum Rebound {
     Allowed,
     /// The answer points inside and no exception covers it.
     Refused(Answer<'static>),
+}
+
+/// The answer with the records nobody asked for taken out of its answer section.
+///
+/// `resolver::cacheable` drops them on the way into the cache: an answer for `example.com` that
+/// also offers a record for `bank.example` is the oldest poisoning attempt there is. The client
+/// used to get them anyway, and a stub that caches more than its own question caches them. This
+/// server's cache does not, and a client's cache is not this server's to choose. Found by review.
+///
+/// [`Reached`] holds the rule per record. This builds what that rule reads: the names the walk read
+/// in order, and the owner of each DNAME the answer explains.
+///
+/// A query **for** an alias is answered with the alias, and the chain it starts is not followed
+/// (RFC 1034 section 4.3.2). So a CNAME question walks nothing and keeps the queried name alone,
+/// which is what `resolver::cacheable` keeps for one. Following the chain here let `q CNAME bank`
+/// carry a record for `bank` to the client while the cache took the alias alone. Found by review.
+///
+/// Two shapes keep the answer section as it arrived. A chain that did not end cleanly is one: two
+/// aliases at one name and a chain past the bound both leave a set of names that stops early, and a
+/// scrub against it takes the answer's last record out. That is a broken answer rather than a
+/// refused one. Such an answer is refused where the blocking policy runs (`08-cname-cloaking.md`),
+/// and the task list of that file carries making the refusal reach every path. Review found the
+/// truncated chain, and was right again that leaving the answer alone is a bypass until that task
+/// lands.
+///
+/// A question in every class is the other. `alias_at` matches the class of a record against the
+/// question's, so such a question walks no chain at all, and a scrub against an empty walk takes
+/// out the alias the answer is built on.
+///
+/// The authority and the additional sections are left alone. An SOA belongs to a zone above the
+/// name, and an address record for a mail exchange belongs to a name nobody asked for, so "the
+/// chain reached it" is the wrong question about them. Neither section is cached, apart from the
+/// SOA of a denial, which `resolver::cacheable` stores under the denied name.
+fn without_volunteered<'a>(request: &Request<'_>, mut answer: Answer<'a>) -> Answer<'a> {
+    // Owned, because `chain_of` ties the question's lifetime to the records it walks and the
+    // records here outlive the request. One name and one per hop, on the path that just waited
+    // for an upstream.
+    let question = request.question.clone().into_owned();
+    if question.qclass == Class::ANY {
+        return answer;
+    }
+    let hops: Vec<Name<'static>> = match question.qtype == RecordType::CNAME {
+        true => Vec::new(),
+        false => {
+            let chain = chain_of(&question, &answer.records);
+            if chain.stop != Cut::Ended {
+                return answer;
+            }
+            chain
+                .targets
+                .iter()
+                .map(|target| (*target).clone().into_owned())
+                .collect()
+        }
+    };
+    let reached = Reached {
+        question: &question,
+        // The names the walk read, in order. `hops[i]` is the target of the alias at `walked[i]`, so
+        // the two together are the steps a DNAME has to explain. The last name is the one the chain
+        // reached, which is where the type asked for is answered.
+        walked: std::iter::once(&question.name).chain(hops.iter()).collect(),
+        hops: &hops,
+        signed: request.dnssec_ok,
+    };
+    // The rule reads the whole answer section, for the signature that has to find the set it covers.
+    // `retain` hands a closure one record at a time, so the answers are collected first and read off
+    // in the order `retain` walks. One allocation per answer, and none per record.
+    let keeping: Vec<bool> = answer
+        .records
+        .iter()
+        .map(|record| reached.keeps(record, &answer.records))
+        .collect();
+    let mut keeping = keeping.into_iter();
+    answer.records.retain(|_| keeping.next().unwrap_or(false));
+    answer
+}
+
+/// What the question reached in this answer, which is what a record has to belong to to stay.
+struct Reached<'n> {
+    question: &'n Question<'static>,
+    /// The queried name, then the target of each alias the walk followed.
+    walked: Vec<&'n Name<'static>>,
+    /// Those targets alone, so the alias at `walked[i]` is tested against `hops[i]`.
+    hops: &'n [Name<'static>],
+    /// Whether the request asked for the signatures (RFC 4035 section 3.2.1 sends them to nobody
+    /// else).
+    signed: bool,
+}
+
+impl Reached<'_> {
+    /// Whether this record of the answer section is one the question reached.
+    ///
+    /// Four shapes stay, which is what `resolver::cacheable` keeps out of the same answer:
+    ///
+    /// - The records of the type asked for, at the name the chain reached.
+    /// - The alias at each name the walk left, where its target is the next name the walk read. A
+    ///   name that owns an alias owns nothing else (RFC 1034 section 3.6.2), so nothing else stays
+    ///   there.
+    /// - A DNAME this answer explains, and the signature over it.
+    /// - Every record at a name the walk read, where the question asks for any type. Such a question
+    ///   asks about the whole name, and nothing of such an answer is cached.
+    ///
+    /// The type asked for is tested first, so a question **for** a DNAME or **for** a signature is
+    /// answered with one. The two rules below are about a record that came beside the answer, and
+    /// review found them taking the answer itself out of a query for either type.
+    fn keeps(&self, record: &Record<'_>, answer: &[Record<'_>]) -> bool {
+        if record.class != self.question.qclass {
+            return false;
+        }
+        if self.answers_the_question(record) {
+            return true;
+        }
+        let rtype = record.record_type();
+        if rtype == RecordType::DNAME {
+            return self.explains_a_step(record);
+        }
+        if rtype == RecordType::RRSIG {
+            return self.signed && self.signs_a_set_that_stays(record, answer);
+        }
+        false
+    }
+
+    /// Whether this record is one the question asked for.
+    ///
+    /// The type asked for at the name the chain reached, or the alias at a name the walk left. A
+    /// question for any type keeps every record at a name the walk read.
+    fn answers_the_question(&self, record: &Record<'_>) -> bool {
+        let Some(step) = self.step_of(&record.name) else {
+            return false;
+        };
+        if self.question.qtype == RecordType::ANY {
+            return true;
+        }
+        match self.hops.get(step) {
+            Some(next) => matches!(&record.rdata, RData::Cname(target) if target == next),
+            None => record.record_type() == self.question.qtype,
+        }
+    }
+
+    /// Whether the answer this DNAME record implies is the one the answer section carries.
+    ///
+    /// RFC 6672 section 3.2 sends the DNAME and the CNAME it synthesizes together, and
+    /// [`dname_rewrite`] reads the rewrite out of the payload. So the pair is tested rather than
+    /// trusted: the rewrite of a name the walk read has to be the target of the alias the answer
+    /// holds at that name.
+    ///
+    /// A DNAME with no alias of its own says every name under its owner is somewhere else, and a
+    /// DNAME-aware client acts on it (RFC 6672 section 5.3.1). An upstream can add one to an answer
+    /// the chain already explains, so an answer for `www.example.com` carried `example.com DNAME
+    /// attacker.test` to the client. Review found that hole, and then the parser that closes it.
+    ///
+    /// Each DNAME is read on its own payload rather than on its owner, because an answer can carry
+    /// two of them at one name. Keeping the owner would have the DNAME that explains the answer
+    /// carry the one beside it, which is the same hole with one more record in it. Also found by
+    /// review.
+    fn explains_a_step(&self, record: &Record<'_>) -> bool {
+        if record.class != self.question.qclass {
+            return false;
+        }
+        let Some(target) = dname_rewrite(&record.rdata) else {
+            return false;
+        };
+        self.walked
+            .iter()
+            .zip(self.hops)
+            .any(|(from, to)| rewritten_by(from, &record.name, &target).as_ref() == Some(to))
+    }
+
+    /// Whether this signature covers a record set of this answer that stays.
+    ///
+    /// A signature of a set this took out proves nothing, and review was right that reading which set
+    /// a signature covers needs no more than the first field of the payload (RFC 4034 section 3.1).
+    /// So the answer has to hold a record of that type, at that name, that stays on its own account.
+    /// A signature of a set that is not in the answer at all stays for nobody either, which review
+    /// found on the second reading.
+    fn signs_a_set_that_stays(&self, record: &Record<'_>, answer: &[Record<'_>]) -> bool {
+        let Some(covered) = covered_type(&record.rdata) else {
+            return false;
+        };
+        answer.iter().any(|signed| {
+            signed.name == record.name
+                && signed.class == record.class
+                && signed.record_type() == covered
+                && (self.answers_the_question(signed)
+                    || (covered == RecordType::DNAME && self.explains_a_step(signed)))
+        })
+    }
+
+    /// Which step of the walk owns this name, if any.
+    fn step_of(&self, name: &Name<'_>) -> Option<usize> {
+        self.walked.iter().position(|walked| *name == **walked)
+    }
+}
+
+/// The name a DNAME rewrites into, where its payload holds one name and nothing else.
+///
+/// [`dname_target`] answers the root for a payload it cannot read, which is the safe reading where a
+/// DNAME refuses an answer: a rewrite of everything is the worst it can be. Here the safe reading is
+/// the other one, because the answer is whether a record travels. A payload this cannot read whole
+/// explains nothing, so the record goes. Found by review.
+fn dname_rewrite(rdata: &RData<'_>) -> Option<Name<'static>> {
+    let RData::Unknown(unknown) = rdata else {
+        return None;
+    };
+    let (target, end) = Name::parse(unknown.data(), 0).ok()?;
+    (end == unknown.data().len()).then(|| target.into_owned())
+}
+
+/// The type a signature covers, read out of the first field of its payload.
+///
+/// RFC 4034 section 3.1 puts the covered type first, in two octets. Phase 07 holds the rest of the
+/// record, and this reads the one field the answer scrub needs.
+fn covered_type(rdata: &RData<'_>) -> Option<RecordType> {
+    let RData::Unknown(unknown) = rdata else {
+        return None;
+    };
+    let first: [u8; 2] = unknown.data().get(..2)?.try_into().ok()?;
+    Some(RecordType::new(u16::from_be_bytes(first)))
 }
 
 /// The chain of an answer, walked by CNAME owner from the question's name.
@@ -7204,6 +7427,43 @@ mod tests {
         }
     }
 
+    /// A signature over the records of `covered` at `owner`.
+    ///
+    /// The payload is the covered type and nothing else, because no code reads further into one
+    /// yet. Phase 07 holds the whole record (`crates/dns-proto/src/record_type.rs`).
+    fn signature_over(owner: &str, covered: RecordType) -> Record<'static> {
+        Record {
+            name: name_of(owner),
+            class: Class::IN,
+            ttl: Ttl::new(300).expect("a lifetime this test wrote"),
+            rdata: RData::Unknown(
+                dns_proto::UnknownRdata::new(RecordType::RRSIG, &covered.value().to_be_bytes())
+                    .expect("a payload this test wrote")
+                    .into_owned(),
+            ),
+        }
+    }
+
+    /// A TXT record at `owner`, holding `text`.
+    fn text_at(owner: &str, text: &str) -> Record<'static> {
+        Record {
+            name: name_of(owner),
+            class: Class::IN,
+            ttl: Ttl::new(300).expect("a lifetime this test wrote"),
+            rdata: RData::Txt(
+                TxtData::new(
+                    &[
+                        [u8::try_from(text.len()).expect("a short string")].as_slice(),
+                        text.as_bytes(),
+                    ]
+                    .concat(),
+                )
+                .expect("a payload this test wrote")
+                .into_owned(),
+            ),
+        }
+    }
+
     /// A chain of `hops` aliases from `h0.example.com`, with an address at the end of it.
     fn long_chain(hops: usize) -> Vec<Record<'static>> {
         let mut records: Vec<Record<'static>> = (0..hops)
@@ -7763,6 +8023,8 @@ mod tests {
             Rcode::NOERROR,
             "a DNAME answer carrying the alias it synthesized was refused"
         );
+        // The DNAME stays with the alias it synthesized, because `without_volunteered` reads its
+        // payload and finds that this answer carries the rewrite the DNAME implies.
         assert_eq!(
             message.answers.len(),
             3,
@@ -11742,6 +12004,11 @@ mod tests {
     }
 
     /// A private record about a name the chain never reaches does not refuse the answer.
+    ///
+    /// It does not reach the client either. The rebinding check reads the answer as it arrived, so
+    /// this proves the two rules together: the record earns no refusal, and it is taken out of the
+    /// answer section with every other record nobody asked for. Review found the client getting
+    /// what the cache refused.
     #[tokio::test]
     async fn an_unrelated_private_record_is_served() {
         let (upstream, _) = answering_upstream(vec![
@@ -11760,14 +12027,328 @@ mod tests {
         assert_eq!(message.rcode(), Rcode::NOERROR);
         assert_eq!(
             message.answers.len(),
-            2,
-            "the answer is served as it arrived, and no record is filtered out of it"
+            1,
+            "the record nobody asked for travelled to the client"
+        );
+        assert_eq!(
+            message.answers[0].name.to_string(),
+            "www.example.com.",
+            "the name the question reaches answered"
         );
         assert_eq!(
             message.answers[0].rdata,
             RData::A([203, 0, 113, 5].into()),
             "the name the question reaches answered"
         );
+    }
+
+    /// An ANY answer keeps every record it holds, because they are at the queried name.
+    ///
+    /// Nothing of an ANY answer is cached (`02-l1-cache.md`), so the scrub cannot take its shape
+    /// from what the cache kept. It takes it from the names the chain reached, and the queried
+    /// name is the first of those.
+    #[tokio::test]
+    async fn an_any_answer_keeps_what_it_holds() {
+        let (upstream, _) = answering_upstream(vec![
+            address_of("www.example.com", [203, 0, 113, 5]),
+            address_of("www.example.com", [203, 0, 113, 6]),
+        ])
+        .await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("www.example.com"), RecordType::ANY),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(message.answers.len(), 2, "an ANY answer lost a record");
+    }
+
+    /// An alias chain keeps every hop and the answer at the end of it.
+    #[tokio::test]
+    async fn a_chain_keeps_every_hop_it_reached() {
+        let (upstream, _) = answering_upstream(vec![
+            alias("www.example.com", "cdn.example.net"),
+            address_of("cdn.example.net", [203, 0, 113, 9]),
+            // And one nobody asked about, beside them.
+            address_of("bank.example.com", [203, 0, 113, 10]),
+        ])
+        .await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("www.example.com"), RecordType::A),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(message.answers.len(), 2, "the chain lost a record");
+        assert_eq!(message.answers[0].record_type(), RecordType::CNAME);
+        assert_eq!(message.answers[1].name.to_string(), "cdn.example.net.");
+    }
+
+    /// A question for an alias keeps the alias alone, and does not follow it.
+    ///
+    /// RFC 1034 section 4.3.2 says such a query is answered with the alias, and the chain it
+    /// starts is not followed. So the cache keeps the alias alone, and following the chain here
+    /// carried a record for the target to the client. Found by review.
+    #[tokio::test]
+    async fn a_cname_question_keeps_the_alias_alone() {
+        let (upstream, _) = answering_upstream(vec![
+            alias("www.example.com", "bank.example.com"),
+            address_of("bank.example.com", [203, 0, 113, 11]),
+        ])
+        .await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("www.example.com"), RecordType::CNAME),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(message.answers.len(), 1, "the target travelled as well");
+        assert_eq!(message.answers[0].record_type(), RecordType::CNAME);
+    }
+
+    /// A DNAME beside a chain that answers without it does not travel to the client.
+    ///
+    /// The chain here ends cleanly, at a name the DNAME owner does not cover, so nothing refuses
+    /// the answer. The DNAME rewrites every name under `example.com` for a client that reads it,
+    /// and this server cannot read its payload to say into what. Found by review.
+    #[tokio::test]
+    async fn a_dname_beside_an_answer_does_not_travel() {
+        let (upstream, _) = answering_upstream(vec![
+            alias("metrics.example.com", "elsewhere.test"),
+            address_of("elsewhere.test", [203, 0, 113, 12]),
+            dname_record("example.com", "attacker.test"),
+        ])
+        .await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("metrics.example.com"), RecordType::A),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers.len(),
+            2,
+            "a DNAME nobody can read travelled to the client"
+        );
+        assert!(
+            !message
+                .answers
+                .iter()
+                .any(|record| record.record_type() == RecordType::DNAME),
+            "a DNAME nobody can read travelled to the client"
+        );
+    }
+
+    /// The signature of a record that stays travels with it, and the scrub still runs.
+    ///
+    /// A client with the DO bit asked for the signatures, and an answer without them is one it
+    /// cannot read. The DO bit is not a way past the scrub either, because it says the client
+    /// accepts DNSSEC records rather than that it validates them. Found by review.
+    #[tokio::test]
+    async fn a_signature_travels_and_the_scrub_still_runs() {
+        let (upstream, _) = answering_upstream(vec![
+            address_of("www.example.com", [203, 0, 113, 5]),
+            signature_over("www.example.com", RecordType::A),
+            address_of("other.example.com", [203, 0, 113, 6]),
+            signature_over("other.example.com", RecordType::A),
+        ])
+        .await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_with_dnssec_ok(&wire_of("www.example.com"), RecordType::A),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers.len(),
+            2,
+            "the address and its signature did not both travel"
+        );
+        assert!(
+            message
+                .answers
+                .iter()
+                .all(|record| record.name.to_string() == "www.example.com."),
+            "a record nobody asked about travelled with the DO bit set"
+        );
+    }
+
+    /// A signature travels to nobody who did not ask for one.
+    ///
+    /// RFC 4035 section 3.2.1 sends the signatures to a request with the DO bit and to no other. An
+    /// upstream that sends them anyway is answering a question nobody asked. Found by review.
+    #[tokio::test]
+    async fn a_signature_travels_to_nobody_who_did_not_ask() {
+        let (upstream, _) = answering_upstream(vec![
+            address_of("www.example.com", [203, 0, 113, 5]),
+            signature_over("www.example.com", RecordType::A),
+        ])
+        .await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("www.example.com"), RecordType::A),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers.len(),
+            1,
+            "a signature travelled to a request that asked for none"
+        );
+        assert_eq!(message.answers[0].record_type(), RecordType::A);
+    }
+
+    /// A signature over a record set this took out does not travel with what is left.
+    ///
+    /// The first field of the payload is the type it covers (RFC 4034 section 3.1), so a signature
+    /// of the TXT record beside the address goes with that record. Review found the signature
+    /// staying because nothing read that field.
+    #[tokio::test]
+    async fn a_signature_of_a_record_taken_out_does_not_travel() {
+        let (upstream, _) = answering_upstream(vec![
+            address_of("www.example.com", [203, 0, 113, 5]),
+            signature_over("www.example.com", RecordType::A),
+            text_at("www.example.com", "v=spf1 -all"),
+            signature_over("www.example.com", RecordType::TXT),
+            // A signature of a set the answer does not hold at all. It covers nothing here, so it
+            // travels to nobody. Also found by review.
+            signature_over("www.example.com", RecordType::AAAA),
+        ])
+        .await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_with_dnssec_ok(&wire_of("www.example.com"), RecordType::A),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers.len(),
+            2,
+            "the answer holds something other than the address and its signature"
+        );
+        assert!(
+            message
+                .answers
+                .iter()
+                .all(|record| record.record_type() != RecordType::TXT),
+            "the TXT record travelled"
+        );
+    }
+
+    /// Two DNAME records at one owner, and only the one the answer explains travels.
+    ///
+    /// Each DNAME is read on its own payload. Reading the owner instead let the DNAME that explains
+    /// the answer carry the one beside it, which is the rewrite of a subtree this cannot check.
+    /// Found by review.
+    #[tokio::test]
+    async fn only_the_dname_the_answer_explains_travels() {
+        let (upstream, _) = answering_upstream(vec![
+            dname_record("example.com", "adtech.test"),
+            dname_record("example.com", "attacker.test"),
+            alias("metrics.example.com", "metrics.adtech.test"),
+            address_of("metrics.adtech.test", [203, 0, 113, 5]),
+        ])
+        .await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("metrics.example.com"), RecordType::A),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers.len(),
+            3,
+            "the second DNAME travelled, or the first one did not"
+        );
+        let dnames: Vec<&Record<'_>> = message
+            .answers
+            .iter()
+            .filter(|record| record.record_type() == RecordType::DNAME)
+            .collect();
+        assert_eq!(dnames.len(), 1, "both DNAME records travelled");
+        assert_eq!(
+            dnames[0].rdata,
+            dname_record("example.com", "adtech.test").rdata,
+            "the DNAME that explains nothing travelled"
+        );
+    }
+
+    /// A question for a DNAME is answered with the DNAME.
+    ///
+    /// The scrub keeps a DNAME beside the alias it implies, and a query for the record itself has no
+    /// alias beside it. Testing the type asked for first is what keeps such an answer whole. Found by
+    /// review, which read the rule in the wrong order and lost the answer.
+    #[tokio::test]
+    async fn a_dname_question_is_answered_with_the_dname() {
+        let (upstream, _) =
+            answering_upstream(vec![dname_record("example.com", "adtech.test")]).await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("example.com"), RecordType::DNAME),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers.len(),
+            1,
+            "the record the question asked for did not travel"
+        );
+        assert_eq!(message.answers[0].record_type(), RecordType::DNAME);
+    }
+
+    /// A record of another type at the queried name does not travel either.
+    ///
+    /// `resolver::cacheable` keeps the type that was asked for and no other, so a TXT record beside
+    /// the address is a record the cache drops and the client used to get. Found by review.
+    #[tokio::test]
+    async fn another_type_at_the_queried_name_does_not_travel() {
+        let (upstream, _) = answering_upstream(vec![
+            address_of("www.example.com", [203, 0, 113, 5]),
+            text_at("www.example.com", "v=spf1 -all"),
+        ])
+        .await;
+        let service = housed(ariadne_core::Rebinding::default(), upstream);
+
+        let message = answer_from(
+            &service,
+            &query_for(&wire_of("www.example.com"), RecordType::A),
+        )
+        .await;
+
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers.len(),
+            1,
+            "a record of another type travelled to the client"
+        );
+        assert_eq!(message.answers[0].record_type(), RecordType::A);
     }
 
     /// An upstream answering `0.0.0.0` is serving a blocked name rather than pointing inside.
