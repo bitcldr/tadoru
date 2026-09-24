@@ -65,6 +65,13 @@ impl RecordType {
     /// asks about a delegation in the global tree, which a zone this build serves cannot answer
     /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
     pub const DS: Self = Self(43);
+    /// The signature over a record set ([RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034)).
+    /// Phase 07 holds the payload, and this constant is the type number.
+    ///
+    /// The query path needs the number before then. A forwarded answer loses the records nobody
+    /// asked about, and the signature of a record that stays has to stay beside it, or a client
+    /// that validates cannot read the answer (`pipeline::without_volunteered`).
+    pub const RRSIG: Self = Self(46);
 
     // Query-only types (QTYPE values, RFC 1035 section 3.2.3). They can appear
     // in a question but never as the type of a stored record.
@@ -193,6 +200,8 @@ mod tests {
         assert_eq!(RecordType::SRV.value(), 33);
         assert_eq!(RecordType::DNAME.value(), 39);
         assert_eq!(RecordType::OPT.value(), 41);
+        assert_eq!(RecordType::DS.value(), 43);
+        assert_eq!(RecordType::RRSIG.value(), 46);
         assert_eq!(RecordType::IXFR.value(), 251);
         assert_eq!(RecordType::AXFR.value(), 252);
         assert_eq!(RecordType::ANY.value(), 255);

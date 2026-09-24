@@ -108,8 +108,9 @@ laundering. A publisher who owns one allowed name otherwise carries any tracker 
 
 A DNAME rewrites a subtree rather than one name ([RFC
 6672](https://datatracker.ietf.org/doc/html/rfc6672)). This server does not synthesize a
-CNAME from one. It reads the payload as opaque bytes (RFC 3597). Phase 09 is where a zone engine
-gains the rewrite.
+CNAME from one. `dns-proto` keeps the payload as opaque bytes (RFC 3597), and the query path reads
+the target out of it where a rule needs that name. Phase 09 is where a zone engine gains the
+rewrite.
 
 Most answers built from a DNAME are tested anyway. A server that answers from one sends the CNAME it
 synthesized beside it (RFC 6672 section 3.1). The walk follows that CNAME like any other.
@@ -127,6 +128,17 @@ Review corrected this three times. The first draft's test claimed the DNAME targ
 name in the answer, which contradicted the algorithm. The second claimed a tracker behind a DNAME
 was invisible here, which contradicted RFC 6672. The third sent a bare DNAME through, on the claim
 that it leads a client nowhere, which contradicts RFC 6672 section 5.3.1.
+
+The answer scrub of `02-forwarder-and-cache/02-l1-cache.md` reads the same payload for a second
+purpose. A DNAME reaches the client only where the answer carries the alias that DNAME implies. So
+an upstream cannot add a rewrite of a subtree to an answer the chain already explains. That is a
+test of the pair rather than a synthesis.
+
+So this phase holds part of RFC 6672 and names the rest. It reads the target out of a DNAME payload.
+It refuses an answer rewritten by a DNAME the walk cannot follow. It keeps a DNAME only beside the
+alias it implies. It does not synthesize an alias of its own, and a served zone gains that in
+phase 09. It does not follow a DNAME while it resolves either, because a forwarder reads the chain
+the upstream returned.
 
 ### The decision is not cached, and the answer is
 
@@ -321,6 +333,16 @@ about. `resolver::cacheable` treats a loop the same way.
 - [x] The `chain` field of `GET /api/queries` is a list of names.
 - [x] `cname_blocking` in the group of `GET /api/clients/groups`, absent where the group names no
       answer of its own.
+- [ ] An answer this server cannot walk is refused on every path, not only where a rule can block.
+      A group that blocks nothing, and a client the bypass list names, get the answer as it
+      arrived: two aliases at one name, a chain past the bound, or a DNAME over the name the walk
+      stopped at. The answer scrub of `02-forwarder-and-cache/02-l1-cache.md` leaves such an answer
+      alone as well, because the set of names it scrubs against stops early. Found by review.
+- [ ] A name that owns an alias and the type asked for is refused. The walk stops at such a name and
+      calls the chain ended, so the scrub takes the closing alias out and the client reads an answer
+      this server repaired. `resolver::cacheable` keeps nothing from that shape, and this path serves
+      it. The refusal belongs with the task above, because both are answers no rule can be read
+      against. Found by review.
 
 ## Testing
 
