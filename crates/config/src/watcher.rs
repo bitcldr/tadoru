@@ -723,21 +723,28 @@ mod tests {
 
     /// Wait until something is true, and fail the test when it never is.
     ///
-    /// Ten seconds is well past the quiet period and well under the timer, so
-    /// what passes here passed on the event path rather than on the fallback.
+    /// The wait is well past the quiet period and under [`RECONCILE_EVERY`], so what
+    /// passes here passed on the event path rather than on the fallback timer.
+    ///
+    /// Ten seconds was that, until a loaded machine said otherwise. Every test in this
+    /// group runs in one binary with a watcher of its own, and two of them failed at
+    /// random in a full run and passed alone. A wait is a bound on a property rather
+    /// than a measurement of one, so it is generous.
     ///
     /// A timeout panics, naming what it waited for. Returning quietly let the
     /// test carry on and fail further down on something unrelated, which is a
     /// failure that sends the reader to the wrong place. Found by review.
+    const WAIT_FOR_THE_WATCHER: Duration = Duration::from_secs(20);
+
     fn wait_until(what: &str, condition: impl Fn() -> bool) {
-        let stop = std::time::Instant::now() + Duration::from_secs(10);
+        let stop = std::time::Instant::now() + WAIT_FOR_THE_WATCHER;
         while std::time::Instant::now() < stop {
             if condition() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        panic!("waited ten seconds for {what}");
+        panic!("waited {WAIT_FOR_THE_WATCHER:?} for {what}");
     }
 
     /// The record of what this server wrote, for a test that reads it.
@@ -1630,7 +1637,7 @@ mod tests {
             "the watcher did not notice a save"
         );
         assert!(
-            RECONCILE_EVERY > Duration::from_secs(10),
+            RECONCILE_EVERY > WAIT_FOR_THE_WATCHER,
             "the timer could have done it"
         );
     }

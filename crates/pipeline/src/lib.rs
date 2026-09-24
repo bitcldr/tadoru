@@ -8350,8 +8350,17 @@ mod tests {
                 let query = Message::parse(&buffer[..len]).unwrap();
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 reply.set_rcode(rcode);
+                // The zone above the name, which is where a real denial's SOA comes from. An
+                // NXDOMAIN carrying the queried name's own SOA says that name is a zone apex,
+                // and an apex exists, so `resolver::cacheable` refuses such an answer. This
+                // fixture sent it until review asked for the rule.
+                let zone = query.questions[0]
+                    .name
+                    .parent()
+                    .unwrap_or_else(|| query.questions[0].name.clone())
+                    .into_owned();
                 reply.authorities.push(Record {
-                    name: query.questions[0].name.clone().into_owned(),
+                    name: zone,
                     class: Class::IN,
                     ttl: Ttl::new(3_600).unwrap(),
                     rdata: RData::Soa(dns_proto::Soa {
