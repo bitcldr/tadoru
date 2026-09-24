@@ -189,7 +189,7 @@ Open: no credentials, because this is where credentials are presented.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body this cannot read |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | Those are not credentials this server knows |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts for that name |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time |
 
