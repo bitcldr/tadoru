@@ -106,6 +106,28 @@ impl Caller {
 #[derive(Debug, Clone, Copy)]
 pub struct FromSocket(pub Option<crate::Local>);
 
+/// The uid of the caller on this connection, trusted for nothing.
+///
+/// [`FromSocket`] answers with a decision, and this answers with the kernel's word. Only
+/// the failed-attempt limiter reads it: it has to tell two callers apart without acting
+/// for either of them.
+#[derive(Debug, Clone, Copy)]
+pub struct FromPeer(pub Option<crate::Peer>);
+
+impl<S> axum::extract::FromRequestParts<S> for FromPeer
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Self(parts.extensions.get::<crate::Peer>().copied()))
+    }
+}
+
 impl<S> axum::extract::FromRequestParts<S> for FromSocket
 where
     S: Send + Sync,
@@ -409,9 +431,12 @@ const TRACKED: usize = 4096;
 /// The count is bounded and the keys were not, so `TRACKED` entries of a key the
 /// caller chose the length of is still memory somebody else decides the size of. A
 /// login carries a user name, which this server refuses past 64 characters, and a
-/// token carries an identifier, which it refuses past 64 as well. So nothing this
-/// server accepts reaches this bound. Found by review.
-const KEY_LONGEST: usize = 64;
+/// token carries an identifier, which it refuses past 64 as well. A login's key also
+/// carries the caller's uid in front of the name, and `4294967295` with a separator
+/// is eleven characters more. So nothing this server accepts reaches this bound.
+/// Found by review, twice: once for the bound, and once for a prefix that pushed a
+/// long name over it and into the shared bucket below.
+const KEY_LONGEST: usize = 96;
 
 /// What a key too long to hold is counted under.
 ///
