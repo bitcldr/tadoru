@@ -217,6 +217,45 @@ pub fn destination(
     Ok(address)
 }
 
+/// Refuse an IPv4 address or range written as an IPv6 one, in a rule about a client.
+///
+/// `::ffff:192.168.1.0/120` is how IPv6 spells `192.168.1.0/24`. A client of that network arrives
+/// as an IPv4 address, and a rule of one family holds no address of the other
+/// (`ariadne_core::IpNet::contains`), so the entry reads like a rule and matches nothing at all. A
+/// silent nothing in an access list or in `bypass` is worse than a refusal at the file.
+///
+/// A listener refuses the same spelling for a related reason ([`not_mapped_ipv4`]), and
+/// `rebind_inside` refuses the whole space it reaches with a message of its own. Review found
+/// `bypass` taking it, and every list of client rules goes through this now.
+pub fn not_a_mapped_client(
+    file: &Path,
+    setting: &str,
+    written: &str,
+    address: IpAddr,
+) -> Result<(), ConfigError> {
+    let IpAddr::V6(six) = address else {
+        return Ok(());
+    };
+    // Both spellings. `::ffff:192.168.1.10` is the mapped form, and `::192.168.1.10` the
+    // deprecated compatible one, which `server::embeds_ipv4` also reads as IPv4 space. `::`
+    // and `::1` live in that second space and mean themselves: `::1` is loopback and is in
+    // the default `allow_recursion`. So they are named here rather than caught. Review found
+    // the compatible form walking past the first version of this.
+    let compatible = six.to_ipv4().is_some() && !six.is_unspecified() && !six.is_loopback();
+    if six.to_ipv4_mapped().is_none() && !compatible {
+        return Ok(());
+    }
+    Err(ConfigError::invalid(
+        file,
+        setting,
+        format!(
+            "{written} writes an IPv4 address as an IPv6 one. A client of it arrives as an IPv4 \
+             address, and a rule of one family holds no address of the other, so this matches \
+             nothing. Write the entry in the IPv4 form, with its own prefix where it has one"
+        ),
+    ))
+}
+
 /// Refuse port zero, which asks the operating system to choose.
 ///
 /// A chosen port is not a served port. Every UDP worker and the TCP listener

@@ -70,17 +70,17 @@ with it.
 A list is read line by line, and each line is read as what it is. So a list of plain names, a
 hosts file and an Adblock Plus list all work, and a list that mixes them works too.
 
-| Line                        | Means                                        |
-| --------------------------- | -------------------------------------------- |
-| `ads.example.com`           | Block it and the names under it              |
-| `*.ads.example.com`         | The same, said the other way                 |
-| `0.0.0.0 ads.example.com`   | The same. A hosts file to a null address     |
-| `\|\|ads.example.com^`       | The same. The Adblock Plus form              |
-| `\|\|ads.example.com`        | The same, with no separator character        |
-| `@@\|\|good.example.com^`    | Allow it and the names under it, inside this list |
-| `\|\|ads.example.com^$badfilter` | Cancel that block, inside this list      |
-| `# anything` or `! anything` | A comment, skipped                          |
-| `192.0.2.10 host.example`   | Skipped. That is a real mapping, not a rule  |
+| Line                             | Means                                             |
+| -------------------------------- | ------------------------------------------------- |
+| `ads.example.com`                | Block it and the names under it                   |
+| `*.ads.example.com`              | The same, said the other way                      |
+| `0.0.0.0 ads.example.com`        | The same. A hosts file to a null address          |
+| `\|\|ads.example.com^`           | The same. The Adblock Plus form                   |
+| `\|\|ads.example.com`            | The same, with no separator character             |
+| `@@\|\|good.example.com^`        | Allow it and the names under it, inside this list |
+| `\|\|ads.example.com^$badfilter` | Cancel that block, inside this list               |
+| `# anything` or `! anything`     | A comment, skipped                                |
+| `192.0.2.10 host.example`        | Skipped. That is a real mapping, not a rule       |
 
 So a name blocks the names under it: `ads.example.com` blocks `img.ads.example.com` and does
 not block `adsnot.example.com`. A list whose entries mean the exact name and nothing else
@@ -104,16 +104,16 @@ list only, and it cancels the rule about that name whichever line wrote it.
 
 These Adblock lines are counted and not read, because a name lookup cannot honor them:
 
-| Line                              | Why                                              |
-| --------------------------------- | ------------------------------------------------ |
-| `\|\|ads.example.com^$important`   | A modifier this build does not read               |
+| Line                                | Why                                                |
+| ----------------------------------- | -------------------------------------------------- |
+| `\|\|ads.example.com^$important`    | A modifier this build does not read                |
 | `@@\|\|x.example.com^$dnstype=AAAA` | An exception for one query type is not one for all |
-| `/^ads[0-9]+\.example\.com/`      | A regular expression                             |
-| `\|\|ads.*.example.com^`           | A wildcard inside the pattern                    |
-| `.ads.example.com^`               | A leading dot means the names under it and not it |
-| `example.com##.ad-banner`         | A rule about an element on a page                 |
-| `\|http://ads.example.com/x`       | A rule about a URL                               |
-| `local=/ads.example.com/`         | The dnsmasq form, which nothing reads yet         |
+| `/^ads[0-9]+\.example\.com/`        | A regular expression                               |
+| `\|\|ads.*.example.com^`            | A wildcard inside the pattern                      |
+| `.ads.example.com^`                 | A leading dot means the names under it and not it  |
+| `example.com##.ad-banner`           | A rule about an element on a page                  |
+| `\|http://ads.example.com/x`        | A rule about a URL                                 |
+| `local=/ads.example.com/`           | The dnsmasq form, which nothing reads yet          |
 
 Two of those are shapes this server could hold and does not yet: a wildcard inside a pattern and a
 leading dot. The rest are rules for a browser, which a name lookup cannot honor however this is
@@ -306,14 +306,14 @@ Every pass writes one line per source:
 INFO read a blocklist source source="hagezi-pro" lines=224585 rules=224572 duplicates=0 ignored=13 unsupported=0 invalid=0
 ```
 
-| Count         | Is                                                                  |
-| ------------- | ------------------------------------------------------------------- |
-| `lines`       | Lines in the body, which is what `wc -l` says                       |
-| `rules`       | Names it now blocks or allows, after the repeats are dropped        |
-| `duplicates`  | Lines whose name was already there                                  |
-| `ignored`     | Comments, blank lines, and real hosts mappings                      |
-| `unsupported` | Lines in a syntax this build does not read                          |
-| `invalid`     | Lines that look like a rule and hold no usable name                 |
+| Count         | Is                                                           |
+| ------------- | ------------------------------------------------------------ |
+| `lines`       | Lines in the body, which is what `wc -l` says                |
+| `rules`       | Names it now blocks or allows, after the repeats are dropped |
+| `duplicates`  | Lines whose name was already there                           |
+| `ignored`     | Comments, blank lines, and real hosts mappings               |
+| `unsupported` | Lines in a syntax this build does not read                   |
+| `invalid`     | Lines that look like a rule and hold no usable name          |
 
 Compare `rules` with the count the publisher declares in their own header. The two agree for
 a list this server reads whole. A publisher declaring 224,572 entries beside a `rules` of
@@ -325,14 +325,14 @@ space in it. `invalid` in the thousands is not a list at all.
 Six gates decide whether a new body is worth serving, and a body that fails one keeps what the
 source had. The log line names the numbers, so you can see which gate and by how much:
 
-| The gate               | Refuses a body that                                                    | The setting               |
-| ---------------------- | ---------------------------------------------------------------------- | ------------------------- |
-| Size                   | Holds more than 64 mebibytes of text                                   | `max_source_bytes`        |
-| Not a list             | Has more than one rule line in five that is not a name                 | `max_invalid_percent`     |
-| Floor                  | Compiles to fewer than 100 block rules. A file of your own needs 1      | `min_rules`               |
-| Declared count         | Arrives with more than 5 percent fewer rule lines than its header declares | `max_count_drift_percent` |
-| Continuity             | Keeps fewer than half the rules the source had before                   | `min_share_percent`       |
-| Compiled size          | Compiles to more than 256 mebibytes                                     | `max_compiled_bytes`      |
+| The gate       | Refuses a body that                                                        | The setting               |
+| -------------- | -------------------------------------------------------------------------- | ------------------------- |
+| Size           | Holds more than 64 mebibytes of text                                       | `max_source_bytes`        |
+| Not a list     | Has more than one rule line in five that is not a name                     | `max_invalid_percent`     |
+| Floor          | Compiles to fewer than 100 block rules. A file of your own needs 1         | `min_rules`               |
+| Declared count | Arrives with more than 5 percent fewer rule lines than its header declares | `max_count_drift_percent` |
+| Continuity     | Keeps fewer than half the rules the source had before                      | `min_share_percent`       |
+| Compiled size  | Compiles to more than 256 mebibytes                                        | `max_compiled_bytes`      |
 
 Each of those six is a setting in `blocking.toml` and a key on one source, and a source's own
 number wins. So a publisher who lists forty names gets `min_rules = 40` on their own source and
@@ -450,13 +450,13 @@ account it runs as and for root. Every other local user needs credentials like a
 
 Five metrics carry the same thing over time, at the endpoint [install.md](install.md) names:
 
-| Metric                              | Is                                                        |
-| ----------------------------------- | --------------------------------------------------------- |
-| `dns_blocklist_rules`               | Rules the source is serving, by source                    |
-| `dns_blocklist_bytes`               | What its compiled list costs to hold, by source           |
-| `dns_blocklist_check_age_seconds`   | How long since a pass over it worked, by source           |
-| `dns_blocklist_passes_total`        | Passes over it, by source and by what the pass ended as    |
-| `dns_blocked_total`                 | Blocked answers, by group and by the source that held the rule |
+| Metric                            | Is                                                             |
+| --------------------------------- | -------------------------------------------------------------- |
+| `dns_blocklist_rules`             | Rules the source is serving, by source                         |
+| `dns_blocklist_bytes`             | What its compiled list costs to hold, by source                |
+| `dns_blocklist_check_age_seconds` | How long since a pass over it worked, by source                |
+| `dns_blocklist_passes_total`      | Passes over it, by source and by what the pass ended as        |
+| `dns_blocked_total`               | Blocked answers, by group and by the source that held the rule |
 
 Alert on `dns_blocklist_check_age_seconds`. A source that cannot be reached keeps serving what it
 had, which is right for an afternoon and wrong for a month, and this is the number that says which.
@@ -480,20 +480,20 @@ group you call `hidden`.
 
 `mode` in `blocking.toml` picks the shape of it. `zero` is the default:
 
-| Question            | Answer                                     |
-| ------------------- | ------------------------------------------ |
-| A                   | `0.0.0.0`                                  |
-| AAAA                | `::`                                       |
-| ANY                 | Both of those                              |
-| Anything else       | NOERROR with no records                    |
+| Question      | Answer                  |
+| ------------- | ----------------------- |
+| A             | `0.0.0.0`               |
+| AAAA          | `::`                    |
+| ANY           | Both of those           |
+| Anything else | NOERROR with no records |
 
 Three other modes answer differently:
 
-| `mode`     | A, AAAA, ANY                          | Anything else       |
-| ---------- | ------------------------------------- | ------------------- |
-| `nodata`   | NOERROR with no records               | NOERROR, no records |
-| `nxdomain` | NXDOMAIN                              | NXDOMAIN            |
-| `address`  | `block_v4`, `block_v6`, or both       | NOERROR, no records |
+| `mode`     | A, AAAA, ANY                    | Anything else       |
+| ---------- | ------------------------------- | ------------------- |
+| `nodata`   | NOERROR with no records         | NOERROR, no records |
+| `nxdomain` | NXDOMAIN                        | NXDOMAIN            |
+| `address`  | `block_v4`, `block_v6`, or both | NOERROR, no records |
 
 A transfer request, of type AXFR or IXFR, is REFUSED before the blocking test runs. The mode does
 not reach it, and the query log row for it names no rule.
@@ -556,8 +556,13 @@ line as the IPv4 one above. The address has to be that range's own: `192.168.10.
 refused, because `192.168.10.5` is one address inside `192.168.10.0/24` and not the range
 itself.
 
-A wide prefix bypasses many clients rather than one. `0.0.0.0/0` bypasses every IPv4 client
-this server hears from. `bypass` holds 64 entries at most.
+A wide prefix bypasses many clients rather than one. `0.0.0.0/0` bypasses every IPv4 client this
+server hears from, and `::/0` every IPv6 one. The pair stops blocking for everybody, and that is
+the durable way to do it. Two narrower ways exist: `blocking = false` on a group, and the timed
+disable over the API. `bypass` holds 64 entries at most. An IPv4 range written as an IPv6 one is refused as well,
+such as `::ffff:192.168.10.0/120`. A client of that network arrives as an IPv4 address, and the
+line matches nothing. `allow_recursion` and the client selectors refuse it for the same
+reason.
 
 A bypassed client's query is still logged. Its row carries no list and no rule, the same as a
 name nobody blocked.

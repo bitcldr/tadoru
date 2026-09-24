@@ -78,15 +78,15 @@ string. Parentheses join a record across lines, which is what the SOA above uses
 
 Seven: SOA, NS, A, AAAA, CNAME, PTR and TXT.
 
-| Type  | Holds                                     | Example data                       |
-| ----- | ----------------------------------------- | ---------------------------------- |
-| SOA   | What the zone is, at the apex             | `ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )` |
-| NS    | The name server, at the apex              | `ns.home.arpa.`                    |
-| A     | An IPv4 address                           | `192.168.1.10`                     |
-| AAAA  | An IPv6 address                           | `2001:db8::10`                     |
-| CNAME | Another name this name is an alias for    | `nas`                              |
-| PTR   | A name, for a reverse lookup              | `nas.home.arpa.`                   |
-| TXT   | One or more strings                       | `"v=spf1 -all"`                    |
+| Type  | Holds                                  | Example data                                               |
+| ----- | -------------------------------------- | ---------------------------------------------------------- |
+| SOA   | What the zone is, at the apex          | `ns.home.arpa. admin.home.arpa. ( 1 3600 600 604800 300 )` |
+| NS    | The name server, at the apex           | `ns.home.arpa.`                                            |
+| A     | An IPv4 address                        | `192.168.1.10`                                             |
+| AAAA  | An IPv6 address                        | `2001:db8::10`                                             |
+| CNAME | Another name this name is an alias for | `nas`                                                      |
+| PTR   | A name, for a reverse lookup           | `nas.home.arpa.`                                           |
+| TXT   | One or more strings                    | `"v=spf1 -all"`                                            |
 
 The SOA numbers are the serial, the refresh, the retry, the expiry, and the minimum, in that
 order. Nothing transfers a zone in this build, so the refresh, the retry and the expiry change
@@ -172,10 +172,10 @@ server answers them itself.
 
 | Name                                | What it answers                                            |
 | ----------------------------------- | ---------------------------------------------------------- |
-| `localhost`, and every name under   | `127.0.0.1` and `::1`. Any other type is NOERROR and empty  |
-| `test`, `invalid`, `local`, `onion` | NXDOMAIN, the name itself included                          |
-| `home.arpa`                         | NOERROR and empty, until you write a zone for it            |
-| The private reverse ranges          | The same. `local_zones = false` sends these upstream        |
+| `localhost`, and every name under   | `127.0.0.1` and `::1`. Any other type is NOERROR and empty |
+| `test`, `invalid`, `local`, `onion` | NXDOMAIN, the name itself included                         |
+| `home.arpa`                         | NOERROR and empty, until you write a zone for it           |
+| The private reverse ranges          | The same. `local_zones = false` sends these upstream       |
 
 Four names answer that the name is not there, the name itself included. `test` and `invalid` are
 reserved for names that resolve nowhere. `local` belongs to multicast DNS and `onion` belongs to Tor,
@@ -204,7 +204,8 @@ name gives the zone its answer back.
 - No zone transfers, in or out. A query of type AXFR or IXFR is refused.
 - No secondary zones. `kind` takes `primary` only, so every record is here.
 - No dynamic updates. A record arrives by an edit to the file.
-- No wildcards. A `*` in an owner name is a label spelled `*` and matches nothing else.
+- No wildcards. An owner name starting with `*` is refused, and the message names the line.
+  Write the names out. A `*` inside a record, such as a CNAME target, is a name like any other.
 - No DNSSEC. A zone is not signed, and nothing sets the AD bit.
 - No delegation. An NS record below the apex is a refused revision, because answering one
   needs a referral this build does not send.

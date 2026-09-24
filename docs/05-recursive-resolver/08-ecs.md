@@ -379,6 +379,9 @@ feature being off.
 - [ ] `ecs_send` in `server.toml`, off by default, taking a prefix length pair, with its row in
       `manual/configuration.md` saying what a resolver behind NAT gains from it, which is nothing.
 - [ ] `ecs_accept` in `server.toml` and `ecs_trust` in `node.toml`, both off and empty by default.
+      `ecs_trust` names senders, so it goes through `check::not_a_mapped_client` with every other
+      list of client rules: an IPv4 sender written as an IPv6 one is trusted for nothing, because
+      that sender arrives as an IPv4 address. Review asked for this list by name.
 - [ ] No option sent where the client's address does not route, because an authoritative server is
       told to ignore one, and no option carrying this server's own external address.
 - [ ] A refresh query carrying the longest SOURCE this server caches rather than one client's.

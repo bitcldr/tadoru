@@ -173,6 +173,11 @@ Wildcards are left out on purpose rather than for time. The rules
 a name that exists, it does not match across a delegation, and it interacts with NODATA. Half a
 wildcard is worse than none, because an operator writes one and believes it.
 
+So an owner name starting with `*` is a refused revision naming the line. The reader compiled it
+into a label spelled `*` before, which is the half wildcard this paragraph argues against: the
+zone answered for the one name nobody asks for, and NXDOMAIN for every name the line was written
+to cover. Found by review.
+
 The record types are the ones a homelab writes by hand. A file holding a type this build does not
 know is a refused revision naming the type and the line. So nobody discovers the gap from a missing
 answer.

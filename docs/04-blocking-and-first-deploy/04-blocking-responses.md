@@ -192,6 +192,23 @@ deploy needs one machine that keeps working while the rules are tuned.
 The general answer is a group with no sources, which `06-client-groups.md` builds. `bypass`
 stays because it is one line in a file and it does not need a group.
 
+A prefix of zero is allowed here, and `clients.toml` refuses the same prefix. The difference is
+deliberate. ADR-032 reads `bypass = ["0.0.0.0/0", "::/0"]` as the durable way to stop blocking for
+everybody, and that is half of the argument for letting the disable switch be called over the
+socket with no account. A review read the entry as a typo that turns blocking off by accident. It
+is that as well, and the manual says so, but refusing it takes away a tool a decision is built on.
+
+One entry is refused. It is an IPv4 range written as an IPv6 one. A client of `::ffff:192.168.10.0/120`
+arrives as an IPv4 address, and `IpNet::contains` answers no across families. So such a line
+reads like a rule and matches nothing, which is worse than a refusal at the file.
+
+One function in `config::check` refuses it, and every list of client rules calls it: `bypass`
+here, `allow_recursion`, and the three selectors of `clients.toml`. Not `IpNet::parse`, which
+was the first fix and the wrong place. `server.toml` names the mapped space itself, to refuse a
+`rebind_inside` entry that reaches into it. A type that cannot hold the space cannot describe it
+either. Review found the spelling walking into a bypass list, and the test that names the space
+found the first fix.
+
 A bypassed client's query is logged like any other, and the row says why it was not blocked.
 Empty block columns cannot say that, because a query nobody blocked has empty block columns
 too. So the query log gains one column in this feature, `policy`, holding `applied`,
