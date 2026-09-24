@@ -39,6 +39,21 @@ nothing.
 The answer this test reads is the one the cache or the resolver produced. Nothing about the
 answer changes because of this test, apart from replacing it with a blocked answer.
 
+One case runs the test earlier, and it is the one where a query leaves this machine because of a
+name a zone here holds. An alias in a local zone whose target no local zone holds is chased
+through the ordinary path (`10-local-zone-lite.md`). The target went to an upstream before
+anything read it against the lists. A blocked name never reaches an upstream, which is the
+privacy half of blocking, so the target goes through the test first. The client still reads what
+this test writes on the way out, because the chase's answer comes back through here. What the
+early test decides is whether a query leaves at all. It asks the same group the same question, so
+a group with `cname_blocking` off chases as it did. Found by review.
+
+The disable switch reaches this test through the value the first test returns, and one path
+returned the wrong one. A client outside the recursion access list is answered from a local zone
+without the question being tested, and that path said the policy applied. So this test ran on a
+server where an operator had turned blocking off, and a local alias chain came back blocked.
+Found by review.
+
 A query whose type is CNAME is one exception. Such a query asks for the alias record itself, so the
 answer ends there and RFC 1034 section 4.3.2 forbids following it. The first test already read the
 question's name. `resolver::assemble` reads the same rule, and review found this test breaking it.
