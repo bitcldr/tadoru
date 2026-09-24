@@ -45,6 +45,10 @@ The refusals you meet:
 | A name with two dots, a space or no ASCII  | It is not a name this server can look up                        |
 | More than 64 sources, or 10000 entries     | The counts are bounded, and the message names both numbers      |
 
+Anything in the config root that is not a plain file or a directory refuses the whole
+comparison, not one file: a symbolic link, a socket, a pipe. The message names the path. Take
+it out of the root, or move it somewhere else, and the next pass reads the rest.
+
 A refused hand edit leaves the last good configuration serving. The watcher repeats the
 refusal every half minute until the file is fixed. `ariadne config validate blocking.toml`
 gives the same answer before the server sees it.

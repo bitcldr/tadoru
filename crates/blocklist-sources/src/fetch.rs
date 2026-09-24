@@ -692,7 +692,28 @@ fn header(headers: &hyper::HeaderMap, name: hyper::header::HeaderName) -> Option
     headers
         .get(name)
         .and_then(|value| value.to_str().ok())
+        .filter(|text| usable_header(text))
         .map(String::from)
+}
+
+/// The most a header value this server keeps holds.
+///
+/// An etag is tens of bytes and a date is thirty. A kilobyte is far above either, and under the
+/// bound the artifact reader puts on a text field, so a value kept here always reads back out of
+/// the file it is written to. Review found the two bounds able to disagree.
+const MAX_HEADER: usize = 1024;
+
+/// Whether a header value is one this server writes down and sends back.
+///
+/// It goes into a record on disk, into a log line, and into the `if-none-match` of the next
+/// request. `to_str` above accepts a tab and this does not: a tab in a record is a record that
+/// reads as two columns, and the artifact that record is written to refuses it. A value this
+/// refuses is treated as absent, so the next fetch is unconditional rather than broken.
+fn usable_header(text: &str) -> bool {
+    text.len() <= MAX_HEADER
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() || byte == b' ')
 }
 
 /// Read a body, decoding gzip where it is gzipped, and stop one byte past the limit.

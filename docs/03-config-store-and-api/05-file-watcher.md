@@ -107,6 +107,32 @@ a symbolic link anywhere in the config root. Refusing it before checking whether
 the name is ignored stopped every pass for as long as a file was open in an
 editor, which is exactly when passes matter. So the name is checked first.
 
+### One unreadable thing stops the whole pass
+
+Anything in the config root that is neither a plain file nor a directory refuses the pass. A
+symbolic link, a socket, a pipe, a device. The pass then changes nothing and logs the refusal
+with the path, every half minute, until somebody takes the file out. Review read that as a
+stray file wedging the reconcile, and it is. It is also the answer this file wants.
+
+The pass reads the config root as one set. Skipping what it cannot read means adopting a
+partial view of a directory somebody is editing. A file dropped from a generation is a change
+nobody asked for. The alternative to a loud refusal is a quiet one, and the manual says
+what the message means.
+
+Reading a file is one open rather than a look and then an open. `O_NOFOLLOW` refuses a name that
+became a link between the two, which is ADR-030's rule for a `path` source applied here. The
+kind, the size and the running total come from the descriptor for the same reason. `O_NONBLOCK` goes
+with them. The kind is read after the open. So a name that became a pipe waits here for a
+writer, while holding the one lock there is. Found by review, which named each of those three.
+
+The last step is what that closes, and not the steps above it. A directory swapped for a link
+between the `read_dir` and the open is still followed. Closing that needs one descriptor per step,
+which is the shape ADR-030's own walk has, and a task below says so.
+
+The window needs a writer inside the config root, which is the operator or this server. So it is
+a smaller thing than the `path` source that walk was written for. That one is a name an operator
+wrote, and this one is a directory this server made.
+
 ### The projection is the other half of this
 
 `03-generations.md` writes the running generation back into the config root, and
@@ -328,6 +354,13 @@ timing, and a failure in one file would reject the other.
       went.
 - [x] Update the known hashes from the command's outcome. The projection does
       it, which is the only place that knows the command succeeded.
+- [x] One open per file rather than a look and then an open, with `O_NOFOLLOW` and
+      `O_NONBLOCK`, and the kind, the size and the total read from the descriptor. Review found
+      each of those.
+- [ ] One descriptor per step for the directories above the file, which is the shape ADR-030's
+      walk has. `O_NOFOLLOW` holds the last step alone, so a directory swapped for a link
+      between the `read_dir` and the open is still followed. Review found it, and the paragraph
+      above says how small the window is.
 - [x] A record that cannot be used stops the pass instead of guessing. If the
       config root holds exactly what is running, the pass rebuilds the record. In
       every other case a command through the write path rebuilds it.
