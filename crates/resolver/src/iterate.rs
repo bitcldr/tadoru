@@ -13,11 +13,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ariadne_core::RecordSet;
 use dns_proto::{Class, Message, Name, Opcode, Question, Rcode, Record, RecordType};
 use tokio::time::Instant;
 
 use crate::client::UpstreamClient;
-use crate::delegation::{Delegation, address_of, sendable};
+use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
 use crate::request::{Recursion, Request};
@@ -102,8 +103,12 @@ impl IterationError {
 
 /// How one walk ended.
 enum Resolved {
-    /// The records the client reads: the aliases, then the records of the type asked for.
-    Answer(Vec<Record<'static>>),
+    /// The records the client reads: the aliases, then the records of the type asked for. `zone`
+    /// is the apex of the zone whose server answered.
+    Answer {
+        records: Vec<Record<'static>>,
+        zone: Name<'static>,
+    },
     /// A denial of the end of the chain, with the aliases that led there.
     Denial {
         denial: Denial,
@@ -246,7 +251,10 @@ impl Iteration {
                     match self.ask(walk, &zone, &asking, deadline).await? {
                         Step::Answered { records } => {
                             collected.extend(records);
-                            return Ok(Resolved::Answer(collected.into_records()));
+                            return Ok(Resolved::Answer {
+                                records: collected.into_records(),
+                                zone: zone.apex().clone(),
+                            });
                         }
                         Step::Denied { denial, records } => {
                             collected.extend(records);
@@ -329,7 +337,10 @@ impl Iteration {
         let mut silence = Silence::new();
         for server in servers_of(zone) {
             let addresses = match server.addresses.is_empty() {
-                true => self.address_of(walk, server.name, deadline).await?,
+                true => {
+                    self.address_of(walk, zone.apex(), server.name, deadline)
+                        .await?
+                }
                 false => server.addresses,
             };
             let mut tried = false;
@@ -459,13 +470,14 @@ impl Iteration {
     async fn address_of(
         &self,
         walk: &mut Walk,
+        apex: &Name<'static>,
         server: &Name<'static>,
         deadline: Instant,
     ) -> Result<Vec<IpAddr>, IterationError> {
         if !walk.begin_lookup(server).map_err(IterationError::Spent)? {
             return Ok(Vec::new());
         }
-        let found = self.look_up(walk, server, deadline).await;
+        let found = self.look_up(walk, apex, server, deadline).await;
         walk.end_lookup(server);
         // A bound ends the whole resolution, whoever spent it. Recovering from a spent bound here let
         // the outer walk send queries after the refused-reply bound fired. Found by review.
@@ -486,9 +498,15 @@ impl Iteration {
     ///
     /// A name server whose name is an alias is dropped. RFC 2181 section 10.3 says an NS record
     /// points at a name with addresses, and an alias there has no meaning.
+    ///
+    /// The addresses found are kept in the delegation of the zone at `apex`, at the `Answer` rank,
+    /// so the next walk into that zone asks the server without a lookup. They go nowhere else. In
+    /// the answer cache they reach a client without the rebinding check the pipeline runs on every
+    /// answer it stores.
     async fn look_up(
         &self,
         walk: &mut Walk,
+        apex: &Name<'static>,
         server: &Name<'static>,
         deadline: Instant,
     ) -> Result<Vec<IpAddr>, IterationError> {
@@ -498,12 +516,12 @@ impl Iteration {
                 qtype: rtype,
                 qclass: Class::IN,
             });
-            let (records, gone) = match self.walk(walk, &request, deadline).await? {
-                Resolved::Answer(records) => (records, false),
+            let (records, answered_by, gone) = match self.walk(walk, &request, deadline).await? {
+                Resolved::Answer { records, zone } => (records, Some(zone), false),
                 Resolved::Denial { denial, records } => {
-                    (records, denial.kind == DenialKind::NoName)
+                    (records, None, denial.kind == DenialKind::NoName)
                 }
-                Resolved::TooLong(records) => (records, true),
+                Resolved::TooLong(records) => (records, None, true),
             };
             // A name that does not exist has no address of either family, so the second question
             // is not asked. Found by review.
@@ -514,12 +532,26 @@ impl Iteration {
             {
                 return Ok(Vec::new());
             }
-            let addresses: Vec<IpAddr> = records
+            let found: Vec<Record<'static>> = records
+                .into_iter()
+                .filter(|record| record.name == *server && record.record_type() == rtype)
+                .collect();
+            let addresses: Vec<IpAddr> = found
                 .iter()
-                .filter(|record| record.name == *server)
                 .filter_map(|record| address_of(&record.rdata))
                 .filter(|address| sendable(*address))
                 .collect();
+            // The whole set is kept, the addresses the walk never sends to included, because it is
+            // what the zone says now and it replaces an older copy. Found by review.
+            if let (Some(answered_by), Some(set)) = (answered_by, RecordSet::new(found)) {
+                let now = std::time::Instant::now();
+                let expires_at = now
+                    .checked_add(Duration::from_secs(u64::from(set.ttl().seconds())))
+                    .unwrap_or(now);
+                let known = Known::new(set, expires_at, Source::Answer);
+                self.delegations
+                    .keep_address(apex, known, &answered_by, now);
+            }
             if !addresses.is_empty() {
                 return Ok(addresses);
             }
@@ -592,7 +624,7 @@ fn reply_of(request: &Request<'_>, resolved: Resolved) -> Message<'static> {
     let query = Message::query(0, Opcode::QUERY, request.question.clone().into_owned());
     let mut reply = Message::response_to(&query, 0);
     match resolved {
-        Resolved::Answer(records) => reply.answers = records,
+        Resolved::Answer { records, .. } => reply.answers = records,
         Resolved::TooLong(records) => {
             reply.answers = records;
             reply.set_rcode(Rcode::YXDOMAIN);
@@ -615,8 +647,6 @@ fn reply_of(request: &Request<'_>, resolved: Resolved) -> Message<'static> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::delegation::{Known, Source};
-    use ariadne_core::RecordSet;
     use dns_proto::{RData, Soa, Ttl};
     use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1039,6 +1069,17 @@ mod tests {
             (root.queries(), provider.queries(), example.queries()),
             (2, 1, 1),
             "one referral for the name, one for the server's zone, and the server's address"
+        );
+
+        // The address is kept with the delegation, so the next name in the zone needs no lookup.
+        namespace
+            .resolve("mail.example.com", RecordType::A)
+            .await
+            .unwrap();
+        assert_eq!(
+            (root.queries(), provider.queries(), example.queries()),
+            (2, 1, 2),
+            "the second name went to the server at once"
         );
     }
 
