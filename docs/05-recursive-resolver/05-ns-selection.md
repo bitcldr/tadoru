@@ -382,8 +382,29 @@ A dead server of a zone with a live one leads the ten explore turns in a hundred
 a timeout. That is the explore share working as designed. The cooldown task below is what stops
 it: three resolutions of nothing but timeouts, and the address is skipped for a minute.
 
-So RFC 4697 is `partial` in the index. The choice of section 2.11.1 landed. The lame table of
-section 2.2.1 and the throttle that sections 2.4.1 and 2.5.1 ask for did not.
+The lame table is a second map inside `ServerHealth`, keyed by the zone and the address. It
+holds 4096 marks at most. A full table drops every mark that ended, and where none did, the half
+closest to its end. `Useless::is_lame` says which replies are lame. Three are: an answer or a denial
+without AA, a reply with nothing in it, and a referral to the zone asked or above it. A failure code is
+not lame. RFC 9520 reads it as a failed resolution, and the server can recover from it in a
+minute. A lame delegation waits for a person.
+
+`order` leaves out every address marked for the zone, and a server with no other address. Where
+no server with an address is left, the lame servers come back last. The servers with no address
+known go before them, because they are not known to be lame. `dns_all_lame_total` counts that.
+Where a server without an address existed, the first version dropped the lame servers, and a
+failed lookup then left the zone unreachable. Review found it. A lookup can also find an address
+marked for the zone, and the walk drops it. Where every server of the zone needed a lookup, the
+walk keeps it. Review found that gap as well.
+
+The table keeps the time each mark was made, and the interval is read at each use. So a reload
+that shortens `lame_interval_minutes` shortens the marks held. The first version kept the end
+of each mark, and a reload did not move it. Found by review. `judge` marks a lame reply, and the first mark per server
+and zone in each interval logs an info line that names both. `dns_lame_answers_total` counts
+every lame reply.
+
+So RFC 4697 is `partial` in the index. The choice of section 2.11.1 and the lame table of section
+2.2.1 landed. The throttle that sections 2.4.1 and 2.5.1 ask for did not.
 
 ## Tasks
 
@@ -406,10 +427,10 @@ section 2.2.1 and the throttle that sections 2.4.1 and 2.5.1 ask for did not.
       hundred across names.
 - [x] A timeout recorded as a sample at the timeout, so a silent address sinks by the same
       arithmetic as a slow one.
-- [ ] The `Lame` table: bounded, keyed by the zone and the address, thirty minutes by default,
+- [x] The `Lame` table: bounded, keyed by the zone and the address, thirty minutes by default,
       and never inherited by a child zone. The class is IN by construction rather than a field.
-- [ ] A lame answer recognised from the reader's `Useless` reason and written to that table.
-- [ ] Every address lame meaning the whole set is tried anyway, with a counter.
+- [x] A lame answer recognised from the reader's `Useless` reason and written to that table.
+- [x] Every address lame meaning the whole set is tried anyway, with a counter.
 - [ ] Two kinds of failure cache entry. One for a query, which stops that query. One for a
       zone whose every address is unresponsive. It stops a query about a name inside that zone
       from reaching the zone or any ancestor, and it touches no name outside it. That is
@@ -424,8 +445,11 @@ section 2.2.1 and the throttle that sections 2.4.1 and 2.5.1 ask for did not.
       send, both by the one task that owns it. The first useful reply wins, the loser is read for
       its sample alone, and its future is dropped at the resolution's deadline.
 - [ ] `lame_interval_minutes` and `hedge` in `server.toml`, with a floor of thirty on the
-      first, and rows in `manual/configuration.md`.
-- [ ] The three counters, and the lame answer in `manual/troubleshooting.md`.
+      first, and rows in `manual/configuration.md`. `lame_interval_minutes` landed, with a
+      ceiling of a day. `hedge` comes with the hedge.
+- [ ] The three counters, and the lame answer in `manual/troubleshooting.md`. The lame
+      counters and the troubleshooting entry landed. The other two come with the throttle and
+      the hedge.
 - [x] `docs/00-project/03-rfc-index.md`: rows for RFC 4697 and RFC 4074. Both landed with this
       file, and the task stayed unticked. Found by review.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 9520 credited for the part this file delivers. Its

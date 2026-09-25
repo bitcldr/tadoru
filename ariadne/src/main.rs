@@ -926,6 +926,7 @@ fn build_recursion(
     )
     .with_hints(hints_of(settings))
     .with_failure(Duration::from_secs(u64::from(settings.failure_ttl())))
+    .with_lame_interval(settings.lame_interval())
     .with_minimiser(resolver::Minimiser::new(match settings.minimization() {
         config::Minimization::Relaxed => resolver::Mode::Relaxed,
         config::Minimization::Strict => resolver::Mode::Strict,

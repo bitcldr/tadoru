@@ -32,7 +32,7 @@ use crate::selection::{ServerHealth, servers_of};
 use crate::step::{
     Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, dname_target, own_servers,
 };
-use crate::telemetry::{MINIMISATION_FALLBACKS, MINIMISED};
+use crate::telemetry::{LAME_ANSWERS, MINIMISATION_FALLBACKS, MINIMISED};
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 use crate::walk::{Bound, Collected, Limits, Walk};
 
@@ -53,6 +53,8 @@ pub struct Iteration {
     /// How fast each name server address answered, which orders the servers of a zone
     /// (`05-ns-selection.md`). Shared by every clone and carried across a reload.
     pub(crate) health: Arc<ServerHealth>,
+    /// How long a lame server is left alone for the zone it failed (RFC 4697 section 2.2.1).
+    lame_interval: Duration,
     /// How much of the name each server on the way down is told (`03-qname-minimization.md`).
     minimiser: Minimiser,
     /// The answer cache and the generation its keys are under, where the caller lends them.
@@ -213,6 +215,11 @@ impl Iteration {
     /// [`Iteration::with_failure`].
     pub const DEFAULT_FAILURE: Duration = Duration::from_secs(60);
 
+    /// How long a lame server is left alone where nobody says otherwise: thirty minutes, the
+    /// least RFC 4697 section 2.2.1 recommends. `lame_interval_minutes` in `server.toml` has the
+    /// same default.
+    pub const DEFAULT_LAME_INTERVAL: Duration = Duration::from_secs(30 * 60);
+
     pub fn new(client: UpstreamClient, delegations: Arc<Delegations>, limits: Limits) -> Self {
         Self {
             client,
@@ -221,11 +228,19 @@ impl Iteration {
             failure: Self::DEFAULT_FAILURE,
             priming: Arc::new(Priming::new(ROOT_HINTS.to_vec())),
             health: Arc::default(),
+            lame_interval: Self::DEFAULT_LAME_INTERVAL,
             minimiser: Minimiser::default(),
             cache: None,
             #[cfg(any(test, feature = "test-routes"))]
             routes: Vec::new(),
         }
+    }
+
+    /// The same, leaving a lame server alone for `interval` for the zone it failed.
+    #[must_use]
+    pub fn with_lame_interval(mut self, interval: Duration) -> Self {
+        self.lame_interval = interval;
+        self
     }
 
     /// The same, remembering a failed zone for `failure`.
@@ -659,7 +674,14 @@ impl Iteration {
         // Whether every server was asked, and every one stayed silent for the whole of its timeout.
         // That is the one outcome that says the zone is down rather than this name.
         let mut silence = Silence::new();
-        let servers = self.health.order(zone, self.delegations.turn(zone.apex()));
+        let servers = self.health.order(
+            zone,
+            self.delegations.turn(zone.apex()),
+            std::time::Instant::now(),
+            self.lame_interval,
+        );
+        // Where every server needs a lookup, a looked-up address is the only way in, lame or not.
+        let only_lookups = servers.iter().all(|server| server.addresses.is_empty());
         // A reply in another case moves the walk to the next server, and the sequence that tells an
         // attacker from a server that rewrites the case runs once, where no server answered: on
         // the first server that mismatched (`04-case-randomization.md`). A zone with one server
@@ -670,12 +692,24 @@ impl Iteration {
             true => OnMismatch::Escalate,
             false => OnMismatch::MoveOn,
         };
-        let mut escalate: Option<SocketAddr> = None;
+        let mut escalate: Option<(IpAddr, SocketAddr)> = None;
         for server in servers {
             let addresses = match server.addresses.is_empty() {
                 true => {
-                    self.address_of(walk, zone.apex(), server.name, deadline)
-                        .await?
+                    let mut found = self
+                        .address_of(walk, zone.apex(), server.name, deadline)
+                        .await?;
+                    // A lookup can find an address marked lame for this zone, such as glue that
+                    // expired, and the order never saw it. Found by review.
+                    if !only_lookups {
+                        let now = std::time::Instant::now();
+                        found.retain(|address| {
+                            !self
+                                .health
+                                .lame(zone.apex(), *address, now, self.lame_interval)
+                        });
+                    }
+                    found
                 }
                 false => server.addresses,
             };
@@ -744,7 +778,7 @@ impl Iteration {
                             UpstreamError::CaseMismatch { .. } => {
                                 silence.heard();
                                 if !lone && escalate.is_none() {
-                                    escalate = Some(socket);
+                                    escalate = Some((address, socket));
                                 }
                                 walk.refuse().map_err(IterationError::Spent)?;
                                 break;
@@ -755,7 +789,9 @@ impl Iteration {
                     }
                 };
                 silence.heard();
-                if let Some(step) = self.judge(walk, &reply, asked, zone, asking, query, socket)? {
+                if let Some(step) =
+                    self.judge(walk, &reply, asked, zone, asking, query, address, socket)?
+                {
                     self.sample(address, took);
                     return Ok(step);
                 }
@@ -779,7 +815,7 @@ impl Iteration {
         // of the sequence now: over TCP with a fresh case, and then in the caller's case. Silent
         // servers after it can spend the deadline first, and then the zone fails as a silent zone
         // does.
-        if let Some(socket) = escalate {
+        if let Some((address, socket)) = escalate {
             walk.permit().map_err(IterationError::Spent)?;
             let now = Instant::now();
             if now < deadline {
@@ -796,7 +832,7 @@ impl Iteration {
                 if let Ok(reply) = exchange.reply {
                     silence.heard();
                     if let Some(step) =
-                        self.judge(walk, &reply, asked, zone, asking, query, socket)?
+                        self.judge(walk, &reply, asked, zone, asking, query, address, socket)?
                     {
                         return Ok(step);
                     }
@@ -827,6 +863,24 @@ impl Iteration {
         })
     }
 
+    /// Leave `address` alone for `zone`, because it answered for the zone as though it did not
+    /// hold it. The first answer per server and zone in each interval gets a line, because the
+    /// owner of the zone is the one who can fix it.
+    fn note_lame(&self, zone: &Name<'static>, address: IpAddr, now: std::time::Instant) {
+        counter!(LAME_ANSWERS).increment(1);
+        if self
+            .health
+            .mark_lame(zone, address, now, self.lame_interval)
+        {
+            tracing::info!(
+                %zone,
+                server = %address,
+                "a name server answered for a zone it does not hold, so it is left alone for that \
+                 zone"
+            );
+        }
+    }
+
     /// Record one sample of how long `address` took, into the table that orders the servers.
     fn sample(&self, address: IpAddr, rtt: Duration) {
         self.health.record(address, rtt, std::time::Instant::now());
@@ -843,6 +897,7 @@ impl Iteration {
         zone: &Delegation,
         asking: &Request<'_>,
         query: Query,
+        address: IpAddr,
         socket: SocketAddr,
     ) -> Result<Option<Step>, IterationError> {
         let arrived = std::time::Instant::now();
@@ -865,6 +920,9 @@ impl Iteration {
             }
             Step::Useless(reason) => {
                 tracing::debug!(%socket, ?reason, "name server said nothing useful");
+                if reason.is_lame() {
+                    self.note_lame(zone.apex(), address, arrived);
+                }
             }
             // Only a shortened query gets this, and for one it is an answer.
             Step::StopShortening(said) if query == Query::Shortened => {
@@ -3348,6 +3406,71 @@ mod tests {
                 "the timeout is the sample"
             );
             assert!(health.latency(IpAddr::V4(ip(3))).is_some());
+        }
+
+        /// A server that answers without authority for the zone it was asked about is lame. It is
+        /// marked for that zone, and the next resolutions do not ask it (RFC 4697 section 2.2.1).
+        /// A hundred resolutions pass the explore turns, which would ask it again if the mark
+        /// were only a slow sample.
+        #[tokio::test]
+        async fn a_lame_server_is_left_alone() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("ns1.example.com", Some(ip(6))),
+                        ("ns2.example.com", Some(ip(3))),
+                    ],
+                ))
+            }))
+            .await;
+            let lame = FakeServer::serve(Box::new(|query| Some(reply(query, false)))).await;
+            let example = example_com().await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root), (ip(6), &lame), (ip(3), &example)],
+                Limits::default(),
+            );
+
+            for _ in 0..100 {
+                namespace
+                    .resolve("www.example.com", RecordType::A)
+                    .await
+                    .unwrap();
+            }
+
+            assert_eq!(lame.queries(), 1);
+            let health = &namespace.iteration.health;
+            let now = std::time::Instant::now();
+            let interval = Iteration::DEFAULT_LAME_INTERVAL;
+            assert!(health.lame(&name("example.com"), IpAddr::V4(ip(6)), now, interval));
+            assert!(!health.lame(&name("example.com"), IpAddr::V4(ip(3)), now, interval));
+        }
+
+        /// A zone whose every server is lame is asked anyway, because a server can be lame for
+        /// one type and serve another (RFC 4074).
+        #[tokio::test]
+        async fn a_zone_of_lame_servers_is_asked_anyway() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[("ns1.example.com", Some(ip(6)))],
+                ))
+            }))
+            .await;
+            let lame = FakeServer::serve(Box::new(|query| Some(reply(query, false)))).await;
+            let namespace = Namespace::new(&[(ip(1), &root), (ip(6), &lame)], Limits::default());
+
+            for _ in 0..2 {
+                let error = namespace
+                    .resolve("www.example.com", RecordType::A)
+                    .await
+                    .unwrap_err();
+                assert!(error.is_network(), "{error:?}");
+            }
+
+            assert_eq!(lame.queries(), 2);
         }
 
         /// A server that answers SERVFAIL at once is worth what a silent one is worth. Its quick
