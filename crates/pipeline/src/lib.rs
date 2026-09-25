@@ -137,6 +137,9 @@ pub struct DnsService {
     /// Shared by every clone and kept across a reload. A generation changes the limits, and a
     /// client that was over them stays counted.
     rates: Arc<rate::RateTable>,
+    /// The costly failures each client prefix met a moment ago, which hold it off the same name
+    /// for a second (`05-recursive-resolver/07-rate-limiting.md`).
+    suppressed: Arc<rate::Suppressed>,
 }
 
 /// The settings a generation gives the query path.
@@ -965,6 +968,7 @@ impl DnsService {
             sources: Arc::new(ArcSwap::from_pointee(blocklist::Sources::empty())),
             switch: Arc::new(ArcSwap::from_pointee(ariadne_core::Switch::On)),
             rates: Arc::default(),
+            suppressed: Arc::default(),
         }
     }
 
@@ -1289,7 +1293,19 @@ impl DnsService {
                 .await
                 {
                     Ok(answer) => answer,
-                    Err(_) => Answer::code(Rcode::SERVFAIL),
+                    // The query's own deadline cut the resolution short, before it could hold its
+                    // failure. A walk that outlasted the query is costly, so it is held here.
+                    // Found by review.
+                    Err(_) => {
+                        if !policy.settings.rates.bypasses(ctx.client.ip()) {
+                            self.suppressed.hold(
+                                ctx.client.ip(),
+                                &request.questions[0],
+                                Instant::now(),
+                            );
+                        }
+                        Answer::code(Rcode::SERVFAIL)
+                    }
                 };
                 // The second blocking test, on the names inside the answer rather than the name
                 // in the question. It runs here, in the arm that resolved an answer, so it only
@@ -2216,6 +2232,42 @@ impl DnsService {
         // is what it may store, not who may share it: the key carries the DO
         // and CD bits, so a query that asked to see what validation hides can
         // only ever share with another that asked the same.
+        // A name whose resolution failed at a cost for this client's prefix a second ago fails
+        // again at once, rather than walking again for a failure nobody caches.
+        let suppressible = !policy.settings.rates.bypasses(client);
+        if suppressible
+            && self
+                .suppressed
+                .holds(client, &request.question, Instant::now())
+        {
+            counter!(
+                telemetry::RATE_LIMITED,
+                "limit" => "suppressed",
+                "scope" => "prefix",
+            )
+            .increment(1);
+            return Answer::code(Rcode::SERVFAIL);
+        }
+        let answer = self
+            .resolve_new(forwarder, request, policy, client, bypass)
+            .await;
+        if suppressible && answer.costly {
+            self.suppressed
+                .hold(client, &request.question, Instant::now());
+        }
+        answer
+    }
+
+    /// The part of [`Self::resolve`] after the cache and the suppression: the single flight, and
+    /// the resolution itself.
+    async fn resolve_new(
+        &self,
+        forwarder: &Arc<Forwarder>,
+        request: &Request<'_>,
+        policy: &Arc<Policy>,
+        client: std::net::IpAddr,
+        bypass: bool,
+    ) -> Answer<'static> {
         // The resolution limits are charged where a query becomes the leader, under the lock
         // the single flight holds, so a cache hit and a waiter cost nothing against them, and a
         // leader the limit refuses opens no slot for others to wait on
@@ -2248,8 +2300,18 @@ impl DnsService {
                 // makes the coalesced answer consistent: every waiter gets the
                 // answer the leader fetched under one generation.
                 let policy = Arc::clone(policy);
+                let suppressible = !policy.settings.rates.bypasses(client);
                 tokio::spawn(async move {
                     let fetched = service.fetch(&forwarder, &request, bypass, policy).await;
+                    // The leader's own prefix is held off before the flight closes, the way the
+                    // cache is written before it. A query from that prefix arriving between the
+                    // two otherwise walked again. Found by review. Each waiter holds its own
+                    // prefix when its answer comes back.
+                    if suppressible && fetched.costly {
+                        service
+                            .suppressed
+                            .hold(client, &request.question, Instant::now());
+                    }
                     // The cache is written before the answer is sent and the
                     // question is forgotten after it, which is what lets a
                     // late waiter find the answer rather than wait for one
@@ -2288,8 +2350,12 @@ impl DnsService {
                 }
             }
             // Too many distinct questions at once. Refusing is the answer: a
-            // queue here is memory a client chooses the size of.
-            Admitted::Refused => Answer::code(Rcode::SERVFAIL),
+            // queue here is memory a client chooses the size of. It is this server at
+            // capacity, which is a costly failure.
+            Admitted::Refused => Answer {
+                costly: true,
+                ..Answer::code(Rcode::SERVFAIL)
+            },
         }
     }
 
@@ -2351,6 +2417,7 @@ impl DnsService {
             authoritative: false,
             blocked: None,
             limited: false,
+            costly: false,
         })
     }
 
@@ -2387,8 +2454,12 @@ impl DnsService {
             // one name. Review found it.
             Rebound::Allowed => return without_volunteered(request, answer),
         }
-        let answer = without_volunteered(request, answer);
+        let mut answer = without_volunteered(request, answer);
         if bypass {
+            // A query with DNSSEC OK or checking disabled skips the failure cache, so a failure it
+            // met is held off for its prefix instead. Each one otherwise spent a whole deadline
+            // again. Found by review.
+            answer.costly |= answer.failed;
             return answer;
         }
 
@@ -2624,6 +2695,7 @@ impl Forwarder {
                     authoritative: false,
                     blocked: None,
                     limited: false,
+                    costly: false,
                 }
             }
             Err(error) => {
@@ -2636,7 +2708,17 @@ impl Forwarder {
                 }
                 counter!(telemetry::FORWARD_FAILURES, "reason" => error.label()).increment(1);
                 let mut answer = Answer::code(Rcode::SERVFAIL);
-                answer.failed = true;
+                // A full socket budget and a deadline spent before any attempt are this server's
+                // own, and say nothing about the upstreams. Caching one answered every client
+                // SERVFAIL for a failure one client's flood caused, so they are costly instead,
+                // which holds off that client's prefix alone. Found by review.
+                let own = matches!(
+                    error,
+                    resolver::UpstreamError::NoSocketsLeft { .. }
+                        | resolver::UpstreamError::DeadlineSpent { .. }
+                );
+                answer.failed = !own;
+                answer.costly = own;
                 answer
             }
         }
@@ -2670,6 +2752,7 @@ impl Forwarder {
                     authoritative: false,
                     blocked: None,
                     limited: false,
+                    costly: false,
                 }
             }
             Err(error) => {
@@ -2677,6 +2760,15 @@ impl Forwarder {
                 counter!(telemetry::RECURSION_FAILURES, "reason" => error.label()).increment(1);
                 let mut answer = Answer::code(Rcode::SERVFAIL);
                 answer.failed = error.is_network();
+                // Spent its budget, reached its deadline, or found this server at capacity. Each
+                // one cost a walk, and none says anything about the name, so none is cached.
+                answer.costly = matches!(
+                    error,
+                    resolver::IterationError::Spent(
+                        resolver::Bound::Queries | resolver::Bound::Lookups
+                    ) | resolver::IterationError::DeadlineSpent
+                        | resolver::IterationError::NoSocketsLeft { .. }
+                );
                 answer
             }
         }
@@ -2918,6 +3010,11 @@ struct Answer<'a> {
     /// over UDP and refused with the connection closed over a stream, as a query over the query
     /// limit is (`05-recursive-resolver/07-rate-limiting.md`).
     limited: bool,
+    /// Whether the resolution failed for this server's own reason and at a cost: it spent its
+    /// budget, reached its deadline, or found this server at capacity. Such a failure is not
+    /// cached, so the same client asking again walks again, and the one-second suppression is
+    /// what stops that (`05-recursive-resolver/07-rate-limiting.md`).
+    costly: bool,
 }
 
 /// What a blocked answer tells the query log.
@@ -3922,6 +4019,7 @@ impl<'a> Answer<'a> {
             authoritative: false,
             blocked: None,
             limited: false,
+            costly: false,
         }
     }
 
@@ -4036,6 +4134,7 @@ impl<'a> Answer<'a> {
             authoritative: false,
             blocked,
             limited: false,
+            costly: false,
         }
     }
 
@@ -4072,6 +4171,7 @@ impl<'a> Answer<'a> {
             authoritative: true,
             blocked: None,
             limited: false,
+            costly: false,
         }
     }
 }
@@ -13940,10 +14040,15 @@ mod tests {
 
         /// A service in the recursive mode, whose walk primes from the fake root.
         fn recursing(root: SocketAddr) -> DnsService {
+            recursing_within(root, resolver::Limits::default())
+        }
+
+        /// The same, with the walk held to `limits`.
+        fn recursing_within(root: SocketAddr, limits: resolver::Limits) -> DnsService {
             let walk = resolver::Iteration::new(
                 resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
                 Arc::new(resolver::Delegations::default()),
-                resolver::Limits::default(),
+                limits,
             )
             .with_hints(vec![std::net::IpAddr::V4(ROOT)])
             .with_route(std::net::IpAddr::V4(ROOT), root);
@@ -14127,6 +14232,57 @@ mod tests {
             assert_eq!(zone.rcode(), Rcode::NOERROR);
             assert_eq!(refused.rcode(), Rcode::REFUSED);
             assert_eq!(received.load(Ordering::SeqCst), 0);
+        }
+
+        /// A walk that spends its budget holds the client's prefix off that name for a second:
+        /// the second query gets SERVFAIL and the root hears nothing. Another prefix still walks.
+        /// A budget of four is the reserve of one exchange, so each walk here spends its budget.
+        #[tokio::test]
+        async fn a_costly_failure_holds_the_prefix_off_for_a_second() {
+            let (root, asked) = fake_root().await;
+            let service = recursing_within(
+                root,
+                resolver::Limits {
+                    queries: 4,
+                    ..resolver::Limits::default()
+                },
+            );
+
+            let first = answer_as(&service, &query("www.example.test"), "192.0.2.10").await;
+            assert_eq!(first.rcode(), Rcode::SERVFAIL, "priming spent the budget");
+            let before = asked.load(Ordering::SeqCst);
+            let second = answer_as(&service, &query("www.example.test"), "192.0.2.77").await;
+            assert_eq!(second.rcode(), Rcode::SERVFAIL);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                before,
+                "the prefix was held off"
+            );
+
+            answer_as(&service, &query("www.example.test"), "198.51.100.10").await;
+            assert!(
+                asked.load(Ordering::SeqCst) > before,
+                "another prefix walks"
+            );
+        }
+
+        /// The hold lasts one second. The same prefix walks again after it.
+        #[tokio::test]
+        async fn a_costly_failure_is_held_for_one_second_alone() {
+            let (root, asked) = fake_root().await;
+            let service = recursing_within(
+                root,
+                resolver::Limits {
+                    queries: 4,
+                    ..resolver::Limits::default()
+                },
+            );
+            answer_as(&service, &query("www.example.test"), "192.0.2.10").await;
+            let before = asked.load(Ordering::SeqCst);
+            tokio::time::sleep(crate::rate::SUPPRESSION + Duration::from_millis(100)).await;
+
+            answer_as(&service, &query("www.example.test"), "192.0.2.10").await;
+            assert!(asked.load(Ordering::SeqCst) > before, "it walked again");
         }
 
         /// A recursive miss counts as a resolution, as a forwarded one does.
