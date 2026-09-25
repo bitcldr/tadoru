@@ -94,6 +94,7 @@ it is about one machine.
 | `forwarders`             | `[]`       | Addresses           | Where to send a question this server cannot answer                         |
 | `resolution`             | `"forward"` | `forward` or `recurse` | Hand a question to `forwarders`, or walk from the root to the zone that holds it |
 | `root_hints`             | The published list | Up to 64 addresses | The addresses the recursive mode asks for the root's servers           |
+| `qname_minimization`     | `"relaxed"` | `relaxed`, `strict` or `off` | How much of a name the recursive mode tells each server on the way down |
 | `delegation_bytes`       | `8388608`  | 524288 or more      | How much memory the recursive mode's store of zone cuts accounts for      |
 | `resolution_deadline_ms` | `3000`     | 100 to 10000 ms     | How long one resolution takes at most, across every attempt                |
 | `upstream_timeout_ms`    | `2000`     | 100 to 10000 ms     | How long to wait for one upstream before trying elsewhere                  |
@@ -295,6 +296,19 @@ The server learns the root's servers from a list of addresses built into it, whi
 the root's operator publishes. Set `root_hints` only for a root of your own. `delegation_bytes`
 bounds what the server remembers about which servers hold which zone. That memory is kept
 across a reload, and a change of its size starts it empty.
+
+The walk tells each server only as much of the name as it needs. The root's servers hear `com`
+rather than `mail.example.com`, and only the servers of `example.com` hear the whole name.
+`qname_minimization` picks how strictly:
+
+- `relaxed`, the default, shortens the name. Some servers deny a name in the middle of a chain,
+  such as `b.example.com` for a question about `a.b.example.com`. Then this mode asks that zone
+  the whole name once, and the name resolves. The counter `dns_minimisation_fallbacks_total`
+  counts those, and the debug log names the zone.
+- `strict` never falls back. A zone whose servers deny such a name stops resolving through this
+  server, while other resolvers still reach it. If you prefer losing a name to telling a server
+  more of it, choose this mode.
+- `off` sends the whole name to every server.
 
 `failure_ttl` and `resolution_deadline_ms` apply in this mode as well. `upstream_timeout_ms`
 is how long the server waits for one name server before it asks the next. A `[[forward]]`

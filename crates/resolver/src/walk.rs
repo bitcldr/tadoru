@@ -89,6 +89,10 @@ pub struct Walk {
     /// ends. A handful at most, because the lookup count bounds how many start, so a scan beats a
     /// hash.
     resolving: Vec<Name<'static>>,
+    /// Whether this resolution sent a whole name after a shortened one failed. One at most, so a
+    /// zone that denies every shortened name costs one whole name on the wire rather than one per
+    /// step (`03-qname-minimization.md`).
+    fell_back: bool,
     /// Which address was asked which question, which bounds what one server receives for one
     /// question (RFC 9520 section 3.1). Keyed by the question as well as the address, because a
     /// walk asks one server many questions: its own, and the lookups of the servers it names. A
@@ -103,6 +107,7 @@ impl Walk {
             limits,
             spent: Spent::default(),
             resolving: Vec::new(),
+            fell_back: false,
             sent: Vec::new(),
         }
     }
@@ -168,6 +173,11 @@ impl Walk {
             true => Ok(()),
             false => Err(Bound::Aliases),
         }
+    }
+
+    /// Take this resolution's one fallback to the whole name, where it has not been taken.
+    pub fn fall_back(&mut self) -> bool {
+        !std::mem::replace(&mut self.fell_back, true)
     }
 
     /// Charge one reply the rules refused. The reply that reaches the bound ends the resolution.

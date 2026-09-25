@@ -527,7 +527,7 @@ fn link_at(reply: &Message<'_>, name: &Name<'_>, zone: &Name<'_>) -> Link {
 /// `dns-proto` keeps the payload opaque, and RFC 6672 section 2.1 forbids compression in it, so
 /// the name parses out of the payload alone. It has to fill the payload. Bytes after the name are
 /// a record this reader does not understand, and following it is a guess.
-fn dname_target(rdata: &RData<'_>) -> Option<Name<'static>> {
+pub(crate) fn dname_target(rdata: &RData<'_>) -> Option<Name<'static>> {
     let RData::Unknown(unknown) = rdata else {
         return None;
     };

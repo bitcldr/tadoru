@@ -81,6 +81,14 @@ pub struct Server {
     /// recursive server with no way to a root answers nothing. So is an address that is not a
     /// host on a network, such as loopback, and an address named twice.
     pub root_hints: Option<Vec<String>>,
+    /// How much of a name the recursive mode tells each server on the way down (RFC 9156).
+    /// `relaxed` tells each one only the next label, and where a server denies a name in the
+    /// middle of a chain, asks the whole name once at that zone. `strict` never sends the whole
+    /// name to a server that has not earned it, so a zone whose servers answer such a name wrongly
+    /// stops resolving here while other resolvers still reach it. `off` sends the whole name to
+    /// every server. `relaxed` by default. The forwarding mode sends whole names whatever this
+    /// says, because the resolver it forwards to sees the whole name anyway.
+    pub qname_minimization: Option<String>,
     /// How much memory the recursive mode's store of zone cuts accounts for, in bytes. At least
     /// 524288, and 8388608 by default. Nothing in it is served to a client: it is what the walk
     /// learned about which servers hold which zone.

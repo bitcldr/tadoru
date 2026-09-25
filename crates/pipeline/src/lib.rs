@@ -530,11 +530,16 @@ impl Policy {
         // are part of the walk's identity too. New hints are another root, whose names can answer
         // differently, and a new store has forgotten the cuts that stop a denial's reach. Review
         // found both, and a flush on a rare edit costs less than a rule about which edits matter.
+        // The minimisation mode too, because `strict` stores a denial of a shortened name that
+        // `relaxed` would have tested with the whole name first. Found by review.
         let recursing = |settings: &Settings| {
-            settings
-                .recurse
-                .as_ref()
-                .map(|walk| (walk.hints().to_vec(), Arc::as_ptr(walk.delegations())))
+            settings.recurse.as_ref().map(|walk| {
+                (
+                    walk.hints().to_vec(),
+                    Arc::as_ptr(walk.delegations()),
+                    walk.minimiser(),
+                )
+            })
         };
         if running.settings.forwarding.upstreams == settings.forwarding.upstreams
             && recursing(&running.settings) == recursing(settings)
@@ -822,10 +827,18 @@ impl Forwarding {
 /// The walk travels as a [`Forwarder`] because everything after the answer arrives is the same for
 /// both: the rebinding test, the scrub of what nobody asked about, the cache and the failure cache.
 /// So a walked answer passes every rule a forwarded one does, and one code path holds them.
-fn build_ordinary(settings: &Settings, keep: Option<&Forwarder>) -> Option<Arc<Forwarder>> {
+///
+/// The walk borrows the answer cache and this policy's generation. It reads a denial of a
+/// shortened name there before asking about it, and it writes the denials shortened queries meet,
+/// which carry no address and no alias (`05-recursive-resolver/03-qname-minimization.md`).
+fn build_ordinary(
+    settings: &Settings,
+    keep: Option<&Forwarder>,
+    (cache, generation): (&Arc<Cache>, Generation),
+) -> Option<Arc<Forwarder>> {
     match &settings.recurse {
         Some(walk) => Some(Arc::new(Forwarder {
-            walk: Some(walk.clone()),
+            walk: Some(walk.clone().caching(Arc::clone(cache), generation)),
             ..forwarder_of(&settings.forwarding, None)
         })),
         None => build_forwarder(&settings.forwarding, keep),
@@ -1021,10 +1034,11 @@ impl DnsService {
     #[must_use]
     fn built_with(mut self, settings: Settings) -> Self {
         let running = self.policy.load();
+        let cache_generation = Policy::cache_generation_after(&running, &settings);
         self.policy = Arc::new(ArcSwap::from_pointee(Policy {
             revision: running.revision,
-            cache_generation: Policy::cache_generation_after(&running, &settings),
-            forwarder: build_ordinary(&settings, None),
+            cache_generation,
+            forwarder: build_ordinary(&settings, None, (&self.cache, cache_generation)),
             by_suffix: build_suffix_forwarders(&settings, None),
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             settings,
@@ -1066,12 +1080,15 @@ impl DnsService {
                 && running.settings.forwarding.resolution.upstream_timeout()
                     == settings.forwarding.resolution.upstream_timeout()
         });
-        let forwarder = build_ordinary(&settings, unchanged.map(Arc::as_ref));
+        let cache_generation = Policy::cache_generation_after(&running, &settings);
+        let forwarder = build_ordinary(
+            &settings,
+            unchanged.map(Arc::as_ref),
+            (&self.cache, cache_generation),
+        );
         // The same rule per suffix, matched by suffix rather than by place in the file
         // (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
         let by_suffix = build_suffix_forwarders(&settings, Some(&running));
-
-        let cache_generation = Policy::cache_generation_after(&running, &settings);
 
         self.policy.store(Arc::new(Policy {
             revision,

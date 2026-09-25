@@ -95,6 +95,15 @@ pub const UPSTREAM_DURATION: &str = "dns_upstream_duration_seconds";
 /// share does not fall is a selection that is not working.
 pub const UPSTREAM_CHOSEN: &str = "dns_upstream_chosen_total";
 
+/// Queries the walk sent with a shortened name (RFC 9156). Each is a server that was told less
+/// of the name than the client asked about.
+pub const MINIMISED: &str = "dns_minimised_queries_total";
+
+/// Times a shortened name failed and the whole name went to the zone once, in the `relaxed` mode.
+/// A zone that needs this is one that answers a name in the middle of a chain wrongly, and the
+/// debug line beside each names the zone.
+pub const MINIMISATION_FALLBACKS: &str = "dns_minimisation_fallbacks_total";
+
 /// Primings of the root: one per priming, however many hints it asked (RFC 9609).
 ///
 /// A cold start sends one, and a hundred clients behind it still send one, because the priming is
@@ -192,6 +201,8 @@ mod tests {
         assert_eq!(UPSTREAM_CHOSEN, "dns_upstream_chosen_total");
         assert_eq!(UPSTREAM_DURATION, "dns_upstream_duration_seconds");
         assert_eq!(PRIMINGS, "dns_priming_attempts_total");
+        assert_eq!(MINIMISED, "dns_minimised_queries_total");
+        assert_eq!(MINIMISATION_FALLBACKS, "dns_minimisation_fallbacks_total");
         assert_eq!(PRIMING_FAILURES, "dns_priming_failures_total");
     }
 }
