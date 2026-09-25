@@ -115,6 +115,11 @@ of time. Such a failure says nothing about the name, so it is not remembered for
 The subnet that asked gets SERVFAIL for that same name and type for one second instead, without
 a new lookup.
 
+A client can also hold `rate_connections` TCP connections open at once, 20 by default, and open
+five times as many in a minute. The subnet gets eight times each. A connection past either is
+closed before this server reads it. These two count every client, the ones outside
+`allow_recursion` as well, because an open connection costs this server a slot whatever it asks.
+
 Each client's minute starts at its first query. The count survives a change to the
 configuration. A client outside `allow_recursion` is not counted, because it gets REFUSED for
 every name this server does not hold anyway.
@@ -139,6 +144,7 @@ it is about one machine.
 | `rate_queries_per_minute` | `1000`    | 0 to 1000000        | Queries one client address can send in a minute. Zero turns the limit off |
 | `rate_resolutions_per_minute` | `100` | 0 to 100000       | Questions the cache cannot answer that one client address can send in a minute |
 | `rate_resolutions_in_flight` | `10`   | 0 to 1000           | Such questions one client address can have waiting at once |
+| `rate_connections`       | `20`       | 0 to 1000           | TCP connections one client address can hold open at once |
 | `qname_minimization`     | `"relaxed"` | `relaxed`, `strict` or `off` | How much of a name the recursive mode tells each server on the way down |
 | `delegation_bytes`       | `8388608`  | 524288 or more      | How much memory the recursive mode's store of zone cuts accounts for      |
 | `resolution_deadline_ms` | `3000`     | 100 to 10000 ms     | How long one resolution takes at most, across every attempt                |
