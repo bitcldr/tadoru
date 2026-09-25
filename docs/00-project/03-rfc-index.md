@@ -7,7 +7,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 
 | RFC                                                                                                | Title                                                  | Phase      | Status  |
 | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ---------- | ------- |
-| [1034](https://datatracker.ietf.org/doc/html/rfc1034)                                              | Domain names - concepts and facilities                 | 01, 04, 09 | partial |
+| [1034](https://datatracker.ietf.org/doc/html/rfc1034)                                              | Domain names - concepts and facilities                 | 01, 04, 05, 09 | partial |
 | [1035](https://datatracker.ietf.org/doc/html/rfc1035)                                              | Domain names - implementation and specification        | 01, 04     | partial |
 | [1123](https://datatracker.ietf.org/doc/html/rfc1123)                                              | Requirements for Internet Hosts - Application          | 02         | planned |
 | [1183](https://datatracker.ietf.org/doc/html/rfc1183)                                              | New DNS RR Definitions                                 | 09         | planned |
@@ -16,8 +16,8 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [1995](https://datatracker.ietf.org/doc/html/rfc1995)                                              | Incremental Zone Transfer (IXFR)                       | 10         | planned |
 | [1996](https://datatracker.ietf.org/doc/html/rfc1996)                                              | DNS NOTIFY                                             | 10         | planned |
 | [2136](https://datatracker.ietf.org/doc/html/rfc2136)                                              | Dynamic Updates (DNS UPDATE)                           | 09         | planned |
-| [2181](https://datatracker.ietf.org/doc/html/rfc2181)                                              | Clarifications to the DNS Specification                | 01, 04     | partial |
-| [2308](https://datatracker.ietf.org/doc/html/rfc2308)                                              | Negative Caching (DNS NCACHE)                          | 02, 04     | partial |
+| [2181](https://datatracker.ietf.org/doc/html/rfc2181)                                              | Clarifications to the DNS Specification                | 01, 04, 05 | partial |
+| [2308](https://datatracker.ietf.org/doc/html/rfc2308)                                              | Negative Caching (DNS NCACHE)                          | 02, 04, 05 | partial |
 | [2782](https://datatracker.ietf.org/doc/html/rfc2782)                                              | DNS SRV record                                         | 01         | partial |
 | [2845](https://datatracker.ietf.org/doc/html/rfc2845)                                              | TSIG (obsoleted by 8945)                               | 10         | planned |
 | [2915](https://datatracker.ietf.org/doc/html/rfc2915)                                              | NAPTR record                                           | 09         | planned |

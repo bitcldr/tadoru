@@ -1,0 +1,1657 @@
+//! Read one reply from a name server and say what it is.
+//!
+//! This is the part of the walk with no IO in it. It takes a reply and what went out, and it
+//! answers with one of six outcomes: an answer, a referral, an alias to follow, a denial, a reason
+//! to stop shortening the name, or nothing useful. It touches no socket and no store, so every
+//! rule of `docs/05-recursive-resolver/01-iterative-resolution.md` is a test with a hand-written
+//! message.
+//!
+//! The tests run in one order, and the order is the rule. An alias comes first, then an answer,
+//! then a denial, and a referral last. Read in another order, a resolver either loops or accepts
+//! a lie.
+
+use std::time::{Duration, Instant};
+
+use ariadne_core::RecordSet;
+use dns_proto::{Class, Message, Name, RData, Rcode, Record, RecordType};
+
+use crate::delegation::{Delegation, Known, Source};
+
+/// How many aliases one reply can lead the walk through before the reader calls it broken.
+///
+/// The walk's own bound on alias restarts is 12, CNAME and DNAME together, and a chain inside one
+/// reply spends from the same count. So one reply that holds more than that is a chain the walk
+/// refuses anyway. The walk counts the aliases this reader collects against its own bound.
+const MAX_ALIASES: usize = 12;
+
+/// Which of the two kinds of query went out.
+///
+/// A query that carries a shortened name asks whether a zone cut is there, rather than asking the
+/// question (`03-qname-minimization.md`). So an alias or an answer at that name says "stop
+/// shortening" rather than "follow" or "done". Reading the two alike restarts the walk at an
+/// alias of a name the client never asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Query {
+    /// The name the walk works on, with the client's type.
+    Whole,
+    /// A name shorter than that, sent to find the next zone cut.
+    Shortened,
+}
+
+/// What went out, which is what a reply is read against.
+#[derive(Debug, Clone, Copy)]
+pub struct Asked<'a> {
+    /// The name that went out. For a shortened query that is the outbound name rather than the
+    /// client's, and every rule below reads it.
+    pub name: &'a Name<'a>,
+    pub qtype: RecordType,
+    /// The apex of the zone whose server was asked.
+    pub zone: &'a Name<'a>,
+    pub query: Query,
+}
+
+/// What one reply says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// A server of the zone answered for the name, with AA set. `records` is the answer as the
+    /// client reads it: each alias this reply led through, then the records of the type asked for.
+    Answered { records: Vec<Record<'static>> },
+    /// A zone further down, with the glue that survived the rules.
+    Referred(Delegation),
+    /// Follow this name and start again. `records` holds the aliases this reply led through, which
+    /// stay in the client's answer.
+    Restart {
+        effective: Name<'static>,
+        records: Vec<Record<'static>>,
+    },
+    /// The name does not exist, or holds nothing of this type. `records` holds the aliases that
+    /// led to it, because a chain can end in a denial inside one reply (RFC 2308 section 2.1).
+    Denied {
+        denial: Denial,
+        records: Vec<Record<'static>>,
+    },
+    /// The walk can stop shortening the name and ask the real question. Only a shortened query
+    /// gets this, and it carries what the reply said about the outbound name so the walk can
+    /// store it under that name and the fixed type (`03-qname-minimization.md`).
+    StopShortening(Intermediate),
+    /// This server said nothing about the name. Ask the next one.
+    Useless(Useless),
+}
+
+/// A denial, with what the walk needs to store it and to say how far it reaches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Denial {
+    /// The name the denial is about. That is the end of the chain this reply led through, and for
+    /// a shortened query it is the outbound name rather than the client's.
+    ///
+    /// The reach of an NXDOMAIN starts here (RFC 8020), and not at the zone that said it. The apex
+    /// of that zone is the owner of `soa` where there is one. There is no field for it, because
+    /// without an SOA nothing in the reply names it: the zone asked is where the walk sent the
+    /// question, and the server can hold a zone below it. Review found the first version filling
+    /// that gap with the zone asked.
+    pub name: Name<'static>,
+    pub kind: DenialKind,
+    /// `None` where the server sent no SOA of that zone. Then the client gets the answer and the
+    /// cache gets nothing, because the lifetime comes from that record (RFC 2308 section 5).
+    pub soa: Option<RecordSet>,
+}
+
+/// What a reply to a shortened query said about the outbound name, which the walk stores before it
+/// asks the real question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Intermediate {
+    /// Records at the outbound name: an alias of it, or records of the fixed type.
+    Records(Vec<Record<'static>>),
+    /// The outbound name holds nothing of the fixed type. A denial of one type at one name rather
+    /// than of the name, so the walk goes on below it.
+    NoData(Denial),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenialKind {
+    /// No name below this one exists either (RFC 8020).
+    NoName,
+    /// The name exists and holds nothing of this type.
+    NoData,
+}
+
+/// Why a reply said nothing.
+///
+/// Named rather than a flag, because an operator reading a log line needs to know whether a
+/// server sent a sideways referral or failed to answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Useless {
+    /// A response code other than NOERROR and NXDOMAIN.
+    Failed(Rcode),
+    /// The question section is not the question that went out.
+    OtherQuestion,
+    /// An answer or a denial with AA clear, which is a server talking about a zone it does not
+    /// hold.
+    NotAuthoritative,
+    /// No answer, no denial and no referral.
+    Empty,
+    /// NS records at two owners, which is two delegations in one message.
+    TwoDelegations,
+    /// A referral to the zone just asked or to one above it, which is a loop or a step back.
+    NotDeeper,
+    /// A referral to a zone the name is not inside.
+    Sideways,
+    /// Every server of a referral is an alias, which RFC 2181 section 10.3 leaves undefined.
+    NoServers,
+    /// Two aliases of one name with two targets, a chain that returns to a name, or a chain past
+    /// [`MAX_ALIASES`].
+    BrokenChain,
+    /// The reply says the name exists and denies it in the same message.
+    Contradicts,
+    /// A DNAME rewrites the name, and the rewrite is not followed yet. Feature 01 lists the DNAME
+    /// task that replaces this with a restart.
+    Rewritten,
+}
+
+impl Step {
+    /// Read a reply against what went out.
+    ///
+    /// `now` is when the reply arrived, which is where the lifetime of a referral's records starts.
+    pub fn read(reply: &Message<'_>, asked: Asked<'_>, now: Instant) -> Self {
+        if !answers_the_question(reply, asked) {
+            return Self::Useless(Useless::OtherQuestion);
+        }
+        let rcode = reply.rcode();
+        if rcode != Rcode::NOERROR && rcode != Rcode::NXDOMAIN {
+            return Self::Useless(Useless::Failed(rcode));
+        }
+        // AA splits the reader in two. An alias, an answer and a denial count only with AA set.
+        // So a CNAME in the answer section of a referral never sends the walk anywhere. A referral
+        // is read on both sides, because a server that sets AA on one is common enough to meet.
+        match reply.flags.authoritative() {
+            true => authoritative(reply, asked, now),
+            false => referral(reply, asked, now),
+        }
+    }
+}
+
+/// Whether the question section is the one question that went out, in class IN.
+fn answers_the_question(reply: &Message<'_>, asked: Asked<'_>) -> bool {
+    match reply.questions.as_slice() {
+        [question] => {
+            question.name == *asked.name
+                && question.qtype == asked.qtype
+                && question.qclass == Class::IN
+        }
+        _ => false,
+    }
+}
+
+/// The alias, the answer and the denial, in that order.
+fn authoritative(reply: &Message<'_>, asked: Asked<'_>, now: Instant) -> Step {
+    let mut effective: Name<'static> = asked.name.clone().into_owned();
+    let mut records: Vec<Record<'static>> = Vec::new();
+
+    // The alias first. A question for a CNAME record, or for every type, is answered with the
+    // alias rather than led through it, because the alias is what the client asked for (RFC 1034
+    // section 4.3.2 step 3a).
+    let follows = asked.qtype != RecordType::CNAME && asked.qtype != RecordType::ANY;
+    loop {
+        let alias = match alias_at(reply, &effective) {
+            Alias::None => break,
+            Alias::Many => return Step::Useless(Useless::BrokenChain),
+            Alias::One(alias) => alias,
+        };
+        if !follows {
+            break;
+        }
+        if asked.query == Query::Shortened {
+            return Step::StopShortening(Intermediate::Records(vec![alias.clone().into_owned()]));
+        }
+        let RData::Cname(target) = &alias.rdata else {
+            return Step::Useless(Useless::BrokenChain);
+        };
+        // A chain that returns to a name it has been to is a loop, and one past the bound is a
+        // chain the walk refuses anyway.
+        let seen = *target == *asked.name || records.iter().any(|link| link.name == *target);
+        if seen || records.len() == MAX_ALIASES {
+            return Step::Useless(Useless::BrokenChain);
+        }
+        let target = target.clone().into_owned();
+        records.push(alias.clone().into_owned());
+        // A server authoritative for the alias is not authoritative for a target outside its
+        // zone. So what the reply says about that target is not read, and the walk asks again
+        // from the closest delegation it knows.
+        if !target.is_subdomain_of(asked.zone) {
+            return Step::Restart {
+                effective: target,
+                records,
+            };
+        }
+        effective = target;
+    }
+
+    if rewritten(reply, &effective, asked.zone) {
+        return Step::Useless(Useless::Rewritten);
+    }
+
+    // Then the answer: the records at the effective name of the type asked for, or of every type.
+    let answer: Vec<Record<'static>> = reply
+        .answers
+        .iter()
+        .filter(|record| {
+            record.class == Class::IN
+                && record.name == effective
+                && (asked.qtype == RecordType::ANY || record.record_type() == asked.qtype)
+        })
+        .map(|record| record.clone().into_owned())
+        .collect();
+    if reply.rcode() == Rcode::NXDOMAIN && exists(reply, &effective) {
+        return Step::Useless(Useless::Contradicts);
+    }
+    if !answer.is_empty() {
+        if asked.query == Query::Shortened {
+            return Step::StopShortening(Intermediate::Records(answer));
+        }
+        records.extend(answer);
+        return Step::Answered { records };
+    }
+
+    // An NS set with no SOA and nothing of this type is a referral, and RFC 2308 section 2.2 reads
+    // it as one whatever the AA bit says. A server that sets AA on a referral is wrong, and reading
+    // its referral as a NODATA denies a name that exists. So the referral rules decide, and a
+    // referral that breaks one says nothing. Review found the first version answering NODATA here.
+    //
+    // Only where this reply led through no alias. A referral after an alias is a delegation of the
+    // target, and the walk asks for that from the closest delegation it knows.
+    let has_soa = reply
+        .authorities
+        .iter()
+        .any(|record| record.class == Class::IN && record.record_type() == RecordType::SOA);
+    let has_ns = reply
+        .authorities
+        .iter()
+        .any(|record| record.class == Class::IN && record.record_type() == RecordType::NS);
+    if reply.rcode() == Rcode::NOERROR && has_ns && !has_soa {
+        return match records.is_empty() {
+            true => referral(reply, asked, now),
+            false => Step::Restart { effective, records },
+        };
+    }
+
+    // Then a denial. NXDOMAIN says the name does not exist. NOERROR with nothing of this type is
+    // NODATA: an SOA in the authority section says how long it lasts, and a reply with neither an
+    // SOA nor an NS set is NODATA as well (RFC 2308 section 2.2).
+    let kind = match reply.rcode() {
+        Rcode::NXDOMAIN => DenialKind::NoName,
+        _ => DenialKind::NoData,
+    };
+    let soa = soa_of(reply, &effective, asked.zone, kind);
+    let denial = Denial {
+        name: effective,
+        kind,
+        soa,
+    };
+    // At a shortened name, a NODATA says the name exists and holds nothing of the fixed type. That
+    // proves the zone asked holds the name, so there is no cut there, and RFC 9156 section 3 has
+    // the walk stop shortening. Returning it as a denial ends the walk with an answer about a name
+    // the client never asked about. Found by review.
+    if asked.query == Query::Shortened && kind == DenialKind::NoData {
+        return Step::StopShortening(Intermediate::NoData(denial));
+    }
+    Step::Denied { denial, records }
+}
+
+/// Whether the reply shows `name` exists. A record owned by it in the answer section does, and so
+/// does an SOA or an NS set owned by it in the authority section: the first says `name` is the apex
+/// of a zone, and the second says a zone is cut there.
+///
+/// An NXDOMAIN beside any of them denies a name the same message proves. Testing only the type
+/// asked for let an NXDOMAIN beside a record of another type stand. Found by review.
+///
+/// An alias counts as well. After a chain the reader has left the name that owns one, so the only
+/// alias this finds is one a question for the alias, or for every type, did not follow. The server
+/// did not follow it either (RFC 1034 section 4.3.2 step 3a), so its NXDOMAIN is about the alias
+/// itself rather than about the target. The first version exempted it on the reading of RFC 2308
+/// section 2.1 that suits a followed chain. Review found that too.
+fn exists(reply: &Message<'_>, name: &Name<'_>) -> bool {
+    let owned = reply
+        .answers
+        .iter()
+        .any(|record| record.class == Class::IN && record.name == *name);
+    let cut = reply.authorities.iter().any(|record| {
+        let rtype = record.record_type();
+        record.class == Class::IN
+            && (rtype == RecordType::SOA || rtype == RecordType::NS)
+            && record.name == *name
+    });
+    owned || cut
+}
+
+/// What the answer section says `name` is an alias of.
+enum Alias<'r, 'a> {
+    None,
+    One(&'r Record<'a>),
+    /// Two aliases of one name with two targets. A name owns one CNAME (RFC 1034 section 3.6.2),
+    /// and which of two the walk followed would be the order of the section.
+    Many,
+}
+
+fn alias_at<'r, 'a>(reply: &'r Message<'a>, name: &Name<'_>) -> Alias<'r, 'a> {
+    let mut found: Option<&'r Record<'a>> = None;
+    for record in reply.answers.iter().filter(|record| {
+        record.class == Class::IN
+            && record.record_type() == RecordType::CNAME
+            && record.name == *name
+    }) {
+        match found {
+            None => found = Some(record),
+            // The same alias twice is one alias, and a reply that repeats itself is not lying.
+            Some(first) if first.rdata == record.rdata => {}
+            Some(_) => return Alias::Many,
+        }
+    }
+    match found {
+        Some(record) => Alias::One(record),
+        None => Alias::None,
+    }
+}
+
+/// Whether a DNAME of this zone rewrites `name`.
+///
+/// A DNAME rewrites every name strictly below its owner and never the owner itself (RFC 6672
+/// section 2.3). One owned above the zone asked is another zone's data, and this server does not
+/// speak for it.
+///
+/// Where the server sent the CNAME it synthesized, the walk followed that alias and `name` is no
+/// longer below the owner, so this finds nothing. A bare DNAME is the case left, and reading it as
+/// NODATA would deny a name that exists.
+fn rewritten(reply: &Message<'_>, name: &Name<'_>, zone: &Name<'_>) -> bool {
+    reply.answers.iter().any(|record| {
+        record.class == Class::IN
+            && record.record_type() == RecordType::DNAME
+            && record.name != *name
+            && name.is_subdomain_of(&record.name)
+            && record.name.is_subdomain_of(zone)
+    })
+}
+
+/// The SOA of the zone that denied `denied`, as a set.
+///
+/// The owner has to be the apex of a zone that holds the denied name, and a zone this server
+/// speaks for. So it is at or above the denied name, and at or below the zone asked. An NXDOMAIN
+/// takes an owner strictly above the name: an SOA at the denied name says that name is an apex,
+/// which is a name that exists. `resolver::cacheable` holds the same rule for a forwarded answer.
+fn soa_of(
+    reply: &Message<'_>,
+    denied: &Name<'_>,
+    zone: &Name<'_>,
+    kind: DenialKind,
+) -> Option<RecordSet> {
+    let record = reply.authorities.iter().find(|record| {
+        record.class == Class::IN
+            && record.record_type() == RecordType::SOA
+            && denied.is_subdomain_of(&record.name)
+            && record.name.is_subdomain_of(zone)
+            && !(kind == DenialKind::NoName && record.name == *denied)
+    })?;
+    RecordSet::new(vec![record.clone().into_owned()])
+}
+
+/// The referral, and the rules it has to pass.
+fn referral(reply: &Message<'_>, asked: Asked<'_>, now: Instant) -> Step {
+    let servers: Vec<&Record<'_>> = reply
+        .authorities
+        .iter()
+        .filter(|record| record.class == Class::IN && record.record_type() == RecordType::NS)
+        .collect();
+    let has_soa = reply
+        .authorities
+        .iter()
+        .any(|record| record.class == Class::IN && record.record_type() == RecordType::SOA);
+
+    // A referral is NOERROR, NS records and no SOA. The SOA is what makes a reply a denial, so one
+    // beside the NS records is a denial without AA rather than a referral.
+    let Some(first) = servers.first() else {
+        let says_something =
+            !reply.answers.is_empty() || has_soa || reply.rcode() == Rcode::NXDOMAIN;
+        return Step::Useless(match says_something {
+            true => Useless::NotAuthoritative,
+            false => Useless::Empty,
+        });
+    };
+    if has_soa || reply.rcode() != Rcode::NOERROR {
+        return Step::Useless(Useless::NotAuthoritative);
+    }
+
+    // One NS set at one owner. The owner is the apex of the child zone.
+    let apex = &first.name;
+    if servers.iter().any(|record| record.name != *apex) {
+        return Step::Useless(Useless::TwoDelegations);
+    }
+    // Strictly below the zone asked, so every referral goes one cut deeper. And an ancestor of the
+    // name, the name itself included, so the walk stays inside the namespace it asked about.
+    if *apex == *asked.zone || !apex.is_subdomain_of(asked.zone) {
+        return Step::Useless(Useless::NotDeeper);
+    }
+    if !asked.name.is_subdomain_of(apex) {
+        return Step::Useless(Useless::Sideways);
+    }
+
+    // A server whose own name the reply shows to be an alias is dropped. RFC 2181 section 10.3
+    // says an NS record points at a name with addresses, and an alias there has no meaning.
+    let usable: Vec<Record<'static>> = servers
+        .iter()
+        .filter(|record| match &record.rdata {
+            RData::Ns(target) => !is_alias(reply, target),
+            _ => false,
+        })
+        .map(|record| (*record).clone().into_owned())
+        .collect();
+    let Some(set) = RecordSet::new(usable) else {
+        return Step::Useless(Useless::NoServers);
+    };
+    let targets: Vec<&Name<'static>> = set
+        .rdata()
+        .iter()
+        .filter_map(|rdata| match rdata {
+            RData::Ns(target) => Some(target),
+            _ => None,
+        })
+        .collect();
+
+    let addresses = glue(reply, apex, &targets)
+        .into_iter()
+        .map(|set| Known::new(set.clone(), expiry(now, &set), Source::Additional))
+        .collect();
+    let servers = Known::new(set.clone(), expiry(now, &set), Source::Parent);
+    // The rules above are the constructor's own, so a refusal here is a rule the two disagree on.
+    // Saying nothing is the safe reading of that.
+    match Delegation::new(apex.clone().into_owned(), servers, addresses) {
+        Some(delegation) => Step::Referred(delegation),
+        None => Step::Useless(Useless::NoServers),
+    }
+}
+
+/// Whether any section of the reply shows `name` to be an alias.
+fn is_alias(reply: &Message<'_>, name: &Name<'_>) -> bool {
+    reply
+        .answers
+        .iter()
+        .chain(&reply.authorities)
+        .chain(&reply.additionals)
+        .any(|record| {
+            record.class == Class::IN
+                && record.record_type() == RecordType::CNAME
+                && record.name == *name
+        })
+}
+
+/// The address records of a referral that the rules keep, one set per name and type.
+///
+/// Two conditions. The owner is one of the servers the NS set names, which refuses an address for
+/// a name nobody delegated to. And the owner is at or below the child apex, which is the bailiwick
+/// rule: an address for a name outside the child zone is another zone's data. A server named
+/// outside the child zone is then used by name, and its address is resolved on its own.
+///
+/// A server inside the child zone with no address here is left in the NS set with none. RFC 9471
+/// section 3 says the referral is broken, but another server of the set can still answer, so the
+/// walk reads it as one server it cannot use rather than as a failure.
+fn glue(reply: &Message<'_>, apex: &Name<'_>, targets: &[&Name<'static>]) -> Vec<RecordSet> {
+    let mut groups: Vec<Vec<Record<'static>>> = Vec::new();
+    let kept = reply.additionals.iter().filter(|record| {
+        let rtype = record.record_type();
+        record.class == Class::IN
+            && (rtype == RecordType::A || rtype == RecordType::AAAA)
+            && record.name.is_subdomain_of(apex)
+            && targets.iter().any(|target| **target == record.name)
+    });
+    for record in kept {
+        let group = groups.iter_mut().find(|group| {
+            group.first().is_some_and(|first| {
+                first.name == record.name && first.record_type() == record.record_type()
+            })
+        });
+        match group {
+            Some(group) => group.push(record.clone().into_owned()),
+            None => groups.push(vec![record.clone().into_owned()]),
+        }
+    }
+    groups.into_iter().filter_map(RecordSet::new).collect()
+}
+
+/// When a set that arrived at `now` dies.
+///
+/// A lifetime past what the clock can hold dies at once rather than never. That is the safe
+/// reading, and no TTL a zone can publish reaches it on a clock that counts from boot.
+fn expiry(now: Instant, set: &RecordSet) -> Instant {
+    now.checked_add(Duration::from_secs(u64::from(set.ttl().seconds())))
+        .unwrap_or(now)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use dns_proto::{Opcode, Question, Soa, Ttl, UnknownRdata};
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).expect("a name this test wrote")
+    }
+
+    fn ttl(seconds: u32) -> Ttl {
+        Ttl::new(seconds).expect("a lifetime this test wrote")
+    }
+
+    fn record(owner: &str, rdata: RData<'static>) -> Record<'static> {
+        Record::new(name(owner), Class::IN, ttl(300), rdata)
+    }
+
+    fn a(owner: &str, address: [u8; 4]) -> Record<'static> {
+        record(owner, RData::A(Ipv4Addr::from(address)))
+    }
+
+    fn aaaa(owner: &str) -> Record<'static> {
+        record(owner, RData::Aaaa(Ipv6Addr::LOCALHOST))
+    }
+
+    fn cname(owner: &str, target: &str) -> Record<'static> {
+        record(owner, RData::Cname(name(target)))
+    }
+
+    fn ns(owner: &str, target: &str) -> Record<'static> {
+        Record::new(
+            name(owner),
+            Class::IN,
+            ttl(172_800),
+            RData::Ns(name(target)),
+        )
+    }
+
+    fn soa(owner: &str) -> Record<'static> {
+        record(
+            owner,
+            RData::Soa(Soa {
+                mname: name("ns1.example.com"),
+                rname: name("hostmaster.example.com"),
+                serial: 1,
+                refresh: 7200,
+                retry: 3600,
+                expire: 604_800,
+                minimum: 3600,
+            }),
+        )
+    }
+
+    fn dname(owner: &str, target: &str) -> Record<'static> {
+        let mut wire = Vec::new();
+        name(target).write(&mut wire);
+        record(
+            owner,
+            RData::Unknown(
+                UnknownRdata::new(RecordType::DNAME, &wire)
+                    .expect("a payload this test wrote")
+                    .into_owned(),
+            ),
+        )
+    }
+
+    /// A reply to `qname`/`qtype`, with the response code and the AA bit given.
+    fn reply(qname: &str, qtype: RecordType, rcode: Rcode, aa: bool) -> Message<'static> {
+        let query = Message::query(
+            7,
+            Opcode::QUERY,
+            Question {
+                name: name(qname),
+                qtype,
+                qclass: Class::IN,
+            },
+        );
+        let mut reply = Message::response_to(&query, 1232).into_owned();
+        reply.edns = None;
+        reply.set_rcode(rcode);
+        reply.flags = reply.flags.with_authoritative(aa);
+        reply
+    }
+
+    /// Read `reply` as the answer to a whole query for `qname`/`qtype`, sent to a server of `zone`.
+    fn read(reply: &Message<'_>, qname: &str, qtype: RecordType, zone: &str) -> Step {
+        read_as(reply, qname, qtype, zone, Query::Whole)
+    }
+
+    fn read_as(
+        reply: &Message<'_>,
+        qname: &str,
+        qtype: RecordType,
+        zone: &str,
+        query: Query,
+    ) -> Step {
+        let (qname, zone) = (name(qname), name(zone));
+        let asked = Asked {
+            name: &qname,
+            qtype,
+            zone: &zone,
+            query,
+        };
+        Step::read(reply, asked, Instant::now())
+    }
+
+    fn referred(step: Step) -> Delegation {
+        match step {
+            Step::Referred(delegation) => delegation,
+            other => panic!("not a referral: {other:?}"),
+        }
+    }
+
+    fn glue_names(delegation: &Delegation) -> Vec<String> {
+        delegation
+            .addresses()
+            .iter()
+            .map(|known| format!("{} {}", known.value().name(), known.value().rtype()))
+            .collect()
+    }
+
+    // The answer.
+
+    #[test]
+    fn an_authoritative_answer_ends_the_walk() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message.answers.push(a("www.example.com", [192, 0, 2, 1]));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert_eq!(
+            step,
+            Step::Answered {
+                records: vec![a("www.example.com", [192, 0, 2, 1])]
+            }
+        );
+    }
+
+    /// An answer without AA is a server talking about a zone it does not hold.
+    #[test]
+    fn an_answer_without_aa_says_nothing() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        message.answers.push(a("www.example.com", [192, 0, 2, 1]));
+
+        let step = read(&message, "www.example.com", RecordType::A, "com");
+
+        assert_eq!(step, Step::Useless(Useless::NotAuthoritative));
+    }
+
+    /// A record of the type asked for at another name is not the answer, and a record of another
+    /// type at the name is not either. What is left of the reply is a NODATA.
+    #[test]
+    fn only_the_type_asked_for_at_the_name_is_the_answer() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message.answers.push(a("bank.example.com", [6, 6, 6, 6]));
+        message.answers.push(aaaa("www.example.com"));
+        message.authorities.push(soa("example.com"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert!(
+            matches!(&step, Step::Denied { denial, .. } if denial.kind == DenialKind::NoData),
+            "{step:?}"
+        );
+    }
+
+    /// An ANY question takes every type at the name.
+    #[test]
+    fn an_any_question_takes_every_type_at_the_name() {
+        let mut message = reply("www.example.com", RecordType::ANY, Rcode::NOERROR, true);
+        message.answers.push(a("www.example.com", [192, 0, 2, 1]));
+        message.answers.push(aaaa("www.example.com"));
+
+        let step = read(&message, "www.example.com", RecordType::ANY, "example.com");
+
+        assert_eq!(
+            step,
+            Step::Answered {
+                records: vec![
+                    a("www.example.com", [192, 0, 2, 1]),
+                    aaaa("www.example.com")
+                ]
+            }
+        );
+    }
+
+    /// A record of another class is not part of this namespace, so it answers nothing.
+    #[test]
+    fn a_record_of_another_class_is_not_the_answer() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        let mut chaos = a("www.example.com", [6, 6, 6, 6]);
+        chaos.class = Class::CH;
+        message.answers.push(chaos);
+        message.authorities.push(soa("example.com"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert!(matches!(step, Step::Denied { .. }), "{step:?}");
+    }
+
+    // The alias.
+
+    /// The alias is read before anything else. With AA set, a CNAME and an NS set for its target's
+    /// zone in one reply are an alias to follow, not a delegation of the name asked.
+    #[test]
+    fn an_alias_is_read_before_a_referral() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(cname("www.example.com", "cdn.provider.test"));
+        message
+            .authorities
+            .push(ns("provider.test", "ns1.provider.test"));
+        message
+            .additionals
+            .push(a("ns1.provider.test", [6, 6, 6, 6]));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert_eq!(
+            step,
+            Step::Restart {
+                effective: name("cdn.provider.test"),
+                records: vec![cname("www.example.com", "cdn.provider.test")]
+            }
+        );
+    }
+
+    /// A referral can carry a CNAME in its answer section to send the walk elsewhere. Without AA
+    /// the alias counts for nothing, and the reply is read as the referral it is.
+    #[test]
+    fn an_alias_without_aa_is_not_followed() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        message
+            .answers
+            .push(cname("www.example.com", "attacker.test"));
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+        message
+            .additionals
+            .push(a("ns1.example.com", [192, 0, 2, 53]));
+
+        let delegation = referred(read(&message, "www.example.com", RecordType::A, "com"));
+
+        assert_eq!(delegation.apex(), &name("example.com"));
+    }
+
+    /// A question for the alias itself is answered with the alias (RFC 1034 section 4.3.2 step 3a).
+    #[test]
+    fn a_cname_question_is_answered_with_the_alias() {
+        let mut message = reply("www.example.com", RecordType::CNAME, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(cname("www.example.com", "cdn.example.com"));
+        message.answers.push(a("cdn.example.com", [192, 0, 2, 1]));
+
+        let step = read(
+            &message,
+            "www.example.com",
+            RecordType::CNAME,
+            "example.com",
+        );
+
+        assert_eq!(
+            step,
+            Step::Answered {
+                records: vec![cname("www.example.com", "cdn.example.com")]
+            }
+        );
+    }
+
+    #[test]
+    fn an_any_question_is_answered_with_the_alias() {
+        let mut message = reply("www.example.com", RecordType::ANY, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(cname("www.example.com", "cdn.example.com"));
+        message.answers.push(a("cdn.example.com", [192, 0, 2, 1]));
+
+        let step = read(&message, "www.example.com", RecordType::ANY, "example.com");
+
+        assert_eq!(
+            step,
+            Step::Answered {
+                records: vec![cname("www.example.com", "cdn.example.com")]
+            }
+        );
+    }
+
+    /// Records for the target are read from the same reply where the zone asked holds the target.
+    #[test]
+    fn a_target_inside_the_zone_is_answered_from_the_same_reply() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(cname("www.example.com", "cdn.example.com"));
+        message.answers.push(a("cdn.example.com", [192, 0, 2, 1]));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert_eq!(
+            step,
+            Step::Answered {
+                records: vec![
+                    cname("www.example.com", "cdn.example.com"),
+                    a("cdn.example.com", [192, 0, 2, 1])
+                ]
+            }
+        );
+    }
+
+    /// A server authoritative for the alias is not authoritative for its target. What it says
+    /// about a target outside its zone is left behind, and the walk asks again.
+    #[test]
+    fn a_target_outside_the_zone_is_asked_again() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(cname("www.example.com", "cdn.provider.test"));
+        message.answers.push(a("cdn.provider.test", [6, 6, 6, 6]));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert_eq!(
+            step,
+            Step::Restart {
+                effective: name("cdn.provider.test"),
+                records: vec![cname("www.example.com", "cdn.provider.test")]
+            }
+        );
+    }
+
+    /// A chain can end in a denial in one reply, and the response code is about the end of it
+    /// (RFC 2308 section 2.1).
+    #[test]
+    fn a_chain_ending_in_nxdomain_denies_the_target() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        message
+            .answers
+            .push(cname("www.example.com", "gone.example.com"));
+        message.authorities.push(soa("example.com"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        let Step::Denied { denial, records } = step else {
+            panic!("not a denial: {step:?}");
+        };
+        assert_eq!(denial.name, name("gone.example.com"));
+        assert_eq!(denial.kind, DenialKind::NoName);
+        assert_eq!(
+            records,
+            vec![cname("www.example.com", "gone.example.com")],
+            "the alias was not collected"
+        );
+    }
+
+    /// An NXDOMAIN about a target outside the zone is a denial this server cannot give. The alias
+    /// is still the zone's own data, so the walk follows it.
+    #[test]
+    fn nxdomain_for_a_target_outside_the_zone_restarts() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        message
+            .answers
+            .push(cname("www.example.com", "cdn.provider.test"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert!(
+            matches!(&step, Step::Restart { effective, .. } if *effective == name("cdn.provider.test")),
+            "{step:?}"
+        );
+    }
+
+    #[test]
+    fn two_aliases_of_one_name_are_refused() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(cname("www.example.com", "one.example.com"));
+        message
+            .answers
+            .push(cname("www.example.com", "two.example.com"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert_eq!(step, Step::Useless(Useless::BrokenChain));
+    }
+
+    /// The same alias twice is one alias.
+    #[test]
+    fn the_same_alias_twice_is_followed() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(cname("www.example.com", "cdn.example.com"));
+        message
+            .answers
+            .push(cname("www.example.com", "cdn.example.com"));
+        message.answers.push(a("cdn.example.com", [192, 0, 2, 1]));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert!(matches!(step, Step::Answered { .. }), "{step:?}");
+    }
+
+    #[test]
+    fn an_alias_loop_is_refused() {
+        let mut message = reply("a.example.com", RecordType::A, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(cname("a.example.com", "b.example.com"));
+        message
+            .answers
+            .push(cname("b.example.com", "a.example.com"));
+
+        let step = read(&message, "a.example.com", RecordType::A, "example.com");
+
+        assert_eq!(step, Step::Useless(Useless::BrokenChain));
+    }
+
+    #[test]
+    fn a_chain_past_the_bound_is_refused() {
+        let mut message = reply("h0.example.com", RecordType::A, Rcode::NOERROR, true);
+        for hop in 0..=MAX_ALIASES {
+            message.answers.push(cname(
+                &format!("h{hop}.example.com"),
+                &format!("h{}.example.com", hop + 1),
+            ));
+        }
+
+        let step = read(&message, "h0.example.com", RecordType::A, "example.com");
+
+        assert_eq!(step, Step::Useless(Useless::BrokenChain));
+    }
+
+    /// A chain at the bound is walked. Twelve aliases is the bound, and a thirteenth is past it.
+    #[test]
+    fn a_chain_at_the_bound_is_walked() {
+        let mut message = reply("h0.example.com", RecordType::A, Rcode::NOERROR, true);
+        for hop in 0..12 {
+            message.answers.push(cname(
+                &format!("h{hop}.example.com"),
+                &format!("h{}.example.com", hop + 1),
+            ));
+        }
+        message.answers.push(a("h12.example.com", [192, 0, 2, 1]));
+
+        let step = read(&message, "h0.example.com", RecordType::A, "example.com");
+
+        let Step::Answered { records } = step else {
+            panic!("not an answer: {step:?}");
+        };
+        assert_eq!(records.len(), 13);
+    }
+
+    /// A bare DNAME rewrites the name, and reading the reply as NODATA would deny a name that
+    /// exists. Until the DNAME task lands the reply says nothing, and another server gets asked.
+    #[test]
+    fn a_bare_dname_is_not_read_as_a_denial() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message.answers.push(dname("example.com", "example.net"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert_eq!(step, Step::Useless(Useless::Rewritten));
+    }
+
+    /// With the synthesized CNAME beside it, the walk follows the alias and the DNAME changes
+    /// nothing here.
+    #[test]
+    fn a_dname_with_its_alias_is_followed_through_the_alias() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message.answers.push(dname("example.com", "example.net"));
+        message
+            .answers
+            .push(cname("www.example.com", "www.example.net"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert!(
+            matches!(&step, Step::Restart { effective, .. } if *effective == name("www.example.net")),
+            "{step:?}"
+        );
+    }
+
+    // The denial.
+
+    #[test]
+    fn nxdomain_is_a_denial_from_the_zone_of_its_soa() {
+        let mut message = reply("gone.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        message.authorities.push(soa("example.com"));
+
+        let step = read(&message, "gone.example.com", RecordType::A, "example.com");
+
+        let Step::Denied { denial, records } = step else {
+            panic!("not a denial: {step:?}");
+        };
+        assert_eq!(denial.name, name("gone.example.com"));
+        assert_eq!(denial.kind, DenialKind::NoName);
+        assert_eq!(
+            denial.soa.as_ref().map(|set| set.name().clone()),
+            Some(name("example.com"))
+        );
+        assert!(records.is_empty());
+    }
+
+    #[test]
+    fn nodata_is_a_denial() {
+        let mut message = reply("www.example.com", RecordType::AAAA, Rcode::NOERROR, true);
+        message.authorities.push(soa("example.com"));
+
+        let step = read(&message, "www.example.com", RecordType::AAAA, "example.com");
+
+        assert!(
+            matches!(&step, Step::Denied { denial, .. } if denial.kind == DenialKind::NoData && denial.soa.is_some()),
+            "{step:?}"
+        );
+    }
+
+    /// A denial without AA is a server talking about a zone it does not hold.
+    #[test]
+    fn a_denial_without_aa_says_nothing() {
+        for rcode in [Rcode::NXDOMAIN, Rcode::NOERROR] {
+            let mut message = reply("gone.example.com", RecordType::A, rcode, false);
+            message.authorities.push(soa("example.com"));
+
+            let step = read(&message, "gone.example.com", RecordType::A, "example.com");
+
+            assert_eq!(step, Step::Useless(Useless::NotAuthoritative), "{rcode}");
+        }
+    }
+
+    /// A denial with no SOA is still true, and it carries no lifetime (RFC 2308 section 5).
+    #[test]
+    fn a_denial_without_an_soa_keeps_no_soa() {
+        let message = reply("gone.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+
+        let step = read(&message, "gone.example.com", RecordType::A, "example.com");
+
+        let Step::Denied { denial, .. } = step else {
+            panic!("not a denial: {step:?}");
+        };
+        assert_eq!(denial.soa, None);
+        assert_eq!(denial.name, name("gone.example.com"));
+    }
+
+    /// An SOA of another zone is not the lifetime of this denial. One owned by an unrelated name,
+    /// and one owned above the zone asked, are both left out.
+    #[test]
+    fn an_soa_of_another_zone_is_not_the_denials() {
+        for owner in ["other.test", "com", "."] {
+            let mut message = reply("gone.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+            message.authorities.push(soa(owner));
+
+            let step = read(&message, "gone.example.com", RecordType::A, "example.com");
+
+            let Step::Denied { denial, .. } = step else {
+                panic!("not a denial: {step:?}");
+            };
+            assert_eq!(denial.soa, None, "the SOA of {owner} was taken");
+        }
+    }
+
+    /// An SOA at the denied name says that name is an apex, which is a name that exists. An
+    /// NXDOMAIN that carries one contradicts itself, and a NODATA at an apex is ordinary.
+    #[test]
+    fn an_soa_at_the_denied_name_is_the_zone_only_for_nodata() {
+        let mut nxdomain = reply("sub.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        nxdomain.authorities.push(soa("sub.example.com"));
+        assert_eq!(
+            read(&nxdomain, "sub.example.com", RecordType::A, "example.com"),
+            Step::Useless(Useless::Contradicts),
+            "an NXDOMAIN denied the apex its own SOA names"
+        );
+
+        let mut nodata = reply("sub.example.com", RecordType::A, Rcode::NOERROR, true);
+        nodata.authorities.push(soa("sub.example.com"));
+        let Step::Denied { denial, .. } =
+            read(&nodata, "sub.example.com", RecordType::A, "example.com")
+        else {
+            panic!("not a denial");
+        };
+        assert_eq!(
+            denial.soa.as_ref().map(|set| set.name().clone()),
+            Some(name("sub.example.com"))
+        );
+    }
+
+    /// An NS set with no SOA is a referral whatever the AA bit says (RFC 2308 section 2.2). Reading
+    /// it as NODATA denies a name that exists, so the referral rules decide.
+    #[test]
+    fn an_authoritative_reply_holding_only_an_ns_set_is_read_as_a_referral() {
+        let mut deeper = reply("www.sub.example.com", RecordType::A, Rcode::NOERROR, true);
+        deeper
+            .authorities
+            .push(ns("sub.example.com", "ns1.sub.example.com"));
+        deeper
+            .additionals
+            .push(a("ns1.sub.example.com", [192, 0, 2, 53]));
+        let delegation = referred(read(
+            &deeper,
+            "www.sub.example.com",
+            RecordType::A,
+            "example.com",
+        ));
+        assert_eq!(delegation.apex(), &name("sub.example.com"));
+
+        // The zone naming its own servers is a referral to itself, which is a loop.
+        let mut own = reply("www.example.com", RecordType::AAAA, Rcode::NOERROR, true);
+        own.authorities.push(ns("example.com", "ns1.example.com"));
+        assert_eq!(
+            read(&own, "www.example.com", RecordType::AAAA, "example.com"),
+            Step::Useless(Useless::NotDeeper)
+        );
+    }
+
+    /// With the SOA beside it, the zone's own NS set is part of a NODATA (RFC 2308 section 2.2).
+    #[test]
+    fn an_ns_set_beside_an_soa_is_part_of_a_nodata() {
+        let mut message = reply("www.example.com", RecordType::AAAA, Rcode::NOERROR, true);
+        message.authorities.push(soa("example.com"));
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+
+        let step = read(&message, "www.example.com", RecordType::AAAA, "example.com");
+
+        assert!(
+            matches!(&step, Step::Denied { denial, .. } if denial.kind == DenialKind::NoData),
+            "{step:?}"
+        );
+    }
+
+    /// An NS set after an alias is a delegation of the target, so the walk asks for the target from
+    /// the closest delegation it knows.
+    #[test]
+    fn an_ns_set_after_an_alias_restarts_at_the_target() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(cname("www.example.com", "cdn.sub.example.com"));
+        message
+            .authorities
+            .push(ns("sub.example.com", "ns1.sub.example.com"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert_eq!(
+            step,
+            Step::Restart {
+                effective: name("cdn.sub.example.com"),
+                records: vec![cname("www.example.com", "cdn.sub.example.com")]
+            }
+        );
+    }
+
+    #[test]
+    fn nxdomain_beside_an_answer_contradicts_itself() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        message.answers.push(a("www.example.com", [192, 0, 2, 1]));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert_eq!(step, Step::Useless(Useless::Contradicts));
+    }
+
+    /// A record of any type at the name proves the name exists, not only one of the type asked for.
+    /// Found by review.
+    #[test]
+    fn nxdomain_beside_a_record_of_another_type_contradicts_itself() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        message.answers.push(aaaa("www.example.com"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert_eq!(step, Step::Useless(Useless::Contradicts));
+    }
+
+    /// A question for the alias itself is not followed, by this server or by the one that
+    /// answered (RFC 1034 section 4.3.2 step 3a). So an NXDOMAIN beside the alias is about the
+    /// alias, and the reply contradicts itself. Found by review.
+    #[test]
+    fn a_cname_question_answered_beside_an_nxdomain_contradicts_itself() {
+        for qtype in [RecordType::CNAME, RecordType::ANY] {
+            let mut message = reply("www.example.com", qtype, Rcode::NXDOMAIN, true);
+            message
+                .answers
+                .push(cname("www.example.com", "gone.example.com"));
+
+            let step = read(&message, "www.example.com", qtype, "example.com");
+
+            assert_eq!(step, Step::Useless(Useless::Contradicts), "{qtype}");
+        }
+    }
+
+    /// An NS set owned by the denied name says a zone is cut there, which is a name that exists.
+    /// Found by review.
+    #[test]
+    fn nxdomain_beside_a_cut_at_the_name_contradicts_itself() {
+        let mut message = reply("sub.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        message
+            .authorities
+            .push(ns("sub.example.com", "ns1.sub.example.com"));
+        message.authorities.push(soa("example.com"));
+
+        let step = read(&message, "sub.example.com", RecordType::A, "example.com");
+
+        assert_eq!(step, Step::Useless(Useless::Contradicts));
+    }
+
+    // The referral.
+
+    #[test]
+    fn a_referral_is_read_with_its_glue() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+        message
+            .authorities
+            .push(ns("example.com", "ns2.example.com"));
+        message
+            .additionals
+            .push(a("ns1.example.com", [192, 0, 2, 53]));
+        message.additionals.push(aaaa("ns1.example.com"));
+        message
+            .additionals
+            .push(a("ns2.example.com", [192, 0, 2, 54]));
+
+        let delegation = referred(read(&message, "www.example.com", RecordType::A, "com"));
+
+        assert_eq!(delegation.apex(), &name("example.com"));
+        assert_eq!(delegation.servers().source(), Source::Parent);
+        let servers: Vec<String> = delegation.server_names().map(ToString::to_string).collect();
+        assert_eq!(servers, ["ns1.example.com.", "ns2.example.com."]);
+        assert_eq!(
+            glue_names(&delegation),
+            [
+                "ns1.example.com. A",
+                "ns1.example.com. AAAA",
+                "ns2.example.com. A"
+            ]
+        );
+        assert!(
+            delegation
+                .addresses()
+                .iter()
+                .all(|known| known.source() == Source::Additional),
+            "glue ranks as additional data"
+        );
+    }
+
+    /// Each set dies on its own clock, and the NS set and a glue set arrive with different ones.
+    #[test]
+    fn each_set_of_a_referral_dies_on_its_own_clock() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+        message
+            .additionals
+            .push(a("ns1.example.com", [192, 0, 2, 53]));
+        let now = Instant::now();
+        let (qname, zone) = (name("www.example.com"), name("com"));
+        let asked = Asked {
+            name: &qname,
+            qtype: RecordType::A,
+            zone: &zone,
+            query: Query::Whole,
+        };
+
+        let delegation = referred(Step::read(&message, asked, now));
+
+        assert_eq!(
+            delegation.servers().expires_at(),
+            now + Duration::from_secs(172_800)
+        );
+        assert_eq!(
+            delegation.addresses()[0].expires_at(),
+            now + Duration::from_secs(300)
+        );
+    }
+
+    /// Records at two owners are two delegations in one message, which no zone produces.
+    #[test]
+    fn ns_records_at_two_owners_are_refused() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+        message
+            .authorities
+            .push(ns("www.example.com", "ns1.attacker.test"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "com");
+
+        assert_eq!(step, Step::Useless(Useless::TwoDelegations));
+    }
+
+    /// A referral to the zone just asked is a loop, and one to a zone above it is a step back.
+    #[test]
+    fn a_referral_that_goes_no_deeper_is_refused() {
+        for apex in ["example.com", "com", "."] {
+            let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+            message.authorities.push(ns(apex, "a.gtld-servers.net"));
+
+            let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+            assert_eq!(step, Step::Useless(Useless::NotDeeper), "{apex}");
+        }
+    }
+
+    /// A referral to a zone the name is not inside is an answer about somebody else's namespace.
+    #[test]
+    fn a_sideways_referral_is_refused() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        message
+            .authorities
+            .push(ns("bank.com", "ns1.attacker.test"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "com");
+
+        assert_eq!(step, Step::Useless(Useless::Sideways));
+    }
+
+    /// The name itself counts as an ancestor of the name, so a referral to the zone the name is the
+    /// apex of is read.
+    #[test]
+    fn a_referral_to_the_name_itself_is_read() {
+        let mut message = reply("example.com", RecordType::A, Rcode::NOERROR, false);
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+
+        let delegation = referred(read(&message, "example.com", RecordType::A, "com"));
+
+        assert_eq!(delegation.apex(), &name("example.com"));
+    }
+
+    /// An address for a name nobody delegated to is not glue.
+    #[test]
+    fn an_address_for_a_name_nobody_delegated_to_is_dropped() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+        message
+            .additionals
+            .push(a("ns1.example.com", [192, 0, 2, 53]));
+        message.additionals.push(a("www.example.com", [6, 6, 6, 6]));
+
+        let delegation = referred(read(&message, "www.example.com", RecordType::A, "com"));
+
+        assert_eq!(glue_names(&delegation), ["ns1.example.com. A"]);
+    }
+
+    /// An address for a server outside the child zone is another zone's data, so the server is used
+    /// by name and its address is resolved on its own. That refuses the classic poisoning trick.
+    #[test]
+    fn an_address_outside_the_child_zone_is_dropped() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+        message
+            .authorities
+            .push(ns("example.com", "ns.provider.test"));
+        message
+            .additionals
+            .push(a("ns1.example.com", [192, 0, 2, 53]));
+        message
+            .additionals
+            .push(a("ns.provider.test", [6, 6, 6, 6]));
+
+        let delegation = referred(read(&message, "www.example.com", RecordType::A, "com"));
+
+        assert_eq!(glue_names(&delegation), ["ns1.example.com. A"]);
+        assert_eq!(
+            delegation.server_names().count(),
+            2,
+            "the out-of-zone server is still named"
+        );
+    }
+
+    /// A server inside the child zone with no address is one server the walk cannot use, not a
+    /// failure of the whole referral (RFC 9471 section 3).
+    #[test]
+    fn a_missing_address_leaves_one_server_unusable() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+        message
+            .authorities
+            .push(ns("example.com", "ns2.example.com"));
+        message
+            .additionals
+            .push(a("ns2.example.com", [192, 0, 2, 54]));
+
+        let delegation = referred(read(&message, "www.example.com", RecordType::A, "com"));
+
+        assert_eq!(delegation.server_names().count(), 2);
+        assert_eq!(glue_names(&delegation), ["ns2.example.com. A"]);
+    }
+
+    /// A server whose own name the reply shows to be an alias is dropped (RFC 2181 section 10.3).
+    #[test]
+    fn a_server_that_is_an_alias_is_dropped() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+        message
+            .authorities
+            .push(ns("example.com", "ns2.example.com"));
+        message
+            .additionals
+            .push(cname("ns1.example.com", "ns.attacker.test"));
+        message
+            .additionals
+            .push(a("ns2.example.com", [192, 0, 2, 54]));
+
+        let delegation = referred(read(&message, "www.example.com", RecordType::A, "com"));
+
+        let servers: Vec<String> = delegation.server_names().map(ToString::to_string).collect();
+        assert_eq!(servers, ["ns2.example.com."]);
+    }
+
+    #[test]
+    fn a_referral_whose_every_server_is_an_alias_says_nothing() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+        message
+            .additionals
+            .push(cname("ns1.example.com", "ns.attacker.test"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "com");
+
+        assert_eq!(step, Step::Useless(Useless::NoServers));
+    }
+
+    /// Every record the walk reads is class IN. An NS set of another class delegates nothing, and
+    /// an address of another class is not glue.
+    #[test]
+    fn records_of_another_class_are_not_read_in_a_referral() {
+        let mut chaos = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        let mut record = ns("example.com", "ns1.example.com");
+        record.class = Class::CH;
+        chaos.authorities.push(record);
+        assert_eq!(
+            read(&chaos, "www.example.com", RecordType::A, "com"),
+            Step::Useless(Useless::Empty)
+        );
+
+        let mut glue = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        glue.authorities.push(ns("example.com", "ns1.example.com"));
+        let mut address = a("ns1.example.com", [6, 6, 6, 6]);
+        address.class = Class::CH;
+        glue.additionals.push(address);
+        let delegation = referred(read(&glue, "www.example.com", RecordType::A, "com"));
+        assert!(delegation.addresses().is_empty());
+    }
+
+    /// The SOA separates a denial from a referral. A reply with both, and AA clear, is a denial
+    /// from a server that does not hold the zone.
+    #[test]
+    fn a_referral_that_carries_an_soa_is_not_a_referral() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+        message.authorities.push(soa("example.com"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "com");
+
+        assert_eq!(step, Step::Useless(Useless::NotAuthoritative));
+    }
+
+    #[test]
+    fn an_empty_reply_says_nothing() {
+        let message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+
+        let step = read(&message, "www.example.com", RecordType::A, "com");
+
+        assert_eq!(step, Step::Useless(Useless::Empty));
+    }
+
+    // Replies that say nothing at all.
+
+    #[test]
+    fn a_failure_code_says_nothing() {
+        for rcode in [
+            Rcode::SERVFAIL,
+            Rcode::REFUSED,
+            Rcode::FORMERR,
+            Rcode::NOTIMP,
+        ] {
+            let mut message = reply("www.example.com", RecordType::A, rcode, true);
+            message.answers.push(a("www.example.com", [192, 0, 2, 1]));
+
+            let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+            assert_eq!(step, Step::Useless(Useless::Failed(rcode)));
+        }
+    }
+
+    #[test]
+    fn a_reply_to_another_question_says_nothing() {
+        let mut message = reply("bank.example.com", RecordType::A, Rcode::NOERROR, true);
+        message.answers.push(a("bank.example.com", [6, 6, 6, 6]));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert_eq!(step, Step::Useless(Useless::OtherQuestion));
+    }
+
+    // A shortened query.
+
+    /// At a shortened name an alias says there is no zone cut there, so the walk stops shortening.
+    /// Following it would restart the walk at an alias of a name the client never asked about.
+    #[test]
+    fn an_alias_at_a_shortened_name_stops_shortening() {
+        let mut message = reply("example.com", RecordType::A, Rcode::NOERROR, true);
+        message.answers.push(cname("example.com", "elsewhere.test"));
+
+        let step = read_as(
+            &message,
+            "example.com",
+            RecordType::A,
+            "example.com",
+            Query::Shortened,
+        );
+
+        assert_eq!(
+            step,
+            Step::StopShortening(Intermediate::Records(vec![cname(
+                "example.com",
+                "elsewhere.test"
+            )]))
+        );
+    }
+
+    #[test]
+    fn an_answer_at_a_shortened_name_stops_shortening() {
+        let mut message = reply("example.com", RecordType::A, Rcode::NOERROR, true);
+        message.answers.push(a("example.com", [192, 0, 2, 1]));
+
+        let step = read_as(
+            &message,
+            "example.com",
+            RecordType::A,
+            "example.com",
+            Query::Shortened,
+        );
+
+        assert_eq!(
+            step,
+            Step::StopShortening(Intermediate::Records(vec![a(
+                "example.com",
+                [192, 0, 2, 1]
+            )]))
+        );
+    }
+
+    /// A NODATA at a shortened name proves the zone asked holds that name, so there is no cut there
+    /// and the walk asks the real question (RFC 9156 section 3). Reading it as a denial ends the
+    /// walk with an answer about a name the client never asked about. Found by review.
+    #[test]
+    fn a_nodata_at_a_shortened_name_stops_shortening() {
+        let mut message = reply("example.com", RecordType::A, Rcode::NOERROR, true);
+        message.authorities.push(soa("example.com"));
+
+        let step = read_as(
+            &message,
+            "example.com",
+            RecordType::A,
+            "example.com",
+            Query::Shortened,
+        );
+
+        let Step::StopShortening(Intermediate::NoData(denial)) = step else {
+            panic!("not a reason to stop shortening: {step:?}");
+        };
+        assert_eq!(denial.name, name("example.com"));
+        assert!(denial.soa.is_some(), "the lifetime the walk stores it for");
+    }
+
+    /// A denial at a shortened name is about the outbound name, not the client's.
+    #[test]
+    fn a_denial_at_a_shortened_name_names_the_outbound_name() {
+        let mut message = reply("example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        message.authorities.push(soa("com"));
+
+        let step = read_as(
+            &message,
+            "example.com",
+            RecordType::A,
+            "com",
+            Query::Shortened,
+        );
+
+        assert!(
+            matches!(&step, Step::Denied { denial, .. } if denial.name == name("example.com")),
+            "{step:?}"
+        );
+    }
+
+    /// A referral answers a shortened query the same way it answers a whole one.
+    #[test]
+    fn a_referral_answers_a_shortened_query() {
+        let mut message = reply("example.com", RecordType::A, Rcode::NOERROR, false);
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+
+        let step = read_as(
+            &message,
+            "example.com",
+            RecordType::A,
+            "com",
+            Query::Shortened,
+        );
+
+        assert!(matches!(step, Step::Referred(_)), "{step:?}");
+    }
+}
