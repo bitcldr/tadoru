@@ -71,6 +71,7 @@ pub struct Node {
     listen: Vec<SocketAddr>,
     recursion: ariadne_core::Recursion,
     rate_bypass: Vec<ariadne_core::IpNet>,
+    ecs_trust: Vec<ariadne_core::IpNet>,
     metrics_listen: Option<SocketAddr>,
     api_listen: Option<SocketAddr>,
     udp_workers: Workers,
@@ -106,6 +107,13 @@ impl Node {
     /// server is plugged into.
     pub fn rate_bypass(&self) -> &[ariadne_core::IpNet] {
         &self.rate_bypass
+    }
+
+    /// The senders whose EDNS Client Subnet option is honoured (`05-recursive-resolver/08-ecs.md`).
+    ///
+    /// Node-local for the reason the recursion list is: it names this machine's own neighbours.
+    pub fn ecs_trust(&self) -> &[ariadne_core::IpNet] {
+        &self.ecs_trust
     }
 
     /// Where the metrics endpoint listens, or `None` when it is turned off.
@@ -211,6 +219,10 @@ impl Node {
             None => defaults.rate_bypass,
             Some(entries) => client_ranges(file, "rate_bypass", &entries)?,
         };
+        let ecs_trust = match raw.ecs_trust {
+            None => defaults.ecs_trust,
+            Some(entries) => client_ranges(file, "ecs_trust", &entries)?,
+        };
 
         // An empty string turns the endpoint off. That is a value rather than a
         // missing setting: leaving the line out means "the default", and writing
@@ -283,6 +295,7 @@ impl Node {
             listen,
             recursion,
             rate_bypass,
+            ecs_trust,
             metrics_listen,
             api_listen,
             udp_workers,
@@ -302,6 +315,7 @@ impl Default for Node {
             // Loopback and the private ranges, which is the house and nothing outside it.
             recursion: ariadne_core::Recursion::default(),
             rate_bypass: Vec::new(),
+            ecs_trust: Vec::new(),
             metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 9153))),
             // The socket alone. An address here is the operator's decision and it
             // needs authentication to be one this server will act on.
@@ -438,6 +452,7 @@ impl From<&Node> for raw::Node {
                     .collect(),
             ),
             rate_bypass: Some(node.rate_bypass.iter().map(ToString::to_string).collect()),
+            ecs_trust: Some(node.ecs_trust.iter().map(ToString::to_string).collect()),
             // Off is written as the empty string, which is how the file says it.
             metrics_listen: Some(
                 node.metrics_listen

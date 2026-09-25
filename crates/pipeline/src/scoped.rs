@@ -1,0 +1,494 @@
+//! Answers that are true for part of the internet only (RFC 7871 section 7.3).
+//!
+//! The plain cache is keyed by name and type inside a generation. A tailored answer needs a third
+//! dimension, the network it answers. Putting that on every entry costs memory and a comparison
+//! for a feature that is off by default, so tailored answers live here, beside the plain cache.
+//! See `docs/05-recursive-resolver/08-ecs.md`.
+
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
+
+use ariadne_core::{Generation, IpNet, RecordSet};
+use dns_proto::{Class, Name, RecordType, Ttl};
+
+/// The most networks one name holds. A content network tailors a name to a handful of regions,
+/// and a name with a thousand networks is somebody filling the store.
+const MOST_NETWORKS: usize = 16;
+
+/// The most entries the store holds.
+const MOST_ENTRIES: usize = 4096;
+
+/// The most bytes the store accounts for, which is the plain cache's measure of a record set.
+const MOST_BYTES: usize = 4 * 1024 * 1024;
+
+/// What an entry is found by: the plain cache's key, and the family.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Key {
+    name: Name<'static>,
+    qtype: RecordType,
+    qclass: Class,
+    generation: Generation,
+    v6: bool,
+}
+
+/// Which clients a tailored answer answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Match {
+    /// Any client inside the stored network, which is the ordinary case.
+    Inside,
+    /// Only a client whose own option asked with exactly this source length. That is the third
+    /// rule of section 7.3.1. A /0 stored from a zero source is one of these, and it is not the /0
+    /// of a zero scope, which answers everybody and lives in the plain cache.
+    ExactSource(u8),
+}
+
+/// One tailored answer.
+#[derive(Debug, Clone)]
+struct Tailored {
+    /// The network this answer is stored under, which the rules of section 7.3.1 decide.
+    stored: IpNet,
+    matches: Match,
+    sets: Vec<RecordSet>,
+    /// When the answer arrived, which the times to live count down from.
+    arrived: Instant,
+    /// The shortest time to live among the sets, past which the whole answer is gone.
+    expires: Instant,
+    bytes: usize,
+}
+
+/// What a client is matched by: the address, and the source length of its own option where it
+/// sent one this server honoured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asker {
+    pub address: IpAddr,
+    pub source: Option<u8>,
+}
+
+/// A tailored answer found for a client: the records with their remaining times to live, and the
+/// length of the network it is stored under, which the answer's SCOPE carries.
+#[derive(Debug, Clone)]
+pub struct Found {
+    pub records: Vec<dns_proto::Record<'static>>,
+    pub scope: u8,
+}
+
+#[derive(Debug, Default)]
+struct Held {
+    entries: HashMap<Key, Vec<Tailored>>,
+    count: usize,
+    bytes: usize,
+}
+
+/// The store of tailored answers.
+#[derive(Debug, Default)]
+pub struct Scoped {
+    held: Mutex<Held>,
+}
+
+impl Scoped {
+    /// Store `sets` as the answer for `name`, `qtype` and `qclass` under `generation`, for the
+    /// clients `stored` and `matches` describe.
+    ///
+    /// Only the answer section is tied to a network, so `sets` is the answer section alone. A
+    /// denial and the records of the other sections go to the plain cache, which section 7.4 and
+    /// the storage rules ask for.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert(
+        &self,
+        name: &Name<'_>,
+        qtype: RecordType,
+        qclass: Class,
+        generation: Generation,
+        stored: IpNet,
+        matches: Match,
+        sets: Vec<RecordSet>,
+        now: Instant,
+    ) {
+        let Some(shortest) = sets.iter().map(|set| set.ttl().seconds()).min() else {
+            return;
+        };
+        let bytes = sets.iter().map(RecordSet::heap_size).sum::<usize>() + name.wire_len();
+        if bytes > MOST_BYTES {
+            return;
+        }
+        let key = Key {
+            name: name.clone().into_owned(),
+            qtype,
+            qclass,
+            generation,
+            v6: stored.address().is_ipv6(),
+        };
+        let mut held = lock(&self.held);
+        let entry = Tailored {
+            stored,
+            matches,
+            sets,
+            arrived: now,
+            expires: now + std::time::Duration::from_secs(u64::from(shortest)),
+            bytes,
+        };
+        let networks = held.entries.entry(key.clone()).or_default();
+        let replaced = networks
+            .iter()
+            .position(|held| held.stored == stored && held.matches == matches);
+        let (count, freed) = match replaced {
+            Some(at) => (0, networks.remove(at).bytes),
+            None => (1, 0),
+        };
+        networks.push(entry);
+        // Longest prefix first, so the match of section 7.3.2 is the first one that fits.
+        networks.sort_by_key(|held| std::cmp::Reverse(held.stored.prefix()));
+        let mut dropped = Vec::new();
+        while networks.len() > MOST_NETWORKS {
+            // The most specific goes first, because a broader entry answers more clients.
+            dropped.push(networks.remove(0));
+        }
+        held.count = held.count + count - dropped.len();
+        held.bytes =
+            held.bytes + bytes - freed - dropped.iter().map(|gone| gone.bytes).sum::<usize>();
+        while held.count > MOST_ENTRIES || held.bytes > MOST_BYTES {
+            if !held.drop_most_specific(now) {
+                break;
+            }
+        }
+    }
+
+    /// The tailored answer for `asker`, or `None` where no network holds one for it.
+    ///
+    /// The longest prefix that holds the client wins. An entry stored for an exact source answers
+    /// only a client that asked with that source length. An answer past its time to live is gone.
+    pub fn get(
+        &self,
+        name: &Name<'_>,
+        qtype: RecordType,
+        qclass: Class,
+        generation: Generation,
+        asker: Asker,
+        now: Instant,
+    ) -> Option<Found> {
+        let key = Key {
+            name: name.clone().into_owned(),
+            qtype,
+            qclass,
+            generation,
+            v6: asker.address.is_ipv6(),
+        };
+        let held = lock(&self.held);
+        let networks = held.entries.get(&key)?;
+        // A client whose option names a network is inside a stored one only where its whole
+        // network is: a claimed /16 is not inside a stored /24, although its first address is.
+        // Found by review.
+        let found = networks.iter().find(|held| {
+            held.expires > now
+                && held.stored.contains(asker.address)
+                && match held.matches {
+                    Match::Inside => asker
+                        .source
+                        .is_none_or(|source| source >= held.stored.prefix()),
+                    Match::ExactSource(source) => asker.source == Some(source),
+                }
+        })?;
+        let spent = u32::try_from(now.saturating_duration_since(found.arrived).as_secs())
+            .unwrap_or(u32::MAX);
+        let records = found
+            .sets
+            .iter()
+            .flat_map(|set| {
+                let left = set.ttl().seconds().saturating_sub(spent);
+                set.to_records(Ttl::new(left).unwrap_or(Ttl::ZERO))
+            })
+            .collect();
+        Some(Found {
+            records,
+            scope: found.stored.prefix(),
+        })
+    }
+
+    /// How many tailored answers the store holds.
+    pub fn len(&self) -> usize {
+        lock(&self.held).count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl Held {
+    /// Drop what expired, and where nothing did, the most specific entry of any name. Answers
+    /// whether something went.
+    fn drop_most_specific(&mut self, now: Instant) -> bool {
+        let mut freed = (0, 0);
+        for networks in self.entries.values_mut() {
+            networks.retain(|held| {
+                let live = held.expires > now;
+                if !live {
+                    freed.0 += 1;
+                    freed.1 += held.bytes;
+                }
+                live
+            });
+        }
+        self.entries.retain(|_, networks| !networks.is_empty());
+        if freed.0 > 0 {
+            self.count -= freed.0;
+            self.bytes -= freed.1;
+            return true;
+        }
+        let most = self
+            .entries
+            .iter()
+            .filter_map(|(key, networks)| Some((key.clone(), networks.first()?.stored.prefix())))
+            .max_by_key(|(_, prefix)| *prefix);
+        let Some((key, _)) = most else {
+            return false;
+        };
+        let Some(networks) = self.entries.get_mut(&key) else {
+            return false;
+        };
+        let gone = networks.remove(0);
+        if networks.is_empty() {
+            self.entries.remove(&key);
+        }
+        self.count -= 1;
+        self.bytes -= gone.bytes;
+        true
+    }
+}
+
+fn lock(held: &Mutex<Held>) -> MutexGuard<'_, Held> {
+    match held.lock() {
+        Ok(held) => held,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// The network and the match an answer is stored under, from the SOURCE that went out, the SCOPE
+/// that came back and the most this server sends for the family (RFC 7871 section 7.3.1).
+///
+/// Where SCOPE is at most SOURCE, the answer is stored under SCOPE bits and answers every client in
+/// that range. Where SOURCE was this server's maximum, it is stored under SOURCE bits and answers
+/// that range. Where SOURCE was below the maximum and SCOPE is longer, it is stored under SOURCE
+/// bits and answers only a client that asked with exactly that SOURCE. `None` for a SCOPE of zero,
+/// which is an answer for everybody and goes in the plain cache.
+pub fn stored_under(address: IpAddr, source: u8, scope: u8, most: u8) -> Option<(IpNet, Match)> {
+    if scope == 0 {
+        return None;
+    }
+    let (bits, matches) = match (scope <= source, source >= most) {
+        (true, _) => (scope, Match::Inside),
+        (false, true) => (source, Match::Inside),
+        (false, false) => (source, Match::ExactSource(source)),
+    };
+    let network = dns_proto::ClientSubnet::new(address, bits);
+    Some((IpNet::new(network.address(), bits)?, matches))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use dns_proto::{RData, Record};
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap()
+    }
+
+    fn set(address: [u8; 4], ttl: u32) -> RecordSet {
+        RecordSet::new(vec![Record::new(
+            name("www.example.com"),
+            Class::IN,
+            Ttl::new(ttl).unwrap(),
+            RData::A(address.into()),
+        )])
+        .unwrap()
+    }
+
+    fn net(text: &str) -> IpNet {
+        IpNet::parse(text).unwrap()
+    }
+
+    fn ask(address: &str, source: Option<u8>) -> Asker {
+        Asker {
+            address: address.parse().unwrap(),
+            source,
+        }
+    }
+
+    fn put(store: &Scoped, stored: &str, matches: Match, address: [u8; 4], now: Instant) {
+        store.insert(
+            &name("www.example.com"),
+            RecordType::A,
+            Class::IN,
+            Generation::INITIAL,
+            net(stored),
+            matches,
+            vec![set(address, 300)],
+            now,
+        );
+    }
+
+    fn get(store: &Scoped, asker: Asker, now: Instant) -> Option<Found> {
+        store.get(
+            &name("www.example.com"),
+            RecordType::A,
+            Class::IN,
+            Generation::INITIAL,
+            asker,
+            now,
+        )
+    }
+
+    #[test]
+    fn the_longest_prefix_wins() {
+        let store = Scoped::default();
+        let now = Instant::now();
+        put(&store, "93.0.0.0/8", Match::Inside, [1, 1, 1, 1], now);
+        put(&store, "93.184.216.0/24", Match::Inside, [2, 2, 2, 2], now);
+        let inside = get(&store, ask("93.184.216.34", None), now).unwrap();
+        assert_eq!(inside.scope, 24);
+        let wider = get(&store, ask("93.1.2.3", None), now).unwrap();
+        assert_eq!(wider.scope, 8);
+        assert!(get(&store, ask("94.1.2.3", None), now).is_none());
+    }
+
+    /// A claimed network wider than a stored one is not inside it. Found by review.
+    #[test]
+    fn a_wider_claim_is_not_inside_a_narrower_network() {
+        let store = Scoped::default();
+        let now = Instant::now();
+        put(&store, "93.184.0.0/24", Match::Inside, [1, 1, 1, 1], now);
+        assert!(get(&store, ask("93.184.0.0", Some(16)), now).is_none());
+        assert!(get(&store, ask("93.184.0.0", Some(24)), now).is_some());
+        assert!(get(&store, ask("93.184.0.9", None), now).is_some());
+    }
+
+    #[test]
+    fn an_exact_source_entry_answers_only_that_source() {
+        let store = Scoped::default();
+        let now = Instant::now();
+        put(
+            &store,
+            "93.184.0.0/16",
+            Match::ExactSource(16),
+            [1, 1, 1, 1],
+            now,
+        );
+        assert!(get(&store, ask("93.184.216.34", Some(16)), now).is_some());
+        assert!(get(&store, ask("93.184.216.34", Some(24)), now).is_none());
+        assert!(get(&store, ask("93.184.216.34", None), now).is_none());
+    }
+
+    /// A /0 from a zero source answers only a client that asked with SOURCE 0.
+    #[test]
+    fn a_zero_source_entry_is_not_a_zero_scope() {
+        let store = Scoped::default();
+        let now = Instant::now();
+        put(
+            &store,
+            "0.0.0.0/0",
+            Match::ExactSource(0),
+            [1, 1, 1, 1],
+            now,
+        );
+        assert!(get(&store, ask("93.184.216.34", Some(0)), now).is_some());
+        assert!(get(&store, ask("93.184.216.34", None), now).is_none());
+    }
+
+    #[test]
+    fn the_families_are_apart_and_the_generation_moves_the_store() {
+        let store = Scoped::default();
+        let now = Instant::now();
+        put(&store, "0.0.0.0/0", Match::Inside, [1, 1, 1, 1], now);
+        assert!(get(&store, ask("2001:db8::1", None), now).is_none());
+        let moved = store.get(
+            &name("www.example.com"),
+            RecordType::A,
+            Class::IN,
+            Generation::new(9),
+            ask("93.184.216.34", None),
+            now,
+        );
+        assert!(moved.is_none());
+    }
+
+    #[test]
+    fn a_tailored_answer_expires_and_counts_down() {
+        let store = Scoped::default();
+        let now = Instant::now();
+        put(&store, "93.184.216.0/24", Match::Inside, [1, 1, 1, 1], now);
+        let later = now + std::time::Duration::from_secs(100);
+        let found = get(&store, ask("93.184.216.34", None), later).unwrap();
+        assert_eq!(found.records[0].ttl.seconds(), 200);
+        assert!(
+            get(
+                &store,
+                ask("93.184.216.34", None),
+                now + std::time::Duration::from_secs(300)
+            )
+            .is_none()
+        );
+    }
+
+    /// A name keeps its bound of networks, and the most specific go first.
+    #[test]
+    fn a_name_keeps_its_bound_of_networks() {
+        let store = Scoped::default();
+        let now = Instant::now();
+        for prefix in 1..=32u8 {
+            let network = dns_proto::ClientSubnet::new("93.184.216.34".parse().unwrap(), prefix);
+            put(
+                &store,
+                &format!("{}/{prefix}", network.address()),
+                Match::Inside,
+                [1, 1, 1, prefix],
+                now,
+            );
+        }
+        assert_eq!(store.len(), MOST_NETWORKS);
+        let found = get(&store, ask("93.184.216.34", None), now).unwrap();
+        assert_eq!(found.scope, 16, "the most specific went first");
+    }
+
+    #[test]
+    fn the_store_keeps_its_bound_of_entries() {
+        let store = Scoped::default();
+        let now = Instant::now();
+        for index in 0..(MOST_ENTRIES as u32 + 100) {
+            store.insert(
+                &name(&format!("n{index}.example.com")),
+                RecordType::A,
+                Class::IN,
+                Generation::INITIAL,
+                net("93.184.216.0/24"),
+                Match::Inside,
+                vec![set([1, 1, 1, 1], 300)],
+                now,
+            );
+        }
+        assert!(store.len() <= MOST_ENTRIES);
+    }
+
+    /// The three rules of section 7.3.1.
+    #[test]
+    fn the_storage_rules() {
+        let address: IpAddr = "93.184.216.34".parse().unwrap();
+        assert_eq!(stored_under(address, 24, 0, 24), None, "SCOPE 0 is plain");
+        assert_eq!(
+            stored_under(address, 24, 16, 24),
+            Some((net("93.184.0.0/16"), Match::Inside))
+        );
+        assert_eq!(
+            stored_under(address, 24, 28, 24),
+            Some((net("93.184.216.0/24"), Match::Inside)),
+            "SOURCE was the maximum"
+        );
+        assert_eq!(
+            stored_under(address, 16, 24, 24),
+            Some((net("93.184.0.0/16"), Match::ExactSource(16))),
+            "SOURCE below the maximum and SCOPE longer"
+        );
+    }
+}

@@ -473,8 +473,9 @@ So RFC 4697 is `partial` in the index. The choice of section 2.11.1 and the lame
       `CaseMarks`, a table of their own. The client reads them in both modes, and only the walk
       keeps this table. So the server builds one `CaseMarks`, shares it between the forwarding
       client and the walk's, and keeps it across a reload.
-- [ ] The field `08-ecs.md` adds to the health table: whether that address answered a query with
-      an EDNS Client Subnet option, with its own expiry of a day (needs `08-ecs.md`).
+- [x] The field `08-ecs.md` adds to the health table: whether that address answered a query with
+      an EDNS Client Subnet option, with its own expiry of a day. It is a map of its own beside
+      the samples, because an address can have a record of the option before it has a sample.
 - [x] The smoothing and the weighted choice taken from `UpstreamHealth`, with the same
       constants and the reasoning cited rather than repeated. The counter that decides the share
       lives on the delegation, so one busy zone cannot spend a quiet zone's explore turns.

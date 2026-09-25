@@ -14,6 +14,7 @@
 //! See `docs/01-wire-format-and-transports/07-request-pipeline.md`.
 
 pub mod rate;
+pub mod scoped;
 pub mod telemetry;
 
 use std::net::SocketAddr;
@@ -34,8 +35,8 @@ use state::telemetry::Source;
 pub use resolver::Upstream;
 
 use dns_proto::{
-    Class, Edns, MAX_MESSAGE_LEN, Message, MessageKind, Name, Opcode, Question, RData, Rcode,
-    Record, RecordType, Ttl, TxtData,
+    Class, ClientSubnet, Edns, MAX_MESSAGE_LEN, Message, MessageKind, Name, Opcode, Question,
+    RData, Rcode, Record, RecordType, Ttl, TxtData,
 };
 
 // `QueryContext` carries this type, so a transport that cannot name it cannot
@@ -140,6 +141,9 @@ pub struct DnsService {
     /// The costly failures each client prefix met a moment ago, which hold it off the same name
     /// for a second (`05-recursive-resolver/07-rate-limiting.md`).
     suppressed: Arc<rate::Suppressed>,
+    /// Answers that are true for part of the internet only, which a client subnet option earned
+    /// (`05-recursive-resolver/08-ecs.md`). Shared by every clone, beside the plain cache.
+    scoped: Arc<scoped::Scoped>,
 }
 
 /// The settings a generation gives the query path.
@@ -184,6 +188,9 @@ pub struct Settings {
     /// How much one client inside that list can ask, and who is exempt
     /// (`05-recursive-resolver/07-rate-limiting.md`).
     pub rates: ariadne_core::RateLimits,
+    /// What this server does with the EDNS Client Subnet option, in both directions
+    /// (`05-recursive-resolver/08-ecs.md`). Off by default.
+    pub subnets: ariadne_core::SubnetPolicy,
     /// The suffixes that go to a resolver the operator chose, rather than to the ordinary upstream
     /// list (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
     ///
@@ -422,6 +429,7 @@ impl Default for Settings {
             blocking: Blocking::default(),
             recursion: ariadne_core::Recursion::default(),
             rates: ariadne_core::RateLimits::default(),
+            subnets: ariadne_core::SubnetPolicy::default(),
             forwards: ariadne_core::Forwards::default(),
             rebinding: ariadne_core::Rebinding::default(),
             clients: Arc::default(),
@@ -969,6 +977,7 @@ impl DnsService {
             switch: Arc::new(ArcSwap::from_pointee(ariadne_core::Switch::On)),
             rates: Arc::default(),
             suppressed: Arc::default(),
+            scoped: Arc::default(),
         }
     }
 
@@ -1289,7 +1298,23 @@ impl DnsService {
         // answered, so the lookup belongs ahead of the decision rather than inside the log
         // (`06-client-groups.md`). The id never leaves this query, because a later revision
         // numbers the table again.
-        let client = policy.settings.clients.of(&ctx.observed());
+        //
+        // A client subnet option from a trusted sender names the client behind that sender, so it
+        // picks the client here, before the group (`05-recursive-resolver/08-ecs.md`).
+        let subnet = inbound_subnet(&request, ctx.client.ip(), &policy.settings.subnets);
+        let observed = ariadne_core::Identity::from_observed(ctx.observed());
+        // The option cleared every bit past its source when it was read, so its network is
+        // always one `IpNet` takes.
+        let identity = match subnet {
+            Subnet::Honoured(option) => {
+                match ariadne_core::IpNet::new(option.address(), option.source()) {
+                    Some(net) => observed.with_delegated(ariadne_core::Delegated::claiming(net)),
+                    None => observed,
+                }
+            }
+            _ => observed,
+        };
+        let client = policy.settings.clients.of_identity(&identity);
         // And the policy that client runs under, read from the same snapshot.
         let asker = Asker {
             client,
@@ -1303,6 +1328,7 @@ impl DnsService {
         let deciding = Deciding {
             asker,
             client: ctx.client.ip(),
+            subnet,
             held: &held,
         };
         let (answer, applied) = match self.decide(&request, &ctx, &policy, asker, &held, recursion)
@@ -1362,6 +1388,21 @@ impl DnsService {
         let blocked = answer.blocked.clone();
 
         let mut response = Message::response_to(&request, ctx.max_udp_payload);
+        // The option mirrors the query: none in, none out, and one in, one out, with FAMILY,
+        // SOURCE and ADDRESS copied and SCOPE set to what this server used, which is nothing,
+        // so the answer covers every client (RFC 7871 section 7.2.2).
+        if let Some(option) = subnet.option() {
+            // An honoured option is answered with the SCOPE this server used. An ignored one is
+            // answered with 0, because this server used no part of it.
+            let scope = match subnet {
+                Subnet::Honoured(_) => answer.scope,
+                _ => 0,
+            };
+            response.edns = response
+                .edns
+                .take()
+                .map(|edns| edns.with_client_subnet(Some(&option.with_scope(scope))));
+        }
         response.set_rcode(answer.rcode);
         response.answers = answer.records;
         response.authorities = answer.authorities;
@@ -1505,6 +1546,18 @@ impl DnsService {
         {
             return (
                 Some(Answer::code(Rcode::BADVERS)),
+                state::telemetry::Policy::Applied,
+            );
+        }
+
+        // A client subnet option this server cannot read is FORMERR, and so is one whose SCOPE is
+        // not zero, which is the one value a query may carry (RFC 7871 section 6).
+        let subnet = request.edns.as_ref().and_then(|edns| edns.client_subnet());
+        if matches!(subnet, Some(Err(_)))
+            || matches!(subnet, Some(Ok(option)) if option.scope() != 0)
+        {
+            return (
+                Some(Answer::code(Rcode::FORMERR)),
                 state::telemetry::Policy::Applied,
             );
         }
@@ -1664,13 +1717,10 @@ impl DnsService {
             }
             Route::Forwarded(forwarder) => {
                 let forwarder = Arc::clone(forwarder);
-                self.ask_elsewhere(request, policy, Some(forwarder), deciding.client)
+                self.ask_elsewhere(request, policy, Some(forwarder), &deciding)
                     .await
             }
-            Route::Upstream => {
-                self.ask_elsewhere(request, policy, None, deciding.client)
-                    .await
-            }
+            Route::Upstream => self.ask_elsewhere(request, policy, None, &deciding).await,
         }
     }
 
@@ -1881,7 +1931,13 @@ impl DnsService {
             ..outside
         };
         let chased = self
-            .resolve(&forwarder, &outside, policy, deciding.client)
+            .resolve(
+                &forwarder,
+                &outside,
+                policy,
+                deciding.client,
+                deciding.asker(),
+            )
             .await;
         Answer {
             rcode: chased.rcode,
@@ -1908,8 +1964,9 @@ impl DnsService {
         request: &Message<'a>,
         policy: &Arc<Policy>,
         suffix: Option<Arc<Forwarder>>,
-        client: std::net::IpAddr,
+        deciding: &Deciding<'_>,
     ) -> Answer<'a> {
+        let client = deciding.client;
         // The forwarder of this name's suffix, where it has one, and the ordinary list otherwise.
         // A suffix that names a destination is never NXDOMAIN for want of somewhere to ask, even on
         // a server with an empty `forwarders` (`12-reverse-forwarding.md`).
@@ -1917,9 +1974,15 @@ impl DnsService {
             return Answer::code(Rcode::NXDOMAIN);
         };
 
-        let Some(forward) = Request::from_query(request) else {
+        let Some(mut forward) = Request::from_query(request) else {
             return Answer::code(Rcode::FORMERR);
         };
+        // The walk alone tells a server where a client is. A forwarder is a recursive resolver of
+        // somebody else's, and the option is for the authoritative server that answers.
+        if forwarder.walk.is_some() {
+            forward.client_subnet =
+                outbound_subnet(deciding.subnet, client, &policy.settings.subnets);
+        }
 
         // RD clear means the client wants an answer only from this server's own data, which is
         // a zone or the cache. No zone holds this name, so the cache answers or nobody does.
@@ -1930,13 +1993,16 @@ impl DnsService {
         if !request.flags.recursion_desired() {
             let bypass = forward.checking_disabled || forward.dnssec_ok;
             return match bypass {
-                false => self.cached(&forward, policy, &forwarder),
+                false => self
+                    .tailored(&forward, policy, deciding.asker())
+                    .or_else(|| self.cached(&forward, policy, &forwarder)),
                 true => None,
             }
             .unwrap_or_else(|| Answer::code(Rcode::REFUSED));
         }
 
-        self.resolve(&forwarder, &forward, policy, client).await
+        self.resolve(&forwarder, &forward, policy, client, deciding.asker())
+            .await
     }
 
     /// Whether blocking is off right now.
@@ -2224,6 +2290,7 @@ impl DnsService {
         request: &Request<'_>,
         policy: &Arc<Policy>,
         client: std::net::IpAddr,
+        asker: Option<scoped::Asker>,
     ) -> Answer<'static> {
         // Two kinds of query go past the cache in both directions, and both
         // stay that way until phase 07 gives the cache a DNSSEC story.
@@ -2242,6 +2309,12 @@ impl DnsService {
         // these share the cache later.
         let bypass = request.checking_disabled || request.dnssec_ok;
 
+        // A tailored answer for this client's network comes before the plain cache, for a name the
+        // store holds one for. The plain cache first answered from the general entry for ever, and
+        // broke the longest-prefix rule of RFC 7871 section 7.3.2.
+        if !bypass && let Some(answer) = self.tailored(request, policy, asker) {
+            return answer;
+        }
         if !bypass && let Some(answer) = self.cached(request, policy, forwarder) {
             return answer;
         }
@@ -2272,7 +2345,7 @@ impl DnsService {
             return Answer::code(Rcode::SERVFAIL);
         }
         let answer = self
-            .resolve_new(forwarder, request, policy, client, bypass)
+            .resolve_new(forwarder, request, policy, client, asker, bypass)
             .await;
         if suppressible && answer.costly {
             self.suppressed
@@ -2289,6 +2362,7 @@ impl DnsService {
         request: &Request<'_>,
         policy: &Arc<Policy>,
         client: std::net::IpAddr,
+        asker: Option<scoped::Asker>,
         bypass: bool,
     ) -> Answer<'static> {
         // The resolution limits are charged where a query becomes the leader, under the lock
@@ -2364,6 +2438,11 @@ impl DnsService {
                 // answer in the cache needs another thread to write between
                 // them. `resolver::inflight` has the test that shows why the
                 // window exists, which is that a late subscriber hears nothing.
+                // The network-aware store as well, which the leader can have written instead of
+                // the plain cache. Found by review.
+                if !bypass && let Some(answer) = self.tailored(&request, policy, asker) {
+                    return answer;
+                }
                 if !bypass && let Some(answer) = self.cached(&request, policy, forwarder) {
                     return answer;
                 }
@@ -2380,6 +2459,38 @@ impl DnsService {
                 ..Answer::code(Rcode::SERVFAIL)
             },
         }
+    }
+
+    /// The tailored answer the network-aware store holds for this client, if it holds one.
+    ///
+    /// The client is matched by the address its option named where the query carries one, and by
+    /// its own address otherwise. An entry stored for an exact source length answers only a query
+    /// whose option has that length (RFC 7871 section 7.3.2).
+    fn tailored(
+        &self,
+        request: &Request<'_>,
+        policy: &Policy,
+        asker: Option<scoped::Asker>,
+    ) -> Option<Answer<'static>> {
+        let asker = asker?;
+        if self.scoped.is_empty() {
+            return None;
+        }
+        let found = self.scoped.get(
+            &request.question.name,
+            request.question.qtype,
+            request.question.qclass,
+            policy.cache_generation,
+            asker,
+            Instant::now(),
+        )?;
+        counter!(cache::telemetry::HITS).increment(1);
+        Some(Answer {
+            records: found.records,
+            source: Source::Cache,
+            scope: found.scope,
+            ..Answer::code(Rcode::NOERROR)
+        })
     }
 
     /// The answer the cache already holds, if it holds one.
@@ -2441,6 +2552,7 @@ impl DnsService {
             blocked: None,
             limited: false,
             costly: false,
+            scope: 0,
         })
     }
 
@@ -2492,9 +2604,34 @@ impl DnsService {
         // would enter a one second answer into the cache already expired after
         // a two second upstream.
         let arrived = Instant::now();
-        for set in &answer.cacheable {
-            self.cache
-                .insert(policy.cache_generation, set.clone(), arrived);
+        // An answer a server tailored to the client's network goes to the network-aware store,
+        // under the network the rules of RFC 7871 section 7.3.1 decide, and not to the plain cache.
+        // A denial is not network-specific, which section 7.4 asks a resolver to assume, so it goes
+        // to the plain cache below whatever its scope.
+        // A chain whose alias was tailored and whose target is denied stores the alias as tailored
+        // and the denial as general. Found by review.
+        let tailored = request.client_subnet.and_then(|option| {
+            let most = policy.settings.subnets.bits_for(option.address())?;
+            scoped::stored_under(option.address(), option.source(), answer.scope, most)
+        });
+        if let Some((stored, matches)) = tailored {
+            self.scoped.insert(
+                &request.question.name,
+                request.question.qtype,
+                request.question.qclass,
+                policy.cache_generation,
+                stored,
+                matches,
+                answer.cacheable.clone(),
+                arrived,
+            );
+            answer.scope = stored.prefix();
+        } else {
+            answer.scope = 0;
+            for set in &answer.cacheable {
+                self.cache
+                    .insert(policy.cache_generation, set.clone(), arrived);
+            }
         }
         if let Some(denial) = &answer.denial {
             self.cache.deny(policy.cache_generation, denial, arrived);
@@ -2719,6 +2856,7 @@ impl Forwarder {
                     blocked: None,
                     limited: false,
                     costly: false,
+                    scope: 0,
                 }
             }
             Err(error) => {
@@ -2762,7 +2900,16 @@ impl Forwarder {
         match walk.resolve(request, deadline).await {
             Ok(reply) => {
                 let kept = cacheable(&reply, &request.question);
+                // The SCOPE the servers returned to the client subnet option, which the walk
+                // carries back on its reply. None came back is SCOPE 0.
+                let scope = reply
+                    .edns
+                    .as_ref()
+                    .and_then(Edns::client_subnet)
+                    .and_then(Result::ok)
+                    .map_or(0, |option| option.scope());
                 Answer {
+                    scope,
                     rcode: reply.rcode(),
                     source: Source::Recursed,
                     upstream: None,
@@ -2796,6 +2943,106 @@ impl Forwarder {
             }
         }
     }
+}
+
+/// What a query's EDNS Client Subnet option means to this server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Subnet {
+    /// The query carried none, or one this server refused as FORMERR.
+    Absent,
+    /// An option from a sender this server does not trust, or with the inbound direction off. It
+    /// is read, answered with SCOPE 0, and used for nothing: not a query this server sends, not
+    /// the cache, and not who the client is.
+    Ignored(ClientSubnet),
+    /// An option from a trusted sender. It names the client behind that sender.
+    Honoured(ClientSubnet),
+}
+
+impl Subnet {
+    /// The option the query carried, honoured or not, which the answer mirrors.
+    fn option(self) -> Option<ClientSubnet> {
+        match self {
+            Self::Absent => None,
+            Self::Ignored(option) | Self::Honoured(option) => Some(option),
+        }
+    }
+}
+
+impl Deciding<'_> {
+    /// Who this query reads the network-aware store as, or `None` where it reads nothing there.
+    ///
+    /// An honoured option is read by the network it names, SOURCE included, so a SOURCE of zero
+    /// reads only what a zero source stored. An ignored option reads nothing: it never reaches the
+    /// cache, and reading by the sender's own address answered with SCOPE 0 for an answer that was
+    /// tailored. A query with no option is read by its own address. Found by review.
+    fn asker(&self) -> Option<scoped::Asker> {
+        match self.subnet {
+            Subnet::Honoured(option) => Some(scoped::Asker {
+                address: option.address(),
+                source: Some(option.source()),
+            }),
+            Subnet::Ignored(_) => None,
+            Subnet::Absent => Some(scoped::Asker {
+                address: self.client,
+                source: None,
+            }),
+        }
+    }
+}
+
+/// Read the query's EDNS Client Subnet option against `policy`, for a query from `sender`.
+///
+/// An untrusted option is ignored rather than refused. Sections 7.1.1, 7.3.2 and 7.5 of RFC 7871
+/// recommend REFUSED for a resolver unwilling to use what a client sent, and this build answers
+/// the query instead, with SCOPE 0. A stub that adds the option by default is common, and its user
+/// asked for nothing unusual. Refusing that query breaks a name this server answers well, and the
+/// client has no way to learn that dropping one option fixes it. SCOPE 0 is true: this server used
+/// no part of the address, so the answer is good for every client (`05-recursive-resolver/08-ecs.md`).
+fn inbound_subnet(
+    request: &Message<'_>,
+    sender: std::net::IpAddr,
+    policy: &ariadne_core::SubnetPolicy,
+) -> Subnet {
+    let Some(Some(Ok(option))) = request.edns.as_ref().map(Edns::client_subnet) else {
+        return Subnet::Absent;
+    };
+    if option.scope() != 0 {
+        return Subnet::Absent;
+    }
+    counter!(telemetry::ECS_RECEIVED).increment(1);
+    match policy.trusts(sender) {
+        true => Subnet::Honoured(option),
+        false => {
+            counter!(telemetry::ECS_IGNORED).increment(1);
+            Subnet::Ignored(option)
+        }
+    }
+}
+
+/// The client subnet a query this server sends carries, or `None` where it carries none
+/// (RFC 7871 section 7.1).
+///
+/// None where the outbound direction is off. None where the client's option was not honoured,
+/// because an option this server did not honour turns the outbound direction off for that
+/// resolution: the sender's own address in its place is neither what the client asked for nor a
+/// network this server was told to speak about. None for a SOURCE of zero, which asks that no
+/// address be used, in any query of the resolution. None where the address does not route on the
+/// internet, which an authoritative server is told to ignore (sections 10 and 11.3). Otherwise the
+/// address, truncated to the shorter of the configured bits and the client's own SOURCE.
+fn outbound_subnet(
+    subnet: Subnet,
+    client: std::net::IpAddr,
+    policy: &ariadne_core::SubnetPolicy,
+) -> Option<ClientSubnet> {
+    let (address, asked) = match subnet {
+        Subnet::Ignored(_) => return None,
+        Subnet::Honoured(option) => (option.address(), Some(option.source())),
+        Subnet::Absent => (client, None),
+    };
+    let most = policy.bits_for(address)?;
+    let bits = asked.map_or(most, |asked| asked.min(most));
+    (bits > 0 && ariadne_core::destination::routes_publicly(address))
+        .then(|| ClientSubnet::new(address, bits))
 }
 
 /// Count a query a rate limit refused, and log the first refusal of its key's window for that
@@ -2897,6 +3144,9 @@ struct Deciding<'a> {
     asker: Asker<'a>,
     /// The address the query came from, which the bypass list reads.
     client: std::net::IpAddr,
+    /// The query's client subnet option, and whether it was honoured
+    /// (`05-recursive-resolver/08-ecs.md`).
+    subnet: Subnet,
     /// The compiled sets this query is answered against, held for the whole query so a refresh
     /// cannot change them halfway (`02-atomic-list-compilation.md`).
     held: &'a blocklist::Sources,
@@ -3038,6 +3288,10 @@ struct Answer<'a> {
     /// cached, so the same client asking again walks again, and the one-second suppression is
     /// what stops that (`05-recursive-resolver/07-rate-limiting.md`).
     costly: bool,
+    /// The SCOPE this answer covers, which the answer to a client carries in its client subnet
+    /// option: the length of the network a tailored answer is stored under, and 0 for an answer
+    /// that covers every client (`05-recursive-resolver/08-ecs.md`).
+    scope: u8,
 }
 
 /// What a blocked answer tells the query log.
@@ -4043,6 +4297,7 @@ impl<'a> Answer<'a> {
             blocked: None,
             limited: false,
             costly: false,
+            scope: 0,
         }
     }
 
@@ -4158,6 +4413,7 @@ impl<'a> Answer<'a> {
             blocked,
             limited: false,
             costly: false,
+            scope: 0,
         }
     }
 
@@ -4195,6 +4451,7 @@ impl<'a> Answer<'a> {
             blocked: None,
             limited: false,
             costly: false,
+            scope: 0,
         }
     }
 }
@@ -13740,6 +13997,111 @@ mod tests {
         panic!("the query log never held {want} rows");
     }
 
+    /// The inbound direction of EDNS Client Subnet (`05-recursive-resolver/08-ecs.md`).
+    mod subnets {
+        use super::*;
+
+        /// A query for `nas.example.test` with an OPT record holding one option of code 8 with
+        /// `value`, written byte by byte, so a malformed option can be sent too.
+        fn carrying(value: &[u8]) -> Vec<u8> {
+            let mut query = query_for(b"\x03nas\x07example\x04test\x00", RecordType::A);
+            query[11] = 1; // ARCOUNT
+            query.push(0); // root owner
+            query.extend_from_slice(&41u16.to_be_bytes());
+            query.extend_from_slice(&1232u16.to_be_bytes());
+            query.extend_from_slice(&[0, 0, 0, 0]);
+            let len = u16::try_from(value.len() + 4).unwrap();
+            query.extend_from_slice(&len.to_be_bytes());
+            query.extend_from_slice(&8u16.to_be_bytes());
+            query.extend_from_slice(&u16::try_from(value.len()).unwrap().to_be_bytes());
+            query.extend_from_slice(value);
+            query
+        }
+
+        fn trusting(sender: &str) -> DnsService {
+            DnsService::new().built_with(Settings {
+                subnets: ariadne_core::SubnetPolicy::new(
+                    None,
+                    true,
+                    vec![ariadne_core::IpNet::parse(sender).expect("a range")],
+                ),
+                ..zoned_settings()
+            })
+        }
+
+        async fn answer(service: &DnsService, query: &[u8]) -> Message<'static> {
+            let mut out = Vec::new();
+            let response = service
+                .handle(query, context(Transport::Udp), &mut out)
+                .await;
+            assert_eq!(response, Response::Answered);
+            Message::parse(&out).expect("an answer").into_owned()
+        }
+
+        /// An option from an untrusted sender is read and not used: the query is answered, and
+        /// the answer mirrors the option with SCOPE 0, which says it covers every client.
+        #[tokio::test]
+        async fn an_untrusted_option_is_answered_with_scope_zero() {
+            let service = trusting("10.0.0.5");
+            let reply = answer(&service, &carrying(&[0, 1, 24, 0, 198, 51, 100])).await;
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            let mirrored = reply
+                .edns
+                .as_ref()
+                .and_then(Edns::client_subnet)
+                .expect("the answer mirrors the option")
+                .unwrap();
+            assert_eq!(
+                mirrored.address(),
+                "198.51.100.0".parse::<std::net::IpAddr>().unwrap()
+            );
+            assert_eq!((mirrored.source(), mirrored.scope()), (24, 0));
+        }
+
+        /// A trusted sender's option is answered the same way, because this server tailored
+        /// nothing for it yet.
+        #[tokio::test]
+        async fn a_trusted_option_is_mirrored_too() {
+            let service = trusting("192.0.2.1");
+            let reply = answer(&service, &carrying(&[0, 1, 24, 0, 198, 51, 100])).await;
+            let mirrored = reply.edns.as_ref().and_then(Edns::client_subnet);
+            assert!(matches!(mirrored, Some(Ok(option)) if option.scope() == 0));
+        }
+
+        /// No option in means no option out.
+        #[tokio::test]
+        async fn no_option_in_means_none_out() {
+            let service = trusting("192.0.2.1");
+            let mut query = carrying(&[]);
+            // An OPT record with no option at all: drop the option header just written.
+            query.truncate(query.len() - 4);
+            let rdlength = query.len() - 2;
+            query[rdlength] = 0;
+            query[rdlength + 1] = 0;
+            let reply = answer(&service, &query).await;
+            assert!(reply.edns.is_some());
+            assert!(reply.edns.as_ref().and_then(Edns::client_subnet).is_none());
+        }
+
+        /// An option this server cannot read is FORMERR, and so is a query whose SCOPE is not
+        /// zero (RFC 7871 section 6). SOURCE 0 is a legal query and is answered.
+        #[tokio::test]
+        async fn a_malformed_option_is_formerr() {
+            let service = trusting("192.0.2.1");
+            for value in [
+                &[0, 1, 20, 0, 198, 51, 15][..],
+                &[0, 1, 24, 0, 198, 51][..],
+                &[0, 3, 0, 0][..],
+                &[0, 1, 24, 16, 198, 51, 100][..],
+            ] {
+                let reply = answer(&service, &carrying(value)).await;
+                assert_eq!(reply.rcode(), Rcode::FORMERR, "{value:?}");
+            }
+            let zero = answer(&service, &carrying(&[0, 1, 0, 0])).await;
+            assert_eq!(zero.rcode(), Rcode::NOERROR, "SOURCE 0 is not refused");
+        }
+    }
+
     /// The query limit (`05-recursive-resolver/07-rate-limiting.md`).
     mod rating {
         use super::*;
@@ -14306,6 +14668,283 @@ mod tests {
 
             answer_as(&service, &query("www.example.test"), "192.0.2.10").await;
             assert!(asked.load(Ordering::SeqCst) > before, "it walked again");
+        }
+
+        /// A zone server on loopback that answers every A question under `example.test` with one
+        /// address, echoing a client subnet option with SCOPE `scope`, and counts the questions.
+        async fn tailoring_zone(scope: u8) -> (SocketAddr, Arc<AtomicUsize>) {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let local = socket.local_addr().unwrap();
+            let asked = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&asked);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let mut reply = Message::response_to(&query, 1232).into_owned();
+                    reply.flags = reply.flags.with_authoritative(true);
+                    reply.answers.push(Record::new(
+                        query.questions[0].name.clone().into_owned(),
+                        Class::IN,
+                        Ttl::new(300).unwrap(),
+                        RData::A(std::net::Ipv4Addr::new(203, 0, 113, 9)),
+                    ));
+                    if let Some(Some(Ok(option))) = query.edns.as_ref().map(Edns::client_subnet) {
+                        reply.edns = Some(
+                            Edns::new(1232).with_client_subnet(Some(&option.with_scope(scope))),
+                        );
+                    }
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            (local, asked)
+        }
+
+        /// A root that primes with one server at [`ROOT`] and refers every other name to
+        /// `example.test`, served at `192.0.2.53`.
+        async fn referring_root() -> SocketAddr {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let local = socket.local_addr().unwrap();
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let question = query.questions[0].clone().into_owned();
+                    let mut reply = Message::response_to(&query, 1232).into_owned();
+                    let ttl = Ttl::new(300).unwrap();
+                    if question.name.is_root() {
+                        reply.flags = reply.flags.with_authoritative(true);
+                        reply.answers.push(Record::new(
+                            Name::root(),
+                            Class::IN,
+                            ttl,
+                            RData::Ns(name("a.root-servers.net")),
+                        ));
+                        reply.additionals.push(Record::new(
+                            name("a.root-servers.net"),
+                            Class::IN,
+                            ttl,
+                            RData::A(ROOT),
+                        ));
+                    } else {
+                        reply.authorities.push(Record::new(
+                            name("example.test"),
+                            Class::IN,
+                            ttl,
+                            RData::Ns(name("ns.example.test")),
+                        ));
+                        reply.additionals.push(Record::new(
+                            name("ns.example.test"),
+                            Class::IN,
+                            ttl,
+                            RData::A(std::net::Ipv4Addr::new(192, 0, 2, 53)),
+                        ));
+                    }
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            local
+        }
+
+        /// A tailored answer goes to the network-aware store under the network the storage rules
+        /// decide, and a client inside it reads it there while a client outside it walks again
+        /// (RFC 7871 sections 7.3.1 and 7.3.2).
+        #[tokio::test]
+        async fn a_tailored_answer_is_read_by_its_network_alone() {
+            let root = referring_root().await;
+            let (zone, asked) = tailoring_zone(16).await;
+            let walk = resolver::Iteration::new(
+                resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                Arc::new(resolver::Delegations::default()),
+                resolver::Limits::default(),
+            )
+            .with_hints(vec![std::net::IpAddr::V4(ROOT)])
+            .with_route(std::net::IpAddr::V4(ROOT), root)
+            .with_route(
+                std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 53)),
+                zone,
+            );
+            let service = DnsService::new();
+            service.reload(
+                1,
+                Settings {
+                    recurse: Some(walk),
+                    subnets: ariadne_core::SubnetPolicy::new(
+                        Some(ariadne_core::SendBits { v4: 24, v6: 56 }),
+                        false,
+                        Vec::new(),
+                    ),
+                    ..settings()
+                },
+            );
+
+            let first = answer_as(&service, &query("www.example.test"), "93.184.216.34").await;
+            assert_eq!(first.rcode(), Rcode::NOERROR);
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+            let near = answer_as(&service, &query("www.example.test"), "93.184.1.1").await;
+            assert_eq!(near.rcode(), Rcode::NOERROR);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                1,
+                "the /16 read the tailored answer"
+            );
+
+            let far = answer_as(&service, &query("www.example.test"), "94.1.1.1").await;
+            assert_eq!(far.rcode(), Rcode::NOERROR);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                2,
+                "another network walked again"
+            );
+        }
+
+        /// The service of the tailoring tests: the referring root, a zone that echoes SCOPE
+        /// `scope`, and the outbound direction on at 24 and 56 bits, with `trusted` honoured.
+        async fn tailoring_service(scope: u8, trusted: &str) -> (DnsService, Arc<AtomicUsize>) {
+            let root = referring_root().await;
+            let (zone, asked) = tailoring_zone(scope).await;
+            let walk = resolver::Iteration::new(
+                resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                Arc::new(resolver::Delegations::default()),
+                resolver::Limits::default(),
+            )
+            .with_hints(vec![std::net::IpAddr::V4(ROOT)])
+            .with_route(std::net::IpAddr::V4(ROOT), root)
+            .with_route(
+                std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 53)),
+                zone,
+            );
+            let service = DnsService::new();
+            service.reload(
+                1,
+                Settings {
+                    recurse: Some(walk),
+                    subnets: ariadne_core::SubnetPolicy::new(
+                        Some(ariadne_core::SendBits { v4: 24, v6: 56 }),
+                        true,
+                        vec![ariadne_core::IpNet::parse(trusted).expect("a range")],
+                    ),
+                    ..settings()
+                },
+            );
+            (service, asked)
+        }
+
+        /// The query for `www.example.test` with a client subnet option naming `subnet`, and RD
+        /// as `recursion` says.
+        fn claiming(subnet: ClientSubnet, recursion: bool) -> Vec<u8> {
+            let mut message = Message::parse(&query("www.example.test"))
+                .unwrap()
+                .into_owned();
+            message.edns = Some(Edns::new(1232).with_client_subnet(Some(&subnet)));
+            message.flags = message.flags.with_recursion_desired(recursion);
+            let mut out = Vec::new();
+            message.write(&mut out).unwrap();
+            out
+        }
+
+        fn subnet(text: &str, bits: u8) -> ClientSubnet {
+            ClientSubnet::new(text.parse().unwrap(), bits)
+        }
+
+        /// An option this server does not trust never reads the network-aware store. It walks,
+        /// and its answer says SCOPE 0, which is then true. Found by review.
+        #[tokio::test]
+        async fn an_ignored_option_never_reads_a_tailored_answer() {
+            let (service, asked) = tailoring_service(16, "10.0.0.5").await;
+            answer_as(&service, &query("www.example.test"), "93.184.216.34").await;
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+            let reply = answer_as(
+                &service,
+                &claiming(subnet("93.184.9.0", 24), true),
+                "93.184.216.34",
+            )
+            .await;
+            assert_eq!(asked.load(Ordering::SeqCst), 2, "it did not read the /16");
+            let mirrored = reply.edns.as_ref().and_then(Edns::client_subnet);
+            assert!(matches!(mirrored, Some(Ok(option)) if option.scope() == 0));
+        }
+
+        /// A trusted option with SOURCE 0 reads nothing tailored for the sender's own network,
+        /// and sends no address anywhere. Found by review.
+        #[tokio::test]
+        async fn a_zero_source_reads_nothing_tailored_for_the_sender() {
+            let (service, asked) = tailoring_service(16, "93.184.216.34").await;
+            answer_as(&service, &query("www.example.test"), "93.184.216.34").await;
+
+            let reply = answer_as(
+                &service,
+                &claiming(subnet("0.0.0.0", 0), true),
+                "93.184.216.34",
+            )
+            .await;
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                2,
+                "it walked rather than reading the /16"
+            );
+        }
+
+        /// A trusted client inside a stored network reads it with RD clear too, rather than being
+        /// refused for want of a plain answer. Found by review.
+        #[tokio::test]
+        async fn a_query_with_rd_clear_reads_the_tailored_answer() {
+            let (service, asked) = tailoring_service(16, "93.184.216.34").await;
+            answer_as(&service, &query("www.example.test"), "93.184.216.34").await;
+
+            let reply = answer_as(
+                &service,
+                &claiming(subnet("93.184.216.0", 24), false),
+                "93.184.216.34",
+            )
+            .await;
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            let mirrored = reply.edns.as_ref().and_then(Edns::client_subnet);
+            assert!(matches!(mirrored, Some(Ok(option)) if option.scope() == 16));
+        }
+
+        /// An answer with SCOPE 0 goes to the plain cache, which every network reads.
+        #[tokio::test]
+        async fn an_answer_for_everybody_is_shared_by_every_network() {
+            let root = referring_root().await;
+            let (zone, asked) = tailoring_zone(0).await;
+            let walk = resolver::Iteration::new(
+                resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                Arc::new(resolver::Delegations::default()),
+                resolver::Limits::default(),
+            )
+            .with_hints(vec![std::net::IpAddr::V4(ROOT)])
+            .with_route(std::net::IpAddr::V4(ROOT), root)
+            .with_route(
+                std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 53)),
+                zone,
+            );
+            let service = DnsService::new();
+            service.reload(
+                1,
+                Settings {
+                    recurse: Some(walk),
+                    subnets: ariadne_core::SubnetPolicy::new(
+                        Some(ariadne_core::SendBits { v4: 24, v6: 56 }),
+                        false,
+                        Vec::new(),
+                    ),
+                    ..settings()
+                },
+            );
+
+            answer_as(&service, &query("www.example.test"), "93.184.216.34").await;
+            answer_as(&service, &query("www.example.test"), "94.1.1.1").await;
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
         }
 
         /// A recursive miss counts as a resolution, as a forwarded one does.

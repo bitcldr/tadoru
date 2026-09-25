@@ -15,6 +15,7 @@ pub mod request;
 pub mod resolution;
 pub mod selection;
 pub mod step;
+pub mod subnet;
 pub mod telemetry;
 pub mod upstream;
 pub mod walk;

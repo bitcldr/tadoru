@@ -71,7 +71,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [7816](https://datatracker.ietf.org/doc/html/rfc7816)                                              | QNAME Minimisation (obsoleted by 9156)                 | 05         | partial |
 | [7830](https://datatracker.ietf.org/doc/html/rfc7830)                                              | EDNS(0) Padding                                        | 08         | planned |
 | [7858](https://datatracker.ietf.org/doc/html/rfc7858)                                              | DNS over TLS (DoT)                                     | 08         | planned |
-| [7871](https://datatracker.ietf.org/doc/html/rfc7871)                                              | EDNS Client Subnet (ECS)                               | 05         | planned |
+| [7871](https://datatracker.ietf.org/doc/html/rfc7871)                                              | EDNS Client Subnet (ECS)                               | 05         | partial |
 | [7873](https://datatracker.ietf.org/doc/html/rfc7873)                                              | DNS Cookies                                            | 05         | planned |
 | [8020](https://datatracker.ietf.org/doc/html/rfc8020)                                              | NXDOMAIN Really Means There Is Nothing Underneath       | 05         | partial |
 | [8080](https://datatracker.ietf.org/doc/html/rfc8080)                                              | EdDSA for DNSSEC                                       | 07, 11     | planned |

@@ -17,6 +17,7 @@
 //! [`Edns`] out of the additional section and keeps it beside the sections.
 //! That is what lets [`crate::Record`] hold a plain `Ttl`.
 
+use crate::ecs::{CLIENT_SUBNET, ClientSubnet, SubnetError};
 use crate::{ProtoError, RecordType, Section};
 use std::borrow::Cow;
 
@@ -200,6 +201,38 @@ impl<'a> Edns<'a> {
         }
     }
 
+    /// The EDNS Client Subnet option, where the record carries one (RFC 7871).
+    ///
+    /// The first option of that code. `Some(Err)` is an option that is there and cannot be read,
+    /// which RFC 7871 section 6 answers with FORMERR.
+    pub fn client_subnet(&self) -> Option<Result<ClientSubnet, SubnetError>> {
+        self.options()
+            .find(|(code, _)| *code == CLIENT_SUBNET)
+            .map(|(_, value)| ClientSubnet::parse(value))
+    }
+
+    /// The same record with `subnet` as its only EDNS Client Subnet option, or with none. Every
+    /// other option is kept, in its order.
+    #[must_use]
+    pub fn with_client_subnet(self, subnet: Option<&ClientSubnet>) -> Edns<'static> {
+        let mut options = Vec::with_capacity(self.options.len() + 20);
+        for (code, value) in self.options() {
+            if code == CLIENT_SUBNET {
+                continue;
+            }
+            push_option(&mut options, code, value);
+        }
+        if let Some(subnet) = subnet {
+            push_option(&mut options, CLIENT_SUBNET, &subnet.to_value());
+        }
+        Edns {
+            payload_size: self.payload_size,
+            version: self.version,
+            dnssec_ok: self.dnssec_ok,
+            options: Cow::Owned(options),
+        }
+    }
+
     /// Take ownership, so the record can outlive the packet it was read from.
     pub fn into_owned(self) -> Edns<'static> {
         Edns {
@@ -235,6 +268,15 @@ impl<'a> Iterator for EdnsOptions<'a> {
 
 /// Options must tile the RDATA exactly, so the iterator above never has to
 /// re-check.
+/// Append one option, its code and its length before its value. A value past what the length
+/// field holds is cut to it, which no option this crate writes comes near.
+fn push_option(options: &mut Vec<u8>, code: u16, value: &[u8]) {
+    let len = u16::try_from(value.len()).unwrap_or(u16::MAX);
+    options.extend_from_slice(&code.to_be_bytes());
+    options.extend_from_slice(&len.to_be_bytes());
+    options.extend_from_slice(&value[..usize::from(len)]);
+}
+
 fn validate_options(options: &[u8], start: usize) -> Result<(), ProtoError> {
     let mut pos = 0usize;
     while pos < options.len() {
@@ -259,6 +301,19 @@ fn validate_options(options: &[u8], start: usize) -> Result<(), ProtoError> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// The option is set, read back, replaced and removed, and the other options stay.
+    #[test]
+    fn a_client_subnet_is_set_and_replaced() {
+        let subnet = ClientSubnet::new("192.0.2.77".parse().unwrap(), 24);
+        let edns = Edns::new(1232).with_client_subnet(Some(&subnet));
+        assert_eq!(edns.client_subnet(), Some(Ok(subnet)));
+        let wider = ClientSubnet::new("192.0.2.77".parse().unwrap(), 16);
+        let replaced = edns.with_client_subnet(Some(&wider));
+        assert_eq!(replaced.client_subnet(), Some(Ok(wider)));
+        assert_eq!(replaced.options().count(), 1);
+        assert_eq!(replaced.with_client_subnet(None).client_subnet(), None);
+    }
 
     /// A real OPT record as `dig` sends it: root name, type 41, payload size
     /// 4096, no flags, no options. Every byte written by hand.

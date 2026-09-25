@@ -878,6 +878,7 @@ fn with_name<'r>(request: &Request<'_>, name: &Name<'r>) -> Request<'r> {
         },
         dnssec_ok: request.dnssec_ok,
         checking_disabled: request.checking_disabled,
+        client_subnet: request.client_subnet,
     }
 }
 
@@ -1741,6 +1742,7 @@ mod tests {
             question: question(),
             dnssec_ok: true,
             checking_disabled: false,
+            client_subnet: None,
         };
         let answer = UpstreamClient::new()
             .resolve(&request, &upstream.upstream())
