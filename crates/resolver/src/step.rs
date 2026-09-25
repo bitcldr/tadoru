@@ -13,7 +13,7 @@
 use std::time::{Duration, Instant};
 
 use ariadne_core::RecordSet;
-use dns_proto::{Class, Message, Name, RData, Rcode, Record, RecordType};
+use dns_proto::{Class, Message, Name, RData, Rcode, Record, RecordType, Rewrite};
 
 use crate::delegation::{Delegation, Known, Source};
 
@@ -74,8 +74,25 @@ pub enum Step {
     /// gets this, and it carries what the reply said about the outbound name so the walk can
     /// store it under that name and the fixed type (`03-qname-minimization.md`).
     StopShortening(Intermediate),
+    /// A DNAME rewrites the name into one past 255 octets. The answer is YXDOMAIN, with the DNAME
+    /// and the aliases that led to it (RFC 6672 section 2.2).
+    TooLong { records: Vec<Record<'static>> },
     /// This server said nothing about the name. Ask the next one.
     Useless(Useless),
+}
+
+/// What [`Step::read`] found, with how many aliases it followed to get there.
+///
+/// The count travels beside the step rather than being read back from its records. A CNAME record
+/// in an answer can be the answer rather than a link, and a DNAME that overflows adds no CNAME at
+/// all, so counting records missed an ANY question led through a DNAME and the rewrite that
+/// overflowed. Found by review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reading {
+    pub step: Step,
+    /// Aliases followed inside this reply, CNAME and DNAME together, which the walk charges against
+    /// its bound. A DNAME and the CNAME it implies are one alias.
+    pub followed: usize,
 }
 
 /// A denial, with what the walk needs to store it and to say how far it reaches.
@@ -139,33 +156,49 @@ pub enum Useless {
     /// Every server of a referral is an alias, which RFC 2181 section 10.3 leaves undefined.
     NoServers,
     /// Two aliases of one name with two targets, a chain that returns to a name, or a chain past
-    /// [`MAX_ALIASES`].
+    /// [`MAX_ALIASES`]. So is a DNAME whose payload is not a name, and a CNAME beside a DNAME that
+    /// disagrees with the one the DNAME implies.
     BrokenChain,
     /// The reply says the name exists and denies it in the same message.
     Contradicts,
-    /// A DNAME rewrites the name, and the rewrite is not followed yet. Feature 01 lists the DNAME
-    /// task that replaces this with a restart.
-    Rewritten,
 }
 
 impl Step {
     /// Read a reply against what went out.
     ///
     /// `now` is when the reply arrived, which is where the lifetime of a referral's records starts.
-    pub fn read(reply: &Message<'_>, asked: Asked<'_>, now: Instant) -> Self {
+    pub fn read(reply: &Message<'_>, asked: Asked<'_>, now: Instant) -> Reading {
+        let useless = |why| Reading {
+            step: Self::Useless(why),
+            followed: 0,
+        };
         if !answers_the_question(reply, asked) {
-            return Self::Useless(Useless::OtherQuestion);
+            return useless(Useless::OtherQuestion);
         }
+        // YXDOMAIN is an answer in one case: a DNAME that rewrites the name past 255 octets, where
+        // the server sends that code with the DNAME (RFC 6672 section 2.2). The first version read
+        // every YXDOMAIN as a failure, so it refused the reply a compliant server sends. Found by
+        // review.
         let rcode = reply.rcode();
-        if rcode != Rcode::NOERROR && rcode != Rcode::NXDOMAIN {
-            return Self::Useless(Useless::Failed(rcode));
+        let answering = [Rcode::NOERROR, Rcode::NXDOMAIN, Rcode::YXDOMAIN];
+        if !answering.contains(&rcode) {
+            return useless(Useless::Failed(rcode));
         }
         // AA splits the reader in two. An alias, an answer and a denial count only with AA set.
         // So a CNAME in the answer section of a referral never sends the walk anywhere. A referral
         // is read on both sides, because a server that sets AA on one is common enough to meet.
-        match reply.flags.authoritative() {
-            true => authoritative(reply, asked, now),
+        let mut followed = 0;
+        let step = match reply.flags.authoritative() {
+            true => authoritative(reply, asked, now, &mut followed),
             false => referral(reply, asked, now),
+        };
+        // A YXDOMAIN beside anything but an overflowing DNAME is a failure. A reason the reader
+        // already found stays, because it says more than the code does.
+        match step {
+            Self::TooLong { .. } | Self::Useless(_) => Reading { step, followed },
+            _ if rcode == Rcode::YXDOMAIN => useless(Useless::Failed(rcode)),
+            Self::StopShortening(_) => Reading { step, followed: 0 },
+            _ => Reading { step, followed },
         }
     }
 }
@@ -183,37 +216,85 @@ fn answers_the_question(reply: &Message<'_>, asked: Asked<'_>) -> bool {
 }
 
 /// The alias, the answer and the denial, in that order.
-fn authoritative(reply: &Message<'_>, asked: Asked<'_>, now: Instant) -> Step {
+fn authoritative(
+    reply: &Message<'_>,
+    asked: Asked<'_>,
+    now: Instant,
+    followed: &mut usize,
+) -> Step {
     let mut effective: Name<'static> = asked.name.clone().into_owned();
     let mut records: Vec<Record<'static>> = Vec::new();
 
-    // The alias first. A question for a CNAME record, or for every type, is answered with the
-    // alias rather than led through it, because the alias is what the client asked for (RFC 1034
-    // section 4.3.2 step 3a).
-    let follows = asked.qtype != RecordType::CNAME && asked.qtype != RecordType::ANY;
+    // The alias first. A question for a CNAME record, or for every type, is answered with a CNAME
+    // at the name rather than led through it, because the alias is what the client asked for
+    // (RFC 1034 section 4.3.2 step 3a).
+    //
+    // A DNAME is the other case. The server substitutes the name before it looks for the type, so
+    // the type does not stop the rewrite (RFC 6672 section 3.2), and an ANY question follows it
+    // like any other. A CNAME question stops at the CNAME the DNAME implies, because that CNAME is
+    // what it asks for. The first version stopped an ANY question there too. Found by review.
+    let stops_at_alias = asked.qtype == RecordType::CNAME || asked.qtype == RecordType::ANY;
     loop {
-        let alias = match alias_at(reply, &effective) {
-            Alias::None => break,
-            Alias::Many => return Step::Useless(Useless::BrokenChain),
-            Alias::One(alias) => alias,
+        let (link, target, implied) = match link_at(reply, &effective, asked.zone) {
+            Link::None => break,
+            Link::Broken => return Step::Useless(Useless::BrokenChain),
+            Link::TooLong(dname) => {
+                // The name exists through the DNAME, so an NXDOMAIN beside it says two things at
+                // once. And the rewrite is one more alias, held to the same bound. Found by review.
+                if reply.rcode() == Rcode::NXDOMAIN {
+                    return Step::Useless(Useless::Contradicts);
+                }
+                if *followed == MAX_ALIASES {
+                    return Step::Useless(Useless::BrokenChain);
+                }
+                // For a shortened query as well. The client's name is below the shortened one, so
+                // its rewrite is longer still. Found by review.
+                *followed += 1;
+                push_new(&mut records, dname);
+                return Step::TooLong { records };
+            }
+            // A plain alias at the name, for a question that asks for the alias. The answer below
+            // takes it, and the checks on the way hold it as they hold any other record.
+            Link::Alias { implied: false, .. } if stops_at_alias => break,
+            Link::Alias {
+                link,
+                target,
+                implied,
+            } => (link, target, implied),
         };
-        if !follows {
-            break;
-        }
+        // A shortened name is not the client's. A DNAME above it rewrites the client's name as
+        // well, and `03-qname-minimization.md` makes that rewrite from the DNAME. So the CNAME it
+        // implies for the shortened name is not made at all. Found by review.
         if asked.query == Query::Shortened {
-            return Step::StopShortening(Intermediate::Records(vec![alias.clone().into_owned()]));
+            let said = match implied {
+                true => link.into_iter().take(1).collect(),
+                false => link,
+            };
+            return Step::StopShortening(Intermediate::Records(said));
         }
-        let RData::Cname(target) = &alias.rdata else {
-            return Step::Useless(Useless::BrokenChain);
-        };
+        // A question for the alias, where the alias comes from a DNAME. The CNAME the DNAME implies
+        // is the answer, and the reply need not carry it, so the answer below cannot find it. The
+        // name exists through the DNAME, so an NXDOMAIN beside it says two things at once.
+        if implied && asked.qtype == RecordType::CNAME {
+            if reply.rcode() == Rcode::NXDOMAIN {
+                return Step::Useless(Useless::Contradicts);
+            }
+            link.into_iter()
+                .for_each(|record| push_new(&mut records, record));
+            return Step::Answered { records };
+        }
         // A chain that returns to a name it has been to is a loop, and one past the bound is a
-        // chain the walk refuses anyway.
-        let seen = *target == *asked.name || records.iter().any(|link| link.name == *target);
-        if seen || records.len() == MAX_ALIASES {
+        // chain the walk refuses anyway. The names it has been to are the owners of its CNAME
+        // records. A DNAME's owner is not one of them, because a DNAME does not rewrite its owner.
+        // Reading every owner refused a chain that reaches a DNAME's owner by another alias. Found
+        // by review.
+        let seen = target == *asked.name || aliases(&records).any(|owner| *owner == target);
+        if seen || *followed == MAX_ALIASES {
             return Step::Useless(Useless::BrokenChain);
         }
-        let target = target.clone().into_owned();
-        records.push(alias.clone().into_owned());
+        *followed += 1;
+        link.into_iter()
+            .for_each(|record| push_new(&mut records, record));
         // A server authoritative for the alias is not authoritative for a target outside its
         // zone. So what the reply says about that target is not read, and the walk asks again
         // from the closest delegation it knows.
@@ -224,10 +305,6 @@ fn authoritative(reply: &Message<'_>, asked: Asked<'_>, now: Instant) -> Step {
             };
         }
         effective = target;
-    }
-
-    if rewritten(reply, &effective, asked.zone) {
-        return Step::Useless(Useless::Rewritten);
     }
 
     // Then the answer: the records at the effective name of the type asked for, or of every type.
@@ -352,23 +429,126 @@ fn alias_at<'r, 'a>(reply: &'r Message<'a>, name: &Name<'_>) -> Alias<'r, 'a> {
     }
 }
 
-/// Whether a DNAME of this zone rewrites `name`.
+/// The next link of the chain at `name`.
+enum Link {
+    None,
+    /// Two aliases with two targets, or a DNAME the reader cannot read.
+    Broken,
+    /// A DNAME rewrites `name` past 255 octets, and this is the DNAME.
+    TooLong(Record<'static>),
+    /// An alias to `target`. `link` is what the client's answer gains: the CNAME, with the DNAME
+    /// first where one `implied` it.
+    Alias {
+        link: Vec<Record<'static>>,
+        target: Name<'static>,
+        implied: bool,
+    },
+}
+
+/// What the reply says `name` leads to: a DNAME above it first, then a CNAME at it.
 ///
-/// A DNAME rewrites every name strictly below its owner and never the owner itself (RFC 6672
-/// section 2.3). One owned above the zone asked is another zone's data, and this server does not
-/// speak for it.
+/// A DNAME comes first. It rewrites every name strictly below its owner and never the owner
+/// itself (RFC 6672 section 2.3), and a name below it exists only through it. One owned above the
+/// zone asked is another zone's data, and this server does not speak for it.
 ///
-/// Where the server sent the CNAME it synthesized, the walk followed that alias and `name` is no
-/// longer below the owner, so this finds nothing. A bare DNAME is the case left, and reading it as
-/// NODATA would deny a name that exists.
-fn rewritten(reply: &Message<'_>, name: &Name<'_>, zone: &Name<'_>) -> bool {
-    reply.answers.iter().any(|record| {
+/// The CNAME the DNAME implies goes in the answer whether the server sent it or not, because a
+/// recursive server synthesizes it for its clients (RFC 6672 section 3.4). Where the server
+/// sent a CNAME at the name, it has to be the one the DNAME implies, or the reply says two things
+/// about one name. The implied CNAME carries the DNAME's time to live, which is what RFC 6672
+/// section 3.1 gives the one a server synthesizes.
+fn link_at(reply: &Message<'_>, name: &Name<'_>, zone: &Name<'_>) -> Link {
+    let alias = alias_at(reply, name);
+    let mut found: Option<(&Record<'_>, Name<'static>)> = None;
+    for record in reply.answers.iter().filter(|record| {
         record.class == Class::IN
             && record.record_type() == RecordType::DNAME
             && record.name != *name
             && name.is_subdomain_of(&record.name)
             && record.name.is_subdomain_of(zone)
-    })
+    }) {
+        let Some(target) = dname_target(&record.rdata) else {
+            return Link::Broken;
+        };
+        match &found {
+            None => found = Some((record, target)),
+            // The same DNAME twice is one DNAME.
+            Some((first, known)) if first.name == record.name && *known == target => {}
+            Some(_) => return Link::Broken,
+        }
+    }
+    let Some((dname, to)) = found else {
+        return match alias {
+            Alias::None => Link::None,
+            Alias::Many => Link::Broken,
+            Alias::One(record) => match &record.rdata {
+                RData::Cname(target) => Link::Alias {
+                    link: vec![record.clone().into_owned()],
+                    target: target.clone().into_owned(),
+                    implied: false,
+                },
+                _ => Link::Broken,
+            },
+        };
+    };
+    let target = match name.rewritten(&dname.name, &to) {
+        Rewrite::Into(target) => target,
+        // A server that finds the rewrite too long stops there and synthesizes nothing (RFC 6672
+        // section 3.2). So a CNAME at the name beside it is a reply that says two things.
+        Rewrite::TooLong => {
+            return match alias {
+                Alias::None => Link::TooLong(dname.clone().into_owned()),
+                Alias::One(_) | Alias::Many => Link::Broken,
+            };
+        }
+        // The filter above keeps only a DNAME strictly above the name.
+        Rewrite::NotBelow => return Link::Broken,
+    };
+    let cname = match alias {
+        Alias::None => Record::new(
+            name.clone().into_owned(),
+            Class::IN,
+            dname.ttl,
+            RData::Cname(target.clone()),
+        ),
+        Alias::One(record) if matches!(&record.rdata, RData::Cname(sent) if *sent == target) => {
+            record.clone().into_owned()
+        }
+        Alias::One(_) | Alias::Many => return Link::Broken,
+    };
+    Link::Alias {
+        link: vec![dname.clone().into_owned(), cname],
+        target,
+        implied: true,
+    }
+}
+
+/// The name a DNAME points at, read out of its payload.
+///
+/// `dns-proto` keeps the payload opaque, and RFC 6672 section 2.1 forbids compression in it, so
+/// the name parses out of the payload alone. It has to fill the payload. Bytes after the name are
+/// a record this reader does not understand, and following it is a guess.
+fn dname_target(rdata: &RData<'_>) -> Option<Name<'static>> {
+    let RData::Unknown(unknown) = rdata else {
+        return None;
+    };
+    let (target, end) = Name::parse(unknown.data(), 0).ok()?;
+    (end == unknown.data().len()).then(|| target.into_owned())
+}
+
+/// The names a chain passed through, which are the owners of its CNAME records.
+fn aliases<'r>(records: &'r [Record<'static>]) -> impl Iterator<Item = &'r Name<'static>> {
+    records
+        .iter()
+        .filter(|record| record.record_type() == RecordType::CNAME)
+        .map(|record| &record.name)
+}
+
+/// Add `record` to the answer unless it is there already. One DNAME can imply the aliases of
+/// several names of one chain, and the answer carries it once.
+fn push_new(records: &mut Vec<Record<'static>>, record: Record<'static>) {
+    if !records.contains(&record) {
+        records.push(record);
+    }
 }
 
 /// The SOA of the zone that denied `denied`, as a set.
@@ -686,7 +866,7 @@ mod tests {
             zone: &zone,
             query,
         };
-        Step::read(reply, asked, Instant::now())
+        Step::read(reply, asked, Instant::now()).step
     }
 
     fn referred(step: Step) -> Delegation {
@@ -1039,22 +1219,31 @@ mod tests {
         assert_eq!(records.len(), 13);
     }
 
-    /// A bare DNAME rewrites the name, and reading the reply as NODATA would deny a name that
-    /// exists. Until the DNAME task lands the reply says nothing, and another server gets asked.
+    /// A bare DNAME rewrites the name, and the reader makes the CNAME it implies. A recursive server
+    /// synthesizes it for its clients (RFC 6672 section 3.4).
     #[test]
-    fn a_bare_dname_is_not_read_as_a_denial() {
+    fn a_bare_dname_is_followed_through_the_alias_it_implies() {
         let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
         message.answers.push(dname("example.com", "example.net"));
 
         let step = read(&message, "www.example.com", RecordType::A, "example.com");
 
-        assert_eq!(step, Step::Useless(Useless::Rewritten));
+        assert_eq!(
+            step,
+            Step::Restart {
+                effective: name("www.example.net"),
+                records: vec![
+                    dname("example.com", "example.net"),
+                    cname("www.example.com", "www.example.net"),
+                ],
+            }
+        );
     }
 
-    /// With the synthesized CNAME beside it, the walk follows the alias and the DNAME changes
-    /// nothing here.
+    /// The server's own CNAME is kept where it is the one the DNAME implies, and the DNAME stays
+    /// beside it.
     #[test]
-    fn a_dname_with_its_alias_is_followed_through_the_alias() {
+    fn a_dname_with_its_alias_keeps_both() {
         let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
         message.answers.push(dname("example.com", "example.net"));
         message
@@ -1063,10 +1252,348 @@ mod tests {
 
         let step = read(&message, "www.example.com", RecordType::A, "example.com");
 
+        let Step::Restart { effective, records } = step else {
+            panic!("not a restart: {step:?}");
+        };
+        assert_eq!(effective, name("www.example.net"));
+        assert_eq!(
+            records,
+            [
+                dname("example.com", "example.net"),
+                cname("www.example.com", "www.example.net"),
+            ]
+        );
+    }
+
+    /// A CNAME beside a DNAME that points somewhere else says two things about one name.
+    #[test]
+    fn a_cname_that_disagrees_with_its_dname_is_refused() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message.answers.push(dname("example.com", "example.net"));
+        message
+            .answers
+            .push(cname("www.example.com", "bank.example"));
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert_eq!(step, Step::Useless(Useless::BrokenChain));
+    }
+
+    /// A DNAME inside the zone asked is followed inside the same reply, like a CNAME.
+    #[test]
+    fn a_dname_inside_the_zone_is_followed_in_the_reply() {
+        let mut message = reply("www.old.example.com", RecordType::A, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(dname("old.example.com", "new.example.com"));
+        message
+            .answers
+            .push(a("www.new.example.com", [192, 0, 2, 1]));
+
+        let step = read(
+            &message,
+            "www.old.example.com",
+            RecordType::A,
+            "example.com",
+        );
+
+        assert_eq!(
+            step,
+            Step::Answered {
+                records: vec![
+                    dname("old.example.com", "new.example.com"),
+                    cname("www.old.example.com", "www.new.example.com"),
+                    a("www.new.example.com", [192, 0, 2, 1]),
+                ]
+            }
+        );
+    }
+
+    /// A DNAME does not rewrite its own owner, so a question for the owner reads as usual.
+    #[test]
+    fn a_dname_does_not_rewrite_its_owner() {
+        let mut message = reply("example.com", RecordType::A, Rcode::NOERROR, true);
+        message.answers.push(dname("example.com", "example.net"));
+        message.answers.push(a("example.com", [192, 0, 2, 1]));
+
+        let step = read(&message, "example.com", RecordType::A, "example.com");
+
+        assert_eq!(
+            step,
+            Step::Answered {
+                records: vec![a("example.com", [192, 0, 2, 1])]
+            }
+        );
+    }
+
+    /// A rewrite past 255 octets is YXDOMAIN, with the DNAME that caused it (RFC 6672 section 2.2).
+    #[test]
+    fn a_dname_rewrite_past_255_octets_is_too_long() {
+        let label = "a".repeat(63);
+        let long = format!("{label}.{label}.{label}.example.com");
+        let target = format!("{label}.example.net");
+        let mut message = reply(&long, RecordType::A, Rcode::NOERROR, true);
+        message.answers.push(dname("example.com", &target));
+
+        let step = read(&message, &long, RecordType::A, "example.com");
+
+        assert_eq!(
+            step,
+            Step::TooLong {
+                records: vec![dname("example.com", &target)]
+            }
+        );
+    }
+
+    /// A compliant server answers a rewrite past 255 octets with YXDOMAIN and the DNAME. That code
+    /// is an answer only there. Found by review.
+    #[test]
+    fn a_yxdomain_is_an_answer_only_beside_a_dname_that_overflows() {
+        let label = "a".repeat(63);
+        let long = format!("{label}.{label}.{label}.example.com");
+        let target = format!("{label}.example.net");
+        let mut message = reply(&long, RecordType::A, Rcode::YXDOMAIN, true);
+        message.answers.push(dname("example.com", &target));
+
+        let step = read(&message, &long, RecordType::A, "example.com");
+        assert_eq!(
+            step,
+            Step::TooLong {
+                records: vec![dname("example.com", &target)]
+            }
+        );
+
+        let bare = reply("www.example.com", RecordType::A, Rcode::YXDOMAIN, true);
+        let step = read(&bare, "www.example.com", RecordType::A, "example.com");
+        assert_eq!(step, Step::Useless(Useless::Failed(Rcode::YXDOMAIN)));
+
+        let mut clear = reply(&long, RecordType::A, Rcode::YXDOMAIN, false);
+        clear.answers.push(dname("example.com", &target));
+        let step = read(&clear, &long, RecordType::A, "example.com");
+        assert_eq!(step, Step::Useless(Useless::NotAuthoritative), "AA clear");
+    }
+
+    /// An overflowing DNAME beside an NXDOMAIN, or beside a CNAME the server could not have made,
+    /// says two things at once. Found by review.
+    #[test]
+    fn an_overflowing_dname_holds_to_the_contradiction_checks() {
+        let label = "a".repeat(63);
+        let long = format!("{label}.{label}.{label}.example.com");
+        let target = format!("{label}.example.net");
+
+        let mut denied = reply(&long, RecordType::A, Rcode::NXDOMAIN, true);
+        denied.answers.push(dname("example.com", &target));
+        let step = read(&denied, &long, RecordType::A, "example.com");
+        assert_eq!(step, Step::Useless(Useless::Contradicts));
+
+        let mut aliased = reply(&long, RecordType::A, Rcode::NOERROR, true);
+        aliased.answers.push(dname("example.com", &target));
+        aliased.answers.push(cname(&long, "www.example.net"));
+        let step = read(&aliased, &long, RecordType::A, "example.com");
+        assert_eq!(step, Step::Useless(Useless::BrokenChain));
+    }
+
+    /// The type does not stop a DNAME, so an ANY question follows it. Found by review.
+    #[test]
+    fn an_any_question_follows_a_dname() {
+        let mut message = reply("www.example.com", RecordType::ANY, Rcode::NOERROR, true);
+        message.answers.push(dname("example.com", "example.net"));
+
+        let step = read(&message, "www.example.com", RecordType::ANY, "example.com");
+
         assert!(
             matches!(&step, Step::Restart { effective, .. } if *effective == name("www.example.net")),
             "{step:?}"
         );
+    }
+
+    /// A chain that comes back to a DNAME's owner is not a loop, because the DNAME never rewrote
+    /// that name. Found by review.
+    #[test]
+    fn a_chain_to_a_dnames_owner_is_not_a_loop() {
+        let mut message = reply("www.a.example", RecordType::A, Rcode::NOERROR, true);
+        message.answers.push(dname("a.example", "b.example"));
+        message.answers.push(cname("www.b.example", "a.example"));
+        message.answers.push(a("a.example", [192, 0, 2, 1]));
+
+        let step = read(&message, "www.a.example", RecordType::A, "example");
+
+        assert_eq!(
+            step,
+            Step::Answered {
+                records: vec![
+                    dname("a.example", "b.example"),
+                    cname("www.a.example", "www.b.example"),
+                    cname("www.b.example", "a.example"),
+                    a("a.example", [192, 0, 2, 1]),
+                ]
+            }
+        );
+    }
+
+    /// The reader says how many aliases it followed, and a DNAME with the CNAME it implies is one.
+    /// An ANY question led through a DNAME counts it, and so does a rewrite that overflows.
+    #[test]
+    fn the_reader_counts_the_aliases_it_followed() {
+        let (qname, zone) = (name("www.example.com"), name("example.com"));
+        let asked = |qtype| Asked {
+            name: &qname,
+            qtype,
+            zone: &zone,
+            query: Query::Whole,
+        };
+        let mut through = reply("www.example.com", RecordType::ANY, Rcode::NOERROR, true);
+        through.answers.push(dname("example.com", "example.net"));
+        let reading = Step::read(&through, asked(RecordType::ANY), Instant::now());
+        assert_eq!(reading.followed, 1, "{:?}", reading.step);
+
+        let mut plain = reply("www.example.com", RecordType::ANY, Rcode::NOERROR, true);
+        plain
+            .answers
+            .push(cname("www.example.com", "cdn.example.net"));
+        let reading = Step::read(&plain, asked(RecordType::ANY), Instant::now());
+        assert_eq!(reading.followed, 0, "a CNAME is the answer to ANY");
+
+        // A name outside the DNAME's subtree aliases a name inside it, and that name overflows.
+        let label = "a".repeat(63);
+        let start = name("start.example.com");
+        let inside = format!("{label}.{label}.{label}.sub.example.com");
+        let target = format!("{label}.example.net");
+        let mut overflow = reply("start.example.com", RecordType::A, Rcode::YXDOMAIN, true);
+        overflow.answers.push(cname("start.example.com", &inside));
+        overflow.answers.push(dname("sub.example.com", &target));
+        let over = Asked {
+            name: &start,
+            qtype: RecordType::A,
+            zone: &zone,
+            query: Query::Whole,
+        };
+        let reading = Step::read(&overflow, over, Instant::now());
+        assert!(
+            matches!(reading.step, Step::TooLong { .. }),
+            "{:?}",
+            reading.step
+        );
+        assert_eq!(
+            reading.followed, 2,
+            "one CNAME and the rewrite that overflowed"
+        );
+    }
+
+    /// A shortened query that meets an overflowing DNAME answers YXDOMAIN, because the client's
+    /// longer name overflows too. And a more specific refusal survives the YXDOMAIN code. Found by
+    /// review.
+    #[test]
+    fn an_overflow_answers_a_shortened_query_and_keeps_a_specific_refusal() {
+        let label = "a".repeat(63);
+        let long = format!("{label}.{label}.{label}.example.com");
+        let target = format!("{label}.example.net");
+        let mut message = reply(&long, RecordType::A, Rcode::YXDOMAIN, true);
+        message.answers.push(dname("example.com", &target));
+
+        let step = read_as(
+            &message,
+            &long,
+            RecordType::A,
+            "example.com",
+            Query::Shortened,
+        );
+        assert!(matches!(step, Step::TooLong { .. }), "{step:?}");
+
+        message.answers.push(cname(&long, "www.example.net"));
+        let step = read(&message, &long, RecordType::A, "example.com");
+        assert_eq!(step, Step::Useless(Useless::BrokenChain));
+    }
+
+    /// A shortened query below a DNAME says so with the DNAME alone. The rewrite of the client's
+    /// name is the walk's, and a CNAME for the shortened name is nobody's answer. Found by review.
+    #[test]
+    fn a_shortened_query_below_a_dname_stops_with_the_dname_alone() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message.answers.push(dname("example.com", "example.net"));
+
+        let step = read_as(
+            &message,
+            "www.example.com",
+            RecordType::A,
+            "example.com",
+            Query::Shortened,
+        );
+
+        assert_eq!(
+            step,
+            Step::StopShortening(Intermediate::Records(vec![dname(
+                "example.com",
+                "example.net"
+            )]))
+        );
+    }
+
+    /// A question for the alias under a DNAME is answered with the CNAME the DNAME implies, which
+    /// the server did not have to send.
+    #[test]
+    fn a_cname_question_under_a_dname_is_answered_with_the_implied_alias() {
+        let mut message = reply("www.example.com", RecordType::CNAME, Rcode::NOERROR, true);
+        message.answers.push(dname("example.com", "example.net"));
+
+        let step = read(
+            &message,
+            "www.example.com",
+            RecordType::CNAME,
+            "example.com",
+        );
+
+        assert_eq!(
+            step,
+            Step::Answered {
+                records: vec![
+                    dname("example.com", "example.net"),
+                    cname("www.example.com", "www.example.net"),
+                ]
+            }
+        );
+    }
+
+    /// A DNAME owned above the zone asked is another zone's data, so it rewrites nothing.
+    #[test]
+    fn a_dname_above_the_zone_asked_is_not_read() {
+        let mut message = reply("www.sub.example.com", RecordType::A, Rcode::NOERROR, true);
+        message.answers.push(dname("example.com", "example.net"));
+        message.authorities.push(soa("sub.example.com"));
+
+        let step = read(
+            &message,
+            "www.sub.example.com",
+            RecordType::A,
+            "sub.example.com",
+        );
+
+        assert!(
+            matches!(&step, Step::Denied { records, .. } if records.is_empty()),
+            "{step:?}"
+        );
+    }
+
+    /// A DNAME whose payload holds more than a name is a record this reader does not understand.
+    #[test]
+    fn a_dname_with_bytes_after_its_name_is_refused() {
+        let mut wire = Vec::new();
+        name("example.net").write(&mut wire);
+        wire.push(0);
+        let odd = record(
+            "example.com",
+            RData::Unknown(
+                UnknownRdata::new(RecordType::DNAME, &wire)
+                    .expect("a payload this test wrote")
+                    .into_owned(),
+            ),
+        );
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message.answers.push(odd);
+
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+        assert_eq!(step, Step::Useless(Useless::BrokenChain));
     }
 
     // The denial.
@@ -1355,7 +1882,7 @@ mod tests {
             query: Query::Whole,
         };
 
-        let delegation = referred(Step::read(&message, asked, now));
+        let delegation = referred(Step::read(&message, asked, now).step);
 
         assert_eq!(
             delegation.servers().expires_at(),

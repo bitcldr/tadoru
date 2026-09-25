@@ -3028,22 +3028,17 @@ fn alias_inside<'a>(
 /// The name a DNAME turns `question` into, or `None` where that DNAME does not apply.
 ///
 /// RFC 6672 section 3.4.1 replaces the owner's labels with the target's, so the prefix of the
-/// question is kept and the tail is swapped. It is built in the wire form rather than as text, so no
-/// label needs escaping and unescaping on the way.
+/// question is kept and the tail is swapped. [`Name::rewritten`] holds the arithmetic, and the walk
+/// of the recursive resolver reads the same function.
 ///
 /// `None` where the DNAME does not own the question, where the question is the owner itself, because
 /// a DNAME does not rewrite its own owner, and where the result is too long to be a name. A client
 /// cannot use that last one either (RFC 6672 section 2.2 makes it YXDOMAIN).
 fn rewritten_by(question: &Name<'_>, owner: &Name<'_>, target: &Name<'_>) -> Option<Name<'static>> {
-    if question == owner || !question.is_subdomain_of(owner) {
-        return None;
+    match question.rewritten(owner, target) {
+        dns_proto::Rewrite::Into(name) => Some(name),
+        dns_proto::Rewrite::NotBelow | dns_proto::Rewrite::TooLong => None,
     }
-    let mut asked = Vec::new();
-    question.write(&mut asked);
-    let kept = asked.len().checked_sub(owner.wire_len())?;
-    let mut out = asked.get(..kept)?.to_vec();
-    target.write(&mut out);
-    Name::parse(&out, 0).ok().map(|(name, _)| name.into_owned())
 }
 
 /// The name a DNAME rewrites into, read out of its payload.

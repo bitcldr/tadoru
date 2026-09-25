@@ -57,8 +57,9 @@ RFC 1034 section 4.3.2 gives four steps. This file follows them in the same orde
 3. Send the question to those servers until one replies.
 4. Read the reply and act on what it is.
 
-Step 4 has five outcomes. An answer ends the walk. A denial ends it as well. It is an answer of its own kind,
-because it needs a lifetime and a proof that an answer does not.
+Step 4 has six outcomes. An answer ends the walk. A denial ends it as well. It is an answer of its own kind,
+because it needs a lifetime and a proof that an answer does not. A DNAME that rewrites the name
+past 255 octets ends it with YXDOMAIN.
 A referral replaces the server set and sends the walk back to step 3, one zone deeper. An
 alias restarts the algorithm at another name and keeps the records already collected.
 Anything else says nothing about the name, so the next server in the set gets the
@@ -218,11 +219,12 @@ it (RFC 1034 section 4.3.2 step 4a).
 
 A DNAME ([redirection for a subtree](https://datatracker.ietf.org/doc/html/rfc6672))
 rewrites the effective name. Three rules come with it. The rewrite applies to a name
-strictly below the DNAME owner and never to the owner itself (RFC 6672 section 2.2). The
+strictly below the DNAME owner and never to the owner itself (RFC 6672 section 2.3). The
 result can pass 255 octets, and then the answer is YXDOMAIN rather than a longer name
-(section 3.4.1). The DNAME record stays in the answer. The CNAME beside
-it stays as well. Where the server sent none, this server makes it, because a client that
-does not know DNAME needs it (RFC 6672 section 3.4.1).
+(section 2.2). The DNAME record stays in the answer. The CNAME beside
+it stays as well. Where the server sent none, this server makes it, because a recursive
+server synthesizes it for its clients (RFC 6672 section 3.4). The CNAME it makes carries the
+DNAME's time to live (section 3.1).
 
 Both kinds of alias spend from one restart count. A chain that alternates between them is
 still one chain.
@@ -299,6 +301,9 @@ pub enum Step {
     /// question. Only a shortened query gets this (`03-qname-minimization.md`),
     /// and it carries what the reply said, which the walk stores.
     StopShortening(Intermediate),
+    /// A DNAME rewrites the name past 255 octets. The walk answers YXDOMAIN, with the
+    /// DNAME and the aliases that led to it (RFC 6672 section 2.2).
+    TooLong { records: Vec<Record<'static>> },
     /// This server said nothing about the name. Ask the next one.
     Useless(Useless),
 }
@@ -358,10 +363,32 @@ It stops at 12 aliases, which is the walk's own bound on alias restarts. The wal
 aliases the reader collects against that bound. Two aliases of one name with two targets,
 or a chain that comes back to a name, is `Useless::BrokenChain` rather than a guess.
 
-A DNAME is read in one case only, until the DNAME task below lands. Where the server sent the
-synthesized CNAME, the walk follows that alias and the DNAME changes nothing. Where it sent a
-bare DNAME over the name, the reader answers `Useless::Rewritten`. Reading that reply as a
-NODATA denies a name that exists, and asking another server is the safe reading.
+A DNAME is read before a CNAME at each name of the chain, because a name below a DNAME exists
+only through it. The reader rewrites the name with `Name::rewritten`, which `dns-proto` holds so
+that the pipeline's answer scrub reads the same arithmetic. It puts the DNAME and the CNAME it
+implies in the answer, and it makes that CNAME where the server sent none. A CNAME the server
+sent has to be the one the DNAME implies, and a reply where the two disagree is
+`Useless::BrokenChain`. So is a DNAME whose payload is more than one name. A rewrite past 255
+octets is `Step::TooLong`, which the walk answers as YXDOMAIN with the DNAME in the answer. The
+rewritten name is followed in the same reply where it is inside the zone asked, and restarted
+from the store where it is not. A DNAME and its CNAME spend one alias of the bound, so a chain
+that alternates between the two kinds is still one chain. `Step::read` answers with a `Reading`,
+which holds the step and the count of aliases it followed, and the walk charges that count. The
+first version counted CNAME records afterwards. That missed an ANY question led through a DNAME,
+and a rewrite that overflowed, because neither leaves a CNAME to count. Review found it.
+
+The type does not stop a DNAME, because a server substitutes the name before it looks for the
+type (RFC 6672 section 3.2). So an ANY question follows a DNAME, although it stops at a CNAME. A
+CNAME question stops at the CNAME the DNAME implies, because that is what it asks for. A reply
+with the YXDOMAIN code is an answer only beside a DNAME that overflows, and a failure otherwise.
+The names a chain passed through are the owners of its CNAME records, and a DNAME's owner is not
+one of them. Review found each of these.
+
+The first version of the reader answered a bare DNAME with `Useless::Rewritten`, because reading
+it as NODATA denies a name that exists. That variant is gone. A DNAME in a reply to a shortened
+query answers `StopShortening` with the DNAME alone, and `03-qname-minimization.md` owns
+the restart that follows. A DNAME that overflows answers YXDOMAIN for a shortened query as well,
+because the client's longer name overflows too.
 
 A name server whose own name is an alias is dropped where the reply itself shows the alias.
 The rest of that rule belongs to the address lookup below, because that lookup is where the
@@ -846,13 +873,11 @@ apex, one for the NS set, and one per glue set that survives the rules.
       and per-entry counts landed with `delegations.rs`.
 - [x] The interim rule for which address to ask for, in one place, so
       `09-outbound-network.md` replaces it rather than hunting for it.
-- [ ] Alias restarts that keep the records already collected, for CNAME and DNAME together
-      on one count. The CNAME half and the count landed with `iterate.rs`, and the DNAME half
-      lands with the task below.
-- [ ] DNAME rewriting: strictly below the owner, YXDOMAIN where the result passes 255
-      octets, and the synthesized CNAME kept in the answer. It replaces
-      `Useless::Rewritten` in the reader with a restart, and it keeps the DNAME record beside
-      the synthesized CNAME, which the reader drops today.
+- [x] Alias restarts that keep the records already collected, for CNAME and DNAME together
+      on one count.
+- [x] DNAME rewriting: strictly below the owner, YXDOMAIN where the result passes 255
+      octets, and the synthesized CNAME kept in the answer beside the DNAME. It replaced
+      `Useless::Rewritten` in the reader with a restart.
 - [x] Address lookups for a name server outside the child zone, with the cycle set and the
       shared query count. A lookup that meets an alias drops that server (RFC 2181 section
       10.3), which is the half of that rule the reader cannot see.

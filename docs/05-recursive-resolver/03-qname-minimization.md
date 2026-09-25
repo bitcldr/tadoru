@@ -345,9 +345,10 @@ That pair is what an operator reports to whoever runs that zone.
       step 1, a DNAME to a restart, any other NOERROR to the real question, NXDOMAIN to an
       answer.
 - [x] Feature 01's reader taking which kind of query it is reading, and answering
-      `StopShortening` for a CNAME or a positive answer at a shortened name. A DNAME still
-      restarts, because it rewrites the client's name too. Until feature 01's DNAME task
-      lands, a bare DNAME answers `Useless::Rewritten` for both kinds of query.
+      `StopShortening` for a CNAME or a positive answer at a shortened name. A DNAME at a
+      shortened name answers `StopShortening` as well, with the DNAME alone.
+      The DNAME rewrites the client's name too, so the walk restarts from it, and the step 6
+      task below owns that restart.
 - [x] Every rule that matches a reply reading the name that went out, which is the outbound
       name for a shortened query, including the name a denial is about.
 - [ ] The child stopping one label short for a parent-side type, and the real DS question

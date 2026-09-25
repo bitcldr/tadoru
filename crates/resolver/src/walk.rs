@@ -149,8 +149,9 @@ impl Walk {
         }
     }
 
-    /// Charge the aliases a reply led through. The reader follows a chain inside one reply, and
-    /// those aliases spend from the same count as a restart does.
+    /// Charge the aliases a reply led through, which is the count [`crate::step::Reading`] carries.
+    /// The reader follows a chain inside one reply, and those aliases spend from the same count as
+    /// a restart does.
     pub fn follow(&mut self, aliases: usize) -> Result<(), Bound> {
         let aliases = u32::try_from(aliases).unwrap_or(u32::MAX);
         self.spent.aliases = self.spent.aliases.saturating_add(aliases);
@@ -224,30 +225,18 @@ impl Collected {
 
     /// Whether the chain collected so far already passed through `name`. A restart at such a name
     /// is a loop across zones, which no bound needs to wait for.
+    ///
+    /// The names passed through are the owners of the CNAME records. A DNAME's owner is not one of
+    /// them, because a DNAME does not rewrite its owner. Found by review.
     pub(crate) fn passed(&self, name: &Name<'_>) -> bool {
-        self.0.iter().any(|record| record.name == *name)
+        self.0
+            .iter()
+            .any(|record| record.record_type() == RecordType::CNAME && record.name == *name)
     }
 
     pub(crate) fn into_records(self) -> Vec<Record<'static>> {
         self.0
     }
-}
-
-/// How many aliases the reader followed to reach `records`, which is what they charge against
-/// [`Limits::aliases`].
-///
-/// A question for a CNAME record, or for every type, is answered with the alias rather than led
-/// through it (RFC 1034 section 4.3.2 step 3a). So its CNAME records are the answer, and they
-/// charge nothing. Counting them spent the bound on a restart that never happened. Found by
-/// review.
-pub(crate) fn aliases_in(records: &[Record<'_>], qtype: RecordType) -> usize {
-    if qtype == RecordType::CNAME || qtype == RecordType::ANY {
-        return 0;
-    }
-    records
-        .iter()
-        .filter(|record| record.record_type() == RecordType::CNAME)
-        .count()
 }
 
 #[cfg(test)]
@@ -307,21 +296,6 @@ mod tests {
             4,
             "the charge is what the exchange sent"
         );
-    }
-
-    /// A CNAME question is answered with the alias, so its answer charges nothing.
-    #[test]
-    fn an_alias_that_is_the_answer_charges_nothing() {
-        let alias = Record::new(
-            name("www.example.com"),
-            dns_proto::Class::IN,
-            dns_proto::Ttl::new(300).unwrap(),
-            dns_proto::RData::Cname(name("cdn.example.net")),
-        );
-        let records = [alias];
-        assert_eq!(aliases_in(&records, RecordType::A), 1);
-        assert_eq!(aliases_in(&records, RecordType::CNAME), 0);
-        assert_eq!(aliases_in(&records, RecordType::ANY), 0);
     }
 
     #[test]
