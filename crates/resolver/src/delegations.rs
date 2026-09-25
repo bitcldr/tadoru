@@ -42,6 +42,9 @@ pub struct Delegations {
     hasher: RandomState,
     /// The budget it was built with, which is what the caller compares a new setting against.
     bytes: usize,
+    /// The turns of every zone the store does not hold, together. Such a zone is rare, and one
+    /// counter for all of them still gives each one explore turns.
+    unheld_turns: AtomicU64,
 }
 
 impl Delegations {
@@ -109,6 +112,7 @@ impl Delegations {
             origin: Instant::now(),
             hasher: RandomState::new(),
             bytes,
+            unheld_turns: AtomicU64::new(0),
         }
     }
 
@@ -239,6 +243,22 @@ impl Delegations {
             .zones
             .get(&apex)
             .is_some_and(|held| held.failed.load(Ordering::Relaxed) > tick)
+    }
+
+    /// The next turn of the choice among the servers of the zone at `apex`.
+    ///
+    /// A zone the store does not hold shares one counter with every other such zone. The walk
+    /// reaches one through a referral it could not store. A turn of zero every time pinned such a
+    /// zone to its fastest server, and a slower one that recovered was never asked. Found by
+    /// review.
+    pub fn turn(&self, apex: &Name<'_>) -> u64 {
+        let apex = apex.clone().into_owned();
+        let turns = self
+            .read(&apex)
+            .zones
+            .get(&apex)
+            .map(|held| held.turns.fetch_add(1, Ordering::Relaxed));
+        turns.unwrap_or_else(|| self.unheld_turns.fetch_add(1, Ordering::Relaxed))
     }
 
     /// Whether the store takes `delegation` on its counts, which the walk asks before it follows a
@@ -374,6 +394,10 @@ struct Held {
     /// Zero where nothing failed. Atomic, because the walk records a failure without the write
     /// lock.
     failed: AtomicU64,
+    /// How many times the walk chose among this zone's servers, wrapping. It decides which turns
+    /// explore a slower server (`05-ns-selection.md`). One counter per zone rather than one for
+    /// the store, so one busy zone cannot spend the explore turns of a quiet one.
+    turns: AtomicU64,
 }
 
 impl Shard {
@@ -466,6 +490,7 @@ impl Shard {
                         used: AtomicU64::new(tick),
                         uses: AtomicU32::new(0),
                         failed: AtomicU64::new(0),
+                        turns: AtomicU64::new(0),
                     },
                 );
                 self.bytes += bytes;
@@ -1454,6 +1479,24 @@ mod tests {
 
         assert!(!put(&store, dead, now));
         assert!(store.is_empty());
+    }
+
+    /// Each zone counts its own turns, so a hundred choices in one zone leave the explore turns of
+    /// another where they were (`05-ns-selection.md`). The zones the store does not hold share one
+    /// counter, so each still gets turns past zero.
+    #[test]
+    fn two_zones_do_not_share_their_turns() {
+        let store = Delegations::default();
+        let now = Instant::now();
+        assert!(put(&store, inside("example.com", now), now));
+        assert!(put(&store, inside("example.org", now), now));
+        for turn in 0..100 {
+            assert_eq!(store.turn(&name("example.com")), turn);
+        }
+        assert_eq!(store.turn(&name("example.org")), 0);
+        assert_eq!(store.turn(&name("example.net")), 0);
+        assert_eq!(store.turn(&name("example.net")), 1);
+        assert_eq!(store.turn(&name("example.edu")), 2);
     }
 
     /// A failed zone stays failed until the moment given, and only the zone named.

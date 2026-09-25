@@ -340,21 +340,71 @@ refused rather than quietly raised. `manual/configuration.md` gains both rows, a
 `manual/troubleshooting.md` gains the lame answer, because an operator who owns the zone is
 the person who can fix it.
 
+### What was built
+
+The table is `ServerHealth` in `selection.rs`, and `Iteration` holds it. It keeps the smoothed
+time of each address, by the arithmetic of `UpstreamHealth`: the same `blend`, and the same 90
+in a hundred. It holds 16384 addresses at most. A full table drops every address with no sample
+for an hour, and where none is that old, the older half. Review found the first version taking
+the first eight entries of the map, which are the same eight each time. One lock covers the
+table. The walk takes it twice for each server it asks,
+and each hold is a few map operations beside a round trip. A reload carries the table, because
+the speed of a machine does not change with a setting.
+
+The counter that decides the explore turns is on the store's entry for the zone, through
+`Delegations::turn`. The walk reads a `Delegation` as a copy, so a counter on the copy counts
+nothing. The zones the store does not hold share one counter. Review found the first version
+giving them turn zero every time, which pinned such a zone to its fastest server.
+
+`order` answers the servers rather than the addresses. Each server comes with its addresses in
+order, because the walk resolves a server with no address by its name. Such a server goes last,
+because asking it costs a lookup first. The design did not say where it goes.
+
+A name with no sample leads across names too, and the turn rotates among such names. The design
+said that only inside a name. Without it, the first name to be measured leads every turn but the
+explore ones, and the other names wait for their first sample. The names are sorted before the
+choice, so the arrival order of the NS set is not read even between equals.
+
+The walk records a sample after each exchange of `ask`. A useful reply, in the sense of RFC
+9520 section 2, is the time it took. Everything else that came back is a sample at the timeout,
+because it is worth what silence is worth. That covers SERVFAIL, REFUSED, a lame reply, a reply
+that did not parse, and a reply in another case. A wait that ran to the timeout is one too, and
+so is a socket error such as a refused connection. A wait the deadline cut short records nothing.
+
+Review found two holes in the first version. It timed a SERVFAIL like an answer, so a server
+that fails at once was the fastest and led nine turns in ten. It also skipped a reply in another
+case, so a server that rewrites the case stayed unmeasured and led every choice.
+
+Priming records nothing yet, and neither does the exchange after a case mismatch. The root's
+servers get their samples from the walk, which asks the root like any other zone.
+
+A dead server of a zone with a live one leads the ten explore turns in a hundred, and each costs
+a timeout. That is the explore share working as designed. The cooldown task below is what stops
+it: three resolutions of nothing but timeouts, and the address is skipped for a minute.
+
+So RFC 4697 is `partial` in the index. The choice of section 2.11.1 landed. The lame table of
+section 2.2.1 and the throttle that sections 2.4.1 and 2.5.1 ask for did not.
+
 ## Tasks
 
 - [ ] The health table: keyed by address, bounded, holding the smoothed time, the timeouts in a
       row with their timestamp, and the two fields `04-case-randomization.md` needs, which are a
       strike count with a window and the mark with its expiry. One more field belongs to
       `08-ecs.md`: whether that address answered a query with an EDNS Client Subnet option, with
-      its own expiry of a day.
-- [ ] The smoothing and the weighted choice taken from `UpstreamHealth`, with the same
+      its own expiry of a day. The table, its bound and the smoothed time landed. The timeouts
+      in a row come with the cooldown task below. The case fields come with `CaseMarks`.
+- [x] The smoothing and the weighted choice taken from `UpstreamHealth`, with the same
       constants and the reasoning cited rather than repeated. The counter that decides the share
       lives on the delegation, so one busy zone cannot spend a quiet zone's explore turns.
-- [ ] `order`, choosing a name server name first and an address of it second, so a name with
+- [x] `order`, choosing a name server name first and an address of it second, so a name with
       four addresses does not outweigh a name with one.
-- [ ] An address with no sample first inside its own name, and the fastest name 90 times in a
+- [ ] A name with no address known taking part in the explore turns. Today it goes last and is
+      looked up only where every server with an address failed, so a zone whose servers inside it
+      answer never measures the ones outside it. A lookup is a walk of its own, so a name whose
+      lookup fails needs its own cooldown first. Found by review.
+- [x] An address with no sample first inside its own name, and the fastest name 90 times in a
       hundred across names.
-- [ ] A timeout recorded as a sample at the timeout, so a silent address sinks by the same
+- [x] A timeout recorded as a sample at the timeout, so a silent address sinks by the same
       arithmetic as a slow one.
 - [ ] The `Lame` table: bounded, keyed by the zone and the address, thirty minutes by default,
       and never inherited by a child zone. The class is IN by construction rather than a field.
