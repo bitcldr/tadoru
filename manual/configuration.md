@@ -110,6 +110,11 @@ once, 10 by default. The subnet gets eight times each. Past either one, the serv
 questions the cache cannot answer, the same way, and still answers the ones it can. Many
 clients asking one name at once cost one resolution between them.
 
+A lookup can also fail because it spent the work this server allows one question, or ran out
+of time. Such a failure says nothing about the name, so it is not remembered for other clients.
+The subnet that asked gets SERVFAIL for that same name and type for one second instead, without
+a new lookup.
+
 Each client's minute starts at its first query. The count survives a change to the
 configuration. A client outside `allow_recursion` is not counted, because it gets REFUSED for
 every name this server does not hold anyway.

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use ariadne_core::RateLimits;
+use dns_proto::{Name, Question, RecordType};
 
 /// How long one window lasts. Each key's window starts at its own first query, so windows are
 /// not aligned and a flood cannot time itself to a shared boundary.
@@ -589,6 +590,117 @@ fn mix(draw: u64) -> u64 {
     state
 }
 
+/// How long a costly failure keeps its client's prefix from walking the same name again. One
+/// second is the floor RFC 9520 section 3.2 sets for a failure entry.
+pub const SUPPRESSION: Duration = Duration::from_secs(1);
+
+/// The most failures the suppression table holds. A flood of distinct failing names in one second
+/// fills it, and then the entry closest to its end goes.
+const MOST_SUPPRESSED: usize = 4096;
+
+/// The names whose resolution failed at a cost a moment ago, per client prefix.
+///
+/// A failure this server caused is not cached, because it says nothing about the name. So a client
+/// asking one name that spends the walk's budget each time walks again each time, and a rate limit
+/// catches the hundredth of those and not the second. This holds one such failure for one second,
+/// for the prefix that asked: the name is denied to nobody else. The scope is the prefix rather
+/// than the address, so a client with a whole `/64` cannot walk the same failing name once per
+/// address (`05-recursive-resolver/07-rate-limiting.md`).
+#[derive(Debug, Default)]
+pub struct Suppressed {
+    held: Mutex<HashMap<(IpAddr, Name<'static>, RecordType), Hold>>,
+}
+
+/// One held failure.
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    until: Instant,
+    /// When a query last met it, which is what eviction reads.
+    used: Instant,
+}
+
+impl Suppressed {
+    /// Hold the failure of `question` for `client`'s prefix until [`SUPPRESSION`] from `now`.
+    pub fn hold(&self, client: IpAddr, question: &Question<'_>, now: Instant) {
+        let mut held = lock_held(&self.held);
+        let key = (
+            prefix_of(client),
+            question.name.clone().into_owned(),
+            question.qtype,
+        );
+        if held.len() >= MOST_SUPPRESSED && !held.contains_key(&key) {
+            forget_held(&mut held, now);
+        }
+        held.insert(
+            key,
+            Hold {
+                until: now + SUPPRESSION,
+                used: now,
+            },
+        );
+    }
+
+    /// Whether `client`'s prefix is held off `question` at `now`.
+    pub fn holds(&self, client: IpAddr, question: &Question<'_>, now: Instant) -> bool {
+        let key = (
+            prefix_of(client),
+            question.name.clone().into_owned(),
+            question.qtype,
+        );
+        let mut held = lock_held(&self.held);
+        let Some(hold) = held.get_mut(&key) else {
+            return false;
+        };
+        hold.used = now;
+        hold.until > now
+    }
+
+    pub fn len(&self) -> usize {
+        lock_held(&self.held).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Make room in a full suppression table: every hold that ended, and where none did, the least
+/// recently used half. Half at once, so a flood of new failures pays one pass for thousands of
+/// entries rather than one for each. The first version scanned the table for every new entry and
+/// took the one closest to its end, however often it was met. Found by review.
+fn forget_held(held: &mut HashMap<(IpAddr, Name<'static>, RecordType), Hold>, now: Instant) {
+    held.retain(|_, hold| hold.until > now);
+    if held.len() < MOST_SUPPRESSED {
+        return;
+    }
+    let mut used: Vec<Instant> = held.values().map(|hold| hold.used).collect();
+    let middle = used.len() / 2;
+    used.select_nth_unstable(middle);
+    let cut = used[middle];
+    let mut dropped = 0;
+    held.retain(|_, hold| {
+        let drop = hold.used < cut && dropped < middle;
+        dropped += usize::from(drop);
+        !drop
+    });
+    // Where most entries share one time of use, the strict test above drops too few, so the rest
+    // of the half goes by that time too.
+    if held.len() >= MOST_SUPPRESSED {
+        held.retain(|_, hold| {
+            let drop = hold.used <= cut && dropped < middle;
+            dropped += usize::from(drop);
+            !drop
+        });
+    }
+}
+
+fn lock_held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(held) => held,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -915,6 +1027,67 @@ mod tests {
         );
         spend.release();
         assert!(spend.evictable(budget, now + WINDOW));
+    }
+
+    fn question(text: &str) -> Question<'static> {
+        Question {
+            name: Name::from_text(text).unwrap(),
+            qtype: RecordType::A,
+            qclass: dns_proto::Class::IN,
+        }
+    }
+
+    /// A held failure lasts one second, for the prefix that asked and nobody else.
+    #[test]
+    fn a_suppression_is_for_one_prefix_and_one_second() {
+        let held = Suppressed::default();
+        let now = Instant::now();
+        let asked = question("slow.example.com");
+        held.hold(ip("192.0.2.1"), &asked, now);
+        assert!(
+            held.holds(ip("192.0.2.200"), &asked, now),
+            "the whole prefix"
+        );
+        assert!(
+            !held.holds(ip("198.51.100.1"), &asked, now),
+            "another prefix"
+        );
+        assert!(!held.holds(ip("192.0.2.1"), &question("other.example.com"), now));
+        let mut other_type = asked.clone();
+        other_type.qtype = RecordType::AAAA;
+        assert!(!held.holds(ip("192.0.2.1"), &other_type, now));
+        assert!(!held.holds(ip("192.0.2.1"), &asked, now + SUPPRESSION));
+    }
+
+    #[test]
+    fn the_suppression_table_is_bounded() {
+        let held = Suppressed::default();
+        let now = Instant::now();
+        for index in 0..(MOST_SUPPRESSED as u32 * 3) {
+            let client = IpAddr::V4(Ipv4Addr::from(index << 8));
+            held.hold(client, &question("slow.example.com"), now);
+            assert!(held.len() <= MOST_SUPPRESSED);
+        }
+    }
+
+    /// A full table drops the least recently met holds, so a hold that queries keep meeting stays
+    /// for its second. Found by review.
+    #[test]
+    fn a_full_suppression_table_keeps_the_hold_in_use() {
+        let held = Suppressed::default();
+        let now = Instant::now();
+        let asked = question("slow.example.com");
+        let busy = ip("203.0.113.1");
+        held.hold(busy, &asked, now);
+        for index in 1..MOST_SUPPRESSED as u32 {
+            let client = IpAddr::V4(Ipv4Addr::from(index << 8));
+            held.hold(client, &asked, now);
+        }
+        let later = now + Duration::from_millis(100);
+        assert!(held.holds(busy, &asked, later));
+        held.hold(ip("198.51.100.1"), &asked, later);
+        assert!(held.len() <= MOST_SUPPRESSED / 2 + 1, "half went at once");
+        assert!(held.holds(busy, &asked, later), "the hold in use stayed");
     }
 
     /// An odd limit rounds half up, so one query of three leaves an entry evictable.
