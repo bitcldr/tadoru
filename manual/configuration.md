@@ -28,6 +28,7 @@ because every setting in it is about this machine's own network.
 | `metrics_listen` | `"127.0.0.1:9153"`   | One address | Where Prometheus reads, or an empty string for off             |
 | `api_listen`     | `""`                 | One address | Refused today, whatever it says. The API keeps to its socket   |
 | `udp_workers`    | `0`                  | 0 to 256    | UDP workers, each with its own socket. Zero means one per core |
+| `exclude_ports`  | `[]`                 | Ports and ranges | Source ports no query goes out from, such as a port a VPN uses |
 
 An entry is an IP address, with a port after it or left out to default to 5300. Six
 kinds of entry are refused, each for its own reason. A name needs the resolver this file
@@ -94,6 +95,7 @@ it is about one machine.
 | `forwarders`             | `[]`       | Addresses           | Where to send a question this server cannot answer                         |
 | `resolution`             | `"forward"` | `forward` or `recurse` | Hand a question to `forwarders`, or walk from the root to the zone that holds it |
 | `root_hints`             | The published list | Up to 64 addresses | The addresses the recursive mode asks for the root's servers           |
+| `case_randomization`     | `true`     | On or off           | Whether each outgoing query writes its name in a random mixture of case    |
 | `qname_minimization`     | `"relaxed"` | `relaxed`, `strict` or `off` | How much of a name the recursive mode tells each server on the way down |
 | `delegation_bytes`       | `8388608`  | 524288 or more      | How much memory the recursive mode's store of zone cuts accounts for      |
 | `resolution_deadline_ms` | `3000`     | 100 to 10000 ms     | How long one resolution takes at most, across every attempt                |

@@ -11,17 +11,19 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use dns_proto::{Edns, Message, MessageKind, Opcode, Question, Rcode, RecordType};
+use dns_proto::{Edns, Message, Name, Question, Rcode, RecordType};
 use metrics::counter;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::Instant;
 
+use crate::case::{CaseMarks, Read, randomise_case, read_reply};
 use crate::error::UpstreamError;
+use crate::ports::{PortSet, TRIES};
 use crate::request::{Recursion, Request, Sending};
 use crate::telemetry::{
-    EDNS_FALLBACKS, TCP_FALLBACKS, UPSTREAM_ANSWERS, UPSTREAM_FAILURES, UPSTREAM_MISMATCHES,
-    UPSTREAM_QUERIES,
+    CASE_MISMATCHES, EDNS_FALLBACKS, TCP_FALLBACKS, UNRANDOMISED_RETRIES, UPSTREAM_ANSWERS,
+    UPSTREAM_FAILURES, UPSTREAM_MISMATCHES, UPSTREAM_QUERIES,
 };
 use crate::upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
 
@@ -135,6 +137,29 @@ pub struct UpstreamClient {
     /// EDNS.
     edns: bool,
     sockets: std::sync::Arc<SocketBudget>,
+    /// The servers known not to copy the case of the question, where the case is randomised at
+    /// all. `None` sends every name in the case the caller wrote. Shared by every clone, so the
+    /// walk and the forwarding path learn one table (`05-recursive-resolver/04-case-randomization.md`).
+    case: Option<std::sync::Arc<CaseMarks>>,
+    /// The source ports a query socket may take, where an operator excluded some. `None` leaves
+    /// the kernel to pick from its own range.
+    ports: Option<std::sync::Arc<PortSet>>,
+}
+
+/// What an exchange does when a server's reply comes back with the case of the question changed.
+///
+/// A mismatch over UDP proves nothing: an attacker who guessed everything but the case sends one
+/// as easily as a server that rewrites it. The next step tells the two apart, and it costs
+/// queries, so the caller says whether this server is the one to spend them on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnMismatch {
+    /// Ask the same question over TCP, where an off-path attacker cannot inject a reply. Where the
+    /// case changes there too, the server rewrites it, so it is marked and asked once more in the
+    /// case the caller wrote. Three queries at most. A zone's one server, the server a walk
+    /// comes back to where no other answered, and every forwarder get this.
+    Escalate,
+    /// Give this server up for the question, and let the caller ask the next one.
+    MoveOn,
 }
 
 impl Default for UpstreamClient {
@@ -160,7 +185,25 @@ impl UpstreamClient {
                 in_flight: AtomicUsize::new(0),
                 limit: DEFAULT_MAX_SOCKETS,
             }),
+            case: None,
+            ports: None,
         }
+    }
+
+    /// Keep every query socket off the ports `excluded` names (RFC 5452 section 9.2). Where the
+    /// list is empty, the kernel picks as before.
+    pub fn with_excluded_ports(mut self, excluded: &[std::ops::RangeInclusive<u16>]) -> Self {
+        self.ports = PortSet::excluding(excluded).map(std::sync::Arc::new);
+        self
+    }
+
+    /// Write the name of every query in a random mixture of case, and refuse a reply whose
+    /// question comes back in another one (draft-vixie-dnsext-dns0x20). Off where `on` is false.
+    ///
+    /// A new table of marks, so this belongs at construction, the same as the socket budget.
+    pub fn with_case_randomisation(mut self, on: bool) -> Self {
+        self.case = on.then(|| std::sync::Arc::new(CaseMarks::default()));
+        self
     }
 
     /// How many query sockets this client and its clones may hold at once.
@@ -258,6 +301,7 @@ impl UpstreamClient {
                 address,
                 deadline,
                 Recursion::Desired,
+                OnMismatch::Escalate,
             )
             .await;
 
@@ -306,15 +350,45 @@ impl UpstreamClient {
         address: &UpstreamAddress,
         deadline: Instant,
         recursion: Recursion,
+        on_mismatch: OnMismatch,
     ) -> Exchange {
         let sending = Sending {
             payload_size: self.payload_size,
             edns: self.edns,
             recursion,
         };
+        let target = address.socket;
+        let randomise = self
+            .case
+            .as_ref()
+            .is_some_and(|marks| marks.randomises(target, std::time::Instant::now()));
         let spent = self
-            .attempt(request, protocol, address, deadline, sending)
+            .attempt(request, protocol, address, deadline, sending, randomise)
             .await;
+
+        // A reply in another case. A mismatch over a stream marks the server, because only the
+        // server can have written that. Then either the next server gets the question, or this
+        // one walks the sequence the draft allows: over TCP with a fresh case, and then in the
+        // caller's case. The mark is what keeps a server that rewrites the case from costing three
+        // queries every time.
+        if let (Err(UpstreamError::CaseMismatch { stream, .. }), Some(marks)) =
+            (&spent.reply, &self.case)
+        {
+            let stream = *stream;
+            self.noticed(marks, request, target, stream);
+            if on_mismatch == OnMismatch::MoveOn {
+                return spent;
+            }
+            // The case sequence spent up to three, and the retry without an OPT record below would
+            // pass the four one exchange may charge.
+            let rest = self
+                .settle(request, address, deadline, sending, marks, stream)
+                .await;
+            return Exchange {
+                queries: spent.queries + rest.queries,
+                reply: rest.reply,
+            };
+        }
 
         // An upstream that does not understand EDNS answers FORMERR or NOTIMP
         // (RFC 6891 section 6.2.2). One retry without an OPT record tells the
@@ -332,13 +406,152 @@ impl UpstreamClient {
                 edns: false,
                 ..sending
             };
-            let retry = self
-                .attempt(request, protocol, address, deadline, plain)
+            let mut retry = self
+                .attempt(request, protocol, address, deadline, plain, randomise)
                 .await;
+            // A server that refuses the OPT record and rewrites the case. Its sequence runs without
+            // the OPT record, which is two queries more, so the exchange still charges four at
+            // most. Without it such a server never reached TCP, so it was never marked, and it
+            // failed every time. Found by review.
+            if let (Err(UpstreamError::CaseMismatch { stream, .. }), Some(marks)) =
+                (&retry.reply, &self.case)
+            {
+                let stream = *stream;
+                self.noticed(marks, request, target, stream);
+                if on_mismatch == OnMismatch::Escalate {
+                    let rest = self
+                        .settle(request, address, deadline, plain, marks, stream)
+                        .await;
+                    retry = Exchange {
+                        queries: retry.queries + rest.queries,
+                        reply: rest.reply,
+                    };
+                }
+            }
             return Exchange {
                 queries: spent.queries + retry.queries,
                 reply: retry.reply,
             };
+        }
+        spent
+    }
+
+    /// Ask `address` the rest of the case sequence, for a server that replied to a randomised
+    /// query in another case and was moved on from.
+    ///
+    /// The walk moves on from a server of a zone with several, and comes back here where no other
+    /// server answered. The datagram that mismatched is already spent, so this starts at TCP, and
+    /// the address costs three queries in all. Found by review: the first version escalated on
+    /// the last server listed, so a silent last server left the zone unresolvable.
+    pub async fn exchange_after_mismatch(
+        &self,
+        request: &Request<'_>,
+        address: &UpstreamAddress,
+        deadline: Instant,
+        recursion: Recursion,
+    ) -> Exchange {
+        let sending = Sending {
+            payload_size: self.payload_size,
+            edns: self.edns,
+            recursion,
+        };
+        match &self.case {
+            Some(marks) => {
+                self.settle(request, address, deadline, sending, marks, false)
+                    .await
+            }
+            // Nothing is randomised, so nothing mismatched. One plain query is what is left.
+            None => {
+                self.attempt(
+                    request,
+                    UpstreamProtocol::Tcp,
+                    address,
+                    deadline,
+                    sending,
+                    false,
+                )
+                .await
+            }
+        }
+    }
+
+    /// Count a reply in another case, and mark its server where the reply came over a stream.
+    fn noticed(&self, marks: &CaseMarks, request: &Request<'_>, target: SocketAddr, stream: bool) {
+        counter!(CASE_MISMATCHES).increment(1);
+        tracing::warn!(
+            server = %target,
+            name = %request.question.name,
+            over_tcp = stream,
+            "a server's reply changed the case of the question: an attack, or a server or \
+             middlebox that rewrites it"
+        );
+        if stream {
+            marks.mark(target, std::time::Instant::now());
+        }
+    }
+
+    /// The steps of the case sequence after the first mismatch: randomised over TCP where the
+    /// mismatch came over UDP, and then over TCP in the caller's case where the server rewrites
+    /// it. `proven` says the first mismatch came over a stream, which marked the server already.
+    ///
+    /// A mismatch over UDP earns a strike only where the TCP query fails. A clean reply over TCP
+    /// says the datagram was somebody else's, so it earns nothing. A server that answers no TCP
+    /// at all cannot be checked, and that is what a strike is for.
+    async fn settle(
+        &self,
+        request: &Request<'_>,
+        address: &UpstreamAddress,
+        deadline: Instant,
+        sending: Sending,
+        marks: &CaseMarks,
+        proven: bool,
+    ) -> Exchange {
+        let target = address.socket;
+        // A server marked already is asked in the caller's case at once.
+        let mut proven = proven || !marks.randomises(target, std::time::Instant::now());
+        let mut spent = Exchange {
+            queries: 0,
+            reply: Err(UpstreamError::CaseMismatch {
+                address: target,
+                stream: proven,
+            }),
+        };
+        if !proven {
+            let stream_try = self
+                .attempt(
+                    request,
+                    UpstreamProtocol::Tcp,
+                    address,
+                    deadline,
+                    sending,
+                    true,
+                )
+                .await;
+            spent.queries += stream_try.queries;
+            match &stream_try.reply {
+                Err(UpstreamError::CaseMismatch { .. }) => {
+                    self.noticed(marks, request, target, true);
+                    proven = true;
+                }
+                Ok(_) => {}
+                Err(_) => marks.strike(target, std::time::Instant::now()),
+            }
+            spent.reply = stream_try.reply;
+        }
+        if proven {
+            counter!(UNRANDOMISED_RETRIES).increment(1);
+            let plain = self
+                .attempt(
+                    request,
+                    UpstreamProtocol::Tcp,
+                    address,
+                    deadline,
+                    sending,
+                    false,
+                )
+                .await;
+            spent.queries += plain.queries;
+            spent.reply = plain.reply;
         }
         spent
     }
@@ -350,10 +563,14 @@ impl UpstreamClient {
         address: &UpstreamAddress,
         deadline: Instant,
         sending: Sending,
+        randomise: bool,
     ) -> Exchange {
         match protocol {
             UpstreamProtocol::Udp => {
-                match self.query_udp(request, address, deadline, sending).await {
+                match self
+                    .query_udp(request, address, deadline, sending, randomise)
+                    .await
+                {
                     Err(error) => Exchange::of(Err(error)),
                     Ok(answer) if !answer.flags.truncated() => Exchange::of(Ok(answer)),
                     // The answer did not fit a datagram (RFC 1035 section 4.2.1).
@@ -365,14 +582,17 @@ impl UpstreamClient {
                         counter!(TCP_FALLBACKS).increment(1);
                         Exchange {
                             queries: 2,
-                            reply: self.query_tcp(request, address, deadline, sending).await,
+                            reply: self
+                                .query_tcp(request, address, deadline, sending, randomise)
+                                .await,
                         }
                     }
                 }
             }
-            UpstreamProtocol::Tcp => {
-                Exchange::of(self.query_tcp(request, address, deadline, sending).await)
-            }
+            UpstreamProtocol::Tcp => Exchange::of(
+                self.query_tcp(request, address, deadline, sending, randomise)
+                    .await,
+            ),
             other => Exchange::refused(UpstreamError::unsupported(other)),
         }
     }
@@ -383,12 +603,13 @@ impl UpstreamClient {
         address: &UpstreamAddress,
         deadline: Instant,
         sending: Sending,
+        randomise: bool,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket;
         let _permit = self.sockets.acquire().ok_or(UpstreamError::NoSocketsLeft {
             limit: self.sockets.limit,
         })?;
-        let socket = bind_ephemeral(target).await?;
+        let socket = bind_ephemeral(target, self.ports.as_deref()).await?;
 
         // Connecting a datagram socket makes the kernel drop anything that did
         // not come from this peer, before it reaches the matching below. That
@@ -400,7 +621,8 @@ impl UpstreamClient {
             .map_err(|source| socket_error(target, source))?;
 
         let id = transaction_id();
-        let query = request.to_query(id, sending);
+        let outbound = outbound_name(request, randomise);
+        let query = with_name(request, &outbound).to_query(id, sending);
         let mut wire = Vec::new();
         query
             .write(&mut wire)
@@ -426,16 +648,18 @@ impl UpstreamClient {
                 () = &mut sleep => return Err(UpstreamError::TimedOut { address: target }),
                 read = socket.recv(&mut buffer) => {
                     let len = read.map_err(|source| socket_error(target, source))?;
-                    let Ok(reply) = Message::parse(&buffer[..len]) else {
-                        // Not a message at all. Keep waiting for one.
-                        counter!(UPSTREAM_MISMATCHES).increment(1);
-                        continue;
-                    };
-                    if !answers(&reply, id, &request.question) {
-                        counter!(UPSTREAM_MISMATCHES).increment(1);
-                        continue;
+                    match read_reply(&mut buffer[..len], id, &request.question, &outbound, randomise) {
+                        Read::Reply(reply) => return Ok(reply),
+                        // Every attribute but the case, which ends this attempt rather than the
+                        // wait for another datagram: the server is what has to change.
+                        Read::CaseMismatch => {
+                            return Err(UpstreamError::CaseMismatch { address: target, stream: false });
+                        }
+                        // Not a message, or not a reply to ours. Keep waiting for one.
+                        Read::NotOurs | Read::Unparsable(_) => {
+                            counter!(UPSTREAM_MISMATCHES).increment(1);
+                        }
                     }
-                    return Ok(reply.into_owned());
                 }
             }
         }
@@ -456,13 +680,15 @@ impl UpstreamClient {
         address: &UpstreamAddress,
         deadline: Instant,
         sending: Sending,
+        randomise: bool,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket;
         let _permit = self.sockets.acquire().ok_or(UpstreamError::NoSocketsLeft {
             limit: self.sockets.limit,
         })?;
         let id = transaction_id();
-        let query = request.to_query(id, sending);
+        let outbound = outbound_name(request, randomise);
+        let query = with_name(request, &outbound).to_query(id, sending);
         let mut body = Vec::new();
         query
             .write(&mut body)
@@ -479,7 +705,7 @@ impl UpstreamClient {
         // connect, at the prefix, or halfway through the body, and a deadline
         // per step would let a slow peer hold us for the sum of them.
         let exchange = async {
-            let mut stream = TcpStream::connect(target).await?;
+            let mut stream = connect(target, self.ports.as_deref()).await?;
 
             // The prefix and the body in one write, so they land in one
             // segment (RFC 7766 section 8 recommends this).
@@ -495,29 +721,39 @@ impl UpstreamClient {
             Ok::<_, std::io::Error>(reply)
         };
 
-        let bytes = match tokio::time::timeout_at(deadline, exchange).await {
+        let mut bytes = match tokio::time::timeout_at(deadline, exchange).await {
             Err(_) => return Err(UpstreamError::TimedOut { address: target }),
             Ok(Err(source)) => return Err(socket_error(target, source)),
             Ok(Ok(bytes)) => bytes,
         };
 
-        let reply = Message::parse(&bytes).map_err(|source| UpstreamError::Unparsable {
-            address: target,
-            source,
-        })?;
-
         // A stream carries one reply from one peer, so a mismatch here is a
         // broken or hostile upstream rather than an injected packet. There is
         // nothing to keep waiting for, so it is an error rather than a discard.
-        if !answers(&reply, id, &request.question) {
-            return Err(UpstreamError::Unparsable {
-                address: target,
-                source: dns_proto::ProtoError::TrailingBytes {
-                    offset: 0,
-                    len: bytes.len(),
-                },
-            });
-        }
+        // The same three-step read as a datagram gets, so a transport without
+        // the case check is not the one an attacker picks.
+        let len = bytes.len();
+        let reply = match read_reply(&mut bytes, id, &request.question, &outbound, randomise) {
+            Read::Reply(reply) => reply,
+            Read::CaseMismatch => {
+                return Err(UpstreamError::CaseMismatch {
+                    address: target,
+                    stream: true,
+                });
+            }
+            Read::Unparsable(source) => {
+                return Err(UpstreamError::Unparsable {
+                    address: target,
+                    source,
+                });
+            }
+            Read::NotOurs => {
+                return Err(UpstreamError::Unparsable {
+                    address: target,
+                    source: dns_proto::ProtoError::TrailingBytes { offset: 0, len },
+                });
+            }
+        };
 
         // TC over a stream has no next step. RFC 7766 section 8 says a stream
         // response does not need the bit, because 65535 bytes is the frame
@@ -529,7 +765,7 @@ impl UpstreamClient {
             return Err(UpstreamError::TruncatedOverStream { address: target });
         }
 
-        Ok(reply.into_owned())
+        Ok(reply)
     }
 }
 
@@ -539,14 +775,59 @@ impl UpstreamClient {
 /// port and RFC 5452 section 9.2 asks for queries to be spread over many. It
 /// also means a late reply to a finished query arrives at a closed port instead
 /// of at the matching logic.
-async fn bind_ephemeral(target: SocketAddr) -> Result<UdpSocket, UpstreamError> {
-    let any: SocketAddr = match target {
-        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
-        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+async fn bind_ephemeral(
+    target: SocketAddr,
+    ports: Option<&PortSet>,
+) -> Result<UdpSocket, UpstreamError> {
+    let Some(ports) = ports else {
+        return UdpSocket::bind(unspecified(target, 0))
+            .await
+            .map_err(|source| socket_error(target, source));
     };
-    UdpSocket::bind(any)
-        .await
-        .map_err(|source| socket_error(target, source))
+    // A port already in use answers with an error, and then another is picked, up to eight times.
+    let mut last = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+    for _ in 0..TRIES {
+        let Some(port) = ports.pick(&mut rand::rng()) else {
+            break;
+        };
+        match UdpSocket::bind(unspecified(target, port)).await {
+            Ok(socket) => return Ok(socket),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => last = error,
+            Err(error) => return Err(socket_error(target, error)),
+        }
+    }
+    Err(socket_error(target, last))
+}
+
+/// A stream to `target`, from a port of `ports` where an operator excluded some.
+async fn connect(target: SocketAddr, ports: Option<&PortSet>) -> std::io::Result<TcpStream> {
+    let Some(ports) = ports else {
+        return TcpStream::connect(target).await;
+    };
+    let mut last = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+    for _ in 0..TRIES {
+        let Some(port) = ports.pick(&mut rand::rng()) else {
+            break;
+        };
+        let socket = match target {
+            SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
+            SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
+        };
+        match socket.bind(unspecified(target, port)) {
+            Ok(()) => return socket.connect(target).await,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => last = error,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last)
+}
+
+/// The unspecified address of `target`'s family, with `port`.
+fn unspecified(target: SocketAddr, port: u16) -> SocketAddr {
+    match target {
+        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, port).into(),
+        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, port).into(),
+    }
 }
 
 /// A transaction identifier that an off-path attacker cannot guess.
@@ -564,20 +845,26 @@ fn transaction_id() -> u16 {
     rand::Rng::random(&mut rand::rng())
 }
 
-/// Is this reply an answer to the query we sent?
-///
-/// The rules are RFC 5452 section 9.1, less the two the socket already
-/// enforced: the source address and the destination port, which `connect` gave
-/// us. What is left is the identifier, the question, and the two header fields
-/// that say this is a response to the question we asked.
-fn answers(reply: &Message<'_>, id: u16, question: &Question<'_>) -> bool {
-    reply.id == id
-        && reply.flags.kind() == MessageKind::Response
-        && reply.flags.opcode() == Opcode::QUERY
-        && reply.questions.len() == 1
-        && reply.questions[0].qtype == question.qtype
-        && reply.questions[0].qclass == question.qclass
-        && reply.questions[0].name == question.name
+/// The name a query carries: the caller's, with the case of each letter chosen at random where
+/// `randomise` is set.
+fn outbound_name(request: &Request<'_>, randomise: bool) -> Name<'static> {
+    match randomise {
+        true => randomise_case(&request.question.name, &mut rand::rng()),
+        false => request.question.name.clone().into_owned(),
+    }
+}
+
+/// The same request, carrying `name` in its question.
+fn with_name<'r>(request: &Request<'_>, name: &Name<'r>) -> Request<'r> {
+    Request {
+        question: Question {
+            name: name.clone(),
+            qtype: request.question.qtype,
+            qclass: request.question.qclass,
+        },
+        dnssec_ok: request.dnssec_ok,
+        checking_disabled: request.checking_disabled,
+    }
 }
 
 /// Did the upstream reject the query in the way an EDNS-blind resolver does?
@@ -646,7 +933,7 @@ fn socket_error(address: SocketAddr, source: std::io::Error) -> UpstreamError {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use dns_proto::{Class, Name, RData, Rcode, Record, RecordType, Ttl};
+    use dns_proto::{Class, Name, Opcode, RData, Rcode, Record, RecordType, Ttl};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1205,6 +1492,7 @@ mod tests {
                 address,
                 Instant::now() + Duration::from_secs(2),
                 recursion,
+                OnMismatch::Escalate,
             )
             .await
     }
@@ -1597,5 +1885,33 @@ mod tests {
             "only {} distinct identifiers in 64",
             ids.len()
         );
+    }
+
+    /// A port already in use is retried, and the bind lands on the one left.
+    #[tokio::test]
+    async fn a_port_in_use_is_retried() {
+        let held = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        let taken = held.local_addr().unwrap().port();
+        let other = if taken == u16::MAX {
+            taken - 1
+        } else {
+            taken + 1
+        };
+        let (low, high) = (taken.min(other), taken.max(other));
+        let mut excluded = Vec::new();
+        if low > 1024 {
+            excluded.push(1024..=low - 1);
+        }
+        if high < u16::MAX {
+            excluded.push(high + 1..=u16::MAX);
+        }
+        let ports = PortSet::excluding(&excluded).unwrap();
+        let target: SocketAddr = "192.0.2.53:53".parse().unwrap();
+        for _ in 0..20 {
+            // `other` can be in use by something else on this machine, which is the error path.
+            if let Ok(socket) = bind_ephemeral(target, Some(&ports)).await {
+                assert_eq!(socket.local_addr().unwrap().port(), other);
+            }
+        }
     }
 }

@@ -21,7 +21,7 @@ use dns_proto::{
 use metrics::counter;
 use tokio::time::Instant;
 
-use crate::client::UpstreamClient;
+use crate::client::{OnMismatch, UpstreamClient};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
@@ -658,7 +658,19 @@ impl Iteration {
         // Whether every server was asked, and every one stayed silent for the whole of its timeout.
         // That is the one outcome that says the zone is down rather than this name.
         let mut silence = Silence::new();
-        for server in servers_of(zone) {
+        let servers = servers_of(zone);
+        // A reply in another case moves the walk to the next server, and the sequence that tells an
+        // attacker from a server that rewrites the case runs once, where no server answered: on
+        // the first server that mismatched (`04-case-randomization.md`). A zone with one server
+        // runs it at once. Review found the first version escalating on the last server listed,
+        // so a silent last server left the zone unresolvable.
+        let lone = servers.len() == 1;
+        let on_mismatch = match lone {
+            true => OnMismatch::Escalate,
+            false => OnMismatch::MoveOn,
+        };
+        let mut escalate: Option<SocketAddr> = None;
+        for server in servers {
             let addresses = match server.addresses.is_empty() {
                 true => {
                     self.address_of(walk, zone.apex(), server.name, deadline)
@@ -692,6 +704,7 @@ impl Iteration {
                         &UpstreamAddress::plain(socket),
                         until,
                         Recursion::Clear,
+                        on_mismatch,
                     )
                     .await;
                 match query {
@@ -719,44 +732,26 @@ impl Iteration {
                             // Found by review.
                             UpstreamError::TimedOut { .. } if until < full => silence.heard(),
                             UpstreamError::Unparsable { .. } => silence.heard(),
+                            // The server replied, in another case. It is given up for this
+                            // question, and the next server gets it. The reply counts against
+                            // the refused-reply bound like any reply the rules refuse. Found by
+                            // review.
+                            UpstreamError::CaseMismatch { .. } => {
+                                silence.heard();
+                                if !lone && escalate.is_none() {
+                                    escalate = Some(socket);
+                                }
+                                walk.refuse().map_err(IterationError::Spent)?;
+                                break;
+                            }
                             _ => {}
                         }
                         continue;
                     }
                 };
                 silence.heard();
-                let arrived = std::time::Instant::now();
-                let Reading { step, followed } = Step::read(&reply, asked, arrived);
-                // A zone that answered can name its own servers beside the answer. That set
-                // outranks the parent's referral, so the next name in the zone goes to the servers
-                // the zone itself chose.
-                if matches!(
-                    step,
-                    Step::Answered { .. } | Step::Denied { .. } | Step::Restart { .. }
-                ) && let Some(own) = own_servers(&reply, asked, arrived)
-                {
-                    self.delegations.insert(own, zone.apex(), arrived);
-                }
-                match step {
-                    Step::Referred(child) if follows(&child, &asking.question) => {
-                        return Ok(Step::Referred(child));
-                    }
-                    Step::Referred(child) => {
-                        tracing::debug!(%socket, apex = %child.apex(), "referral refused");
-                    }
-                    Step::Useless(reason) => {
-                        tracing::debug!(%socket, ?reason, "name server said nothing useful");
-                    }
-                    // Only a shortened query gets this, and for one it is an answer.
-                    Step::StopShortening(said) if query == Query::Shortened => {
-                        return Ok(Step::StopShortening(said));
-                    }
-                    Step::StopShortening(_) => {}
-                    // The aliases this reply led through spend from the same bound as a restart.
-                    step => {
-                        walk.follow(followed).map_err(IterationError::Spent)?;
-                        return Ok(step);
-                    }
+                if let Some(step) = self.judge(walk, &reply, asked, zone, asking, query, socket)? {
+                    return Ok(step);
                 }
                 walk.refuse().map_err(IterationError::Spent)?;
                 // The next server rather than the next address of this one. A reply is what the
@@ -768,6 +763,35 @@ impl Iteration {
             match tried {
                 true => silence.asked(),
                 false => silence.missed(),
+            }
+        }
+        // No server answered, and one of them replied in another case. That server gets the rest
+        // of the sequence now: over TCP with a fresh case, and then in the caller's case. Silent
+        // servers after it can spend the deadline first, and then the zone fails as a silent zone
+        // does.
+        if let Some(socket) = escalate {
+            walk.permit().map_err(IterationError::Spent)?;
+            let now = Instant::now();
+            if now < deadline {
+                let exchange = self
+                    .client
+                    .exchange_after_mismatch(
+                        asking,
+                        &UpstreamAddress::plain(socket),
+                        deadline.min(now + self.client.timeout()),
+                        Recursion::Clear,
+                    )
+                    .await;
+                walk.spend(exchange.queries);
+                if let Ok(reply) = exchange.reply {
+                    silence.heard();
+                    if let Some(step) =
+                        self.judge(walk, &reply, asked, zone, asking, query, socket)?
+                    {
+                        return Ok(step);
+                    }
+                    walk.refuse().map_err(IterationError::Spent)?;
+                }
             }
         }
         // Every server was asked and none said anything useful, which is the network's failure.
@@ -791,6 +815,54 @@ impl Iteration {
         Err(IterationError::Unresolvable {
             zone: zone.apex().clone(),
         })
+    }
+
+    /// Read one reply of `zone`'s server at `socket`, and answer with the step the walk takes, or
+    /// `None` where the server said nothing useful and the next one gets the question.
+    #[allow(clippy::too_many_arguments)]
+    fn judge(
+        &self,
+        walk: &mut Walk,
+        reply: &Message<'_>,
+        asked: Asked<'_>,
+        zone: &Delegation,
+        asking: &Request<'_>,
+        query: Query,
+        socket: SocketAddr,
+    ) -> Result<Option<Step>, IterationError> {
+        let arrived = std::time::Instant::now();
+        let Reading { step, followed } = Step::read(reply, asked, arrived);
+        // A zone that answered can name its own servers beside the answer. That set outranks the
+        // parent's referral, so the next name in the zone goes to the servers the zone chose.
+        if matches!(
+            step,
+            Step::Answered { .. } | Step::Denied { .. } | Step::Restart { .. }
+        ) && let Some(own) = own_servers(reply, asked, arrived)
+        {
+            self.delegations.insert(own, zone.apex(), arrived);
+        }
+        match step {
+            Step::Referred(child) if follows(&child, &asking.question) => {
+                return Ok(Some(Step::Referred(child)));
+            }
+            Step::Referred(child) => {
+                tracing::debug!(%socket, apex = %child.apex(), "referral refused");
+            }
+            Step::Useless(reason) => {
+                tracing::debug!(%socket, ?reason, "name server said nothing useful");
+            }
+            // Only a shortened query gets this, and for one it is an answer.
+            Step::StopShortening(said) if query == Query::Shortened => {
+                return Ok(Some(Step::StopShortening(said)));
+            }
+            Step::StopShortening(_) => {}
+            // The aliases this reply led through spend from the same bound as a restart.
+            step => {
+                walk.follow(followed).map_err(IterationError::Spent)?;
+                return Ok(Some(step));
+            }
+        }
+        Ok(None)
     }
 
     /// The addresses of a name server named outside its zone, found by a walk of their own.
@@ -1084,16 +1156,20 @@ mod tests {
     struct FakeServer {
         socket: SocketAddr,
         queries: Arc<AtomicUsize>,
-        task: tokio::task::JoinHandle<()>,
+        tasks: [tokio::task::JoinHandle<()>; 2],
     }
 
     impl FakeServer {
+        /// A server on a loopback port, over UDP and over TCP on the same port, answering both
+        /// from one table.
         async fn serve(table: Box<Table>) -> Self {
+            let table: Arc<Table> = Arc::from(table);
             let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
             let address = socket.local_addr().unwrap();
             let queries = Arc::new(AtomicUsize::new(0));
             let counted = Arc::clone(&queries);
-            let task = tokio::spawn(async move {
+            let datagrams = Arc::clone(&table);
+            let udp = tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 loop {
                     let Ok((len, from)) = socket.recv_from(&mut buffer).await else {
@@ -1103,7 +1179,7 @@ mod tests {
                         continue;
                     };
                     counted.fetch_add(1, Ordering::SeqCst);
-                    let Some(reply) = table(&query) else {
+                    let Some(reply) = datagrams(&query) else {
                         continue;
                     };
                     let mut wire = Vec::new();
@@ -1111,10 +1187,40 @@ mod tests {
                     let _ = socket.send_to(&wire, from).await;
                 }
             });
+            let counted = Arc::clone(&queries);
+            let tcp = match tokio::net::TcpListener::bind(address).await {
+                Ok(listener) => tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    while let Ok((mut stream, _)) = listener.accept().await {
+                        let mut prefix = [0u8; 2];
+                        if stream.read_exact(&mut prefix).await.is_err() {
+                            continue;
+                        }
+                        let mut body = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+                        if stream.read_exact(&mut body).await.is_err() {
+                            continue;
+                        }
+                        let Ok(query) = Message::parse(&body) else {
+                            continue;
+                        };
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        let Some(reply) = table(&query) else {
+                            continue;
+                        };
+                        let mut wire = Vec::new();
+                        reply.write(&mut wire).unwrap();
+                        let mut framed = u16::try_from(wire.len()).unwrap().to_be_bytes().to_vec();
+                        framed.extend_from_slice(&wire);
+                        let _ = stream.write_all(&framed).await;
+                    }
+                }),
+                // Another process holds the port for TCP. The tests that need TCP say so.
+                Err(_) => tokio::spawn(async {}),
+            };
             Self {
                 socket: address,
                 queries,
-                task,
+                tasks: [udp, tcp],
             }
         }
 
@@ -1125,7 +1231,9 @@ mod tests {
 
     impl Drop for FakeServer {
         fn drop(&mut self) {
-            self.task.abort();
+            for task in &self.tasks {
+                task.abort();
+            }
         }
     }
 
@@ -1167,7 +1275,8 @@ mod tests {
 
     fn asked(query: &Message<'_>) -> (String, RecordType) {
         let question = &query.questions[0];
-        let text = question.name.to_string();
+        // Lower case, because a name is one name in any case, and the case tests send a random one.
+        let text = question.name.to_string().to_lowercase();
         (text.trim_end_matches('.').to_owned(), question.qtype)
     }
 
@@ -3193,6 +3302,266 @@ mod tests {
             assert_eq!(
                 *example.1.lock().unwrap(),
                 [(String::from("www.example.com"), RecordType::DS)]
+            );
+        }
+    }
+
+    mod case {
+        use super::*;
+
+        /// A walk whose client writes every name in a random case.
+        fn randomising(namespace: Namespace) -> Namespace {
+            let mut iteration = namespace.iteration;
+            iteration.client = UpstreamClient::new()
+                .with_timeout(Duration::from_millis(300))
+                .with_case_randomisation(true);
+            Namespace { iteration }
+        }
+
+        /// A server that answers from `table` with the question's name lower-cased, which is what
+        /// a server that does not copy the case does.
+        fn lowering(query: &Message<'_>) -> Option<Message<'static>> {
+            let mut message = answer(
+                query,
+                vec![a("www.example.com", Ipv4Addr::new(203, 0, 113, 1))],
+            );
+            let lower = message.questions[0].name.to_string().to_lowercase();
+            message.questions[0].name = name(&lower);
+            Some(message)
+        }
+
+        /// Every query carries a random case, the reply copies it, and the answer comes back in
+        /// the case the caller asked in.
+        #[tokio::test]
+        async fn a_randomised_query_resolves_in_the_callers_case() {
+            let (root, com) = root_and_com().await;
+            let example = example_com().await;
+            let namespace = randomising(Namespace::new(
+                &[(ip(1), &root), (ip(2), &com), (ip(3), &example)],
+                Limits::default(),
+            ));
+
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert!(reply.answers[0].name.eq_exact(&name("www.example.com")));
+        }
+
+        /// A server that lower-cases the question is not believed, and the next server answers.
+        #[tokio::test]
+        async fn a_server_that_rewrites_the_case_is_passed_over() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("ns1.example.com", Some(ip(6))),
+                        ("ns2.example.com", Some(ip(3))),
+                    ],
+                ))
+            }))
+            .await;
+            let rewriting = FakeServer::serve(Box::new(lowering)).await;
+            let example = example_com().await;
+            let namespace = randomising(Namespace::new(
+                &[(ip(1), &root), (ip(6), &rewriting), (ip(3), &example)],
+                Limits::default(),
+            ));
+
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(
+                rewriting.queries(),
+                1,
+                "one datagram, and the next server was asked"
+            );
+        }
+
+        /// A zone with one server that rewrites the case costs three queries: randomised over UDP,
+        /// randomised over TCP, and then in the caller's case. The TCP mismatch marks the server,
+        /// so the next walk asks it in the caller's case at once.
+        #[tokio::test]
+        async fn a_lone_server_that_rewrites_the_case_costs_three_queries_once() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[("ns1.example.com", Some(ip(6)))],
+                ))
+            }))
+            .await;
+            let rewriting = FakeServer::serve(Box::new(lowering)).await;
+            let namespace = randomising(Namespace::new(
+                &[(ip(1), &root), (ip(6), &rewriting)],
+                Limits::default(),
+            ));
+
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(rewriting.queries(), 3);
+
+            let again = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+            assert_eq!(again.rcode(), Rcode::NOERROR);
+            assert_eq!(
+                rewriting.queries(),
+                4,
+                "marked, so one query in the caller's case"
+            );
+        }
+
+        /// A zone whose only reachable server rewrites the case still resolves. The walk moves on
+        /// from it, the other server stays silent, and then the rewriting server gets the whole
+        /// sequence. Found by review: the first version escalated only on the last server listed,
+        /// so a silent last server left the zone unresolvable.
+        #[tokio::test]
+        async fn a_rewriting_server_is_escalated_when_no_other_answers() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("ns1.example.com", Some(ip(6))),
+                        ("ns2.example.com", Some(ip(7))),
+                    ],
+                ))
+            }))
+            .await;
+            let rewriting = FakeServer::serve(Box::new(lowering)).await;
+            let dead = FakeServer::serve(Box::new(|_| None)).await;
+            let namespace = randomising(Namespace::new(
+                &[(ip(1), &root), (ip(6), &rewriting), (ip(7), &dead)],
+                Limits::default(),
+            ));
+
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(dead.queries(), 1);
+            assert_eq!(
+                rewriting.queries(),
+                3,
+                "one datagram in the loop, then a stream, and then the caller's case"
+            );
+        }
+
+        /// A lone server that refuses the OPT record and rewrites the case still resolves. The
+        /// retry without the OPT record mismatches, and the sequence runs without it: four
+        /// queries. Found by review: the first version never took such a server to TCP, so it was
+        /// never marked and failed every time.
+        #[tokio::test]
+        async fn a_server_without_edns_that_rewrites_the_case_resolves() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[("ns1.example.com", Some(ip(6)))],
+                ))
+            }))
+            .await;
+            let old = FakeServer::serve(Box::new(|query| match query.edns.is_some() {
+                true => {
+                    let mut reply = Message::response_to(query, 512).into_owned();
+                    reply.edns = None;
+                    reply.set_rcode(Rcode::FORMERR);
+                    Some(reply)
+                }
+                false => lowering(query),
+            }))
+            .await;
+            let namespace = randomising(Namespace::new(
+                &[(ip(1), &root), (ip(6), &old)],
+                Limits::default(),
+            ));
+
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(old.queries(), 4);
+        }
+
+        /// Every reply in another case counts against the refused-reply bound, so a zone of
+        /// servers that all rewrite the case cannot spend the whole query budget. Found by review.
+        #[tokio::test]
+        async fn a_mismatch_counts_as_a_refused_reply() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("ns1.example.com", Some(ip(6))),
+                        ("ns2.example.com", Some(ip(7))),
+                    ],
+                ))
+            }))
+            .await;
+            let first = FakeServer::serve(Box::new(lowering)).await;
+            let second = FakeServer::serve(Box::new(lowering)).await;
+            let limits = Limits {
+                refused: 1,
+                ..Limits::default()
+            };
+            let namespace = randomising(Namespace::new(
+                &[(ip(1), &root), (ip(6), &first), (ip(7), &second)],
+                limits,
+            ));
+
+            let error = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap_err();
+
+            assert!(
+                matches!(error, IterationError::Spent(Bound::Refused)),
+                "{error:?}"
+            );
+        }
+
+        /// A server that answers nothing keeps its randomisation. A timeout is not a mismatch.
+        #[tokio::test]
+        async fn a_timeout_never_costs_the_case() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[("ns1.example.com", Some(ip(6)))],
+                ))
+            }))
+            .await;
+            let dead = FakeServer::serve(Box::new(|_| None)).await;
+            let namespace = randomising(Namespace::new(
+                &[(ip(1), &root), (ip(6), &dead)],
+                Limits::default(),
+            ));
+
+            let error = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap_err();
+
+            assert!(error.is_network(), "{error:?}");
+            assert_eq!(
+                dead.queries(),
+                1,
+                "one datagram, and no stream or retry for the case"
             );
         }
     }
