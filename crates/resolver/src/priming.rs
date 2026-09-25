@@ -319,6 +319,9 @@ impl Iteration {
         let priming = &self.priming;
         loop {
             if let Some(delegation) = held(self) {
+                if ageing(&delegation, std::time::Instant::now()) {
+                    self.refresh_behind(&delegation);
+                }
                 return Ok(delegation);
             }
             if priming.cooling(std::time::Instant::now()) {
@@ -378,11 +381,86 @@ impl Iteration {
     /// because a root server is not asked to recurse, and DO clear, because there is nothing to
     /// validate with until phase 07.
     async fn prime(&self, walk: &mut Walk, deadline: Deadline) -> Primed {
-        counter!(PRIMINGS).increment(1);
-        let mut hints = self.priming.hints.clone();
+        let hints = self.shuffled(self.priming.hints.clone());
+        self.prime_from(hints, walk, deadline).await
+    }
+
+    /// `addresses` in a random order, unless a test asked for the order given.
+    fn shuffled(&self, mut addresses: Vec<IpAddr>) -> Vec<IpAddr> {
         if self.priming.shuffled {
-            hints.shuffle(&mut rand::rng());
+            addresses.shuffle(&mut rand::rng());
         }
+        addresses
+    }
+
+    /// Fetch the root again where its NS set is in the last tenth of its life, without making the
+    /// caller wait.
+    ///
+    /// RFC 9609 section 3.1 allows a fetch before the set expires, and it sends that fetch to the
+    /// addresses in the store rather than to the hints, so a stale hint costs nothing while the
+    /// server runs. The hints come after them, because an outdated hint beats no root at all.
+    ///
+    /// It rides on a query rather than on a timer, because a timer wakes a server nobody is using.
+    /// It is the same single-flight as a cold priming, so a busy server refreshes once, and it runs
+    /// in a task of its own with a walk of its own: the caller already has the live set. A refresh
+    /// that fails changes nothing. The live set stays until it dies, and the next query tries again.
+    fn refresh_behind(&self, held: &Delegation) {
+        let key = Request::new(Question {
+            name: Name::root(),
+            qtype: RecordType::NS,
+            qclass: Class::IN,
+        });
+        let Joined::Leader(leader) = self.priming.inflight.join(&key) else {
+            return;
+        };
+        let mut targets = self.shuffled(
+            held.addresses()
+                .iter()
+                .flat_map(|known| known.value().rdata())
+                .filter_map(address_of)
+                .filter(|address| sendable(*address))
+                .collect(),
+        );
+        targets.dedup();
+        let mut seen: Vec<IpAddr> = Vec::with_capacity(targets.len());
+        targets.retain(|address| {
+            let first = !seen.contains(address);
+            seen.push(*address);
+            first
+        });
+        for hint in self.shuffled(self.priming.hints.clone()) {
+            if !targets.contains(&hint) {
+                targets.push(hint);
+            }
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            let mut walk = Walk::new(this.limits);
+            let deadline = Deadline::now() + REFRESH_TIME;
+            let outcome = this.prime_from(targets, &mut walk, deadline).await;
+            match &outcome {
+                Ok(_) => this.priming.note(&outcome, std::time::Instant::now()),
+                // One place for every way a refresh fails, the budget and the deadline included,
+                // so none of them is silent. The cooldown is left alone: the live set still
+                // answers. Found by review.
+                Err(error) => {
+                    counter!(PRIMING_FAILURES).increment(1);
+                    tracing::warn!(%error, "the root could not be fetched again before it expires");
+                }
+            }
+            leader.finish(outcome);
+        });
+    }
+
+    /// One priming against `targets`, in the order given.
+    async fn prime_from(
+        &self,
+        targets: Vec<IpAddr>,
+        walk: &mut Walk,
+        deadline: Deadline,
+    ) -> Primed {
+        counter!(PRIMINGS).increment(1);
+        let hints = targets;
         let request = Request::new(Question {
             name: Name::root(),
             qtype: RecordType::NS,
@@ -430,8 +508,13 @@ impl Iteration {
             self.chase(walk, &mut delegation, socket, deadline).await?;
             // Stored before it is answered with, and only what the store takes is an answer. A
             // delegation it refuses is one no later walk could read, so the next hint gets the
-            // question. Found by review.
+            // question. Found by review. One already dead, such as a set with a time to live of
+            // zero, is refused here too: merged, it changes nothing, and a refresh then reported the
+            // old set as a new one. Found by review as well.
             let now = std::time::Instant::now();
+            if delegation.servers().expires_at() <= now {
+                continue;
+            }
             if !self
                 .delegations
                 .insert(delegation.clone(), &Name::root(), now)
@@ -537,6 +620,21 @@ impl Iteration {
         }
         Ok(())
     }
+}
+
+/// How long a refresh behind a query may take. It has a walk of its own and nobody waits for it,
+/// so the caller's deadline does not apply. Long enough to get past a few dead stored addresses to
+/// the hints, each of which costs a timeout. The first version gave it the 4 seconds of one query,
+/// and two dead addresses spent them before a hint was asked. Found by review.
+const REFRESH_TIME: Duration = Duration::from_secs(30);
+
+/// Whether the root's NS set is in the last tenth of its life, which is when a query that touches
+/// it fetches it again.
+fn ageing(root: &Delegation, now: Instant) -> bool {
+    let servers = root.servers();
+    let lifetime = Duration::from_secs(u64::from(servers.value().ttl().seconds()));
+    let left = servers.expires_at().saturating_duration_since(now);
+    left < lifetime / 10
 }
 
 /// Whether the delegation holds an address the walk sends to, for `server`.
@@ -862,5 +960,47 @@ mod tests {
         let delegation = primed(&message, Instant::now()).unwrap();
         assert_eq!(delegation.server_names().count(), 1);
         assert_eq!(delegation.addresses_of(&name("a.root-servers.net")), 1);
+    }
+
+    /// The last tenth of a lifetime, at its edges.
+    #[test]
+    fn a_root_ages_in_the_last_tenth_of_its_life() {
+        let now = Instant::now();
+        let root = |lifetime: u32, left: Duration| {
+            let servers = RecordSet::new(vec![Record::new(
+                Name::root(),
+                Class::IN,
+                Ttl::new(lifetime).unwrap(),
+                RData::Ns(name("a.root-servers.net")),
+            )])
+            .unwrap();
+            Delegation::new(
+                Name::root(),
+                Known::new(servers, now + left, Source::Answer),
+                Vec::new(),
+            )
+            .unwrap()
+        };
+        assert!(
+            !ageing(&root(100, Duration::from_secs(50)), now),
+            "half its life left"
+        );
+        assert!(
+            !ageing(&root(100, Duration::from_secs(10)), now),
+            "exactly a tenth left"
+        );
+        assert!(
+            ageing(&root(100, Duration::from_secs(9)), now),
+            "less than a tenth left"
+        );
+        assert!(ageing(&root(100, Duration::ZERO), now), "dead");
+        assert!(
+            !ageing(&root(0, Duration::ZERO), now),
+            "a lifetime of zero has no last tenth"
+        );
+        assert!(!ageing(
+            &root(u32::MAX >> 1, Duration::from_secs(u64::from(u32::MAX >> 2))),
+            now
+        ));
     }
 }
