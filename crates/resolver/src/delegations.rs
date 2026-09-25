@@ -15,11 +15,11 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Instant;
 
-use dns_proto::{Name, RecordType};
+use dns_proto::{Class, Name, RecordType};
 
 use ariadne_core::RecordSet;
 
-use crate::delegation::{Delegation, Source};
+use crate::delegation::{Delegation, Known, Source};
 
 /// How many entries an eviction looks at before choosing one. The answer cache uses the same
 /// number for the same reason: close to the true choice, at a constant cost, and without the
@@ -158,6 +158,38 @@ impl Delegations {
             let up = at.parent()?.into_owned();
             at = up;
         }
+    }
+
+    /// Keep the address of a server named outside the zone at `apex`, which a lookup found.
+    ///
+    /// Such a server has no glue, because an address for a name outside the zone is another zone's
+    /// data. So the walk resolves it by name, and without this it resolves it again on every walk
+    /// into the zone. `answered_by` is the zone whose server answered the lookup. The address has to
+    /// be owned by a name inside that zone, the zone has to have answered with AA set, and the set
+    /// is stored at the `Answer` rank, which is what it is. The zone at `apex` has nothing to do
+    /// with the address, so it cannot plant one: the NS set has to name the server, and the check
+    /// is against the zone that answered. `insert` keeps its own rule, that a zone's reply carries
+    /// addresses only at or below its apex.
+    ///
+    /// Answers whether the address is held afterwards. Nothing is stored for a zone the store does
+    /// not hold, or past the counts or the share of a shard.
+    pub fn keep_address(
+        &self,
+        apex: &Name<'_>,
+        address: Known<RecordSet>,
+        answered_by: &Name<'_>,
+        now: Instant,
+    ) -> bool {
+        let set = address.value();
+        let owner = set.name();
+        let family = set.rtype() == RecordType::A || set.rtype() == RecordType::AAAA;
+        let answered = owner.is_subdomain_of(answered_by) && address.source() == Source::Answer;
+        if !family || set.class() != Class::IN || !answered || owner.is_subdomain_of(apex) {
+            return false;
+        }
+        let apex = apex.clone().into_owned();
+        let mut shard = self.write(&apex);
+        shard.put_address(&apex, address, now)
     }
 
     /// Remember that every server of the zone at `apex` failed, until `until`.
@@ -423,6 +455,42 @@ impl Shard {
         }
         self.evict_to_budget(&apex, now, tick);
         self.zones.contains_key(&apex)
+    }
+
+    /// Merge one address set into the delegation held for `apex`, under the same bounds as a whole
+    /// delegation. Nothing is evicted for it, because it improves a zone the shard already holds.
+    fn put_address(
+        &mut self,
+        apex: &Name<'static>,
+        address: Known<RecordSet>,
+        now: Instant,
+    ) -> bool {
+        // The whole of what the shard accounts for, tables included, because that is what the
+        // budget bounds. Found by review.
+        let accounted = self.accounted_bytes();
+        let Some(held) = self.zones.get_mut(apex) else {
+            return false;
+        };
+        if !held.delegation.names(address.value().name()) {
+            return false;
+        }
+        // Merged into what is live, so a dead set counts against neither the counts nor the
+        // budget. Found by review.
+        let Some(mut merged) = held.delegation.live(now) else {
+            return false;
+        };
+        merged.take_address(address, now);
+        let bytes = merged.heap_size() + apex.wire_len();
+        if !within_counts(&merged) || bytes > self.budget / LARGEST_SHARE {
+            return false;
+        }
+        if accounted - held.bytes + bytes > self.budget {
+            return false;
+        }
+        self.bytes = self.bytes - held.bytes + bytes;
+        held.delegation = merged;
+        held.bytes = bytes;
+        true
     }
 
     /// Drop zones until the shard fits its budget, never the one just stored.
@@ -1429,5 +1497,48 @@ mod tests {
             !store.failing(&name("example.com"), now),
             "new servers, no mark"
         );
+    }
+
+    /// A looked-up address is kept for a server the NS set names, where the zone that answered
+    /// holds that name. The zone the server serves cannot plant one.
+    #[test]
+    fn a_looked_up_address_is_kept_only_with_its_proof() {
+        let now = Instant::now();
+        let store = store();
+        let outside = Delegation::new(
+            name("example.com"),
+            servers(
+                "example.com",
+                &["ns.provider.net"],
+                Source::Parent,
+                now,
+                HOUR,
+            ),
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(put(&store, outside, now));
+        let found = || addresses("ns.provider.net", 1, Source::Answer, now, HOUR);
+
+        assert!(
+            !store.keep_address(&name("example.com"), found(), &name("example.com"), now),
+            "the zone the server serves is not the zone that holds its name"
+        );
+        let glue = addresses("ns.provider.net", 1, Source::Additional, now, HOUR);
+        assert!(
+            !store.keep_address(&name("example.com"), glue, &name("provider.net"), now),
+            "only an answer"
+        );
+        let unnamed = addresses("ns.other.net", 1, Source::Answer, now, HOUR);
+        assert!(
+            !store.keep_address(&name("example.com"), unnamed, &name("other.net"), now),
+            "a server the NS set does not name"
+        );
+
+        assert!(store.keep_address(&name("example.com"), found(), &name("provider.net"), now));
+        let held = store
+            .closest(&name("www.example.com"), RecordType::A, now)
+            .unwrap();
+        assert_eq!(held.addresses_of(&name("ns.provider.net")), 1);
     }
 }
