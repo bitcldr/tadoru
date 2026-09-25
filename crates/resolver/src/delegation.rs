@@ -133,20 +133,8 @@ impl Delegation {
         if incoming.servers.expires_at > now && outranks(&incoming.servers, &self.servers, now) {
             self.servers = incoming.servers;
         }
-        for address in incoming
-            .addresses
-            .into_iter()
-            .filter(|address| address.expires_at > now)
-        {
-            let held = self.addresses.iter_mut().find(|held| {
-                held.value().name() == address.value().name()
-                    && held.value().rtype() == address.value().rtype()
-            });
-            match held {
-                Some(held) if outranks(&address, held, now) => *held = address,
-                Some(_) => {}
-                None => self.addresses.push(address),
-            }
+        for address in incoming.addresses {
+            self.take_address(address, now);
         }
         let servers = self.servers.value();
         self.addresses.retain(|known| {
@@ -155,6 +143,29 @@ impl Delegation {
                 .iter()
                 .any(|rdata| matches!(rdata, RData::Ns(target) if target == known.value().name()))
         });
+    }
+
+    /// Take one address set by the ranking rule, where it outranks what this holds for its name and
+    /// type. A set that arrived dead replaces nothing. The caller holds the rule about whose
+    /// address it is.
+    pub(crate) fn take_address(&mut self, address: Known<RecordSet>, now: Instant) {
+        if address.expires_at <= now {
+            return;
+        }
+        let held = self.addresses.iter_mut().find(|held| {
+            held.value().name() == address.value().name()
+                && held.value().rtype() == address.value().rtype()
+        });
+        match held {
+            Some(held) if outranks(&address, held, now) => *held = address,
+            Some(_) => {}
+            None => self.addresses.push(address),
+        }
+    }
+
+    /// Whether the NS set names `server`.
+    pub(crate) fn names(&self, server: &Name<'_>) -> bool {
+        self.server_names().any(|name| name == server)
     }
 
     /// The same delegation with every dead address set left out, or `None` where it cannot be used.

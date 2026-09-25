@@ -499,10 +499,17 @@ the root.
 `insert` takes the zone whose server sent the reply, and it checks each set against that zone.
 A referral comes from a zone strictly above the apex. A zone's own NS set, at the `Zone` rank or
 from an answer, comes from that zone. Every address is at or below the apex, whatever its rank.
-An address for a server outside the zone is data about another zone's name. It belongs in the
-answer cache, where it is read as an answer. Review found the first version letting an
+An address for a server outside the zone is data about another zone's name, and the zone that
+sent the reply does not hold it. Review found the first version letting an
 answer-ranked address through for any name. The reader holds the same rules, and review asked for them at the store as well. A caller that
 passes one zone's reply as another's is then refused rather than trusted.
+
+`keep_address` is the one way such an address gets in. A walk that looked up a server named
+outside the zone keeps what it found in that zone's delegation, at the `Answer` rank. The check is
+against the zone that answered the lookup, rather than the zone the server serves. The address
+has to be owned by a name inside the zone that answered, with AA set. And the NS set has to name
+the server. So the zone at the apex cannot plant an address for its own server's name.
+Without it, every walk into a zone with no glue looked the server up again.
 
 `insert` then merges what the reply taught into what the store holds, one set at a time, by the
 ranking rule. A set of a lower rank never replaces one of a higher rank. A set of the same rank replaces the
@@ -599,7 +606,7 @@ The plan passed the answer cache to `resolve`, and what was built takes none. Th
 nothing to the cache, and the pipeline stores the client's answer after its rebinding check. A
 nested lookup's answer is the case that decided it. Stored in the cache, a name server's address
 reaches a client with no rebinding check, and a hostile zone chooses that address. So the walk
-uses such an address and keeps it nowhere. A task below keeps it in the delegation store.
+keeps such an address in the delegation store, which no client reads, through `keep_address`.
 
 `IterationError` says who caused a failure, and `is_network` answers it. A zone whose servers all
 failed, and an alias chain that comes back to a name it passed, are the network's. So are two of
@@ -900,9 +907,9 @@ apex, one for the NS set, and one per glue set that survives the rules.
 - [x] Address lookups for a name server outside the child zone, with the cycle set and the
       shared query count. A lookup that meets an alias drops that server (RFC 2181 section
       10.3), which is the half of that rule the reader cannot see.
-- [ ] A name server address that a nested lookup found kept in the delegation store at the
-      `Answer` rank, checked against the zone that answered for it. Today the walk looks it up
-      again on every walk into that zone, because the answer cache is no place for it.
+- [x] A name server address that a nested lookup found kept in the delegation store at the
+      `Answer` rank, checked against the zone that answered for it, so the next walk into that
+      zone asks the server without a lookup.
 - [x] The four ranks on every set in the store, and the rule that a lower rank never
       replaces a higher one. It holds for an NS set and for a name server's addresses. The
       two authority-section ranks are apart, so a referral cannot overwrite the copy a zone
