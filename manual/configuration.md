@@ -97,6 +97,7 @@ it is about one machine.
 | `root_hints`             | The published list | Up to 64 addresses | The addresses the recursive mode asks for the root's servers           |
 | `case_randomization`     | `true`     | On or off           | Whether each outgoing query writes its name in a random mixture of case    |
 | `lame_interval_minutes`  | `30`       | 30 to 1440 min      | How long a name server that answered for a zone it does not hold is left alone |
+| `hedge`                  | `true`     | On or off           | Whether a slow name server earns a second query to another server of its zone |
 | `qname_minimization`     | `"relaxed"` | `relaxed`, `strict` or `off` | How much of a name the recursive mode tells each server on the way down |
 | `delegation_bytes`       | `8388608`  | 524288 or more      | How much memory the recursive mode's store of zone cuts accounts for      |
 | `resolution_deadline_ms` | `3000`     | 100 to 10000 ms     | How long one resolution takes at most, across every attempt                |
@@ -319,7 +320,10 @@ leaves it alone for that zone for `lame_interval_minutes`, and asks the others. 
 server of a zone is lame, the server asks them anyway. The counter `dns_lame_answers_total`
 counts lame answers, and `dns_all_lame_total` counts the times a zone was asked anyway. A
 server that stays silent three times in a row is left alone for a minute and then asked once.
-The counter `dns_throttled_addresses_total` counts those rests.
+The counter `dns_throttled_addresses_total` counts those rests. Where the chosen server takes
+three times its own average to reply, the server also asks the next one. The first reply of use
+wins. The counter `dns_hedged_queries_total` counts those second queries, and `hedge = false`
+turns them off.
 
 `failure_ttl` and `resolution_deadline_ms` apply in this mode as well. A zone whose servers all
 stay silent is remembered for `failure_ttl`. The server then asks nobody about a name in it, not
