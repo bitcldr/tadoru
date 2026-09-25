@@ -468,6 +468,63 @@ fn referral(reply: &Message<'_>, asked: Asked<'_>, now: Instant) -> Step {
     }
 }
 
+/// The NS set a zone gave about itself in an authoritative reply, with the glue that goes with it.
+///
+/// Stored at a higher rank than the parent's referral, so a zone's answer for one name improves the
+/// delegation for every later name in it (RFC 2181 section 5.4.1). An NS set in the answer section
+/// of a question for the zone's own NS records is `Source::Answer`. One in the authority section is
+/// `Source::Zone`.
+///
+/// Only the set owned by the zone asked. A server of that zone that answers for a zone below it
+/// holds that zone as well, but the store checks every set against the zone that sent it, and this
+/// reply came from a server of the zone asked. The walk meets the child's own set when it asks the
+/// child. The rules of a referral hold otherwise: class IN, a server shown to be an alias dropped,
+/// and glue kept only for a named server at or below the apex.
+///
+/// Read after [`Step::read`] said the reply is an answer, a denial or an alias, which is what makes
+/// its question and its response code the ones that went out.
+pub(crate) fn own_servers(
+    reply: &Message<'_>,
+    asked: Asked<'_>,
+    now: Instant,
+) -> Option<Delegation> {
+    if !reply.flags.authoritative() {
+        return None;
+    }
+    let zone = asked.zone;
+    let owned = |record: &&Record<'_>| {
+        record.class == Class::IN && record.record_type() == RecordType::NS && record.name == *zone
+    };
+    let asked_for_them = asked.qtype == RecordType::NS && *asked.name == *zone;
+    let (records, source): (Vec<&Record<'_>>, Source) = match asked_for_them {
+        true => (reply.answers.iter().filter(owned).collect(), Source::Answer),
+        false => (
+            reply.authorities.iter().filter(owned).collect(),
+            Source::Zone,
+        ),
+    };
+    let usable: Vec<Record<'static>> = records
+        .into_iter()
+        .filter(|record| matches!(&record.rdata, RData::Ns(target) if !is_alias(reply, target)))
+        .map(|record| record.clone().into_owned())
+        .collect();
+    let set = RecordSet::new(usable)?;
+    let targets: Vec<&Name<'static>> = set
+        .rdata()
+        .iter()
+        .filter_map(|rdata| match rdata {
+            RData::Ns(target) => Some(target),
+            _ => None,
+        })
+        .collect();
+    let addresses = glue(reply, zone, &targets)
+        .into_iter()
+        .map(|set| Known::new(set.clone(), expiry(now, &set), Source::Additional))
+        .collect();
+    let servers = Known::new(set.clone(), expiry(now, &set), source);
+    Delegation::new(zone.clone().into_owned(), servers, addresses)
+}
+
 /// Whether any section of the reply shows `name` to be an alias.
 fn is_alias(reply: &Message<'_>, name: &Name<'_>) -> bool {
     reply
@@ -1653,5 +1710,84 @@ mod tests {
         );
 
         assert!(matches!(step, Step::Referred(_)), "{step:?}");
+    }
+
+    // The zone's own servers.
+
+    /// An authoritative answer that carries the zone's NS set in its authority section gives the
+    /// walk that set at the `Zone` rank, with its glue.
+    #[test]
+    fn an_authoritative_reply_gives_the_zones_own_servers() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        message.answers.push(a("www.example.com", [192, 0, 2, 1]));
+        message
+            .authorities
+            .push(ns("example.com", "ns2.example.com"));
+        message
+            .additionals
+            .push(a("ns2.example.com", [192, 0, 2, 8]));
+        message
+            .additionals
+            .push(a("ns.elsewhere.test", [6, 6, 6, 6]));
+        let (qname, zone) = (name("www.example.com"), name("example.com"));
+        let asked = Asked {
+            name: &qname,
+            qtype: RecordType::A,
+            zone: &zone,
+            query: Query::Whole,
+        };
+
+        let own = own_servers(&message, asked, Instant::now()).expect("the zone's own set");
+
+        assert_eq!(own.servers().source(), Source::Zone);
+        assert_eq!(glue_names(&own), ["ns2.example.com. A"]);
+    }
+
+    /// A question for the zone's own NS records is answered from the answer section, which is the
+    /// highest rank there is.
+    #[test]
+    fn the_zones_answer_about_its_servers_is_the_answer_rank() {
+        let mut message = reply("example.com", RecordType::NS, Rcode::NOERROR, true);
+        message.answers.push(ns("example.com", "ns2.example.com"));
+        let zone = name("example.com");
+        let asked = Asked {
+            name: &zone,
+            qtype: RecordType::NS,
+            zone: &zone,
+            query: Query::Whole,
+        };
+
+        let own = own_servers(&message, asked, Instant::now()).expect("the zone's own set");
+
+        assert_eq!(own.servers().source(), Source::Answer);
+    }
+
+    /// Without AA, or owned by another zone than the one asked, an NS set is not the zone speaking
+    /// about itself.
+    #[test]
+    fn only_the_zone_asked_speaks_about_its_own_servers() {
+        let (qname, zone) = (name("www.example.com"), name("example.com"));
+        let asked = Asked {
+            name: &qname,
+            qtype: RecordType::A,
+            zone: &zone,
+            query: Query::Whole,
+        };
+
+        let mut clear = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        clear.authorities.push(ns("example.com", "ns2.example.com"));
+        assert!(
+            own_servers(&clear, asked, Instant::now()).is_none(),
+            "AA clear"
+        );
+
+        let mut other = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        other
+            .authorities
+            .push(ns("www.example.com", "ns.www.example.com"));
+        assert!(
+            own_servers(&other, asked, Instant::now()).is_none(),
+            "a zone below"
+        );
     }
 }

@@ -1,0 +1,1468 @@
+//! The walk from the root: ask, read, act, repeat.
+//!
+//! [`Iteration`] holds what every resolution shares: the transport, the store of delegations and
+//! the bounds. All of it is immutable, so one value serves every query at once. What changes
+//! during one resolution is in [`Walk`], which [`Iteration::resolve`] makes and lends to every
+//! nested address lookup.
+//!
+//! See `docs/05-recursive-resolver/01-iterative-resolution.md`.
+
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
+use std::sync::Arc;
+
+use dns_proto::{Class, Message, Name, Opcode, Question, RData, Rcode, Record, RecordType};
+use tokio::time::Instant;
+
+use crate::client::UpstreamClient;
+use crate::delegation::{Delegation, address_of, sendable};
+use crate::delegations::Delegations;
+use crate::error::UpstreamError;
+use crate::request::{Recursion, Request};
+use crate::step::{Asked, Denial, DenialKind, Query, Step, own_servers};
+use crate::upstream::{UpstreamAddress, UpstreamProtocol};
+use crate::walk::{Bound, Collected, Limits, Walk, aliases_in};
+
+/// The port a name server listens on (RFC 1035 section 4.2).
+const DNS_PORT: u16 = 53;
+
+/// Resolves a question by walking from the closest known zone down to the one that holds it.
+#[derive(Debug, Clone)]
+pub struct Iteration {
+    client: UpstreamClient,
+    delegations: Arc<Delegations>,
+    limits: Limits,
+    /// Where a query to one address goes. Every name server listens on port 53, and a test sends
+    /// the query to a server of its own instead.
+    #[cfg(test)]
+    routes: Vec<(IpAddr, SocketAddr)>,
+}
+
+/// Why a resolution ended without an answer.
+///
+/// Two kinds, and [`IterationError::is_network`] tells them apart. A failure the network caused
+/// is cached, so the next query does not repeat it (RFC 9520 section 3.2). A failure this server
+/// caused says nothing about the name, and caching it denies a name that works.
+#[derive(Debug, thiserror::Error)]
+pub enum IterationError {
+    /// The store holds no usable delegation at or above the name, the root included.
+    /// `02-root-priming.md` puts the root there.
+    #[error("no zone at or above the name has servers this resolver knows")]
+    NoRoot,
+    /// Every server of a zone was asked, and none said anything useful.
+    #[error("no server of {zone} answered usefully")]
+    Unresolvable { zone: Name<'static> },
+    /// An alias chain came back to a name it passed through, across zones.
+    #[error("the alias chain loops")]
+    AliasLoop,
+    /// A bound of [`Limits`] was reached.
+    #[error("the resolution reached its bound on {}", .0.label())]
+    Spent(Bound),
+    /// The caller's deadline passed.
+    #[error("the resolution deadline passed")]
+    DeadlineSpent,
+    /// The socket budget is full, which is this server at capacity.
+    #[error("all {limit} query sockets are in use")]
+    NoSocketsLeft { limit: usize },
+}
+
+impl IterationError {
+    /// Whether the network caused this failure, which is the failure worth caching.
+    ///
+    /// Two of the bounds are the network's as well. A chain of more aliases than the bound, and
+    /// more replies the rules refuse than the bound, are what the servers sent, and the next query
+    /// meets the same. The first version called every bound this server's own, so a zone that sent
+    /// fifteen refused replies was cached and one that sent sixteen was not. Found by review. The
+    /// query and lookup bounds stay this server's, because a timeout spends them as well.
+    pub const fn is_network(&self) -> bool {
+        matches!(
+            self,
+            Self::Unresolvable { .. }
+                | Self::AliasLoop
+                | Self::Spent(Bound::Aliases | Bound::Refused)
+        )
+    }
+
+    /// A stable label for metrics, so a counter does not move when a message is reworded.
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::NoRoot => "no_root",
+            Self::Unresolvable { .. } => "unresolvable",
+            Self::AliasLoop => "alias_loop",
+            Self::Spent(bound) => bound.label(),
+            Self::DeadlineSpent => "deadline_spent",
+            Self::NoSocketsLeft { .. } => "no_sockets_left",
+        }
+    }
+}
+
+/// How one walk ended.
+enum Resolved {
+    /// The records the client reads: the aliases, then the records of the type asked for.
+    Answer(Vec<Record<'static>>),
+    /// A denial of the end of the chain, with the aliases that led there.
+    Denial {
+        denial: Denial,
+        records: Vec<Record<'static>>,
+    },
+}
+
+/// A future of one walk, boxed because a walk nests: an address lookup is a walk of its own.
+type Walking<'a> = Pin<Box<dyn Future<Output = Result<Resolved, IterationError>> + Send + 'a>>;
+
+/// One name server of a delegation, and how the walk reaches it.
+struct Server<'d> {
+    name: &'d Name<'static>,
+    /// The addresses the delegation holds for it. Empty for a server named outside the zone,
+    /// which the walk resolves by name.
+    addresses: Vec<IpAddr>,
+}
+
+impl Iteration {
+    pub fn new(client: UpstreamClient, delegations: Arc<Delegations>, limits: Limits) -> Self {
+        Self {
+            client,
+            delegations,
+            limits,
+            #[cfg(test)]
+            routes: Vec::new(),
+        }
+    }
+
+    pub fn delegations(&self) -> &Arc<Delegations> {
+        &self.delegations
+    }
+
+    /// Walk to the answer for `request`, and answer with a reply as a name server would send it.
+    ///
+    /// The reply holds the question, the response code, the answer section and, for a denial, the
+    /// SOA in the authority section. So the caller reads it the way it reads a forwarded reply,
+    /// and the answer cache stores it by the same rules. Its header flags mean nothing, because
+    /// the caller writes its own.
+    pub async fn resolve(
+        &self,
+        request: &Request<'_>,
+        deadline: Instant,
+    ) -> Result<Message<'static>, IterationError> {
+        let mut walk = Walk::new(self.limits);
+        let resolved = self.walk(&mut walk, request, deadline).await?;
+        Ok(reply_of(request, resolved))
+    }
+
+    /// One walk, from the closest zone the store knows down to an answer or a denial.
+    ///
+    /// An alias sends it back to the store for the target, because the zone that held the alias
+    /// does not hold its target. The records collected on the way are this walk's own. A nested
+    /// lookup makes its own collection, so its aliases never reach the client.
+    fn walk<'a>(
+        &'a self,
+        walk: &'a mut Walk,
+        request: &'a Request<'a>,
+        deadline: Instant,
+    ) -> Walking<'a> {
+        Box::pin(async move {
+            let qtype = request.question.qtype;
+            let mut collected = Collected::default();
+            let mut effective: Name<'static> = request.question.name.clone().into_owned();
+            loop {
+                let now = std::time::Instant::now();
+                let mut zone = self
+                    .delegations
+                    .closest(&effective, qtype, now)
+                    .ok_or(IterationError::NoRoot)?;
+                // One zone cut deeper each turn, until a server says something other than a
+                // referral. The reader refuses a referral that is not deeper, so this ends.
+                let target = loop {
+                    let asking = Request {
+                        question: Question {
+                            name: effective.clone(),
+                            qtype,
+                            qclass: Class::IN,
+                        },
+                        ..*request
+                    };
+                    match self.ask(walk, &zone, &asking, deadline).await? {
+                        Step::Answered { records } => {
+                            walk.follow(aliases_in(&records, qtype))
+                                .map_err(IterationError::Spent)?;
+                            collected.extend(records);
+                            return Ok(Resolved::Answer(collected.into_records()));
+                        }
+                        Step::Denied { denial, records } => {
+                            walk.follow(aliases_in(&records, qtype))
+                                .map_err(IterationError::Spent)?;
+                            collected.extend(records);
+                            return Ok(Resolved::Denial {
+                                denial,
+                                records: collected.into_records(),
+                            });
+                        }
+                        Step::Restart { effective, records } => {
+                            walk.follow(aliases_in(&records, qtype))
+                                .map_err(IterationError::Spent)?;
+                            collected.extend(records);
+                            break effective;
+                        }
+                        Step::Referred(child) => {
+                            zone = self.descend(child, zone.apex(), &effective, qtype);
+                        }
+                        // `ask` answers with one of the four above and nothing else.
+                        Step::StopShortening(_) | Step::Useless(_) => {
+                            return Err(IterationError::Unresolvable {
+                                zone: zone.apex().clone(),
+                            });
+                        }
+                    }
+                };
+                // A restart at a name the chain passed through is a loop across zones. The alias
+                // bound ends it as well, but only after twelve more rounds of queries.
+                if target == request.question.name || collected.passed(&target) {
+                    return Err(IterationError::AliasLoop);
+                }
+                effective = target;
+            }
+        })
+    }
+
+    /// Store a referral, and answer with the delegation the walk asks next.
+    ///
+    /// The store merges the referral with what it holds, by rank, so the copy it answers with can
+    /// be better than the referral: an NS set the zone gave about itself outranks the parent's.
+    /// Where the store holds nothing for the child after the insert, the walk goes on with the
+    /// referral as it arrived. A DS question is the common case, because the store answers it from
+    /// the parent.
+    fn descend(
+        &self,
+        child: Delegation,
+        told_by: &Name<'_>,
+        effective: &Name<'_>,
+        qtype: RecordType,
+    ) -> Delegation {
+        let now = std::time::Instant::now();
+        self.delegations.insert(child.clone(), told_by, now);
+        match self.delegations.closest(effective, qtype, now) {
+            Some(known) if known.apex().is_subdomain_of(child.apex()) => known,
+            _ => child,
+        }
+    }
+
+    /// Ask the servers of `zone` until one says something the walk can act on.
+    ///
+    /// Answers with an answer, a denial, an alias or a referral. A server that says nothing useful
+    /// costs one refused reply and the next server gets the question. A server that does not answer
+    /// at one address is asked at its next address.
+    async fn ask(
+        &self,
+        walk: &mut Walk,
+        zone: &Delegation,
+        asking: &Request<'_>,
+        deadline: Instant,
+    ) -> Result<Step, IterationError> {
+        let asked = Asked {
+            name: &asking.question.name,
+            qtype: asking.question.qtype,
+            zone: zone.apex(),
+            query: Query::Whole,
+        };
+        for server in servers_of(zone) {
+            let addresses = match server.addresses.is_empty() {
+                true => self.address_of(walk, server.name, deadline).await?,
+                false => server.addresses,
+            };
+            for address in addresses {
+                let socket = self.socket(address);
+                if walk.asked(socket, &asking.question) {
+                    continue;
+                }
+                walk.permit().map_err(IterationError::Spent)?;
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(IterationError::DeadlineSpent);
+                }
+                let until = deadline.min(now + self.client.timeout());
+                let exchange = self
+                    .client
+                    .exchange(
+                        asking,
+                        UpstreamProtocol::Udp,
+                        &UpstreamAddress::plain(socket),
+                        until,
+                        Recursion::Clear,
+                    )
+                    .await;
+                walk.charge(socket, &asking.question, exchange.queries);
+                let reply = match exchange.reply {
+                    Ok(reply) => reply,
+                    // Ours rather than the server's, so another address cannot relieve it.
+                    Err(UpstreamError::NoSocketsLeft { limit }) => {
+                        return Err(IterationError::NoSocketsLeft { limit });
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, %socket, "name server did not answer");
+                        continue;
+                    }
+                };
+                let arrived = std::time::Instant::now();
+                let step = Step::read(&reply, asked, arrived);
+                // A zone that answered can name its own servers beside the answer. That set
+                // outranks the parent's referral, so the next name in the zone goes to the servers
+                // the zone itself chose.
+                if matches!(
+                    step,
+                    Step::Answered { .. } | Step::Denied { .. } | Step::Restart { .. }
+                ) && let Some(own) = own_servers(&reply, asked, arrived)
+                {
+                    self.delegations.insert(own, zone.apex(), arrived);
+                }
+                match step {
+                    Step::Referred(child) if follows(&child, &asking.question) => {
+                        return Ok(Step::Referred(child));
+                    }
+                    Step::Referred(child) => {
+                        tracing::debug!(%socket, apex = %child.apex(), "referral refused");
+                    }
+                    Step::Useless(reason) => {
+                        tracing::debug!(%socket, ?reason, "name server said nothing useful");
+                    }
+                    // Only a shortened query gets this, and the walk sends none yet.
+                    Step::StopShortening(_) => {}
+                    step => return Ok(step),
+                }
+                walk.refuse().map_err(IterationError::Spent)?;
+                // The next server rather than the next address of this one. A reply is what the
+                // server holds, and asking it again at another address reads the same zone.
+                break;
+            }
+        }
+        Err(IterationError::Unresolvable {
+            zone: zone.apex().clone(),
+        })
+    }
+
+    /// The addresses of a name server named outside its zone, found by a walk of their own.
+    ///
+    /// The walk borrows the caller's [`Walk`], so it spends from the same budget. It skips a name
+    /// the resolution is already resolving, which ends a cycle between two zones. An address it
+    /// finds is used and kept nowhere. Written to the answer cache, it reaches a client without
+    /// the rebinding check the pipeline runs on every answer it stores, and a hostile zone chooses
+    /// the address of its own name server.
+    ///
+    /// A failure the network caused leaves the server unusable, and another server of the set can
+    /// still answer. A failure of this server's own ends the resolution.
+    async fn address_of(
+        &self,
+        walk: &mut Walk,
+        server: &Name<'static>,
+        deadline: Instant,
+    ) -> Result<Vec<IpAddr>, IterationError> {
+        if !walk.begin_lookup(server).map_err(IterationError::Spent)? {
+            return Ok(Vec::new());
+        }
+        let found = self.look_up(walk, server, deadline).await;
+        walk.end_lookup(server);
+        // A bound ends the whole resolution, whoever spent it. Recovering from a spent bound here let
+        // the outer walk send queries after the refused-reply bound fired. Found by review.
+        match found {
+            Err(error) if error.is_network() && !matches!(error, IterationError::Spent(_)) => {
+                tracing::debug!(%error, %server, "name server address not found");
+                Ok(Vec::new())
+            }
+            found => found,
+        }
+    }
+
+    /// The interim family rule: ask for A records, then for AAAA records where there are none.
+    ///
+    /// `09-outbound-network.md` replaces this with its `enabled` mode, which asks both and takes
+    /// whichever answers first. It lives in one function so that file replaces it rather than
+    /// hunting for it.
+    ///
+    /// A name server whose name is an alias is dropped. RFC 2181 section 10.3 says an NS record
+    /// points at a name with addresses, and an alias there has no meaning.
+    async fn look_up(
+        &self,
+        walk: &mut Walk,
+        server: &Name<'static>,
+        deadline: Instant,
+    ) -> Result<Vec<IpAddr>, IterationError> {
+        for rtype in [RecordType::A, RecordType::AAAA] {
+            let request = Request::new(Question {
+                name: server.clone(),
+                qtype: rtype,
+                qclass: Class::IN,
+            });
+            let (records, gone) = match self.walk(walk, &request, deadline).await? {
+                Resolved::Answer(records) => (records, false),
+                Resolved::Denial { denial, records } => {
+                    (records, denial.kind == DenialKind::NoName)
+                }
+            };
+            // A name that does not exist has no address of either family, so the second question
+            // is not asked. Found by review.
+            if gone
+                || records
+                    .iter()
+                    .any(|record| record.record_type() == RecordType::CNAME)
+            {
+                return Ok(Vec::new());
+            }
+            let addresses: Vec<IpAddr> = records
+                .iter()
+                .filter(|record| record.name == *server)
+                .filter_map(|record| address_of(&record.rdata))
+                .filter(|address| sendable(*address))
+                .collect();
+            if !addresses.is_empty() {
+                return Ok(addresses);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    /// Where a query to `address` goes.
+    fn socket(&self, address: IpAddr) -> SocketAddr {
+        #[cfg(test)]
+        if let Some((_, route)) = self.routes.iter().find(|(from, _)| *from == address) {
+            return *route;
+        }
+        SocketAddr::new(address, DNS_PORT)
+    }
+}
+
+/// The servers of `zone` in the order the walk asks them.
+///
+/// The interim order, which `05-ns-selection.md` replaces with one learned from response times.
+/// The servers with an address come first, in the order of the NS set, because asking one costs a
+/// query and asking a server by name costs a lookup first. The servers named outside the zone
+/// follow, in the same order. A server inside the zone with no address is left out: its address
+/// can only come from the zone itself, and reaching the zone needs one (RFC 9471 section 3).
+///
+/// Within one server, IPv4 before IPv6. `09-outbound-network.md` owns that choice, and until it
+/// lands the family every network has goes first.
+fn servers_of(zone: &Delegation) -> Vec<Server<'_>> {
+    let mut known: Vec<Server<'_>> = Vec::new();
+    let mut by_name: Vec<Server<'_>> = Vec::new();
+    for name in zone.server_names() {
+        let mut addresses: Vec<IpAddr> = zone
+            .addresses()
+            .iter()
+            .filter(|known| known.value().name() == name)
+            .flat_map(|known| known.value().rdata())
+            .filter_map(address_of)
+            .filter(|address| sendable(*address))
+            .collect();
+        addresses.sort_by_key(IpAddr::is_ipv6);
+        if !addresses.is_empty() {
+            known.push(Server { name, addresses });
+        } else if !name.is_subdomain_of(zone.apex()) {
+            by_name.push(Server { name, addresses });
+        }
+    }
+    known.extend(by_name);
+    known
+}
+
+/// Whether the walk follows a referral that passed the reader.
+///
+/// Three more rules, each about what following it costs rather than about what the reply says.
+/// The store has to take it on its counts, because following it spends what the counts bound. It
+/// has to name a server the walk can reach, which is one with an address or one named outside the
+/// zone. Its sets can be dead by the clock: a time to live of zero is data for this resolution
+/// alone, and the store refuses it while the walk still uses it (RFC 1035 section 3.2.1). The
+/// first version refused such a referral outright. Found by review.
+///
+/// And a DS question is never referred to the zone it names. The DS records of a zone live in its
+/// parent (RFC 4035 section 3.1.4.1), so the parent answers the question, and a referral to the
+/// child asks the one server that does not hold them. Found by review.
+fn follows(child: &Delegation, question: &Question<'_>) -> bool {
+    let ds_to_its_own_zone = question.qtype == RecordType::DS && *child.apex() == question.name;
+    Delegations::admits(child) && !servers_of(child).is_empty() && !ds_to_its_own_zone
+}
+
+/// The reply a name server would have sent for what the walk found.
+fn reply_of(request: &Request<'_>, resolved: Resolved) -> Message<'static> {
+    let query = Message::query(0, Opcode::QUERY, request.question.clone().into_owned());
+    let mut reply = Message::response_to(&query, 0);
+    match resolved {
+        Resolved::Answer(records) => reply.answers = records,
+        Resolved::Denial { denial, records } => {
+            reply.answers = records;
+            reply.set_rcode(match denial.kind {
+                DenialKind::NoName => Rcode::NXDOMAIN,
+                DenialKind::NoData => Rcode::NOERROR,
+            });
+            if let Some(soa) = denial.soa {
+                reply.authorities = soa.to_records(soa.ttl());
+            }
+        }
+    }
+    reply
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::delegation::{Known, Source};
+    use ariadne_core::RecordSet;
+    use dns_proto::{Soa, Ttl};
+    use std::net::Ipv4Addr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::net::UdpSocket;
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).expect("a name this test wrote")
+    }
+
+    fn ttl(seconds: u32) -> Ttl {
+        Ttl::new(seconds).expect("a lifetime this test wrote")
+    }
+
+    fn a(owner: &str, address: Ipv4Addr) -> Record<'static> {
+        Record::new(name(owner), Class::IN, ttl(300), RData::A(address))
+    }
+
+    fn cname(owner: &str, target: &str) -> Record<'static> {
+        Record::new(name(owner), Class::IN, ttl(300), RData::Cname(name(target)))
+    }
+
+    fn ns(owner: &str, target: &str) -> Record<'static> {
+        Record::new(name(owner), Class::IN, ttl(3600), RData::Ns(name(target)))
+    }
+
+    fn soa(owner: &str) -> Record<'static> {
+        Record::new(
+            name(owner),
+            Class::IN,
+            ttl(300),
+            RData::Soa(Soa {
+                mname: name("ns1.example.com"),
+                rname: name("hostmaster.example.com"),
+                serial: 1,
+                refresh: 7200,
+                retry: 3600,
+                expire: 604_800,
+                minimum: 60,
+            }),
+        )
+    }
+
+    /// The address a test gives a name server. The walk sends a query for it to the socket
+    /// [`Namespace::route`] names instead.
+    fn ip(last: u8) -> Ipv4Addr {
+        Ipv4Addr::new(192, 0, 2, last)
+    }
+
+    /// What a test name server does with one query.
+    type Table = dyn Fn(&Message<'_>) -> Option<Message<'static>> + Send + Sync;
+
+    /// A name server on loopback that answers from a table this test wrote, and counts what it
+    /// was asked.
+    struct FakeServer {
+        socket: SocketAddr,
+        queries: Arc<AtomicUsize>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl FakeServer {
+        async fn serve(table: Box<Table>) -> Self {
+            let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let address = socket.local_addr().unwrap();
+            let queries = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&queries);
+            let task = tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                loop {
+                    let Ok((len, from)) = socket.recv_from(&mut buffer).await else {
+                        return;
+                    };
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let Some(reply) = table(&query) else {
+                        continue;
+                    };
+                    let mut wire = Vec::new();
+                    reply.write(&mut wire).unwrap();
+                    let _ = socket.send_to(&wire, from).await;
+                }
+            });
+            Self {
+                socket: address,
+                queries,
+                task,
+            }
+        }
+
+        fn queries(&self) -> usize {
+            self.queries.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for FakeServer {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    /// The start of a reply to `query`, with AA as given and nothing in it.
+    fn reply(query: &Message<'_>, aa: bool) -> Message<'static> {
+        let mut reply = Message::response_to(query, 1232).into_owned();
+        reply.flags = reply.flags.with_authoritative(aa);
+        reply
+    }
+
+    /// A referral to `apex`, served by `servers` with the glue given.
+    fn referral(
+        query: &Message<'_>,
+        apex: &str,
+        servers: &[(&str, Option<Ipv4Addr>)],
+    ) -> Message<'static> {
+        let mut message = reply(query, false);
+        for (server, glue) in servers {
+            message.authorities.push(ns(apex, server));
+            if let Some(address) = glue {
+                message.additionals.push(a(server, *address));
+            }
+        }
+        message
+    }
+
+    fn answer(query: &Message<'_>, records: Vec<Record<'static>>) -> Message<'static> {
+        let mut message = reply(query, true);
+        message.answers = records;
+        message
+    }
+
+    fn nxdomain(query: &Message<'_>, zone: &str) -> Message<'static> {
+        let mut message = reply(query, true);
+        message.set_rcode(Rcode::NXDOMAIN);
+        message.authorities.push(soa(zone));
+        message
+    }
+
+    fn asked(query: &Message<'_>) -> (String, RecordType) {
+        let question = &query.questions[0];
+        let text = question.name.to_string();
+        (text.trim_end_matches('.').to_owned(), question.qtype)
+    }
+
+    /// Servers on loopback and a walk that reaches them, with the root seeded by hand.
+    struct Namespace {
+        iteration: Iteration,
+    }
+
+    impl Namespace {
+        /// The root is at `ip(1)`, and `routes` maps each test address to the server behind it.
+        fn new(routes: &[(Ipv4Addr, &FakeServer)], limits: Limits) -> Self {
+            let client = UpstreamClient::new().with_timeout(Duration::from_millis(300));
+            let delegations = Arc::new(Delegations::default());
+            let mut iteration = Iteration::new(client, Arc::clone(&delegations), limits);
+            iteration.routes = routes
+                .iter()
+                .map(|(address, server)| (IpAddr::V4(*address), server.socket))
+                .collect();
+            let root = Delegation::new(
+                Name::root(),
+                Known::new(
+                    RecordSet::new(vec![ns(".", "a.root-servers.net")]).unwrap(),
+                    std::time::Instant::now() + Duration::from_secs(3600),
+                    Source::Answer,
+                ),
+                vec![Known::new(
+                    RecordSet::new(vec![a("a.root-servers.net", ip(1))]).unwrap(),
+                    std::time::Instant::now() + Duration::from_secs(3600),
+                    Source::Additional,
+                )],
+            )
+            .unwrap();
+            assert!(delegations.insert(root, &Name::root(), std::time::Instant::now()));
+            Self { iteration }
+        }
+
+        async fn resolve(
+            &self,
+            qname: &str,
+            qtype: RecordType,
+        ) -> Result<Message<'static>, IterationError> {
+            let request = Request::new(Question {
+                name: name(qname),
+                qtype,
+                qclass: Class::IN,
+            });
+            self.iteration
+                .resolve(&request, Instant::now() + Duration::from_secs(3))
+                .await
+        }
+    }
+
+    /// The root refers `com` to `ip(2)`, and `com` refers `example.com` to `ip(3)`.
+    async fn root_and_com() -> (FakeServer, FakeServer) {
+        let root = FakeServer::serve(Box::new(|query| {
+            Some(referral(
+                query,
+                "com",
+                &[("a.gtld-servers.net", None), ("ns.com", Some(ip(2)))],
+            ))
+        }))
+        .await;
+        let com = FakeServer::serve(Box::new(|query| {
+            Some(referral(
+                query,
+                "example.com",
+                &[("ns1.example.com", Some(ip(3)))],
+            ))
+        }))
+        .await;
+        (root, com)
+    }
+
+    /// `example.com`, which holds `www` and denies everything else.
+    async fn example_com() -> FakeServer {
+        FakeServer::serve(Box::new(|query| {
+            Some(match asked(query) {
+                (qname, RecordType::A) if qname == "www.example.com" => answer(
+                    query,
+                    vec![a("www.example.com", Ipv4Addr::new(203, 0, 113, 1))],
+                ),
+                _ => nxdomain(query, "example.com"),
+            })
+        }))
+        .await
+    }
+
+    /// Three cuts deep in two referrals and one answer, and a second name in the same zone in one
+    /// query, because the store knows the delegations now.
+    #[tokio::test]
+    async fn a_name_three_cuts_deep_resolves_and_the_next_one_skips_the_top() {
+        let (root, com) = root_and_com().await;
+        let example = example_com().await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(2), &com), (ip(3), &example)],
+            Limits::default(),
+        );
+
+        let reply = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap();
+        assert_eq!(reply.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            reply.answers,
+            vec![a("www.example.com", Ipv4Addr::new(203, 0, 113, 1))]
+        );
+        assert_eq!(
+            (root.queries(), com.queries(), example.queries()),
+            (1, 1, 1)
+        );
+
+        let reply = namespace
+            .resolve("nothing.example.com", RecordType::A)
+            .await
+            .unwrap();
+        assert_eq!(reply.rcode(), Rcode::NXDOMAIN);
+        assert_eq!(
+            reply.authorities,
+            vec![soa("example.com")],
+            "the SOA says how long"
+        );
+        assert_eq!(
+            (root.queries(), com.queries(), example.queries()),
+            (1, 1, 2),
+            "the second name asks example.com alone"
+        );
+    }
+
+    /// An alias to another zone restarts the walk at the target, and the alias stays in the
+    /// answer ahead of the records it led to.
+    #[tokio::test]
+    async fn an_alias_restarts_the_walk_and_stays_in_the_answer() {
+        let root = FakeServer::serve(Box::new(|query| {
+            let (qname, _) = asked(query);
+            Some(match qname.ends_with("example.net") {
+                true => referral(query, "example.net", &[("ns.example.net", Some(ip(4)))]),
+                false => referral(query, "example.com", &[("ns.example.com", Some(ip(3)))]),
+            })
+        }))
+        .await;
+        let com = FakeServer::serve(Box::new(|query| {
+            Some(answer(
+                query,
+                vec![cname("www.example.com", "cdn.example.net")],
+            ))
+        }))
+        .await;
+        let net = FakeServer::serve(Box::new(|query| {
+            Some(answer(
+                query,
+                vec![a("cdn.example.net", Ipv4Addr::new(203, 0, 113, 9))],
+            ))
+        }))
+        .await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(3), &com), (ip(4), &net)],
+            Limits::default(),
+        );
+
+        let reply = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            reply.answers,
+            vec![
+                cname("www.example.com", "cdn.example.net"),
+                a("cdn.example.net", Ipv4Addr::new(203, 0, 113, 9)),
+            ]
+        );
+    }
+
+    /// Two aliases that point at each other across two zones end as a loop rather than at the
+    /// alias bound.
+    #[tokio::test]
+    async fn an_alias_loop_across_zones_ends() {
+        let root = FakeServer::serve(Box::new(|query| {
+            let (qname, _) = asked(query);
+            Some(match qname.ends_with("example.net") {
+                true => referral(query, "example.net", &[("ns.example.net", Some(ip(4)))]),
+                false => referral(query, "example.com", &[("ns.example.com", Some(ip(3)))]),
+            })
+        }))
+        .await;
+        let com = FakeServer::serve(Box::new(|query| {
+            Some(answer(
+                query,
+                vec![cname("www.example.com", "www.example.net")],
+            ))
+        }))
+        .await;
+        let net = FakeServer::serve(Box::new(|query| {
+            Some(answer(
+                query,
+                vec![cname("www.example.net", "www.example.com")],
+            ))
+        }))
+        .await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(3), &com), (ip(4), &net)],
+            Limits::default(),
+        );
+
+        let error = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, IterationError::AliasLoop), "{error:?}");
+        assert!(
+            error.is_network(),
+            "a loop is the namespace's fault, and it is cached"
+        );
+    }
+
+    /// A name server named outside its zone is resolved on its own, and the walk counts those
+    /// queries too.
+    #[tokio::test]
+    async fn a_name_server_with_no_glue_is_resolved_separately() {
+        let root = FakeServer::serve(Box::new(|query| {
+            let (qname, _) = asked(query);
+            Some(match qname.ends_with("provider.net") {
+                true => referral(query, "provider.net", &[("ns.provider.net", Some(ip(5)))]),
+                false => referral(query, "example.com", &[("ns.provider.net", None)]),
+            })
+        }))
+        .await;
+        let provider = FakeServer::serve(Box::new(|query| {
+            Some(match asked(query) {
+                (qname, RecordType::A) if qname == "ns.provider.net" => {
+                    answer(query, vec![a("ns.provider.net", ip(3))])
+                }
+                _ => nxdomain(query, "provider.net"),
+            })
+        }))
+        .await;
+        let example = example_com().await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(5), &provider), (ip(3), &example)],
+            Limits::default(),
+        );
+
+        let reply = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            reply.answers,
+            vec![a("www.example.com", Ipv4Addr::new(203, 0, 113, 1))]
+        );
+        assert_eq!(
+            (root.queries(), provider.queries(), example.queries()),
+            (2, 1, 1),
+            "one referral for the name, one for the server's zone, and the server's address"
+        );
+    }
+
+    /// A name server whose name is an alias is dropped, and the alias that nested lookup met stays
+    /// out of the client's answer.
+    #[tokio::test]
+    async fn a_nested_lookups_aliases_stay_out_of_the_answer() {
+        let root = FakeServer::serve(Box::new(|query| {
+            let (qname, _) = asked(query);
+            Some(match qname.ends_with("provider.net") {
+                true => referral(query, "provider.net", &[("ns.provider.net", Some(ip(5)))]),
+                false => referral(
+                    query,
+                    "example.com",
+                    &[("alias.provider.net", None), ("ns2.provider.net", None)],
+                ),
+            })
+        }))
+        .await;
+        let provider = FakeServer::serve(Box::new(|query| {
+            Some(match asked(query) {
+                (qname, _) if qname == "alias.provider.net" => answer(
+                    query,
+                    vec![cname("alias.provider.net", "host.provider.net")],
+                ),
+                (qname, RecordType::A) if qname == "ns2.provider.net" => {
+                    answer(query, vec![a("ns2.provider.net", ip(3))])
+                }
+                _ => nxdomain(query, "provider.net"),
+            })
+        }))
+        .await;
+        let example = example_com().await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(5), &provider), (ip(3), &example)],
+            Limits::default(),
+        );
+
+        let reply = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            reply.answers,
+            vec![a("www.example.com", Ipv4Addr::new(203, 0, 113, 1))],
+            "the alias of the name server is nobody's answer"
+        );
+        assert_eq!(provider.queries(), 2, "one lookup per server");
+    }
+
+    /// Two zones whose servers are named inside each other end, because the second lookup of a
+    /// name already being resolved is skipped.
+    #[tokio::test]
+    async fn a_name_server_cycle_between_two_zones_ends() {
+        let root = FakeServer::serve(Box::new(|query| {
+            let (qname, _) = asked(query);
+            Some(match qname.ends_with("example.org") {
+                true => referral(query, "example.org", &[("ns.example.com", None)]),
+                false => referral(query, "example.com", &[("ns.example.org", None)]),
+            })
+        }))
+        .await;
+        let namespace = Namespace::new(&[(ip(1), &root)], Limits::default());
+
+        let error = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap_err();
+
+        assert!(error.is_network(), "{error:?}");
+        assert!(
+            root.queries() <= 4,
+            "the root was asked {} times",
+            root.queries()
+        );
+    }
+
+    /// A chain of referrals longer than the bound ends at the bound, with a failure that this
+    /// server caused and does not cache.
+    #[tokio::test]
+    async fn a_walk_past_the_query_bound_ends_there() {
+        // Every server refers one label deeper toward the name asked, so the walk never ends on
+        // its own. The servers share one count, which is how deep the walk is.
+        let depth = Arc::new(AtomicUsize::new(0));
+        let mut servers = Vec::new();
+        for _ in 0..10 {
+            let depth = Arc::clone(&depth);
+            servers.push(
+                FakeServer::serve(Box::new(move |query| {
+                    let (qname, _) = asked(query);
+                    let labels: Vec<&str> = qname.trim_end_matches('.').split('.').collect();
+                    let depth = depth.fetch_add(1, Ordering::SeqCst) + 1;
+                    let apex = labels[labels.len().saturating_sub(depth)..].join(".");
+                    let glue = ip(u8::try_from(depth + 1).unwrap());
+                    Some(referral(
+                        query,
+                        &apex,
+                        &[(&format!("ns.{apex}"), Some(glue))],
+                    ))
+                }))
+                .await,
+            );
+        }
+        let routes: Vec<(Ipv4Addr, &FakeServer)> = servers
+            .iter()
+            .enumerate()
+            .map(|(index, server)| (ip(u8::try_from(index + 1).unwrap()), server))
+            .collect();
+        let namespace = Namespace::new(
+            &routes,
+            Limits {
+                queries: 8,
+                ..Limits::default()
+            },
+        );
+
+        let error = namespace
+            .resolve("a.b.c.d.e.f.g.h.example", RecordType::A)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(error, IterationError::Spent(Bound::Queries)),
+            "{error:?}"
+        );
+        assert!(
+            !error.is_network(),
+            "a spent budget is this server's, and is not cached"
+        );
+        assert_eq!(
+            depth.load(Ordering::SeqCst),
+            5,
+            "the reserve of 4 stops it after 5 of 8"
+        );
+    }
+
+    /// A dead name server costs one timeout, and the next server in the set answers.
+    #[tokio::test]
+    async fn a_dead_name_server_costs_one_timeout() {
+        let root = FakeServer::serve(Box::new(|query| {
+            Some(referral(
+                query,
+                "example.com",
+                &[
+                    ("ns1.example.com", Some(ip(6))),
+                    ("ns2.example.com", Some(ip(3))),
+                ],
+            ))
+        }))
+        .await;
+        let dead = FakeServer::serve(Box::new(|_| None)).await;
+        let example = example_com().await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(6), &dead), (ip(3), &example)],
+            Limits::default(),
+        );
+
+        let started = std::time::Instant::now();
+        let reply = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap();
+
+        assert_eq!(reply.rcode(), Rcode::NOERROR);
+        assert_eq!(dead.queries(), 1);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// A zone whose every server is dead fails inside the deadline, and the failure is the
+    /// network's.
+    #[tokio::test]
+    async fn a_zone_with_every_server_dead_fails_inside_the_deadline() {
+        let root = FakeServer::serve(Box::new(|query| {
+            Some(referral(
+                query,
+                "example.com",
+                &[
+                    ("ns1.example.com", Some(ip(6))),
+                    ("ns2.example.com", Some(ip(7))),
+                ],
+            ))
+        }))
+        .await;
+        let dead = FakeServer::serve(Box::new(|_| None)).await;
+        let also_dead = FakeServer::serve(Box::new(|_| None)).await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(6), &dead), (ip(7), &also_dead)],
+            Limits::default(),
+        );
+
+        let error = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap_err();
+
+        assert!(error.is_network(), "{error:?}");
+    }
+
+    /// A zone whose servers all send what the rules refuse stops being asked at the bound.
+    #[tokio::test]
+    async fn refused_replies_stop_at_their_bound() {
+        let servers: Vec<(String, Option<Ipv4Addr>)> = (0..6)
+            .map(|index| (format!("ns{index}.example.com"), Some(ip(10 + index))))
+            .collect();
+        let root = FakeServer::serve(Box::new(move |query| {
+            let servers: Vec<(&str, Option<Ipv4Addr>)> = servers
+                .iter()
+                .map(|(server, glue)| (server.as_str(), *glue))
+                .collect();
+            Some(referral(query, "example.com", &servers))
+        }))
+        .await;
+        let mut failing = Vec::new();
+        for _ in 0..6 {
+            failing.push(
+                FakeServer::serve(Box::new(|query| {
+                    let mut failed = reply(query, false);
+                    failed.set_rcode(Rcode::SERVFAIL);
+                    Some(failed)
+                }))
+                .await,
+            );
+        }
+        let mut routes = vec![(ip(1), &root)];
+        routes.extend(
+            (0u8..)
+                .zip(&failing)
+                .map(|(index, server)| (ip(10 + index), server)),
+        );
+        let namespace = Namespace::new(
+            &routes,
+            Limits {
+                refused: 3,
+                ..Limits::default()
+            },
+        );
+
+        let error = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(error, IterationError::Spent(Bound::Refused)),
+            "{error:?}"
+        );
+        let asked: usize = failing.iter().map(FakeServer::queries).sum();
+        assert_eq!(asked, 3, "three servers, and the third reply ended it");
+    }
+
+    /// A referral naming more servers than the store takes is refused rather than stored. One
+    /// past the count is enough, and two hundred do not fit in a datagram.
+    #[tokio::test]
+    async fn a_referral_naming_too_many_servers_is_refused() {
+        let servers: Vec<String> = (0..=Delegations::MAX_SERVERS)
+            .map(|index| format!("ns{index}.example.net"))
+            .collect();
+        let root = FakeServer::serve(Box::new(move |query| {
+            let servers: Vec<(&str, Option<Ipv4Addr>)> = servers
+                .iter()
+                .map(|server| (server.as_str(), None))
+                .collect();
+            Some(referral(query, "example.com", &servers))
+        }))
+        .await;
+        let namespace = Namespace::new(&[(ip(1), &root)], Limits::default());
+
+        let error = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap_err();
+
+        assert!(error.is_network(), "{error:?}");
+        assert_eq!(namespace.iteration.delegations().len(), 1, "the root alone");
+    }
+
+    /// Expired glue sends the walk back to the parent, which refers again with fresh glue.
+    #[tokio::test]
+    async fn expired_glue_sends_the_walk_back_to_the_parent() {
+        let root = FakeServer::serve(Box::new(|query| {
+            let mut message = reply(query, false);
+            message
+                .authorities
+                .push(ns("example.com", "ns1.example.com"));
+            message.additionals.push(Record::new(
+                name("ns1.example.com"),
+                Class::IN,
+                ttl(1),
+                RData::A(ip(3)),
+            ));
+            Some(message)
+        }))
+        .await;
+        let example = example_com().await;
+        let namespace = Namespace::new(&[(ip(1), &root), (ip(3), &example)], Limits::default());
+
+        namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let reply = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap();
+
+        assert_eq!(reply.rcode(), Rcode::NOERROR);
+        assert_eq!(root.queries(), 2, "the parent was asked again");
+    }
+
+    /// The zone's own NS set outranks the parent's referral, so after the walk asks the zone for
+    /// its servers, the next name in the zone goes to the server the zone named.
+    #[tokio::test]
+    async fn the_zones_own_servers_outrank_the_parents_referral() {
+        let root = FakeServer::serve(Box::new(|query| {
+            Some(referral(
+                query,
+                "example.com",
+                &[("ns1.example.com", Some(ip(3)))],
+            ))
+        }))
+        .await;
+        let zone = |query: &Message<'_>| {
+            Some(match asked(query) {
+                (qname, RecordType::NS) if qname == "example.com" => {
+                    let mut message = answer(query, vec![ns("example.com", "ns2.example.com")]);
+                    message.additionals.push(a("ns2.example.com", ip(8)));
+                    message
+                }
+                (qname, RecordType::A) if qname == "www.example.com" => answer(
+                    query,
+                    vec![a("www.example.com", Ipv4Addr::new(203, 0, 113, 1))],
+                ),
+                _ => nxdomain(query, "example.com"),
+            })
+        };
+        let first = FakeServer::serve(Box::new(zone)).await;
+        let second = FakeServer::serve(Box::new(zone)).await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(3), &first), (ip(8), &second)],
+            Limits::default(),
+        );
+
+        namespace
+            .resolve("example.com", RecordType::NS)
+            .await
+            .unwrap();
+        namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            first.queries(),
+            1,
+            "the parent's server answered the NS question"
+        );
+        assert_eq!(
+            second.queries(),
+            1,
+            "the zone's own server answered the next name"
+        );
+        let held = namespace
+            .iteration
+            .delegations()
+            .closest(
+                &name("www.example.com"),
+                RecordType::A,
+                std::time::Instant::now(),
+            )
+            .unwrap();
+        assert_eq!(held.servers().source(), Source::Answer);
+    }
+
+    /// A DS question for a zone is the parent's to answer, so a referral to the zone itself is
+    /// refused and the child is never asked.
+    #[tokio::test]
+    async fn a_ds_question_is_never_referred_to_its_own_zone() {
+        let root = FakeServer::serve(Box::new(|query| {
+            Some(referral(query, "com", &[("ns.com", Some(ip(2)))]))
+        }))
+        .await;
+        let com = FakeServer::serve(Box::new(|query| {
+            Some(referral(
+                query,
+                "example.com",
+                &[("ns1.example.com", Some(ip(3)))],
+            ))
+        }))
+        .await;
+        let example = example_com().await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(2), &com), (ip(3), &example)],
+            Limits::default(),
+        );
+
+        let error = namespace
+            .resolve("example.com", RecordType::DS)
+            .await
+            .unwrap_err();
+
+        assert!(error.is_network(), "{error:?}");
+        assert_eq!(
+            example.queries(),
+            0,
+            "the child holds no DS records of its own"
+        );
+    }
+
+    /// A referral whose glue has a time to live of zero is used for this resolution and stored
+    /// for none.
+    #[tokio::test]
+    async fn a_referral_that_lives_for_no_time_is_used_and_not_stored() {
+        let root = FakeServer::serve(Box::new(|query| {
+            let mut message = reply(query, false);
+            message
+                .authorities
+                .push(ns("example.com", "ns1.example.com"));
+            message.additionals.push(Record::new(
+                name("ns1.example.com"),
+                Class::IN,
+                Ttl::ZERO,
+                RData::A(ip(3)),
+            ));
+            Some(message)
+        }))
+        .await;
+        let example = example_com().await;
+        let namespace = Namespace::new(&[(ip(1), &root), (ip(3), &example)], Limits::default());
+
+        let reply = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap();
+
+        assert_eq!(reply.rcode(), Rcode::NOERROR);
+        assert_eq!(namespace.iteration.delegations().len(), 1, "the root alone");
+    }
+
+    /// A zone that names a loopback address as its server's is never asked there.
+    #[tokio::test]
+    async fn a_loopback_name_server_is_never_asked() {
+        let root = FakeServer::serve(Box::new(|query| {
+            Some(referral(
+                query,
+                "example.com",
+                &[("ns1.example.com", Some(Ipv4Addr::LOCALHOST))],
+            ))
+        }))
+        .await;
+        let local = example_com().await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (Ipv4Addr::LOCALHOST, &local)],
+            Limits::default(),
+        );
+
+        let error = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap_err();
+
+        assert!(error.is_network(), "{error:?}");
+        assert_eq!(local.queries(), 0);
+    }
+
+    /// A name server whose name does not exist has no AAAA record either, so the walk asks one
+    /// question for it rather than two.
+    #[tokio::test]
+    async fn a_name_server_that_does_not_exist_costs_one_lookup_question() {
+        let root = FakeServer::serve(Box::new(|query| {
+            let (qname, _) = asked(query);
+            Some(match qname.ends_with("provider.net") {
+                true => referral(query, "provider.net", &[("ns.provider.net", Some(ip(5)))]),
+                false => referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("gone.provider.net", None),
+                        ("ns1.example.com", Some(ip(3))),
+                    ],
+                ),
+            })
+        }))
+        .await;
+        let provider =
+            FakeServer::serve(Box::new(|query| Some(nxdomain(query, "provider.net")))).await;
+        let silent = FakeServer::serve(Box::new(|query| {
+            let mut refused = reply(query, false);
+            refused.set_rcode(Rcode::REFUSED);
+            Some(refused)
+        }))
+        .await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(5), &provider), (ip(3), &silent)],
+            Limits::default(),
+        );
+
+        let _ = namespace.resolve("www.example.com", RecordType::A).await;
+
+        assert_eq!(
+            provider.queries(),
+            1,
+            "no AAAA question for a name that does not exist"
+        );
+    }
+
+    /// A bound spent inside a nested lookup ends the whole resolution. The outer walk does not
+    /// read it as one server it cannot use and go on to the next. Found by review.
+    #[tokio::test]
+    async fn a_bound_spent_in_a_nested_lookup_ends_the_resolution() {
+        let root = FakeServer::serve(Box::new(|query| {
+            let (qname, _) = asked(query);
+            Some(match qname.ends_with("provider.net") {
+                true => referral(query, "provider.net", &[("ns.provider.net", Some(ip(5)))]),
+                false => referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("ns1.example.com", Some(ip(3))),
+                        ("ns.provider.net", None),
+                        ("ns.other.net", None),
+                    ],
+                ),
+            })
+        }))
+        .await;
+        let failing = |rcode: Rcode| {
+            move |query: &Message<'_>| {
+                let mut failed = reply(query, false);
+                failed.set_rcode(rcode);
+                Some(failed)
+            }
+        };
+        let first = FakeServer::serve(Box::new(failing(Rcode::REFUSED))).await;
+        let provider = FakeServer::serve(Box::new(failing(Rcode::SERVFAIL))).await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(3), &first), (ip(5), &provider)],
+            Limits {
+                refused: 2,
+                ..Limits::default()
+            },
+        );
+
+        let error = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap_err();
+
+        // ns1 refuses once, and the lookup for ns.provider.net meets the second refusal. The
+        // lookup for ns.other.net would ask the root again.
+        assert!(
+            matches!(error, IterationError::Spent(Bound::Refused)),
+            "{error:?}"
+        );
+        assert_eq!(root.queries(), 2, "nothing was asked after the bound");
+    }
+}

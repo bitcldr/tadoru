@@ -100,6 +100,10 @@ pub struct Exchange {
 }
 
 impl Exchange {
+    /// The most one exchange charges: a datagram and the stream after it, twice over where the
+    /// server refused the OPT record. A walk reserves this much before it asks.
+    pub const MOST_QUERIES: u32 = 4;
+
     /// One query, with whatever it came back with.
     fn of(reply: Result<Message<'static>, UpstreamError>) -> Self {
         Self { queries: 1, reply }
