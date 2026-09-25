@@ -57,6 +57,16 @@ answered whatever the list says, because that answer is data on this machine. A 
 to ask an upstream about needs the list. So does a name already in the cache, because a
 cached answer is the same work with the cost already paid.
 
+With `resolution = "recurse"`, the list matters more. One question from a client can then
+cost up to 64 queries to the name servers on the way down. A forwarded question costs one query
+to an upstream, and its retries. The list is read before any of them goes out, so a refused
+client costs this server a read of the list and nothing more.
+
+A client on the list that clears the RD bit asks for this server's own data alone. It gets an
+answer from a zone or from the cache, and REFUSED for any other name. This server does not
+forward or walk for it. A query that also sets the CD or the DO bit skips the cache, so it gets
+REFUSED for any name outside a zone.
+
 If your provider gives you IPv6, add your own prefix. A house with a routed prefix has
 global addresses on the inside, and no default can guess which prefix yours is:
 
