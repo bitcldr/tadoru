@@ -14,7 +14,7 @@ pub mod telemetry;
 pub mod upstream;
 pub mod walk;
 
-pub use assemble::{CachedAnswer, assemble};
+pub use assemble::{CachedAnswer, assemble, assemble_reaching};
 pub use cacheable::{Cacheable, cacheable};
 pub use client::{Exchange, UpstreamClient};
 pub use delegation::{Delegation, Known, Signer, Source};
