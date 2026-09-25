@@ -130,7 +130,7 @@ habit. The rules are in the architecture page, and no rule of theirs makes a cyc
 | `crates/blocklist`  | Compiles lists, entries and pattern rules into what a query is tested against. Pure |
 | `crates/blocklist-sources` | Fetches a source and keeps the sets current: HTTPS, files, the timer |
 | `crates/zone`       | The authoritative engine: it compiles a master file, then answers from it. Pure |
-| `crates/resolver`   | The upstream client, retries, and failover                      |
+| `crates/resolver`   | The upstream client, retries and failover, and the walk from the root to the zone that holds a name |
 | `crates/config`     | The configuration manager: files, generations, the watcher, the write path |
 | `crates/state`      | The SQLite stores, and backup and restore                       |
 | `crates/pipeline`   | The transport-neutral request pipeline                          |

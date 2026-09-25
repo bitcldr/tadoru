@@ -3,9 +3,9 @@ name = "resolver"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Asks upstream resolvers, retries when one does not answer, and prefers the one answering fastest."
+description = "Answers a question by asking somebody else: the upstream resolvers it is given, or the name servers of each zone from the root down. It keeps what it learns about zone cuts apart from the answer cache and serves none of it to a client."
 
-# Rule: talks to upstream resolvers and nothing else. It depends on `dns-proto`
+# Rule: talks to upstream resolvers and to name servers, and nothing else. It depends on `dns-proto`
 # and `ariadne-core`, and never the reverse (`docs/00-project/01-architecture.md`).
 [dependencies]
 ariadne-core.workspace = true
