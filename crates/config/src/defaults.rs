@@ -231,6 +231,12 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # lame_interval_minutes = 30
 
+#: Whether the recursive mode asks a second name server of a zone where the
+#: first takes three times its own average to reply. The first reply that is
+#: of use wins. Turn it off to send each zone one query at a time.
+
+# hedge = true
+
 #: How much of a name the recursive mode tells each server on the way down.
 #: relaxed tells each server only the next label, and where a server denies a
 #: name in the middle of a chain, asks the whole name once at that zone. strict
@@ -1057,13 +1063,13 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 6);
-        // `root_hints` is not among the 22. Its default is the list built into the server, which
+        // `root_hints` is not among the 23. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            22
+            23
         );
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),
