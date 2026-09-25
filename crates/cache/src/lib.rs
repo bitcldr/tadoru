@@ -294,6 +294,17 @@ impl NameEntry {
         Some(entry)
     }
 
+    /// The name-wide denial alone, where it is live.
+    ///
+    /// A failure of one type clears nothing, so a failure and a denial can stand together, and
+    /// [`NameEntry::get`] answers with the failure. A reader asking whether the name exists at all
+    /// asks this instead.
+    fn denial(&self, now: Instant, tick: u64) -> Option<&Cached> {
+        let entry = self.denial.as_ref().filter(|entry| entry.is_live(now))?;
+        entry.touch(tick);
+        Some(entry)
+    }
+
     /// The most recent use of anything at this name.
     ///
     /// A name is evicted whole, so what matters is whether **any** of its types
@@ -650,6 +661,24 @@ impl Cache {
         };
 
         shard.get(key, rtype, now, self.tick(now)).map(|entry| Hit {
+            value: entry.value.clone(),
+            ttl: entry.remaining(now),
+            validation: entry.validation,
+        })
+    }
+
+    /// The denial of the whole name, where the cache holds one that is live.
+    ///
+    /// Apart from [`Cache::get`], because a failure of one type can stand beside a denial of the
+    /// name, and `get` answers with the failure. The reach of a denial (RFC 8020) asks whether the
+    /// name exists at all, which only the denial says.
+    pub fn denial(&self, key: &CacheKey, now: Instant) -> Option<Hit> {
+        let shard = match self.shard_for(key).read() {
+            Ok(shard) => shard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+
+        shard.denial(key, now, self.tick(now)).map(|entry| Hit {
             value: entry.value.clone(),
             ttl: entry.remaining(now),
             validation: entry.validation,
