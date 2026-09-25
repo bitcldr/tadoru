@@ -291,9 +291,9 @@ that says why.
 
 ### What was built
 
-The first slice was the table and the query limit, and the second the two resolution limits.
-The one-second suppression and the connection caps follow in their own slices, and their tasks
-stay open.
+The first slice was the table and the query limit, the second the two resolution limits, and
+the third the one-second suppression. The connection caps follow in their own slice, and their
+task stays open.
 
 The table is `RateTable` in `pipeline/src/rate.rs`, and `DnsService` holds one, shared by every
 clone and kept across a reload. It is split into 16 shards by a hash seeded per table. Each shard holds
@@ -342,6 +342,23 @@ lasts until the minute ends, which the in-flight limit does not. And `join_admit
 pair that let a leader come back without a permit, so it now answers `Admitted`, whose leader
 carries one.
 
+The suppression is `Suppressed` in the same module, keyed by the client's prefix, the name and
+the type, with 4096 entries at most. A full table drops what ended, and then the entry closest to
+its end. `resolve` reads it after the cache and before the single flight, and writes it where an
+answer comes back marked `costly`. A walk that spent its query or lookup budget, reached its
+deadline, or found no socket left is costly. So is a question the single flight had no room for. A client the bypass list holds is never held off.
+
+Review found six gaps. The query's own deadline dropped `resolve` before it held a
+failure, so `handle` holds the name where that deadline fires. The forwarding mode cached a full
+socket budget and a deadline spent before any attempt as the name's failure, for every client.
+Those two are now costly and not cached, which changes what phase 02 shipped. A query with DNSSEC
+OK or checking disabled skips the failure cache, so any failure it meets is costly. The leader
+holds its own prefix before its flight closes, as it writes the cache before. And a full table
+drops the least recently met half at once, rather than scanning for one entry per insert.
+
+ `dns_rate_limited_total` counts a held-off query with
+`limit="suppressed"`.
+
 The tests of the pipeline that are not about limits run with the limits off. They run with the
 access list open to every client for the same reason. The tests of the limits write the limits they mean.
 
@@ -373,7 +390,7 @@ Testing section names. A million took thirteen seconds in a debug build for the 
 - [x] A client over its resolution limit still answered from the cache.
 - [x] A query over a limit dropped over UDP, and answered REFUSED with the connection closed
       over TCP.
-- [ ] The one-second suppression after a resolution that spent its budget, hit its deadline, or
+- [x] The one-second suppression after a resolution that spent its budget, hit its deadline, or
       was refused for capacity. It is keyed by the client prefix, the name and the type, in a
       bounded table with the least recently used entry evicted.
 - [ ] A per-key cap of 20 connections open at once, with a connection past it closed rather than
