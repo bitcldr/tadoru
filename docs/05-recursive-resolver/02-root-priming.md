@@ -177,6 +177,14 @@ impl Priming {
 where it is needed" is a property of the code rather than a rule somebody has to remember:
 a store that holds a live root NS set answers without a query.
 
+What was built puts priming on `Iteration` rather than on a type of its own. `Iteration::root`,
+`prime` and `chase` live in `priming.rs`, and they share the walk's transport, its delegation
+store and its test routing. A second type held a copy of each. The state that priming alone
+needs is one shared value on `Iteration`: the hints, the single-flight and the time the last
+failure ended. `Iteration::with_hints` and `Iteration::with_retry_floor` set the first and the
+last. A failed priming answers `IterationError::Priming`, which is never the network's failure,
+so nothing caches it.
+
 ### One query for a burst
 
 A cold start takes every waiting query to the same place. `InFlight`, which this crate
@@ -184,7 +192,25 @@ already has for coalescing upstream requests, makes the first caller the leader 
 the rest. The leader primes, and every waiter gets the same delegation.
 
 That is the same mechanism `02-forwarder-and-cache/04-request-coalescing.md` describes,
-reused rather than written again. The key is the root zone, so there is one slot.
+reused rather than written again. The key is the root zone, so there is one slot. The leader
+writes the store before it hands the delegation over, and a waiter reads the store once more
+after it joins. So a waiter that joined after the hand-over finds the root rather than waiting on
+a channel that already sent. A waiter waits no longer than its own deadline.
+
+Review found four more rules for the single-flight, and each is in the code now. A caller that
+becomes the leader reads the store and the cooldown again. Between its first look and the join,
+another leader can prime or fail and go. A test that saw two primings for one cold start found
+this as well. What the roots said is shared with every waiter. What the leader's own budget,
+deadline or sockets did is not, so a waiter behind a leader with a shorter deadline asks again. The
+leader stores the root before it answers, and only a delegation the store takes counts as primed.
+And the single-flight of priming feeds no metric. Its gauge of one or zero overwrote the
+pipeline's count of questions in flight.
+
+The queries priming sends spend from the caller's budget without holding the address to the
+question. The walk holds an address to one exchange per question. So a priming that asked a root
+server for its own address stopped the walk from asking the same question for a client. Each
+response the rules refuse counts against the refused-reply bound. The direct chase counts what
+went out rather than exchanges.
 
 The leader does the work inside its own call rather than in a task of its own, which is how
 that mechanism already works. So the borrow of its `Walk` is the leader's own borrow, and
@@ -222,11 +248,11 @@ So a primed NS set outranks anything a later referral says about the root. A pri
 is replaced by an address a zone answers with, which is what a direct query for a root
 server's name produces.
 
-The NS set also goes in the answer cache, like any authoritative answer, because that is
-what it is. So a client asking this server for the root's NS records is answered from
-there rather than from the delegation store. The boundary of `01-iterative-resolution.md`
-holds. The addresses do not go there, because additional data
-is not an answer.
+The plan also put the NS set in the answer cache, and what was built does not. The walk writes
+nothing to the answer cache. The pipeline stores a client's answer after its rebinding test, and
+a record written around that test reaches clients untested (`01-iterative-resolution.md`). A client asking for the root's NS records is walked like any
+other question. The root answers it with AA set, and the pipeline caches that answer. The
+boundary of `01-iterative-resolution.md` holds either way: no client reads the delegation store.
 
 Fewer than thirteen names is not an error. The count is logged, because an operator
 watching a cold start wants to see what came back.
@@ -240,7 +266,7 @@ sender choose which servers stay. `Refused` names each reason, for the log line.
 Review added three more. A truncated response is refused, as a guard for a caller that did not
 ask again over a stream. A CNAME at the root beside its NS set is a response that says two things
 about one name. A server name below a DNAME is an alias of the rewritten name, so it is dropped
-like one below a CNAME, and the walk's reader holds the same rule. A record repeated in a response
+like a CNAME. The walk's reader holds the same rule. A record repeated in a response
 counts once, because `RecordSet::new` now holds each record of a set once (RFC 2181 section 5).
 
 The list compiled into the build is `ROOT_HINTS`. It holds the 26 addresses of the file
@@ -263,8 +289,8 @@ delegation, which is the thing being built, and that is a circle.
 A direct reply is held to the same rules as any answer. NOERROR, AA set, and records of
 exactly the name and type asked for. A CNAME is refused, because RFC 2181 section 10.3 says
 a name server's name is not an alias. The reply is an authoritative answer, so its address
-set goes in the answer cache as well, at the `Answer` rank. It outranks the address the same
-name had from an additional section.
+set joins the root's delegation at the `Answer` rank. It outranks the address the same name had
+from an additional section. It stays out of the answer cache, for the reason the NS set does.
 
 A private root is not held to that, and the file says so rather than assuming. An operator's
 own root is not always authoritative for the names of its own servers. So a direct query
@@ -292,7 +318,8 @@ address gets the query, because a root server answering something strange is not
 to stop asking the others.
 
 A priming that failed against every address answers the caller with a failure, and
-`retry_floor` then holds. It is a cooldown rather than a sleep, so a caller
+`retry_floor` then holds. Only that failure starts it. A priming that the caller's budget or
+deadline cut short says nothing about the roots, so the next caller primes at once. It is a cooldown rather than a sleep, so a caller
 inside it is refused at once rather than parked. A network with no route to any root then
 costs one failed answer per query rather than thirteen queries. The floor is a few seconds rather than a
 minute. A route that came back is worth finding quickly. The log line says which addresses
@@ -323,7 +350,9 @@ no traffic primes again once traffic returns.
 
 One log line per priming, at info level, with the address asked, the number of names that
 came back, and the number of addresses. One counter for priming attempts and one for
-priming failures, under the `dns_` prefix the rest of the metrics use.
+priming failures, under the `dns_` prefix the rest of the metrics use. They are
+`dns_priming_attempts_total` and `dns_priming_failures_total`. A priming that fails logs a warning
+naming every address it tried.
 
 `manual/configuration.md` gains the `root_hints` row. `manual/troubleshooting.md` gains
 the refusal an operator meets where every root is unreachable, which is a SERVFAIL with a
@@ -338,31 +367,33 @@ log line naming the addresses tried.
 - [x] `primed`, the acceptance function. The question is the root, NS and IN. The response
       code is NOERROR and AA is set. An NS set is in the answer and the authority section is
       empty. Addresses are kept only for the names that NS set holds.
-- [ ] `Priming::root`, which answers from the store where it holds a usable set and primes
+- [x] `Iteration::root`, which answers from the store where it holds a usable set and primes
       where it does not. It takes the caller's `Walk` and deadline, so its queries are
       charged and bounded like any others.
-- [ ] The query itself: RD clear, DO clear, EDNS announcing at least 1024 octets, and a
+- [x] The query itself: RD clear, DO clear, EDNS announcing at least 1024 octets, and a
       random target from the list.
-- [ ] `InFlight` around the priming query, so a cold start with a hundred waiting clients
+- [x] `InFlight` around the priming query, so a cold start with a hundred waiting clients
       sends one.
-- [ ] A different address after no response, which RFC 9609 section 3.1 requires, and after
+- [x] A different address after no response, which RFC 9609 section 3.1 requires, and after
       a response the rules refuse. Every address is tried inside the caller's deadline.
-- [ ] `retry_floor` as a cooldown between two failed primings, refusing a caller at once
+- [x] `retry_floor` as a cooldown between two failed primings, refusing a caller at once
       rather than parking it, so an unreachable root does not turn every query into a
       burst.
-- [ ] Direct A and AAAA queries while fewer than three servers have an address, sent through
+- [x] Direct A and AAAA queries while fewer than three servers have an address, sent through
       `Exchange` to the address that answered, spending from the caller's budget, and
       bounded at eight.
-- [ ] Every direct reply held to NOERROR, AA, the exact name and type, and no CNAME, with
-      its address set stored in the answer cache at the `Answer` rank.
-- [ ] The NS set stored at `Source::Answer` and in the answer cache, and the addresses at
-      `Source::Additional`, which is the rank RFC 2181 section 5.4.1 gives them.
+- [x] Every direct reply held to NOERROR, AA, the exact name and type, and no CNAME, with
+      its address set joining the root's delegation at the `Answer` rank. It stays out of the
+      answer cache, because the walk writes nothing there.
+- [x] The NS set stored at `Source::Answer`, and the addresses at `Source::Additional`,
+      which is the rank RFC 2181 section 5.4.1 gives them. The NS set stays out of the answer
+      cache, and a client's question for it is walked and cached like any other.
 - [x] The NS set held to the root as its owner and to class IN, and the addresses to class
       IN, so an echoed question is not the only thing tested.
 - [ ] The refresh inside the last tenth of the lifetime, sent to the addresses in the
       store, falling back to the hints where those fail. It is single-flight, it answers
       from the live set at once, and a failed refresh leaves that set alone.
-- [ ] The log line and the two counters.
+- [x] The log line and the two counters.
 - [ ] `manual/troubleshooting.md` gains the unreachable-root refusal, with the message an
       operator reads.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 9609 moves off `planned`, and RFC 8109 keeps

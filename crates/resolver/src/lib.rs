@@ -24,7 +24,7 @@ pub use error::UpstreamError;
 pub use health::{DEFAULT_ALPHA_PERCENT, UpstreamHealth};
 pub use inflight::{InFlight, Joined, Leader};
 pub use iterate::{Iteration, IterationError};
-pub use priming::{ROOT_HINTS, Refused, primed};
+pub use priming::{DEFAULT_RETRY_FLOOR, PrimingError, ROOT_HINTS, Refused, primed};
 pub use request::{Recursion, Request, Sending};
 pub use resolution::{Resolution, RetryPolicy, is_failure_code};
 pub use step::{Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, Useless};

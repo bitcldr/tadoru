@@ -6,15 +6,27 @@
 //! said, with its own lifetime. See `docs/05-recursive-resolver/02-root-priming.md`, which follows
 //! [RFC 9609](https://datatracker.ietf.org/doc/html/rfc9609).
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::time::Instant;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use ariadne_core::RecordSet;
-use dns_proto::{Class, Message, Name, RData, Rcode, Record, RecordType};
+use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType};
+use metrics::counter;
+use rand::seq::SliceRandom;
+use tokio::time::Instant as Deadline;
 
-use crate::delegation::{Delegation, Known, Source};
+use crate::client::Exchange;
+use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
+use crate::error::UpstreamError;
+use crate::inflight::{InFlight, Joined};
+use crate::iterate::Iteration;
+use crate::request::{Recursion, Request};
 use crate::step::{expiry, glue, is_alias};
+use crate::telemetry::{PRIMING_FAILURES, PRIMINGS};
+use crate::upstream::{UpstreamAddress, UpstreamProtocol};
+use crate::walk::{Bound, Walk};
 
 /// The addresses of the root servers, as the root zone's operator publishes them.
 ///
@@ -175,6 +187,394 @@ pub fn primed(response: &Message<'_>, now: Instant) -> Result<Delegation, Refuse
         true => Ok(delegation),
         false => Err(Refused::TooLarge),
     }
+}
+
+/// Why the walk has no root to start from.
+///
+/// Every variant is this server's own failure rather than the root's, so none is cached as a
+/// failure of the root zone (`01-iterative-resolution.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PrimingError {
+    /// Every hint was asked, and none answered with a response the rules take.
+    #[error("no root server answered the priming query, {tried} addresses tried")]
+    Unreachable { tried: usize },
+    /// A priming that failed against every hint a moment ago. The caller is refused at once
+    /// rather than parked behind another round of timeouts.
+    #[error("the last priming failed, and the retry floor has not passed")]
+    Cooling,
+    /// Too many questions are in flight to take this one.
+    #[error("too many questions are in flight to prime")]
+    Busy,
+    /// The caller that was priming went away before it answered.
+    #[error("the priming the query waited for was abandoned")]
+    Abandoned,
+    /// A bound of the caller's walk was reached while priming.
+    #[error("the resolution reached its bound on {} while priming", .0.label())]
+    Spent(Bound),
+    /// The caller's deadline passed while priming.
+    #[error("the resolution deadline passed while priming")]
+    DeadlineSpent,
+    /// The socket budget is full.
+    #[error("all {limit} query sockets are in use")]
+    NoSocketsLeft { limit: usize },
+}
+
+/// How long a failed priming holds the next one off, where nobody says otherwise.
+///
+/// A few seconds rather than a minute. A network with no route to any root then costs one failed
+/// answer per query rather than a round of timeouts, and a route that came back is found quickly.
+pub const DEFAULT_RETRY_FLOOR: Duration = Duration::from_secs(5);
+
+/// The most direct queries one priming sends for the addresses a response left out, counted as
+/// what went out rather than as exchanges.
+///
+/// Eight covers four names in both families. A root that answers with thirteen names and no
+/// addresses is not worth twenty-six queries out of a client's budget of sixty-four, and the next
+/// priming fills in more.
+const MOST_CHASED: u32 = 8;
+
+/// How many root servers with an address priming wants before it stops asking for more. Three
+/// survives a dead server and a bad route, and one does not: one address is one way in, and losing
+/// it loses the root.
+const ENOUGH_SERVERS: usize = 3;
+
+/// What a single-flight priming hands its waiters.
+pub(crate) type Primed = Result<Delegation, PrimingError>;
+
+/// What priming shares between every query, behind the `Iteration` that owns it.
+#[derive(Debug)]
+pub(crate) struct Priming {
+    pub(crate) hints: Vec<IpAddr>,
+    pub(crate) inflight: Arc<InFlight<Primed>>,
+    pub(crate) retry_floor: Duration,
+    /// When the last priming that failed against every hint ended.
+    pub(crate) failed_at: Mutex<Option<Instant>>,
+    /// Whether the hints are asked in a random order. Always, but for a test that needs to know
+    /// which hint is asked first.
+    pub(crate) shuffled: bool,
+}
+
+impl Priming {
+    pub(crate) fn new(hints: Vec<IpAddr>) -> Self {
+        Self {
+            hints,
+            inflight: Arc::new(InFlight::quiet(1)),
+            retry_floor: DEFAULT_RETRY_FLOOR,
+            failed_at: Mutex::new(None),
+            shuffled: true,
+        }
+    }
+
+    fn cooling(&self, now: Instant) -> bool {
+        let failed_at = match self.failed_at.lock() {
+            Ok(failed_at) => *failed_at,
+            Err(poisoned) => *poisoned.into_inner(),
+        };
+        failed_at.is_some_and(|at| now.saturating_duration_since(at) < self.retry_floor)
+    }
+
+    fn note(&self, outcome: &Primed, now: Instant) {
+        let mut failed_at = match self.failed_at.lock() {
+            Ok(failed_at) => failed_at,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match outcome {
+            Ok(_) => *failed_at = None,
+            // Only a priming that asked every hint starts the cooldown. One the caller's budget or
+            // deadline cut short says nothing about the roots.
+            Err(PrimingError::Unreachable { .. }) => *failed_at = Some(now),
+            Err(_) => {}
+        }
+    }
+}
+
+impl Iteration {
+    /// The root delegation, priming first where the store holds none that is usable.
+    ///
+    /// The one entry point to the root, and the walk calls it wherever it needs the root. So "only
+    /// where it is needed" (RFC 9609 section 3.1) is a property of the code: a store that holds a
+    /// live root answers without a query.
+    ///
+    /// `walk` is the caller's, so every query this sends is charged to the caller's budget.
+    /// `deadline` is the caller's for the same reason: priming inside one client's query cannot
+    /// outlive it. The first caller primes and every caller behind it waits for the same answer, so
+    /// a cold start with a hundred clients sends one query. A waiter spends nothing, because it
+    /// sent nothing.
+    pub(crate) async fn root(
+        &self,
+        walk: &mut Walk,
+        deadline: Deadline,
+    ) -> Result<Delegation, PrimingError> {
+        let root = Name::root();
+        let held = |iteration: &Self| {
+            iteration
+                .delegations
+                .closest(&root, RecordType::NS, std::time::Instant::now())
+        };
+        let key = Request::new(Question {
+            name: root.clone(),
+            qtype: RecordType::NS,
+            qclass: Class::IN,
+        });
+        let priming = &self.priming;
+        loop {
+            if let Some(delegation) = held(self) {
+                return Ok(delegation);
+            }
+            if priming.cooling(std::time::Instant::now()) {
+                return Err(PrimingError::Cooling);
+            }
+            match priming.inflight.join(&key) {
+                Joined::Leader(leader) => {
+                    // The store and the cooldown again, now that this caller leads. Another leader
+                    // can have primed, or failed, and gone between the tests above and the join.
+                    // Found by review, and by a test that saw two primings for one cold start.
+                    if let Some(delegation) = held(self) {
+                        leader.finish(Ok(delegation.clone()));
+                        return Ok(delegation);
+                    }
+                    if priming.cooling(std::time::Instant::now()) {
+                        return Err(PrimingError::Cooling);
+                    }
+                    let outcome = self.prime(walk, deadline).await;
+                    priming.note(&outcome, std::time::Instant::now());
+                    leader.finish(outcome.clone());
+                    return outcome;
+                }
+                Joined::Waiter(mut answer) => {
+                    // The store again, after joining. The leader writes it before it sends, so a
+                    // waiter that joined after the send finds the root here.
+                    if let Some(delegation) = held(self) {
+                        return Ok(delegation);
+                    }
+                    let outcome = match tokio::time::timeout_at(deadline, answer.recv()).await {
+                        Ok(Ok(outcome)) => outcome,
+                        // The leader went away without answering. Its own caller left, and
+                        // this one still has time, so it asks again.
+                        Ok(Err(_)) => continue,
+                        Err(_) => return Err(PrimingError::DeadlineSpent),
+                    };
+                    match outcome {
+                        // What the roots said is shared. What the leader's own budget, deadline or
+                        // sockets did is the leader's, and this caller asks again rather than fail
+                        // with a caller whose deadline was shorter. Found by review.
+                        Ok(_) | Err(PrimingError::Unreachable { .. } | PrimingError::Cooling) => {
+                            return outcome;
+                        }
+                        Err(_) => continue,
+                    }
+                }
+                Joined::Refused => return Err(PrimingError::Busy),
+            }
+        }
+    }
+
+    /// One priming: every hint in a random order, until one answers with a response the rules
+    /// take.
+    ///
+    /// The order is random because every root server answers the same question equally well, and
+    /// a fixed order sends every resolver to one address (RFC 9609 section 3.2). No response, and a
+    /// response the rules refuse, both move to the next hint (section 3.1). The query has RD clear,
+    /// because a root server is not asked to recurse, and DO clear, because there is nothing to
+    /// validate with until phase 07.
+    async fn prime(&self, walk: &mut Walk, deadline: Deadline) -> Primed {
+        counter!(PRIMINGS).increment(1);
+        let mut hints = self.priming.hints.clone();
+        if self.priming.shuffled {
+            hints.shuffle(&mut rand::rng());
+        }
+        let request = Request::new(Question {
+            name: Name::root(),
+            qtype: RecordType::NS,
+            qclass: Class::IN,
+        });
+        let mut tried: Vec<IpAddr> = Vec::new();
+        for hint in hints {
+            let socket = self.socket(hint);
+            walk.permit().map_err(PrimingError::Spent)?;
+            let now = Deadline::now();
+            if now >= deadline {
+                return Err(PrimingError::DeadlineSpent);
+            }
+            let exchange = self
+                .client
+                .exchange(
+                    &request,
+                    UpstreamProtocol::Udp,
+                    &UpstreamAddress::plain(socket),
+                    deadline.min(now + self.client.timeout()),
+                    Recursion::Clear,
+                )
+                .await;
+            walk.spend(exchange.queries);
+            tried.push(hint);
+            let reply = match exchange.reply {
+                Ok(reply) => reply,
+                Err(UpstreamError::NoSocketsLeft { limit }) => {
+                    return Err(PrimingError::NoSocketsLeft { limit });
+                }
+                Err(error) => {
+                    tracing::debug!(%error, address = %hint, "a root hint did not answer");
+                    continue;
+                }
+            };
+            let arrived = std::time::Instant::now();
+            let mut delegation = match primed(&reply, arrived) {
+                Ok(delegation) => delegation,
+                Err(reason) => {
+                    tracing::debug!(?reason, address = %hint, "a root hint's answer was refused");
+                    walk.refuse().map_err(PrimingError::Spent)?;
+                    continue;
+                }
+            };
+            self.chase(walk, &mut delegation, socket, deadline).await?;
+            // Stored before it is answered with, and only what the store takes is an answer. A
+            // delegation it refuses is one no later walk could read, so the next hint gets the
+            // question. Found by review.
+            let now = std::time::Instant::now();
+            if !self
+                .delegations
+                .insert(delegation.clone(), &Name::root(), now)
+            {
+                tracing::debug!(address = %hint, "a root hint's answer is not one the store takes");
+                continue;
+            }
+            let Some(delegation) = self.delegations.closest(&Name::root(), RecordType::NS, now)
+            else {
+                continue;
+            };
+            tracing::info!(
+                address = %hint,
+                names = delegation.server_names().count(),
+                addresses = delegation.addresses().iter().map(|known| known.value().count()).sum::<usize>(),
+                "primed the root"
+            );
+            return Ok(delegation);
+        }
+        if Deadline::now() >= deadline {
+            return Err(PrimingError::DeadlineSpent);
+        }
+        counter!(PRIMING_FAILURES).increment(1);
+        let tried_text: Vec<String> = tried.iter().map(IpAddr::to_string).collect();
+        tracing::warn!(
+            tried = %tried_text.join(", "),
+            "no root server answered the priming query"
+        );
+        Err(PrimingError::Unreachable { tried: tried.len() })
+    }
+
+    /// Ask for the addresses a priming response left out, while fewer than three servers have one.
+    ///
+    /// Section 4.2 of RFC 9609: retrying the priming query helps nothing, because a server that
+    /// leaves addresses out answers the same way again. So the names are asked for directly, in
+    /// both families, of the server that answered. A root server is authoritative for the zone its
+    /// own names live in, so it answers them itself, and the walk is not used, because the walk
+    /// needs the root this is building.
+    ///
+    /// Bounded at eight queries, and every one spends from the caller's walk. A direct reply that
+    /// fails the rules leaves that server unusable rather than failing the priming. An operator's
+    /// own root is not always authoritative for its servers' names.
+    async fn chase(
+        &self,
+        walk: &mut Walk,
+        delegation: &mut Delegation,
+        socket: SocketAddr,
+        deadline: Deadline,
+    ) -> Result<(), PrimingError> {
+        let missing: Vec<Name<'static>> = delegation
+            .server_names()
+            .filter(|server| !reachable(delegation, server))
+            .cloned()
+            .collect();
+        let mut sent = 0;
+        for server in missing {
+            for rtype in [RecordType::A, RecordType::AAAA] {
+                // Tested before every query rather than between names, so an answer that makes
+                // three stops the chase at once. And the bound counts what went out, because one
+                // exchange can send four. Found by review.
+                let known = delegation
+                    .server_names()
+                    .filter(|name| reachable(delegation, name))
+                    .count();
+                if known >= ENOUGH_SERVERS || sent + Exchange::MOST_QUERIES > MOST_CHASED {
+                    return Ok(());
+                }
+                let request = Request::new(Question {
+                    name: server.clone(),
+                    qtype: rtype,
+                    qclass: Class::IN,
+                });
+                walk.permit().map_err(PrimingError::Spent)?;
+                let now = Deadline::now();
+                if now >= deadline {
+                    return Err(PrimingError::DeadlineSpent);
+                }
+                let exchange = self
+                    .client
+                    .exchange(
+                        &request,
+                        UpstreamProtocol::Udp,
+                        &UpstreamAddress::plain(socket),
+                        deadline.min(now + self.client.timeout()),
+                        Recursion::Clear,
+                    )
+                    .await;
+                walk.spend(exchange.queries);
+                sent += exchange.queries;
+                let reply = match exchange.reply {
+                    Ok(reply) => reply,
+                    Err(UpstreamError::NoSocketsLeft { limit }) => {
+                        return Err(PrimingError::NoSocketsLeft { limit });
+                    }
+                    Err(_) => continue,
+                };
+                let arrived = std::time::Instant::now();
+                if let Some(set) = direct(&reply, &request.question) {
+                    let known = Known::new(set.clone(), expiry(arrived, &set), Source::Answer);
+                    delegation.take_address(known, arrived);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether the delegation holds an address the walk sends to, for `server`.
+fn reachable(delegation: &Delegation, server: &Name<'_>) -> bool {
+    delegation
+        .addresses()
+        .iter()
+        .filter(|known| known.value().name() == server)
+        .flat_map(|known| known.value().rdata())
+        .filter_map(address_of)
+        .any(sendable)
+}
+
+/// The address set a direct reply carries, where it is the answer to exactly what was asked.
+///
+/// NOERROR, AA set, the question echoed, and nothing in the answer section but records of the name
+/// and the type asked for, in class IN. A CNAME anywhere in it refuses the reply, because RFC 2181
+/// section 10.3 says a name server's name is not an alias.
+fn direct(reply: &Message<'_>, question: &Question<'_>) -> Option<RecordSet> {
+    let echoed = matches!(reply.questions.as_slice(), [asked] if asked == question);
+    if !echoed || reply.rcode() != Rcode::NOERROR || !reply.flags.authoritative() {
+        return None;
+    }
+    let exact = reply.answers.iter().all(|record| {
+        record.class == Class::IN
+            && record.name == question.name
+            && record.record_type() == question.qtype
+    });
+    if !exact {
+        return None;
+    }
+    RecordSet::new(
+        reply
+            .answers
+            .iter()
+            .map(|record| record.clone().into_owned())
+            .collect(),
+    )
 }
 
 #[cfg(test)]
