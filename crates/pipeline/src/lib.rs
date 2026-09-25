@@ -1812,16 +1812,25 @@ impl DnsService {
             return Answer::code(Rcode::NXDOMAIN);
         };
 
-        // RD clear means the client wants an answer only from our own data, and we have none
-        // for this name. Forwarding anyway would recurse on behalf of a client that asked us
-        // not to.
-        if !request.flags.recursion_desired() {
-            return Answer::code(Rcode::REFUSED);
-        }
-
         let Some(forward) = Request::from_query(request) else {
             return Answer::code(Rcode::FORMERR);
         };
+
+        // RD clear means the client wants an answer only from this server's own data, which is
+        // a zone or the cache. No zone holds this name, so the cache answers or nobody does.
+        // Forwarding or walking anyway recurses for a client that asked this server not to. The
+        // first version refused before it read the cache, so a client on the list never got the
+        // answer this server already held (`05-recursive-resolver/06-recursion-acl.md`). The
+        // cache is read under the same rules as `resolve` reads it.
+        if !request.flags.recursion_desired() {
+            let bypass = forward.checking_disabled || forward.dnssec_ok;
+            return match bypass {
+                false => self.cached(&forward, policy, &forwarder),
+                true => None,
+            }
+            .unwrap_or_else(|| Answer::code(Rcode::REFUSED));
+        }
+
         self.resolve(&forwarder, &forward, policy).await
     }
 
@@ -13582,6 +13591,147 @@ mod tests {
                 !reply.flags.authoritative(),
                 "this server does not hold the zone"
             );
+        }
+
+        /// A root that answers nothing and counts every datagram it receives, the priming query
+        /// included. For the tests that assert nothing leaves this server at all.
+        async fn counting_root() -> (SocketAddr, Arc<AtomicUsize>) {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let local = socket.local_addr().unwrap();
+            let received = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&received);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while socket.recv_from(&mut buffer).await.is_ok() {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            (local, received)
+        }
+
+        /// The one client these tests let recurse.
+        const INSIDE: &str = "192.0.2.10";
+        /// A client outside the list.
+        const OUTSIDE: &str = "198.51.100.9";
+
+        /// A service in the recursive mode whose list holds [`INSIDE`] alone, or nobody where
+        /// `open` is false, with the test zone beside it.
+        fn listed(root: SocketAddr, open: bool) -> DnsService {
+            let service = recursing(root);
+            let running = settings_of(&service);
+            let allowed = match open {
+                true => vec![ariadne_core::IpNet::parse("192.0.2.10/32").expect("a range")],
+                false => Vec::new(),
+            };
+            service.reload(
+                2,
+                Settings {
+                    recursion: ariadne_core::Recursion::of(allowed),
+                    zones: zoned(),
+                    ..running
+                },
+            );
+            service
+        }
+
+        /// The same question with RD clear, which asks this server not to recurse.
+        fn without_rd(mut query: Vec<u8>) -> Vec<u8> {
+            query[2] &= !0x01;
+            query
+        }
+
+        /// The recursive mode is behind the same list as the forwarding one, at the same place:
+        /// a client outside it is refused with RA clear, and nothing leaves this server, not even
+        /// the priming query.
+        #[tokio::test]
+        async fn a_client_outside_the_list_sends_no_query_anywhere() {
+            let (root, received) = counting_root().await;
+            let service = listed(root, true);
+
+            let reply = answer_as(&service, &query("www.example.com"), OUTSIDE).await;
+
+            assert_eq!(reply.rcode(), Rcode::REFUSED);
+            assert!(
+                !reply.flags.recursion_available(),
+                "RA is clear in a refusal"
+            );
+            assert_eq!(received.load(Ordering::SeqCst), 0, "the walk never started");
+        }
+
+        /// A stranger's query with RD clear is refused with no cached answer in it, so it cannot
+        /// learn what this network visits. The list is read before the cache, which this test
+        /// does not see. It sees that the warm answer does not reach the stranger.
+        #[tokio::test]
+        async fn a_query_with_rd_clear_from_outside_is_refused() {
+            let (root, _) = fake_root().await;
+            let service = listed(root, true);
+            let warm = answer_as(&service, &query("www.example.com"), INSIDE).await;
+            assert_eq!(warm.rcode(), Rcode::NOERROR);
+
+            let reply = answer_as(&service, &without_rd(query("www.example.com")), OUTSIDE).await;
+
+            assert_eq!(reply.rcode(), Rcode::REFUSED);
+            assert!(reply.answers.is_empty(), "the cache was not read");
+        }
+
+        /// A client inside the list with RD clear is answered from the cache, and the root hears
+        /// nothing more. The same client asking about a cold name is refused, and no referral is
+        /// built out of the store of zone cuts.
+        #[tokio::test]
+        async fn a_client_inside_the_list_with_rd_clear_reads_the_cache_alone() {
+            let (root, asked) = fake_root().await;
+            let service = listed(root, true);
+            answer_as(&service, &query("www.example.com"), INSIDE).await;
+            let before = asked.load(Ordering::SeqCst);
+
+            let warm = answer_as(&service, &without_rd(query("www.example.com")), INSIDE).await;
+            let cold = answer_as(&service, &without_rd(query("cold.example.com")), INSIDE).await;
+
+            assert_eq!(warm.rcode(), Rcode::NOERROR);
+            assert_eq!(
+                warm.answers[0].rdata,
+                RData::A(std::net::Ipv4Addr::new(203, 0, 113, 7))
+            );
+            assert_eq!(cold.rcode(), Rcode::REFUSED);
+            assert!(cold.authorities.is_empty(), "no referral from the store");
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                before,
+                "nothing left the server"
+            );
+        }
+
+        /// A local alias that leaves its zone is answered with RD clear, and its target is not
+        /// chased: the walk does not start.
+        #[tokio::test]
+        async fn a_local_alias_that_leaves_the_zone_sends_nothing_with_rd_clear() {
+            let (root, received) = counting_root().await;
+            let service = listed(root, true);
+
+            let reply = answer_as(&service, &without_rd(query("away.example.test")), INSIDE).await;
+
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(reply.answers.len(), 1, "the alias alone");
+            assert_eq!(reply.answers[0].record_type(), RecordType::CNAME);
+            assert_eq!(received.load(Ordering::SeqCst), 0);
+        }
+
+        /// A local zone answers a client outside the list, and an empty list refuses everybody
+        /// while it still answers the zone. Recursion changed neither rule.
+        #[tokio::test]
+        async fn a_local_zone_answers_whatever_the_list_says() {
+            let (root, received) = counting_root().await;
+            let listed_service = listed(root, true);
+            let closed = listed(root, false);
+
+            let outside = answer_as(&listed_service, &query("nas.example.test"), OUTSIDE).await;
+            let zone = answer_as(&closed, &query("nas.example.test"), INSIDE).await;
+            let refused = answer_as(&closed, &query("www.example.com"), INSIDE).await;
+
+            assert_eq!(outside.rcode(), Rcode::NOERROR);
+            assert_eq!(zone.rcode(), Rcode::NOERROR);
+            assert_eq!(refused.rcode(), Rcode::REFUSED);
+            assert_eq!(received.load(Ordering::SeqCst), 0);
         }
 
         /// A failure the network caused is remembered, so the next query sends nothing.

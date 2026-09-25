@@ -156,21 +156,40 @@ the list can still spend this server's whole budget.
 `07-rate-limiting.md` owns that, with a rate per prefix and the bypass list beside it.
 
 Nothing here changes per client group either. A group decides what is blocked
-(`04-blocking-and-first-deploy/06-client-groups.md`). Recursion is decided by the address
-before a group is looked up, so a query nobody is allowed to ask costs no group lookup. The
-refusal itself is not free: the list holds up to 64 prefixes and every one of them is read.
+(`04-blocking-and-first-deploy/06-client-groups.md`). Recursion is decided by the address alone,
+and no group can widen or narrow the list. The group is still looked up for every query,
+refused ones included, because the query log row names the client. An earlier draft of this
+file said the refusal skipped that lookup, and review found the code does not. The refusal is
+not free either: the list holds up to 64 prefixes and every one of them is read.
+
+### What was built
+
+The tests landed in the `recursing` module of the pipeline, against a root on loopback. One of
+them found a defect. A client inside the list with RD clear was refused even for a name the
+cache held. `ask_elsewhere` refused before it reached `resolve`, which is where the cache is
+read. The section above describes what phase 04 was meant to do, and phase 04 did not do it for
+the cache. `ask_elsewhere` now reads the cache for such a query, under the same rules as
+`resolve`, and refuses only where the cache misses. A query with checking disabled or with
+DNSSEC OK set does not read it, as in `resolve`. The fix covers the forwarding mode as well,
+because both modes reach that function. The refusal on a miss is not counted under
+`dns_refused_total` with `reason="recursion"`, because the list allowed that client.
+
+The test that the RA bit is set in the recursive mode with no forwarders was already there,
+from the wiring of `01-iterative-resolution.md`: `the_recursive_mode_walks_to_the_answer`.
 
 ## Tasks
 
-- [ ] A test that the recursive mode is behind the same access list as the forwarding one, at
+- [x] A test that the recursive mode is behind the same access list as the forwarding one, at
       the same place in the order, so no query leaves this server for a client outside it.
-- [ ] A test that the RA bit is set in the recursive mode with no forwarders, which is what the
+- [x] A test that the RA bit is set in the recursive mode with no forwarders, which is what the
       rename in `01-iterative-resolution.md` is for. A refusal keeps the bit clear, as phase 04
       already has it.
-- [ ] `manual/configuration.md` gains one paragraph under `allow_recursion`: what it costs now
+- [x] `manual/configuration.md` gains one paragraph under `allow_recursion`: what it costs now
       that a query can cost a walk. The row itself is already there from phase 04.
-- [ ] `manual/troubleshooting.md` gains the recursive case to the REFUSED entry it already has,
+- [x] `manual/troubleshooting.md` gains the recursive case to the REFUSED entry it already has,
       because the answer an operator sees is the same and the cost is not.
+- [x] A client inside the list with RD clear answered from the cache, which phase 04 refused.
+      Found by the tests of this file.
 
 ## Testing
 
