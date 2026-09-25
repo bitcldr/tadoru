@@ -305,11 +305,11 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
                 let mut answer = Vec::with_capacity(MAX_DATAGRAM);
                 let outcome = service.handle(&bytes, context, &mut answer).await;
 
-                // Silence is the whole response to a packet we cannot read. A
-                // reply to a forged source address turns this server into an
-                // amplifier.
+                // Silence is the whole response to a packet we cannot read, and to a client
+                // over its rate limit. A reply to a forged source address turns this server
+                // into an amplifier.
                 if outcome == Response::Drop {
-                    debug!(%client, "dropped an unreadable datagram");
+                    debug!(%client, "dropped a datagram");
                     return;
                 }
 

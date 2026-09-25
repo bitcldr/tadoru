@@ -289,19 +289,59 @@ Zero on any one of them turns that limit off, which an operator with one client 
 operator meets: a client that stopped being answered, with no refusal to see, and the counter
 that says why.
 
+### What was built
+
+The first slice is the table and the query limit. The resolution limits, the one-second
+suppression and the connection caps follow in their own slices, and their tasks stay open.
+
+The table is `RateTable` in `pipeline/src/rate.rs`, and `DnsService` holds one, shared by every
+clone and kept across a reload. It is split into 16 shards by a hash seeded per table. Each shard holds
+its share of the bound and a shared bucket of its own. Every datagram takes a lock here, and one
+lock for the table let one client's flood queue every other client behind it. Review found it. The limits come from `ariadne_core::RateLimits`, which `config`
+builds from `server.toml` and the bypass list of `node.toml`. `Spend` holds the query count and
+the window today. Each later slice adds the count it needs.
+
+The query count is charged at the top of `DnsService::handle`, before the bytes are parsed,
+rather than in each transport. That is the same point for every transport, and it keeps the
+decision in `pipeline`, which the crate rules ask for. The address comes from the socket, so
+nothing is read first. A client outside the access list is not counted. It gets REFUSED for
+every name this server does not hold, which the order section above asks for.
+
+Eviction draws a sample of 16 entries from a list of every key, as the delegation store does.
+It takes the least recently used entry that the rules above let it take. An address that the
+full table has no room for is charged to the shared bucket, and its prefix is not charged again.
+The first version charged the bucket for both keys, which halved it. A prefix with no room is not
+charged at all, because its address was. Charging the bucket for it let one busy prefix spend the
+bucket of every untracked client. An entry is under half of a limit where twice its count is below
+the limit, so an odd limit rounds up. The shared bucket's window starts at its first query. Review found those three as well.
+
+A limited query over TCP gets a bare REFUSED of twelve bytes. It is built from the first bytes of
+the query without parsing it, with the identifier, the opcode and the RD bit copied.
+`Response::AnsweredThenClose` tells the transport to send it and to stop reading. The TCP
+writer closes after it, so an answer that finished later is not sent after the refusal. The
+reader stops at once, even halfway through a message body. The policy is read once, before the
+rate check, and the rest of the query uses the same snapshot. Review found all three. The warning line
+comes on the first refusal of each key's window, and `dns_rate_limited_total` counts every
+refusal, labelled by `limit` and `scope`.
+
+The test for the bound runs 200000 keys, three times the table, rather than the million the
+Testing section names. A million took thirteen seconds in a debug build for the same assertion.
+
 ## Tasks
 
 - [ ] `Spend` with the five counts and the window, and the fixed one-minute window per key
-      starting at that key's first query.
-- [ ] Two keys per client: the address, and the prefix around it, which is a `/24` for IPv4 and
+      starting at that key's first query. The query count and the window landed. The other four
+      come with the tasks below that need them.
+- [x] Two keys per client: the address, and the prefix around it, which is a `/24` for IPv4 and
       a `/56` for IPv6. Both have to pass.
-- [ ] The bounded table of 65536 entries. An entry over any limit is pinned until its window
+- [x] The bounded table of 65536 entries. An entry over any limit is pinned until its window
       ends. Eviction picks the least recently used entry under half of every limit. A key with no
       entry is charged to one shared bucket where nothing can be evicted.
-- [ ] The address tested and charged before the prefix, so one address cannot spend its
+- [x] The address tested and charged before the prefix, so one address cannot spend its
       neighbours' budget.
-- [ ] The query count charged per datagram at the transport, before the bytes are parsed, so a
-      flood of malformed packets costs the same as a flood of queries.
+- [x] The query count charged per datagram at the transport, before the bytes are parsed, so a
+      flood of malformed packets costs the same as a flood of queries. It is charged at the top
+      of `DnsService::handle`, which every transport calls with the bytes it read.
 - [ ] The rest of the check beside the access list at the top of a request, so it runs before the
       group lookup and before any name is looked up.
 - [ ] The resolution count written where a query becomes a single-flight leader, in both the
@@ -309,7 +349,7 @@ that says why.
       the slot are taken under one lock, or a denied leader collects waiters.
 - [ ] The in-flight count up before a walk and down after it, with its own cap.
 - [ ] A client over its resolution limit still answered from the cache.
-- [ ] A query over a limit dropped over UDP, and answered REFUSED with the connection closed
+- [x] A query over a limit dropped over UDP, and answered REFUSED with the connection closed
       over TCP.
 - [ ] The one-second suppression after a resolution that spent its budget, hit its deadline, or
       was refused for capacity. It is keyed by the client prefix, the name and the type, in a
@@ -317,15 +357,17 @@ that says why.
 - [ ] A per-key cap of 20 connections open at once, with a connection past it closed rather than
       read. A count of connections accepted in the window beside it, capped at five times that,
       so churn costs the same budget. One setting sets both.
-- [ ] `rate_bypass` in `node.toml`, 64 entries at most, parsed by `IpNet` like
+- [x] `rate_bypass` in `node.toml`, 64 entries at most, parsed by `IpNet` like
       `allow_recursion`. It goes through `check::not_a_mapped_client` with every other list of
       client rules: an IPv4 entry written as an IPv6 one matches no client, so it reads like a
       rule and bypasses nobody. Review asked for this list by name.
 - [ ] `rate_queries_per_minute`, `rate_resolutions_per_minute`, `rate_resolutions_in_flight` and
       `rate_connections` in `server.toml`, with zero turning one off, and rows in
-      `manual/configuration.md`.
-- [ ] Counters per limit, and one log line per key per window rather than one per query.
-- [ ] `manual/troubleshooting.md` gains the silent client, because there is no refusal to read
+      `manual/configuration.md`. `rate_queries_per_minute` landed, from 0 to 1000000. The other
+      three come with their limits.
+- [ ] Counters per limit, and one log line per key per window rather than one per query. The
+      query limit has both. The other limits add their label to the same counter.
+- [x] `manual/troubleshooting.md` gains the silent client, because there is no refusal to read
       over UDP.
 - [ ] Measure the four defaults with the load the `bench/` directory runs, which
       `04-blocking-and-first-deploy/14-benchmark-harness.md` documents, and write the numbers

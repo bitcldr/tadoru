@@ -128,6 +128,13 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #   "fc00::/7",
 # ]
 
+#: Clients no rate limit applies to, such as a monitoring box that asks every
+#: name every minute. An address or a subnet per entry.
+#:
+#: Up to 64 entries. Empty by default.
+
+# rate_bypass = []
+
 #: Where the metrics endpoint listens, or empty to turn it off.
 #:
 #: On the loopback address by default: these numbers describe the inside of the
@@ -236,6 +243,15 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: of use wins. Turn it off to send each zone one query at a time.
 
 # hedge = true
+
+#: How many queries one client address can send in a minute. Past it, this
+#: server drops the rest until the minute ends, with no answer over UDP and a
+#: REFUSED over TCP. The subnet around the address, a /24 for IPv4 and a /56 for
+#: IPv6, is allowed eight times as many. Zero turns the limit off.
+#:
+#: Between 0 and 1000000.
+
+# rate_queries_per_minute = 1000
 
 #: How much of a name the recursive mode tells each server on the way down.
 #: relaxed tells each server only the next label, and where a server denies a
@@ -1062,14 +1078,14 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 6);
-        // `root_hints` is not among the 23. Its default is the list built into the server, which
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 7);
+        // `root_hints` is not among the 24. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            23
+            24
         );
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),

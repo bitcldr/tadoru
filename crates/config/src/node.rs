@@ -70,6 +70,7 @@ impl Workers {
 pub struct Node {
     listen: Vec<SocketAddr>,
     recursion: ariadne_core::Recursion,
+    rate_bypass: Vec<ariadne_core::IpNet>,
     metrics_listen: Option<SocketAddr>,
     api_listen: Option<SocketAddr>,
     udp_workers: Workers,
@@ -97,6 +98,14 @@ impl Node {
     /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
     pub fn recursion(&self) -> &ariadne_core::Recursion {
         &self.recursion
+    }
+
+    /// The clients no rate limit applies to (`05-recursive-resolver/07-rate-limiting.md`).
+    ///
+    /// Node-local for the reason the recursion list is: it names machines on the networks this
+    /// server is plugged into.
+    pub fn rate_bypass(&self) -> &[ariadne_core::IpNet] {
+        &self.rate_bypass
     }
 
     /// Where the metrics endpoint listens, or `None` when it is turned off.
@@ -195,40 +204,12 @@ impl Node {
         let recursion = match raw.allow_recursion {
             None => defaults.recursion,
             Some(entries) => {
-                if entries.len() > MAX_ALLOW_RECURSION {
-                    return Err(ConfigError::invalid(
-                        file,
-                        "allow_recursion",
-                        format!(
-                            "holds {} entries, and this file carries {MAX_ALLOW_RECURSION}",
-                            entries.len()
-                        ),
-                    ));
-                }
-                let mut allowed: Vec<ariadne_core::IpNet> = Vec::with_capacity(entries.len());
-                for entry in &entries {
-                    let range = ariadne_core::IpNet::parse(entry).ok_or_else(|| {
-                        ConfigError::invalid(
-                            file,
-                            "allow_recursion",
-                            format!("{entry} is not an address or a subnet"),
-                        )
-                    })?;
-                    check::not_a_mapped_client(file, "allow_recursion", entry, range.address())?;
-                    // The same rule `listen` above follows. A range named twice is read twice
-                    // and means once, so it is a typo in one of the two rather than a list an
-                    // operator meant to write.
-                    if allowed.contains(&range) {
-                        return Err(ConfigError::invalid(
-                            file,
-                            "allow_recursion",
-                            format!("{range} is named twice, and one range holds a client once"),
-                        ));
-                    }
-                    allowed.push(range);
-                }
-                ariadne_core::Recursion::of(allowed)
+                ariadne_core::Recursion::of(client_ranges(file, "allow_recursion", &entries)?)
             }
+        };
+        let rate_bypass = match raw.rate_bypass {
+            None => defaults.rate_bypass,
+            Some(entries) => client_ranges(file, "rate_bypass", &entries)?,
         };
 
         // An empty string turns the endpoint off. That is a value rather than a
@@ -301,6 +282,7 @@ impl Node {
         Ok(Self {
             listen,
             recursion,
+            rate_bypass,
             metrics_listen,
             api_listen,
             udp_workers,
@@ -319,6 +301,7 @@ impl Default for Node {
             listen: vec![SocketAddr::from(([127, 0, 0, 1], DEVELOPMENT_PORT))],
             // Loopback and the private ranges, which is the house and nothing outside it.
             recursion: ariadne_core::Recursion::default(),
+            rate_bypass: Vec::new(),
             metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 9153))),
             // The socket alone. An address here is the operator's decision and it
             // needs authentication to be one this server will act on.
@@ -397,6 +380,52 @@ fn allowed_ports(excluded: &[std::ops::RangeInclusive<u16>]) -> u32 {
         .fold(0, |count, _| count + 1)
 }
 
+/// A list of client addresses and subnets, as `setting` holds them: at most
+/// [`MAX_ALLOW_RECURSION`] entries, each one an address or a canonical subnet, none written in
+/// the IPv4-mapped form, and none named twice.
+///
+/// One reader for every such list, so `allow_recursion` and `rate_bypass` refuse the same
+/// things. An IPv4 entry written as an IPv6 one matches no client, so in a bypass list it reads
+/// like a rule and exempts nobody.
+fn client_ranges(
+    file: &Path,
+    setting: &str,
+    entries: &[String],
+) -> Result<Vec<ariadne_core::IpNet>, ConfigError> {
+    if entries.len() > MAX_ALLOW_RECURSION {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "holds {} entries, and this file carries {MAX_ALLOW_RECURSION}",
+                entries.len()
+            ),
+        ));
+    }
+    let mut ranges: Vec<ariadne_core::IpNet> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let range = ariadne_core::IpNet::parse(entry).ok_or_else(|| {
+            ConfigError::invalid(
+                file,
+                setting,
+                format!("{entry} is not an address or a subnet"),
+            )
+        })?;
+        check::not_a_mapped_client(file, setting, entry, range.address())?;
+        // The same rule `listen` follows. A range named twice is read twice and means once, so
+        // it is a typo in one of the two rather than a list an operator meant to write.
+        if ranges.contains(&range) {
+            return Err(ConfigError::invalid(
+                file,
+                setting,
+                format!("{range} is named twice, and one range holds a client once"),
+            ));
+        }
+        ranges.push(range);
+    }
+    Ok(ranges)
+}
+
 impl From<&Node> for raw::Node {
     fn from(node: &Node) -> Self {
         Self {
@@ -408,6 +437,7 @@ impl From<&Node> for raw::Node {
                     .map(ToString::to_string)
                     .collect(),
             ),
+            rate_bypass: Some(node.rate_bypass.iter().map(ToString::to_string).collect()),
             // Off is written as the empty string, which is how the file says it.
             metrics_listen: Some(
                 node.metrics_listen
@@ -509,6 +539,16 @@ mod tests {
 
     /// A written list replaces the default rather than adding to it, and it reads a subnet of
     /// either family.
+    #[test]
+    fn a_bypass_list_is_read_like_the_recursion_list() {
+        let node = parse(r#"rate_bypass = ["192.168.1.10", "10.0.5.0/24"]"#).unwrap();
+        assert_eq!(node.rate_bypass().len(), 2);
+        assert!(parse(r#"rate_bypass = ["::ffff:10.0.5.0/120"]"#).is_err());
+        assert!(parse(r#"rate_bypass = ["10.0.5.0/24", "10.0.5.0/24"]"#).is_err());
+        assert!(parse(r#"rate_bypass = ["10.0.5.1/24"]"#).is_err());
+        assert!(parse("").unwrap().rate_bypass().is_empty());
+    }
+
     #[test]
     fn a_written_recursion_list_is_the_whole_list() {
         let node = parse(r#"allow_recursion = ["192.168.5.0/24", "2001:db8:20::/64"]"#).unwrap();
