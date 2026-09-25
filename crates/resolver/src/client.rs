@@ -18,7 +18,7 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::Instant;
 
 use crate::error::UpstreamError;
-use crate::request::Request;
+use crate::request::{Recursion, Request, Sending};
 use crate::telemetry::{
     EDNS_FALLBACKS, TCP_FALLBACKS, UPSTREAM_ANSWERS, UPSTREAM_FAILURES, UPSTREAM_MISMATCHES,
     UPSTREAM_QUERIES,
@@ -80,6 +80,39 @@ impl Drop for SocketPermit<'_> {
 /// parser will reject. The EDNS payload size we advertise is smaller, so a
 /// well-behaved upstream never reaches this.
 const MAX_DATAGRAM: usize = 4096;
+
+/// What one exchange with one address came back with.
+///
+/// The reply and the cost travel together, because a walk is bounded by what it spends and a failure
+/// costs as much as an answer. `01-iterative-resolution.md` gives one resolution 64 queries, and the
+/// count here is what it charges against them.
+#[derive(Debug)]
+pub struct Exchange {
+    /// How many queries this exchange charges.
+    ///
+    /// Two where a truncated datagram sent the question again over a stream, or where a server
+    /// refused the OPT record and the retry carried none. An attempt that failed before its bytes
+    /// left the machine still charges one, because a walk has to be bounded by the work it does
+    /// rather than by the packets that reached the network. A protocol this build cannot speak
+    /// charges nothing, because nothing was attempted.
+    pub queries: u32,
+    pub reply: Result<Message<'static>, UpstreamError>,
+}
+
+impl Exchange {
+    /// One query, with whatever it came back with.
+    fn of(reply: Result<Message<'static>, UpstreamError>) -> Self {
+        Self { queries: 1, reply }
+    }
+
+    /// A failure that cost nothing, because nothing was asked.
+    fn refused(error: UpstreamError) -> Self {
+        Self {
+            queries: 0,
+            reply: Err(error),
+        }
+    }
+}
 
 /// Sends queries and decides which replies are answers.
 ///
@@ -191,6 +224,7 @@ impl UpstreamClient {
     ) -> Result<Message<'static>, UpstreamError> {
         self.resolve_until(request, upstream, Instant::now() + self.timeout)
             .await
+            .reply
     }
 
     /// Ask one upstream one question, finishing by `deadline`.
@@ -204,52 +238,41 @@ impl UpstreamClient {
         request: &Request<'_>,
         upstream: &Upstream,
         deadline: Instant,
-    ) -> Result<Message<'static>, UpstreamError> {
+    ) -> Exchange {
         if !upstream.protocol.is_supported() {
-            return Err(UpstreamError::unsupported(upstream.protocol));
+            return Exchange::refused(UpstreamError::unsupported(upstream.protocol));
         }
-        let address = upstream
-            .addresses
-            .first()
-            .ok_or(UpstreamError::NoAddresses)?;
+        let Some(address) = upstream.addresses.first() else {
+            return Exchange::refused(UpstreamError::NoAddresses);
+        };
 
         let protocol = upstream.protocol.label();
-        let mut outcome = self.attempt(request, upstream, address, deadline).await;
-
-        // An upstream that does not understand EDNS answers FORMERR or NOTIMP
-        // (RFC 6891 section 6.2.2). One retry without an OPT record tells the
-        // two apart: a resolver that dislikes our question answers the same way
-        // twice, and one that dislikes EDNS answers the second time.
-        //
-        // Never for a query that asked for DNSSEC. Dropping the OPT record
-        // drops the DO bit with it, so the answer comes back unsigned and the
-        // caller cannot tell. That is a silent downgrade of exactly the request
-        // that asked not to be downgraded, and RFC 6891 section 6.2.2 says not
-        // to fall back when DNSSEC is required.
-        if self.edns && !request.dnssec_ok && refuses_edns(&outcome) {
-            counter!(EDNS_FALLBACKS, "protocol" => protocol).increment(1);
-            outcome = self
-                .clone()
-                .without_edns()
-                .attempt(request, upstream, address, deadline)
-                .await;
-        }
+        let mut outcome = self
+            .exchange(
+                request,
+                upstream.protocol,
+                address,
+                deadline,
+                Recursion::Desired,
+            )
+            .await;
 
         // A referral is what an authoritative server sends when it holds the
         // delegation but not the data. Following one is recursion, which this
-        // server does not do, so an upstream that sends one is not the
-        // recursive resolver it was configured as. Reporting the delegation as
-        // the answer would tell the client the name has no records.
-        if let Ok(reply) = &outcome
+        // path does not do, so an upstream that sends one is not the recursive
+        // resolver it was configured as. Reporting the delegation as the answer
+        // would tell the client the name has no records. The walk reads the same
+        // reply through `exchange`, where a referral is the next step.
+        if let Ok(reply) = &outcome.reply
             && is_referral(reply, &request.question)
         {
-            outcome = Err(UpstreamError::Referral {
+            outcome.reply = Err(UpstreamError::Referral {
                 address: address.socket,
             });
         }
 
         counter!(UPSTREAM_QUERIES, "protocol" => protocol).increment(1);
-        match &outcome {
+        match &outcome.reply {
             // The duration is recorded by `health`, which knows which upstream
             // this was. Recording it here as well put two label sets on one
             // metric name, and a graph of it then counted every query twice.
@@ -262,29 +285,91 @@ impl UpstreamClient {
         outcome
     }
 
+    /// One question to one address, answering with the message that arrived.
+    ///
+    /// The walk of `05-recursive-resolver/01-iterative-resolution.md` needs the message rather than
+    /// a verdict, because a referral is a reply with no answer records in it and [`resolve_until`]
+    /// reads that as a failure. It also needs `recursion` clear, because a name server is not being
+    /// asked to resolve. Everything else is the same for both callers: the socket budget, the second
+    /// attempt over a stream after a truncated reply, and the retry for a server that refused an OPT
+    /// record.
+    ///
+    /// [`resolve_until`]: Self::resolve_until
+    pub async fn exchange(
+        &self,
+        request: &Request<'_>,
+        protocol: UpstreamProtocol,
+        address: &UpstreamAddress,
+        deadline: Instant,
+        recursion: Recursion,
+    ) -> Exchange {
+        let sending = Sending {
+            payload_size: self.payload_size,
+            edns: self.edns,
+            recursion,
+        };
+        let spent = self
+            .attempt(request, protocol, address, deadline, sending)
+            .await;
+
+        // An upstream that does not understand EDNS answers FORMERR or NOTIMP
+        // (RFC 6891 section 6.2.2). One retry without an OPT record tells the
+        // two apart: a resolver that dislikes our question answers the same way
+        // twice, and one that dislikes EDNS answers the second time.
+        //
+        // Never for a query that asked for DNSSEC. Dropping the OPT record
+        // drops the DO bit with it, so the answer comes back unsigned and the
+        // caller cannot tell. That is a silent downgrade of exactly the request
+        // that asked not to be downgraded, and RFC 6891 section 6.2.2 says not
+        // to fall back when DNSSEC is required.
+        if sending.edns && !request.dnssec_ok && refuses_edns(&spent.reply) {
+            counter!(EDNS_FALLBACKS, "protocol" => protocol.label()).increment(1);
+            let plain = Sending {
+                edns: false,
+                ..sending
+            };
+            let retry = self
+                .attempt(request, protocol, address, deadline, plain)
+                .await;
+            return Exchange {
+                queries: spent.queries + retry.queries,
+                reply: retry.reply,
+            };
+        }
+        spent
+    }
+
     async fn attempt(
         &self,
         request: &Request<'_>,
-        upstream: &Upstream,
+        protocol: UpstreamProtocol,
         address: &UpstreamAddress,
         deadline: Instant,
-    ) -> Result<Message<'static>, UpstreamError> {
-        match upstream.protocol {
+        sending: Sending,
+    ) -> Exchange {
+        match protocol {
             UpstreamProtocol::Udp => {
-                let answer = self.query_udp(request, address, deadline).await?;
-                if !answer.flags.truncated() {
-                    return Ok(answer);
+                match self.query_udp(request, address, deadline, sending).await {
+                    Err(error) => Exchange::of(Err(error)),
+                    Ok(answer) if !answer.flags.truncated() => Exchange::of(Ok(answer)),
+                    // The answer did not fit a datagram (RFC 1035 section 4.2.1).
+                    // RFC 1123 section 6.1.3.2 says to ask again over TCP, and an
+                    // answer we cannot read is no answer, so we treat that as a
+                    // rule. The truncated reply is discarded rather than returned:
+                    // it is an instruction to ask again, not a partial answer.
+                    Ok(_truncated) => {
+                        counter!(TCP_FALLBACKS).increment(1);
+                        Exchange {
+                            queries: 2,
+                            reply: self.query_tcp(request, address, deadline, sending).await,
+                        }
+                    }
                 }
-                // The answer did not fit a datagram (RFC 1035 section 4.2.1).
-                // RFC 1123 section 6.1.3.2 says to ask again over TCP, and an
-                // answer we cannot read is no answer, so we treat that as a
-                // rule. The truncated reply is discarded rather than returned:
-                // it is an instruction to ask again, not a partial answer.
-                counter!(TCP_FALLBACKS).increment(1);
-                self.query_tcp(request, address, deadline).await
             }
-            UpstreamProtocol::Tcp => self.query_tcp(request, address, deadline).await,
-            other => Err(UpstreamError::unsupported(other)),
+            UpstreamProtocol::Tcp => {
+                Exchange::of(self.query_tcp(request, address, deadline, sending).await)
+            }
+            other => Exchange::refused(UpstreamError::unsupported(other)),
         }
     }
 
@@ -293,6 +378,7 @@ impl UpstreamClient {
         request: &Request<'_>,
         address: &UpstreamAddress,
         deadline: Instant,
+        sending: Sending,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket;
         let _permit = self.sockets.acquire().ok_or(UpstreamError::NoSocketsLeft {
@@ -310,7 +396,7 @@ impl UpstreamClient {
             .map_err(|source| socket_error(target, source))?;
 
         let id = transaction_id();
-        let query = request.to_query(id, self.payload_size, self.edns);
+        let query = request.to_query(id, sending);
         let mut wire = Vec::new();
         query
             .write(&mut wire)
@@ -365,13 +451,14 @@ impl UpstreamClient {
         request: &Request<'_>,
         address: &UpstreamAddress,
         deadline: Instant,
+        sending: Sending,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket;
         let _permit = self.sockets.acquire().ok_or(UpstreamError::NoSocketsLeft {
             limit: self.sockets.limit,
         })?;
         let id = transaction_id();
-        let query = request.to_query(id, self.payload_size, self.edns);
+        let query = request.to_query(id, sending);
         let mut body = Vec::new();
         query
             .write(&mut body)
@@ -1101,6 +1188,136 @@ mod tests {
             .await
             .expect("the chain reached an address");
         assert_eq!(answer.answers.len(), 2);
+    }
+
+    /// Ask one address the way the walk will, through `exchange` rather than through `resolve`.
+    async fn exchanged(upstream: &Upstream, recursion: Recursion) -> Exchange {
+        let client = UpstreamClient::new();
+        let address = upstream.addresses.first().expect("the fake bound one");
+        client
+            .exchange(
+                &Request::new(question()),
+                upstream.protocol,
+                address,
+                Instant::now() + Duration::from_secs(2),
+                recursion,
+            )
+            .await
+    }
+
+    /// A name server is asked what it holds, so the query carries RD clear.
+    ///
+    /// Asking an authoritative server to recurse is a question it cannot answer, and some refuse it
+    /// (`05-recursive-resolver/01-iterative-resolution.md`).
+    #[tokio::test]
+    async fn a_name_server_is_asked_with_recursion_clear() {
+        let upstream = FakeUpstream::bind().await;
+        let asked: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+        let recorder = Arc::clone(&asked);
+        let socket = Arc::clone(&upstream.socket);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; MAX_DATAGRAM];
+            let (len, from) = socket.recv_from(&mut buffer).await.unwrap();
+            let query = Message::parse(&buffer[..len]).unwrap();
+            recorder
+                .lock()
+                .unwrap()
+                .push(query.flags.recursion_desired());
+            let _ = socket.send_to(&good_answer(&query), from).await;
+        });
+
+        let exchange = exchanged(&upstream.upstream(), Recursion::Clear).await;
+
+        assert!(exchange.reply.is_ok(), "the fake name server answered");
+        assert_eq!(exchange.queries, 1, "one question, one query");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![false],
+            "the name server was asked to recurse"
+        );
+    }
+
+    /// A referral comes back as the message that arrived.
+    ///
+    /// The walk follows it, so it needs the delegation. `resolve` reads the same reply as a failure,
+    /// because a forwarder asked a resolver to do the work and got a delegation instead.
+    #[tokio::test]
+    async fn an_exchange_answers_with_a_referral() {
+        let upstream = FakeUpstream::bind().await;
+        upstream.answer_once(|query| {
+            let mut reply = Message::response_to(&query, 1232).into_owned();
+            reply.set_rcode(Rcode::NOERROR);
+            reply.authorities.push(ns_record());
+            Some(encode(&reply))
+        });
+
+        let exchange = exchanged(&upstream.upstream(), Recursion::Clear).await;
+
+        let reply = exchange
+            .reply
+            .expect("a referral is a reply, not a failure");
+        assert!(reply.answers.is_empty());
+        assert_eq!(
+            reply.authorities.len(),
+            1,
+            "the delegation did not come back"
+        );
+    }
+
+    /// A truncated datagram and the stream that follows it are two queries.
+    ///
+    /// A walk that charged one for the pair sends twice the queries its own bound allows.
+    #[tokio::test]
+    async fn an_exchange_charges_two_queries_for_a_stream_after_a_truncated_reply() {
+        let datagram = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let shared = datagram.local_addr().unwrap();
+        let _stream = FakeStreamUpstream::bind_at(shared, REAL).await;
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; MAX_DATAGRAM];
+            let (len, from) = datagram.recv_from(&mut buffer).await.unwrap();
+            let query = Message::parse(&buffer[..len]).unwrap();
+            let mut reply = answer_with(&query, POISON);
+            reply.flags = reply.flags.with_truncated(true);
+            datagram.send_to(&encode(&reply), from).await.unwrap();
+        });
+
+        let exchange = exchanged(&Upstream::udp([shared]), Recursion::Clear).await;
+
+        let reply = exchange.reply.expect("the stream reply answers it");
+        assert_eq!(reply.answers[0].rdata, RData::A(REAL.into()));
+        assert_eq!(exchange.queries, 2, "the pair charged as one query");
+    }
+
+    /// The retry without an OPT record is a second query as well.
+    #[tokio::test]
+    async fn an_exchange_charges_two_queries_for_the_edns_retry() {
+        let upstream = FakeUpstream::bind().await;
+        let socket = Arc::clone(&upstream.socket);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; MAX_DATAGRAM];
+            loop {
+                let Ok((len, from)) = socket.recv_from(&mut buffer).await else {
+                    return;
+                };
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let bytes = match query.edns.is_some() {
+                    true => {
+                        let mut reply = Message::response_to(&query, 512).into_owned();
+                        reply.edns = None;
+                        reply.set_rcode(Rcode::FORMERR);
+                        encode(&reply)
+                    }
+                    false => encode(&answer_with(&query, REAL)),
+                };
+                let _ = socket.send_to(&bytes, from).await;
+            }
+        });
+
+        let exchange = exchanged(&upstream.upstream(), Recursion::Clear).await;
+
+        let reply = exchange.reply.expect("the retry answered");
+        assert_eq!(reply.answers[0].rdata, RData::A(REAL.into()));
+        assert_eq!(exchange.queries, 2, "the retry charged nothing");
     }
 
     /// An upstream that predates EDNS answers FORMERR or NOTIMP. One retry

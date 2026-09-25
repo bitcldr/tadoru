@@ -14,6 +14,32 @@
 
 use dns_proto::{Edns, Message, Opcode, Question};
 
+/// Whether the server being asked is expected to do the work.
+///
+/// A forwarder asks a resolver to resolve, so RD travels with the query. A walk asks a name server
+/// what it holds, and RD has no meaning in that question. Some authoritative servers refuse a query
+/// that carries it (`05-recursive-resolver/01-iterative-resolution.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Recursion {
+    /// RD set. The server is a resolver, and it is being asked to resolve.
+    Desired,
+    /// RD clear. The server is a name server, and it is being asked what it holds.
+    Clear,
+}
+
+/// What a query carries apart from the question.
+///
+/// Three values that belong to this server rather than to the client, so they arrive together
+/// instead of as three arguments. The client's own two flags are on [`Request`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Sending {
+    /// The size of the answer this server can receive, which is not the client's size.
+    pub payload_size: u16,
+    /// Whether an OPT record travels. False on the retry against a server that refused the first.
+    pub edns: bool,
+    pub recursion: Recursion,
+}
+
 /// One question, with the flags that change its answer.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Request<'a> {
@@ -63,25 +89,24 @@ impl<'a> Request<'a> {
         }
     }
 
-    /// Build the query to send upstream.
+    /// Build the query to send out.
     ///
-    /// `payload_size` is **ours**, not the client's, and `with_edns` is false
-    /// on the retry against an upstream that did not understand EDNS.
-    pub fn to_query(&self, id: u16, payload_size: u16, with_edns: bool) -> Message<'a> {
+    /// `sending` carries what is this server's rather than the client's: the payload size we can
+    /// receive, whether an OPT record travels, and whether the server is asked to recurse.
+    pub fn to_query(&self, id: u16, sending: Sending) -> Message<'a> {
         let mut query = Message::query(id, Opcode::QUERY, self.question.clone());
 
-        // RD is always set: we are asking somebody else to do the work, which
-        // is what recursion desired means. RA has no meaning in a query. AD is
-        // left clear because we do not act on it: in a query it asks the
-        // upstream to report authenticated status (RFC 6840 section 5.7), and
+        // RD says the server is being asked to do the work, which a forwarder means and a walk does
+        // not. RA has no meaning in a query. AD is left clear because we do not act on it: in a
+        // query it asks the upstream to report authenticated status (RFC 6840 section 5.7), and
         // there is nothing here to read the answer yet. Phase 07 sets it.
         query.flags = query
             .flags
-            .with_recursion_desired(true)
+            .with_recursion_desired(sending.recursion == Recursion::Desired)
             .with_checking_disabled(self.checking_disabled);
 
-        if with_edns {
-            let mut edns = Edns::new(payload_size);
+        if sending.edns {
+            let mut edns = Edns::new(sending.payload_size);
             edns.dnssec_ok = self.dnssec_ok;
             query.edns = Some(edns);
         }
@@ -106,12 +131,31 @@ mod tests {
         }
     }
 
-    /// We are asking somebody else to do the work, so RD is always set,
-    /// whatever the client sent.
+    fn asking() -> Sending {
+        Sending {
+            payload_size: 1232,
+            edns: true,
+            recursion: Recursion::Desired,
+        }
+    }
+
+    /// A forwarded query asks somebody else to do the work, whatever the client sent.
     #[test]
-    fn an_upstream_query_always_asks_for_recursion() {
-        let query = Request::new(question()).to_query(1, 1232, true);
+    fn a_forwarded_query_asks_for_recursion() {
+        let query = Request::new(question()).to_query(1, asking());
         assert!(query.flags.recursion_desired());
+    }
+
+    /// A query to a name server does not, because that server answers out of its own zone. Some
+    /// refuse a query that asks them to recurse.
+    #[test]
+    fn a_query_to_a_name_server_does_not_ask_for_recursion() {
+        let sending = Sending {
+            recursion: Recursion::Clear,
+            ..asking()
+        };
+        let query = Request::new(question()).to_query(1, sending);
+        assert!(!query.flags.recursion_desired());
     }
 
     /// AD claims this server validated the answer. It has not, and phase 07 is
@@ -123,7 +167,7 @@ mod tests {
             dnssec_ok: true,
             checking_disabled: true,
         };
-        let query = request.to_query(1, 1232, true);
+        let query = request.to_query(1, asking());
         assert!(!query.flags.authentic_data());
         assert!(!query.flags.recursion_available(), "RA is not ours to send");
     }
@@ -139,7 +183,7 @@ mod tests {
                 dnssec_ok,
                 checking_disabled,
             };
-            let query = request.to_query(1, 1232, true);
+            let query = request.to_query(1, asking());
             assert_eq!(query.flags.checking_disabled(), checking_disabled);
             assert_eq!(
                 query.edns.as_ref().map(|edns| edns.dnssec_ok),
@@ -160,7 +204,13 @@ mod tests {
         let request = Request::from_query(&client_query).expect("it has a question");
         assert!(request.dnssec_ok, "the DO bit is carried over");
 
-        let upstream_query = request.to_query(1, 4096, true);
+        let upstream_query = request.to_query(
+            1,
+            Sending {
+                payload_size: 4096,
+                ..asking()
+            },
+        );
         assert_eq!(
             upstream_query.edns.as_ref().map(|edns| edns.payload_size),
             Some(4096),
@@ -172,7 +222,13 @@ mod tests {
     /// record at all.
     #[test]
     fn a_query_without_edns_carries_no_opt_record() {
-        let query = Request::new(question()).to_query(1, 1232, false);
+        let query = Request::new(question()).to_query(
+            1,
+            Sending {
+                edns: false,
+                ..asking()
+            },
+        );
         assert!(query.edns.is_none());
         assert!(query.flags.recursion_desired(), "RD still applies");
     }
