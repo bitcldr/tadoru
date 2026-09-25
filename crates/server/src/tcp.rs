@@ -224,7 +224,10 @@ where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
     let (mut reader, mut writer) = tokio::io::split(stream);
-    let (responses, mut pending) = mpsc::channel::<Vec<u8>>(MAX_IN_FLIGHT);
+    // Each answer says whether it is the last this connection sends. A refusal for a client over
+    // its rate limit is, and the writer closes after it, so an answer that finished later is not
+    // sent after the refusal. Found by review.
+    let (responses, mut pending) = mpsc::channel::<(Vec<u8>, bool)>(MAX_IN_FLIGHT);
 
     // Every query for this connection runs inside this set. Dropping the set
     // cancels them, so work cannot outlive the connection that asked for it and
@@ -232,7 +235,7 @@ where
     let mut queries = tokio::task::JoinSet::new();
 
     let write_side = tokio::spawn(async move {
-        while let Some(answer) = pending.recv().await {
+        while let Some((answer, last)) = pending.recv().await {
             let Ok(len) = u16::try_from(answer.len()) else {
                 // The pipeline keeps every message inside the wire limit, so
                 // this cannot happen. Closing is still safer than sending a
@@ -248,6 +251,7 @@ where
             })
             .await;
             match sent {
+                Ok(Ok(())) if last => break,
                 Ok(Ok(())) => {}
                 Ok(Err(_)) => return,
                 Err(_) => {
@@ -259,14 +263,21 @@ where
         let _ = writer.shutdown().await;
     });
 
+    // Told by a query whose answer ends the connection, which is a client over its rate limit.
+    // The read below waits on it beside the socket, so the loop stops reading at once.
+    let closing = std::sync::Arc::new(tokio::sync::Notify::new());
+
     loop {
         // A connection with nothing to say is closed rather than held open.
         let mut length = [0u8; 2];
-        match tokio::time::timeout(IDLE_TIMEOUT, reader.read_exact(&mut length)).await {
-            Ok(Ok(_)) => {}
-            // A closed connection and an idle one both end the loop. Neither is
-            // an error worth reporting.
-            Ok(Err(_)) | Err(_) => break,
+        tokio::select! {
+            read = tokio::time::timeout(IDLE_TIMEOUT, reader.read_exact(&mut length)) => match read {
+                Ok(Ok(_)) => {}
+                // A closed connection and an idle one both end the loop. Neither is
+                // an error worth reporting.
+                Ok(Err(_)) | Err(_) => break,
+            },
+            () = closing.notified() => break,
         }
 
         // The slot is reserved before the body is read, so the peer cannot make
@@ -278,13 +289,19 @@ where
             break;
         };
 
+        // The body is read beside the close signal as well, so a peer that sends half a message
+        // after its refusal does not hold the connection for the read timeout. Found by review.
         let mut query = vec![0u8; usize::from(u16::from_be_bytes(length))];
-        match tokio::time::timeout(READ_TIMEOUT, reader.read_exact(&mut query)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) | Err(_) => break,
+        tokio::select! {
+            read = tokio::time::timeout(READ_TIMEOUT, reader.read_exact(&mut query)) => match read {
+                Ok(Ok(_)) => {}
+                Ok(Err(_)) | Err(_) => break,
+            },
+            () = closing.notified() => break,
         }
 
         let service = service.clone();
+        let closing = std::sync::Arc::clone(&closing);
         queries.spawn(async move {
             let context = QueryContext {
                 client,
@@ -299,11 +316,21 @@ where
                 .handle(&query, context, &mut answer)
                 .instrument(trace_span!("query", %client, transport = "tcp"))
                 .await;
-            if outcome == Response::Answered {
-                slot.send(answer);
+            match outcome {
+                Response::Answered => {
+                    slot.send((answer, false));
+                }
+                // The refusal goes out as the last answer, and the reader stops. The writer sends
+                // what was queued before it and closes the socket
+                // (`05-recursive-resolver/07-rate-limiting.md`).
+                Response::AnsweredThenClose => {
+                    slot.send((answer, true));
+                    closing.notify_one();
+                }
+                // A dropped slot frees the capacity without sending anything, which is what
+                // silence means here.
+                Response::Drop => {}
             }
-            // A dropped slot on `Response::Drop` frees the capacity without
-            // sending anything, which is what silence means here.
         });
 
         // Reap finished queries so the set does not grow for a long-lived
@@ -492,6 +519,58 @@ mod tests {
             .await;
         });
         (client, task)
+    }
+
+    /// A client over its query limit gets a REFUSED on a stream, and the connection closes
+    /// after it (`05-recursive-resolver/07-rate-limiting.md`). Silence there protects nothing.
+    #[tokio::test]
+    async fn a_client_past_its_rate_limit_is_refused_and_closed() {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let service = DnsService::new();
+        service.reload(
+            1,
+            pipeline::Settings {
+                zones: zones(),
+                rates: ariadne_core::RateLimits::new(1, Vec::new()),
+                recursion: ariadne_core::Recursion::of(vec![
+                    ariadne_core::IpNet::parse("0.0.0.0/0").unwrap(),
+                ]),
+                ..pipeline::Settings::default()
+            },
+        );
+        let task = tokio::spawn(async move {
+            let _ = serve_connection(
+                server,
+                "192.0.2.1:53535".parse().unwrap(),
+                "192.0.2.53:53".parse().unwrap(),
+                service,
+                1232,
+            )
+            .await;
+        });
+
+        let query = query_bytes(0x1234, b"\x07example\x04test\x00");
+        write_message(&mut client, &query).await.unwrap();
+        let answered = Message::parse(&read_message(&mut client).await.unwrap())
+            .unwrap()
+            .into_owned();
+        assert_eq!(answered.rcode(), Rcode::NOERROR);
+
+        write_message(&mut client, &query).await.unwrap();
+        let refused = read_message(&mut client).await.unwrap();
+        assert_eq!(refused.len(), 12, "a bare header");
+        assert_eq!(Message::parse(&refused).unwrap().rcode(), Rcode::REFUSED);
+
+        let mut rest = Vec::new();
+        let read = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::io::AsyncReadExt::read_to_end(&mut client, &mut rest),
+        )
+        .await
+        .expect("the server closed the connection");
+        assert!(read.is_ok());
+        assert!(rest.is_empty());
+        task.await.unwrap();
     }
 
     #[tokio::test]

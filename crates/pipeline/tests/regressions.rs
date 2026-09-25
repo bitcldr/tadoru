@@ -106,6 +106,7 @@ async fn a_failure_answer_stays_inside_the_udp_budget() {
         // The query carries no OPT record, so it is held to the 512 bytes
         // RFC 6891 section 6.2.5 sets as the floor.
         Response::Answered => assert!(out.len() <= 512, "wrote {} bytes into 512", out.len()),
+        Response::AnsweredThenClose => unreachable!("a datagram never ends a connection"),
     }
 }
 
