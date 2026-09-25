@@ -185,6 +185,35 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # forwarders = []
 
+#: How a question no zone and no forward below covers is answered. forward
+#: hands it to the forwarders above. recurse walks from the root down to the
+#: servers that hold the name, and needs no forwarders at all.
+#:
+#: forward is the default, because this build does not yet check the signatures
+#: of an answer it walked to. A forwarder that validates does. recurse beside a
+#: forwarders list that names anything is refused, because the file then says
+#: two things.
+
+# resolution = "forward"
+
+#: The addresses the recursive mode asks for the root's servers when it knows
+#: none. One IP address per entry, and no port. Left out, the server uses the
+#: list built into it, which is the one the root's operator publishes. Write
+#: this only for a root of your own.
+#:
+#: At most 64. An empty list is refused, and so is an address that is not a
+#: host on a network, such as loopback. The built-in list has no spelling
+#: here, so this setting has no line to uncomment. Write it as:
+#:
+#:     root_hints = ["192.0.2.53", "2001:db8::53"]
+
+#: How much memory the recursive mode's store of zone cuts accounts for: which
+#: servers hold which zone. Nothing in it is served to a client.
+#:
+#: At least 524288 bytes.
+
+# delegation_bytes = 8388608
+
 #: How long one resolution takes at most, across every attempt and every
 #: upstream.
 #:
@@ -994,9 +1023,17 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 5);
+        // `root_hints` is not among the 19. Its default is the list built into the server, which
+        // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
+        // That is the blind spot above, taken on purpose, and the manual's row for it is held by
+        // `raw::the_manual_names_every_setting`.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            17
+            19
+        );
+        assert!(
+            ConfigFile::Server.default_text().contains("root_hints = ["),
+            "server.toml documents root_hints"
         );
     }
 

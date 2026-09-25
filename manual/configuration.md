@@ -92,6 +92,9 @@ it is about one machine.
 | Setting                  | Default    | Range               | What it does                                                               |
 | ------------------------ | ---------- | ------------------- | -------------------------------------------------------------------------- |
 | `forwarders`             | `[]`       | Addresses           | Where to send a question this server cannot answer                         |
+| `resolution`             | `"forward"` | `forward` or `recurse` | Hand a question to `forwarders`, or walk from the root to the zone that holds it |
+| `root_hints`             | The published list | Up to 64 addresses | The addresses the recursive mode asks for the root's servers           |
+| `delegation_bytes`       | `8388608`  | 524288 or more      | How much memory the recursive mode's store of zone cuts accounts for      |
 | `resolution_deadline_ms` | `3000`     | 100 to 10000 ms     | How long one resolution takes at most, across every attempt                |
 | `upstream_timeout_ms`    | `2000`     | 100 to 10000 ms     | How long to wait for one upstream before trying elsewhere                  |
 | `max_retries`            | `2`        | 0 to 10             | Attempts after the first failure. Every upstream is tried at least once    |
@@ -269,6 +272,33 @@ under it, is refused, and loopback addresses do not make it allowed. `ariadne co
 so before you apply anything. Every program on every client takes that name as itself, and it takes
 every name under it the same way.
 [troubleshooting.md](troubleshooting.md) has the refusal a `localhost` zone gets.
+
+### Walking from the root instead
+
+To resolve every name from the root, with no upstream at all:
+
+```toml
+resolution = "recurse"
+```
+
+Remove `forwarders`, or leave it empty. The server refuses a file that sets `recurse` and
+names forwarders, because the file then says two things.
+
+In this mode the server asks the root's servers first. Then it asks the servers of each zone,
+down to the zone that holds the name. No single upstream sees every question your house asks.
+The cost is that this build does not check DNSSEC signatures yet. A forwarder that validates
+does, so forwarding to one stays the default. This mode also passes no signatures on. If a
+machine on your network validates DNSSEC itself, it gets unsigned answers for signed names, and
+it can refuse them. Keep forwarding for such a network.
+
+The server learns the root's servers from a list of addresses built into it, which is the list
+the root's operator publishes. Set `root_hints` only for a root of your own. `delegation_bytes`
+bounds what the server remembers about which servers hold which zone. That memory is kept
+across a reload, and a change of its size starts it empty.
+
+`failure_ttl` and `resolution_deadline_ms` apply in this mode as well. `upstream_timeout_ms`
+is how long the server waits for one name server before it asks the next. A `[[forward]]`
+still sends its suffix where it says, in either mode.
 
 ### Sending some names to a resolver you choose
 

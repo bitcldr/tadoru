@@ -7,6 +7,7 @@ pub mod account;
 pub mod blocked;
 pub mod client;
 pub mod command;
+pub mod destination;
 pub mod forward;
 pub mod identity;
 pub mod ip_net;
