@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use ariadne_core::RateLimits;
@@ -62,27 +62,105 @@ impl Scope {
     }
 }
 
-/// A query this table refused, and whether it is the first refusal of that key's window, which is
-/// the one that gets a log line.
+/// Which limit refused a query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    /// Queries of any kind in a minute.
+    Queries,
+    /// Resolutions started in a minute.
+    Resolutions,
+    /// Resolutions running at once.
+    InFlight,
+}
+
+impl Limit {
+    /// The metric label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Queries => "queries",
+            Self::Resolutions => "resolutions",
+            Self::InFlight => "in_flight",
+        }
+    }
+
+    /// The bit of [`Spend::warned`] this limit sets.
+    fn bit(self) -> u8 {
+        match self {
+            Self::Queries => 1,
+            Self::Resolutions => 2,
+            Self::InFlight => 4,
+        }
+    }
+}
+
+/// A query this table refused, and whether it is the first refusal of that key's window for that
+/// limit, which is the one that gets a log line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Over {
+    pub limit: Limit,
     pub scope: Scope,
     /// The address or the first address of the prefix.
     pub key: IpAddr,
     pub first: bool,
 }
 
-/// What one key has spent in its window.
+/// What a charge counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cost {
+    /// A query, whatever answers it.
+    Query,
+    /// A resolution: one query in the window, and one running until its guard drops.
+    Resolution,
+}
+
+/// The limits of one key, where `None` is a limit that is off.
+#[derive(Debug, Clone, Copy)]
+struct Budget {
+    queries: Option<u32>,
+    resolutions: Option<u32>,
+    in_flight: Option<u32>,
+}
+
+impl Budget {
+    /// The limits of one address.
+    fn of(limits: &RateLimits) -> Self {
+        Self {
+            queries: limits.queries_per_minute(),
+            resolutions: limits.resolutions_per_minute(),
+            in_flight: limits.resolutions_in_flight().map(u32::from),
+        }
+    }
+
+    /// The limits of `key`: an address's own, and eight times them for a prefix.
+    fn scaled(self, key: Key) -> Self {
+        let scale = |limit: Option<u32>| match key {
+            Key::Address(_) => limit,
+            Key::Prefix(_) => limit.map(|limit| limit.saturating_mul(PREFIX_FACTOR)),
+        };
+        Self {
+            queries: scale(self.queries),
+            resolutions: scale(self.resolutions),
+            in_flight: scale(self.in_flight),
+        }
+    }
+}
+
+/// What one key has spent in its window, and what it is spending now.
 #[derive(Debug, Clone, Copy)]
 struct Spend {
     /// Queries of any kind, cached or not.
     queries: u32,
+    /// Resolutions started, which is what a miss costs.
+    resolutions: u32,
+    /// Resolutions running right now. Up and down rather than up alone, and a new window leaves
+    /// it where it is.
+    in_flight: u32,
     /// The start of the window.
     since: Instant,
     /// When the key last asked, which is what eviction reads.
     used: Instant,
-    /// Whether a refusal in this window was logged already.
-    warned: bool,
+    /// Which limits logged a refusal in this window already, one bit each.
+    warned: u8,
     /// Where the key sits in [`Keys::slots`].
     slot: usize,
 }
@@ -91,9 +169,11 @@ impl Spend {
     fn fresh(now: Instant, slot: usize) -> Self {
         Self {
             queries: 0,
+            resolutions: 0,
+            in_flight: 0,
             since: now,
             used: now,
-            warned: false,
+            warned: 0,
             slot,
         }
     }
@@ -102,39 +182,84 @@ impl Spend {
     fn roll(&mut self, now: Instant) {
         if now.saturating_duration_since(self.since) >= WINDOW {
             self.queries = 0;
+            self.resolutions = 0;
             self.since = now;
-            self.warned = false;
+            self.warned = 0;
         }
     }
 
-    /// Charge one query where `limit` allows it.
-    fn charge(&mut self, limit: u32, now: Instant) -> Result<(), bool> {
+    /// Charge `cost` where `budget` allows it, or say which limit refused it and whether that is
+    /// the first refusal of the window for that limit.
+    fn charge(&mut self, cost: Cost, budget: Budget, now: Instant) -> Result<(), (Limit, bool)> {
         self.roll(now);
-        // A window starts at the first query it counts. The shared bucket is made with the
+        // A window starts at the first thing it counts. The shared bucket is made with the
         // table, and a first use in the table's 59th second otherwise got a whole second budget
         // one second later. Found by review.
-        if self.queries == 0 && !self.warned {
+        if self.queries == 0 && self.resolutions == 0 && self.warned == 0 {
             self.since = now;
         }
         self.used = now;
-        if self.queries >= limit {
-            let first = !std::mem::replace(&mut self.warned, true);
-            return Err(first);
+        let over = |count: u32, limit: Option<u32>| limit.is_some_and(|limit| count >= limit);
+        let refused = match cost {
+            Cost::Query => over(self.queries, budget.queries).then_some(Limit::Queries),
+            Cost::Resolution if over(self.resolutions, budget.resolutions) => {
+                Some(Limit::Resolutions)
+            }
+            Cost::Resolution => over(self.in_flight, budget.in_flight).then_some(Limit::InFlight),
+        };
+        if let Some(limit) = refused {
+            let first = self.warned & limit.bit() == 0;
+            self.warned |= limit.bit();
+            return Err((limit, first));
         }
-        self.queries += 1;
+        match cost {
+            Cost::Query => self.queries = self.queries.saturating_add(1),
+            Cost::Resolution => {
+                self.resolutions = self.resolutions.saturating_add(1);
+                self.in_flight = self.in_flight.saturating_add(1);
+            }
+        }
         Ok(())
     }
 
-    /// Whether eviction may take this entry: its window ended, or it is under half of every
-    /// limit. An entry over a limit is pinned until its window ends, so an attacker who invents a
-    /// million keys cannot evict the entry of the client being limited. One just under a limit is
-    /// held too, so an attacker cannot force its own entry out and start a fresh window.
-    fn evictable(&self, limit: u32, now: Instant) -> bool {
+    /// One resolution of this key ended.
+    fn release(&mut self) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+    }
+
+    /// One resolution of this key was charged and never started.
+    fn refund(&mut self) {
+        self.resolutions = self.resolutions.saturating_sub(1);
+        self.release();
+    }
+
+    /// Whether eviction may take this entry: nothing running, and its window ended or it is under
+    /// half of every limit. An entry over a limit is pinned until its window ends, so an attacker
+    /// who invents a million keys cannot evict the entry of the client being limited. One just
+    /// under a limit is held too, so an attacker cannot force its own entry out and start a fresh
+    /// window. One with a resolution running is held, or its guard gives back a slot nobody took.
+    fn evictable(&self, budget: Budget, now: Instant) -> bool {
         // Twice the count against the limit, so an odd limit rounds half up rather than down.
         // With a limit of three, one query pinned an entry. Found by review.
-        now.saturating_duration_since(self.since) >= WINDOW
-            || self.queries.saturating_mul(2) < limit
+        let under = |count: u32, limit: Option<u32>| {
+            limit.is_none_or(|limit| count.saturating_mul(2) < limit)
+        };
+        self.in_flight == 0
+            && (now.saturating_duration_since(self.since) >= WINDOW
+                || (under(self.queries, budget.queries)
+                    && under(self.resolutions, budget.resolutions)))
     }
+}
+
+/// Where a charge landed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Landed {
+    /// In the key's own entry.
+    Tracked,
+    /// In the shared bucket of the key's shard.
+    Shared,
+    /// Nowhere: a prefix the full table had no room for.
+    Skipped,
 }
 
 /// The table.
@@ -163,6 +288,36 @@ pub struct RateTable {
 impl Default for RateTable {
     fn default() -> Self {
         Self::holding(MOST_KEYS, SHARDS)
+    }
+}
+
+/// A resolution a client is running, which gives its place back when it drops.
+///
+/// Held by the task that resolves, so a leader whose client went away still counts until the
+/// resolution ends. That is the burst the in-flight limit bounds.
+#[derive(Debug)]
+pub struct Resolving {
+    table: Option<Arc<RateTable>>,
+    held: Vec<(Key, Landed)>,
+}
+
+impl Resolving {
+    /// A resolution no limit counts.
+    fn free() -> Self {
+        Self {
+            table: None,
+            held: Vec::new(),
+        }
+    }
+}
+
+impl Drop for Resolving {
+    fn drop(&mut self) {
+        if let Some(table) = &self.table {
+            for (key, landed) in &self.held {
+                table.release(*key, *landed);
+            }
+        }
     }
 }
 
@@ -201,35 +356,112 @@ impl RateTable {
         limits: &RateLimits,
         now: Instant,
     ) -> Result<(), Over> {
-        let Some(limit) = limits.queries_per_minute() else {
-            return Ok(());
-        };
-        if limits.bypasses(client) {
+        if limits.queries_per_minute().is_none() || limits.bypasses(client) {
             return Ok(());
         }
+        self.charge_both(client, Cost::Query, Budget::of(limits), now)
+            .map(|_| ())
+    }
+
+    /// Start one resolution for `client`, or say which key and which limit refused it.
+    ///
+    /// The count of the window goes up, and so does the count running, which the guard brings
+    /// back down when it drops. A prefix that refuses gives back what its address took of the
+    /// count running, so a refused query holds no slot.
+    pub fn start_resolution(
+        self: &Arc<Self>,
+        client: IpAddr,
+        limits: &RateLimits,
+        now: Instant,
+    ) -> Result<Resolving, Over> {
+        let budget = Budget::of(limits);
+        if (budget.resolutions.is_none() && budget.in_flight.is_none()) || limits.bypasses(client) {
+            return Ok(Resolving::free());
+        }
+        let held = self.charge_both(client, Cost::Resolution, budget, now)?;
+        Ok(Resolving {
+            table: Some(Arc::clone(self)),
+            held,
+        })
+    }
+
+    /// Charge `cost` to the address and then to the prefix of `client`, and answer where each
+    /// landed.
+    fn charge_both(
+        &self,
+        client: IpAddr,
+        cost: Cost,
+        budget: Budget,
+        now: Instant,
+    ) -> Result<Vec<(Key, Landed)>, Over> {
         let address = Key::Address(client);
-        let tracked = self
+        let landed = self
             .lock(address)
-            .charge(address, limit, Full::Share, now)
-            .map_err(|first| Over {
+            .charge(address, cost, budget, Full::Share, now)
+            .map_err(|(limit, first)| Over {
+                limit,
                 scope: Scope::Address,
                 key: client,
                 first,
             })?;
+        let mut held = vec![(address, landed)];
         // An address the full table could not hold was charged to the shared bucket, which
         // stands for its prefix as well. Charging the bucket twice for one query halved it.
-        if !tracked {
-            return Ok(());
+        if landed == Landed::Shared {
+            return Ok(held);
         }
         let prefix = Key::Prefix(prefix_of(client));
-        self.lock(prefix)
-            .charge(prefix, limit, Full::Skip, now)
-            .map(|_| ())
-            .map_err(|first| Over {
-                scope: Scope::Prefix,
-                key: prefix_of(client),
-                first,
-            })
+        // Bound first, so the prefix's lock is gone before the address's is taken again below.
+        // Two keys can share a shard, and a lock held across the match locked it twice, which
+        // deadlocks, and under the single flight's lock at that. Found by review.
+        let charged = self
+            .lock(prefix)
+            .charge(prefix, cost, budget, Full::Skip, now);
+        match charged {
+            Ok(landed) => held.push((prefix, landed)),
+            Err((limit, first)) => {
+                if cost == Cost::Resolution {
+                    self.refund(address, landed);
+                }
+                return Err(Over {
+                    limit,
+                    scope: Scope::Prefix,
+                    key: prefix_of(client),
+                    first,
+                });
+            }
+        }
+        Ok(held)
+    }
+
+    /// Take back a resolution `key` was charged for and never started: the count of the window
+    /// and the count running both. A refused attempt otherwise spent the address's minute budget
+    /// for a resolution that never ran. Found by review.
+    fn refund(&self, key: Key, landed: Landed) {
+        let mut keys = self.lock(key);
+        match landed {
+            Landed::Tracked => {
+                if let Some(spend) = keys.spends.get_mut(&key) {
+                    spend.refund();
+                }
+            }
+            Landed::Shared => keys.shared.refund(),
+            Landed::Skipped => {}
+        }
+    }
+
+    /// Give back one running resolution of `key`.
+    fn release(&self, key: Key, landed: Landed) {
+        let mut keys = self.lock(key);
+        match landed {
+            Landed::Tracked => {
+                if let Some(spend) = keys.spends.get_mut(&key) {
+                    spend.release();
+                }
+            }
+            Landed::Shared => keys.shared.release(),
+            Landed::Skipped => {}
+        }
     }
 
     /// How many keys the table holds.
@@ -269,31 +501,38 @@ enum Full {
 }
 
 impl Keys {
-    /// Charge `key` against its own limit, which `limit` gives for an address and eight times
+    /// Charge `key` against its own limits, which `budget` gives for an address and eight times
     /// that for a prefix, making room for it where it is new and the table is full.
-    ///
-    /// Answers whether the key is in the table. A key that is not was charged to the shared
-    /// bucket, which carries the limits of one address.
-    fn charge(&mut self, key: Key, limit: u32, full: Full, now: Instant) -> Result<bool, bool> {
-        let own = limit_of(key, limit);
+    fn charge(
+        &mut self,
+        key: Key,
+        cost: Cost,
+        budget: Budget,
+        full: Full,
+        now: Instant,
+    ) -> Result<Landed, (Limit, bool)> {
+        let own = budget.scaled(key);
         if let Some(spend) = self.spends.get_mut(&key) {
-            return spend.charge(own, now).map(|()| true);
+            return spend.charge(cost, own, now).map(|()| Landed::Tracked);
         }
-        if self.spends.len() >= self.most && !self.evict(limit, now) {
+        if self.spends.len() >= self.most && !self.evict(budget, now) {
             return match full {
-                Full::Share => self.shared.charge(limit, now).map(|()| false),
-                Full::Skip => Ok(false),
+                Full::Share => self
+                    .shared
+                    .charge(cost, budget, now)
+                    .map(|()| Landed::Shared),
+                Full::Skip => Ok(Landed::Skipped),
             };
         }
         let slot = self.slots.len();
         self.slots.push(key);
         let spend = self.spends.entry(key).or_insert(Spend::fresh(now, slot));
-        spend.charge(own, now).map(|()| true)
+        spend.charge(cost, own, now).map(|()| Landed::Tracked)
     }
 
     /// Drop the least recently used of a sample of entries that eviction may take. Answers
-    /// whether one went. Each entry is read against its own limit, from the address `limit`.
-    fn evict(&mut self, limit: u32, now: Instant) -> bool {
+    /// whether one went. Each entry is read against its own limits, from the address `budget`.
+    fn evict(&mut self, budget: Budget, now: Instant) -> bool {
         let mut oldest: Option<(Instant, Key)> = None;
         for _ in 0..SAMPLE {
             self.draws = self.draws.wrapping_add(1);
@@ -304,7 +543,7 @@ impl Keys {
             let Some(spend) = self.spends.get(&key) else {
                 continue;
             };
-            if spend.evictable(limit_of(key, limit), now)
+            if spend.evictable(budget.scaled(key), now)
                 && oldest.is_none_or(|(used, _)| spend.used < used)
             {
                 oldest = Some((spend.used, key));
@@ -327,14 +566,6 @@ impl Keys {
         {
             entry.slot = spend.slot;
         }
-    }
-}
-
-/// The limit of `key`, from the limit of one address.
-fn limit_of(key: Key, limit: u32) -> u32 {
-    match key {
-        Key::Address(_) => limit,
-        Key::Prefix(_) => limit.saturating_mul(PREFIX_FACTOR),
     }
 }
 
@@ -362,6 +593,15 @@ fn mix(draw: u64) -> u64 {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// A budget of `limit` queries and no other limit.
+    fn queries(limit: u32) -> Budget {
+        Budget {
+            queries: Some(limit),
+            resolutions: None,
+            in_flight: None,
+        }
+    }
 
     fn limits(queries: u32) -> RateLimits {
         RateLimits::new(queries, Vec::new())
@@ -547,15 +787,146 @@ mod tests {
         );
     }
 
+    fn resolving(per_minute: u32, in_flight: u16) -> RateLimits {
+        RateLimits::new(0, Vec::new()).with_resolutions(per_minute, in_flight)
+    }
+
+    /// A resolution holds its place until its guard drops, and then the next one fits.
+    #[test]
+    fn a_resolution_gives_its_place_back_when_it_ends() {
+        let table = Arc::new(RateTable::default());
+        let now = Instant::now();
+        let limits = resolving(100, 2);
+        let first = table
+            .start_resolution(ip("192.0.2.1"), &limits, now)
+            .unwrap();
+        let _second = table
+            .start_resolution(ip("192.0.2.1"), &limits, now)
+            .unwrap();
+        let over = table
+            .start_resolution(ip("192.0.2.1"), &limits, now)
+            .unwrap_err();
+        assert_eq!(over.limit, Limit::InFlight);
+        drop(first);
+        assert!(
+            table
+                .start_resolution(ip("192.0.2.1"), &limits, now)
+                .is_ok()
+        );
+    }
+
+    /// A prefix that refuses a resolution gives back the place its address took, so a refused
+    /// query holds nothing.
+    #[test]
+    fn a_resolution_the_prefix_refuses_holds_no_place() {
+        let table = Arc::new(RateTable::default());
+        let now = Instant::now();
+        let limits = resolving(100, 1);
+        // Eight addresses fill the prefix's eight places.
+        let held: Vec<Resolving> = (1..=8)
+            .map(|host| {
+                table
+                    .start_resolution(ip(&format!("192.0.2.{host}")), &limits, now)
+                    .unwrap()
+            })
+            .collect();
+        let over = table
+            .start_resolution(ip("192.0.2.9"), &limits, now)
+            .unwrap_err();
+        assert_eq!((over.scope, over.limit), (Scope::Prefix, Limit::InFlight));
+        drop(held);
+        assert!(
+            table
+                .start_resolution(ip("192.0.2.9"), &limits, now)
+                .is_ok(),
+            "its own place was given back"
+        );
+    }
+
+    /// A refused attempt spends none of the address's minute either. With a rate of one, the
+    /// attempt the prefix refused leaves the address its one resolution. Found by review.
+    #[test]
+    fn a_resolution_the_prefix_refuses_spends_no_rate() {
+        let table = Arc::new(RateTable::holding(MOST_KEYS, 1));
+        let now = Instant::now();
+        let limits = resolving(1, 1);
+        // Eight addresses fill the prefix's eight places. A new window then clears every rate,
+        // and the places stay taken, so only the count running refuses the ninth.
+        let held: Vec<Resolving> = (1..=8)
+            .map(|host| {
+                table
+                    .start_resolution(ip(&format!("192.0.2.{host}")), &limits, now)
+                    .unwrap()
+            })
+            .collect();
+        let later = now + WINDOW;
+        let over = table
+            .start_resolution(ip("192.0.2.9"), &limits, later)
+            .unwrap_err();
+        assert_eq!((over.scope, over.limit), (Scope::Prefix, Limit::InFlight));
+        drop(held);
+        assert!(
+            table
+                .start_resolution(ip("192.0.2.9"), &limits, later)
+                .is_ok(),
+            "the refused attempt left the address its one resolution"
+        );
+    }
+
+    /// The count of the window is its own limit beside the count running.
+    #[test]
+    fn resolutions_have_a_rate_of_their_own() {
+        let table = Arc::new(RateTable::default());
+        let now = Instant::now();
+        let limits = resolving(2, 10);
+        for _ in 0..2 {
+            drop(
+                table
+                    .start_resolution(ip("192.0.2.1"), &limits, now)
+                    .unwrap(),
+            );
+        }
+        let over = table
+            .start_resolution(ip("192.0.2.1"), &limits, now)
+            .unwrap_err();
+        assert_eq!(over.limit, Limit::Resolutions);
+        assert!(over.first);
+        assert!(
+            table.charge_query(ip("192.0.2.1"), &limits, now).is_ok(),
+            "queries are counted apart"
+        );
+    }
+
+    /// An entry with a resolution running is never evicted, so its guard never gives back a
+    /// place nobody took.
+    #[test]
+    fn an_entry_with_a_resolution_running_is_pinned() {
+        let now = Instant::now();
+        let budget = Budget {
+            queries: None,
+            resolutions: Some(100),
+            in_flight: Some(10),
+        };
+        let mut spend = Spend::fresh(now, 0);
+        spend.charge(Cost::Resolution, budget, now).unwrap();
+        assert!(
+            !spend.evictable(budget, now + WINDOW),
+            "running, past its window"
+        );
+        spend.release();
+        assert!(spend.evictable(budget, now + WINDOW));
+    }
+
     /// An odd limit rounds half up, so one query of three leaves an entry evictable.
     #[test]
     fn half_of_an_odd_limit_rounds_up() {
         let now = Instant::now();
+        let three = queries(3);
         let mut spend = Spend::fresh(now, 0);
-        spend.charge(3, now).unwrap();
-        assert!(spend.evictable(3, now), "one of three is under half");
-        spend.charge(3, now).unwrap();
-        assert!(!spend.evictable(3, now), "two of three is not");
+        spend.charge(Cost::Query, three, now).unwrap();
+        assert!(spend.evictable(three, now), "one of three is under half");
+        spend.charge(Cost::Query, three, now).unwrap();
+        assert!(!spend.evictable(three, now), "two of three is not");
     }
 
     /// The shared bucket's window starts at its first query, not when the table was made.
@@ -564,9 +935,11 @@ mod tests {
         let made = Instant::now();
         let mut shared = Spend::fresh(made, usize::MAX);
         let first = made + Duration::from_secs(59);
-        shared.charge(1, first).unwrap();
+        shared.charge(Cost::Query, queries(1), first).unwrap();
         assert!(
-            shared.charge(1, first + Duration::from_secs(2)).is_err(),
+            shared
+                .charge(Cost::Query, queries(1), first + Duration::from_secs(2))
+                .is_err(),
             "the window runs from the first use"
         );
     }
