@@ -2317,4 +2317,82 @@ mod tests {
             "a zone below"
         );
     }
+
+    /// Write the fuzz seeds for `step_read`, where somebody asks for them.
+    ///
+    /// The seeds are messages, so this test builds them with the same helpers as the tests above
+    /// rather than by hand. A change to what the reader reads has one command to refresh them:
+    /// `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p resolver seeds`. Without the variable this writes
+    /// nothing, so a plain test run changes no file.
+    #[test]
+    fn seeds_for_the_reader() {
+        if std::env::var("ARIADNE_WRITE_FUZZ_SEEDS").is_err() {
+            return;
+        }
+        let to = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/step_read");
+        std::fs::create_dir_all(&to).expect("a place for the seeds");
+        // The first byte is the target's own: bit 0 is the kind of query, bit 1 a fixed question
+        // rather than the reply's, and the rest is how many labels above the name the zone asked
+        // sits. Every seed here takes the reply's own question.
+        let write = |file: &str, up: u8, query: Query, message: &Message<'_>| {
+            let mut seed = vec![(up << 2) | u8::from(query == Query::Shortened)];
+            message.write(&mut seed).expect("a message this test built");
+            std::fs::write(to.join(file), seed).expect("a seed");
+        };
+
+        let mut referral = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        referral
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+        referral
+            .authorities
+            .push(ns("example.com", "ns.example.net"));
+        referral
+            .additionals
+            .push(a("ns1.example.com", [192, 0, 2, 53]));
+        write("referral", 2, Query::Whole, &referral);
+
+        let mut answer = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        answer
+            .answers
+            .push(cname("www.example.com", "web.example.com"));
+        answer.answers.push(a("web.example.com", [192, 0, 2, 1]));
+        write("answer", 1, Query::Whole, &answer);
+
+        let mut nodata = reply("www.example.com", RecordType::AAAA, Rcode::NOERROR, true);
+        nodata.authorities.push(soa("example.com"));
+        write("nodata", 1, Query::Whole, &nodata);
+
+        let mut denial = reply("gone.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        denial.authorities.push(soa("example.com"));
+        write("nxdomain", 1, Query::Whole, &denial);
+
+        let mut rewritten = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        rewritten.answers.push(dname("example.com", "example.net"));
+        write("dname", 1, Query::Whole, &rewritten);
+
+        let mut shortened = reply("example.com", RecordType::A, Rcode::NOERROR, true);
+        shortened.answers.push(cname("example.com", "example.net"));
+        write("shortened", 1, Query::Shortened, &shortened);
+
+        let label = "a".repeat(63);
+        let long = format!("{label}.{label}.{label}.example.com");
+        let mut overflow = reply(&long, RecordType::A, Rcode::YXDOMAIN, true);
+        overflow
+            .answers
+            .push(dname("example.com", &format!("{label}.example.net")));
+        write("overflow", 1, Query::Whole, &overflow);
+
+        let mut chain = reply("h0.example.com", RecordType::A, Rcode::NOERROR, true);
+        for hop in 0..MAX_ALIASES {
+            chain.answers.push(cname(
+                &format!("h{hop}.example.com"),
+                &format!("h{}.example.com", hop + 1),
+            ));
+        }
+        chain
+            .answers
+            .push(a(&format!("h{MAX_ALIASES}.example.com"), [192, 0, 2, 1]));
+        write("chain", 1, Query::Whole, &chain);
+    }
 }

@@ -928,9 +928,9 @@ apex, one for the NS set, and one per glue set that survives the rules.
 - [ ] `forwards_anything` renamed, and the RA bit set in the recursive mode through it.
 - [ ] The crate description in `crates/resolver/Cargo.toml` rewritten, because the crate
       stops being only a forwarder.
-- [ ] A fuzz target for `Step::read`, since it reads a message from a server nobody here
-      controls. It goes in `crates/resolver/fuzz`, a new cargo workspace beside the three
-      that exist.
+- [x] A fuzz target for `Step::read`, since it reads a message from a server nobody here
+      controls. It is `step_read` in `crates/resolver/fuzz`, a cargo workspace of its own, and
+      its seeds come from `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p resolver seeds`.
 - [ ] `docs/00-project/03-rfc-index.md` rows for every document this file implements, with
       the status the code earns.
 - [ ] The root delegation comes from the store rather than from a constant here, because

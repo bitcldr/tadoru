@@ -25,6 +25,6 @@ pub use inflight::{InFlight, Joined, Leader};
 pub use iterate::{Iteration, IterationError};
 pub use request::{Recursion, Request, Sending};
 pub use resolution::{Resolution, RetryPolicy, is_failure_code};
-pub use step::{Asked, Denial, DenialKind, Query, Step, Useless};
+pub use step::{Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, Useless};
 pub use upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
 pub use walk::{Bound, Limits, Spent, Walk};
