@@ -200,9 +200,23 @@ impl UpstreamClient {
     /// Write the name of every query in a random mixture of case, and refuse a reply whose
     /// question comes back in another one (draft-vixie-dnsext-dns0x20). Off where `on` is false.
     ///
-    /// A new table of marks, so this belongs at construction, the same as the socket budget.
-    pub fn with_case_randomisation(mut self, on: bool) -> Self {
+    /// A new table of marks, for a test. The server shares one table between its clients with
+    /// [`Self::with_case_marks`], and a second builder that replaced it silently undid the sharing.
+    /// Found by review.
+    #[cfg(test)]
+    pub(crate) fn with_case_randomisation(mut self, on: bool) -> Self {
         self.case = on.then(|| std::sync::Arc::new(CaseMarks::default()));
+        self
+    }
+
+    /// The same, randomising the case and reading and writing `marks`, a table of servers that
+    /// rewrite the case which another client can share.
+    ///
+    /// The server holds one table for the forwarding path and the walk together, and carries it
+    /// across a reload. A new table each revision forgot every mark, and each client had its own.
+    #[must_use]
+    pub fn with_case_marks(mut self, marks: std::sync::Arc<CaseMarks>) -> Self {
+        self.case = Some(marks);
         self
     }
 
@@ -933,6 +947,19 @@ fn socket_error(address: SocketAddr, source: std::io::Error) -> UpstreamError {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Two clients built on one table read one another's marks, which is how the forwarding path
+    /// and the walk share them, and how a reload keeps them.
+    #[test]
+    fn clients_on_one_table_share_its_marks() {
+        let marks = std::sync::Arc::new(CaseMarks::default());
+        let forwarding = UpstreamClient::new().with_case_marks(std::sync::Arc::clone(&marks));
+        let walking = UpstreamClient::new().with_case_marks(std::sync::Arc::clone(&marks));
+        let server = SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 53));
+        let now = std::time::Instant::now();
+        forwarding.case.as_ref().unwrap().mark(server, now);
+        assert!(!walking.case.as_ref().unwrap().randomises(server, now));
+    }
     use dns_proto::{Class, Name, Opcode, RData, Rcode, Record, RecordType, Ttl};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
