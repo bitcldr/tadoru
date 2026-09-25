@@ -35,7 +35,7 @@ const DNS_PORT: u16 = 53;
 pub struct Iteration {
     pub(crate) client: UpstreamClient,
     pub(crate) delegations: Arc<Delegations>,
-    limits: Limits,
+    pub(crate) limits: Limits,
     /// How long a zone whose every server failed is remembered as failing.
     failure: Duration,
     /// The hints, the single-flight and the cooldown of root priming (`02-root-priming.md`).
@@ -2328,6 +2328,182 @@ mod tests {
                 asked_of.direct.load(Ordering::SeqCst),
                 3,
                 "the chase's two, and the walk's"
+            );
+        }
+
+        /// A store whose root NS set, of a lifetime of 100 seconds, dies in 5, which is inside its
+        /// last tenth. Its one server is at `stored`.
+        fn ageing(namespace: &Namespace, stored: Ipv4Addr) {
+            let now = std::time::Instant::now();
+            let servers = RecordSet::new(vec![Record::new(
+                Name::root(),
+                Class::IN,
+                ttl(100),
+                RData::Ns(name("a.root-servers.net")),
+            )])
+            .unwrap();
+            let address = RecordSet::new(vec![a("a.root-servers.net", stored)]).unwrap();
+            let root = Delegation::new(
+                Name::root(),
+                Known::new(servers, now + Duration::from_secs(5), Source::Answer),
+                vec![Known::new(
+                    address,
+                    now + Duration::from_secs(5),
+                    Source::Additional,
+                )],
+            )
+            .unwrap();
+            assert!(
+                namespace
+                    .iteration
+                    .delegations()
+                    .insert(root, &Name::root(), now)
+            );
+        }
+
+        /// Wait until `done` holds, for five seconds at most. A refresh runs in a task of its
+        /// own, and a fixed sleep assumes how fast the machine is. Found by review.
+        async fn eventually(done: impl Fn() -> bool) -> bool {
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < until {
+                if done() {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            done()
+        }
+
+        fn fresh(namespace: &Namespace) -> bool {
+            namespace
+                .iteration
+                .delegations()
+                .closest(&Name::root(), RecordType::NS, std::time::Instant::now())
+                .is_some_and(|held| held.servers().value().ttl().seconds() == 3600)
+        }
+
+        /// A set inside its last tenth of life is fetched again, from the stored address rather
+        /// than from a hint, and the caller does not wait for it.
+        #[tokio::test]
+        async fn an_ageing_root_is_fetched_again_from_the_stored_address() {
+            let (stored, stored_asked) = root(ONE, nothing).await;
+            let (hinted, hinted_asked) = root(ONE, nothing).await;
+            let example = example_com().await;
+            let namespace = Namespace::cold_in_order(
+                &[(ip(1), &stored), (ip(9), &hinted), (ip(3), &example)],
+                &[ip(9)],
+                Duration::from_secs(5),
+            );
+            ageing(&namespace, ip(1));
+
+            namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+            assert!(
+                eventually(|| fresh(&namespace)).await,
+                "the fresh set replaced the ageing one"
+            );
+
+            assert_eq!(stored_asked.priming.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                hinted_asked.priming.load(Ordering::SeqCst),
+                0,
+                "the hint was not needed"
+            );
+            let held = namespace
+                .iteration
+                .delegations()
+                .closest(&Name::root(), RecordType::NS, std::time::Instant::now())
+                .unwrap();
+            assert!(
+                held.servers().expires_at() > std::time::Instant::now() + Duration::from_secs(60),
+                "with a lifetime of its own"
+            );
+        }
+
+        /// A refresh whose stored addresses all fail falls back to the hints.
+        #[tokio::test]
+        async fn a_refresh_falls_back_to_the_hints() {
+            let dead = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                // Silent to the priming question, and a working root for everything else, so the
+                // client's walk still reaches example.com.
+                match qname.as_str() {
+                    "" => None,
+                    _ => Some(referral(
+                        query,
+                        "example.com",
+                        &[("ns1.example.com", Some(ip(3)))],
+                    )),
+                }
+            }))
+            .await;
+            let (hinted, hinted_asked) = root(ONE, nothing).await;
+            let example = example_com().await;
+            let namespace = Namespace::cold_in_order(
+                &[(ip(1), &dead), (ip(9), &hinted), (ip(3), &example)],
+                &[ip(9)],
+                Duration::from_secs(5),
+            );
+            ageing(&namespace, ip(1));
+
+            namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+            eventually(|| hinted_asked.priming.load(Ordering::SeqCst) == 1).await;
+
+            assert_eq!(hinted_asked.priming.load(Ordering::SeqCst), 1);
+        }
+
+        /// A refresh that fails leaves the live set alone, and the next query tries again.
+        #[tokio::test]
+        async fn a_failed_refresh_leaves_the_live_set_alone() {
+            let dead = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                match qname.as_str() {
+                    "" => None,
+                    _ => Some(referral(
+                        query,
+                        "example.com",
+                        &[("ns1.example.com", Some(ip(3)))],
+                    )),
+                }
+            }))
+            .await;
+            let example = example_com().await;
+            let namespace = Namespace::cold_in_order(
+                &[(ip(1), &dead), (ip(3), &example)],
+                &[ip(1)],
+                Duration::from_secs(5),
+            );
+            ageing(&namespace, ip(1));
+
+            namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+            let idle = || namespace.iteration.priming.inflight.is_empty();
+            assert!(
+                eventually(|| idle() && dead.queries() >= 2).await,
+                "the first refresh ran"
+            );
+            let asked_before = dead.queries();
+            // A name only the root can say anything about, so this walk touches the root again.
+            // A name in example.com goes to that zone's servers and never reads the root.
+            let _ = namespace.resolve("www.example.org", RecordType::A).await;
+            eventually(|| idle() && dead.queries() > asked_before + 1).await;
+
+            let held = namespace.iteration.delegations().closest(
+                &Name::root(),
+                RecordType::NS,
+                std::time::Instant::now(),
+            );
+            assert!(held.is_some(), "the live set is still there");
+            assert!(
+                dead.queries() > asked_before + 1,
+                "the next query refreshed again"
             );
         }
     }
