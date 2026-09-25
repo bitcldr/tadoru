@@ -106,6 +106,10 @@ pub struct Server {
     /// RFC 4697 section 2.2.1 recommends. The server is left alone for that zone only. Where every
     /// server of a zone is marked, the zone is asked anyway.
     pub lame_interval_minutes: Option<u32>,
+    /// Whether the recursive mode asks a second name server where the first takes three times
+    /// its own average to reply. On by default. The first reply that is of use wins. Off, every
+    /// zone gets one query at a time.
+    pub hedge: Option<bool>,
     /// How much of a name the recursive mode tells each server on the way down (RFC 9156).
     /// `relaxed` tells each one only the next label, and where a server denies a name in the
     /// middle of a chain, asks the whole name once at that zone. `strict` never sends the whole

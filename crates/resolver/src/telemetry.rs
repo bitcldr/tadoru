@@ -115,6 +115,10 @@ pub const ALL_LAME: &str = "dns_all_lame_total";
 /// (RFC 4697 sections 2.4.1 and 2.5.1). One that keeps coming back is a server that is down.
 pub const THROTTLED: &str = "dns_throttled_addresses_total";
 
+/// Queries the walk sent to a second name server because the first took three times its own
+/// average to reply (`05-ns-selection.md`).
+pub const HEDGED: &str = "dns_hedged_queries_total";
+
 /// Queries the walk sent with a shortened name (RFC 9156). Each is a server that was told less
 /// of the name than the client asked about.
 pub const MINIMISED: &str = "dns_minimised_queries_total";
@@ -227,6 +231,7 @@ mod tests {
         assert_eq!(LAME_ANSWERS, "dns_lame_answers_total");
         assert_eq!(ALL_LAME, "dns_all_lame_total");
         assert_eq!(THROTTLED, "dns_throttled_addresses_total");
+        assert_eq!(HEDGED, "dns_hedged_queries_total");
         assert_eq!(MINIMISATION_FALLBACKS, "dns_minimisation_fallbacks_total");
         assert_eq!(PRIMING_FAILURES, "dns_priming_failures_total");
     }

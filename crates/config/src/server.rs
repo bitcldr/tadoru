@@ -39,6 +39,7 @@ pub struct Server {
     minimization: Minimization,
     case_randomization: bool,
     lame_interval: Duration,
+    hedge: bool,
     delegation_bytes: usize,
     resolution_deadline: Duration,
     upstream_timeout: Duration,
@@ -106,6 +107,11 @@ impl Server {
     /// (RFC 4697 section 2.2.1).
     pub fn lame_interval(&self) -> Duration {
         self.lame_interval
+    }
+
+    /// Whether the recursive mode asks a second name server where the first is slow.
+    pub fn hedge(&self) -> bool {
+        self.hedge
     }
 
     /// How much of a name the recursive mode tells each server.
@@ -816,6 +822,7 @@ impl Server {
                 .case_randomization
                 .unwrap_or(defaults.case_randomization),
             lame_interval,
+            hedge: raw.hedge.unwrap_or(defaults.hedge),
             delegation_bytes,
             resolution_deadline: Duration::from_millis(deadline_ms),
             upstream_timeout: Duration::from_millis(timeout_ms),
@@ -1159,6 +1166,7 @@ impl Default for Server {
             minimization: Minimization::Relaxed,
             case_randomization: true,
             lame_interval: Duration::from_secs(30 * 60),
+            hedge: true,
             delegation_bytes: 8 * 1024 * 1024,
             resolution_deadline: Duration::from_millis(3000),
             upstream_timeout: Duration::from_millis(2000),
@@ -1264,6 +1272,7 @@ impl From<&Server> for raw::Server {
             lame_interval_minutes: Some(
                 u32::try_from(server.lame_interval.as_secs() / 60).unwrap_or(u32::MAX),
             ),
+            hedge: Some(server.hedge),
             qname_minimization: Some(String::from(server.minimization.as_str())),
             delegation_bytes: Some(server.delegation_bytes as u64),
             resolution_deadline_ms: Some(as_millis(server.resolution_deadline)),

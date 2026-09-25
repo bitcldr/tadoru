@@ -21,18 +21,18 @@ use dns_proto::{
 use metrics::counter;
 use tokio::time::Instant;
 
-use crate::client::{OnMismatch, UpstreamClient};
+use crate::client::{Exchange, OnMismatch, UpstreamClient};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
 use crate::minimise::{Minimiser, Mode};
 use crate::priming::{Priming, PrimingError, ROOT_HINTS};
 use crate::request::{Recursion, Request};
-use crate::selection::{ServerHealth, servers_of};
+use crate::selection::{Server, ServerHealth, servers_of};
 use crate::step::{
     Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, dname_target, own_servers,
 };
-use crate::telemetry::{LAME_ANSWERS, MINIMISATION_FALLBACKS, MINIMISED, THROTTLED};
+use crate::telemetry::{HEDGED, LAME_ANSWERS, MINIMISATION_FALLBACKS, MINIMISED, THROTTLED};
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 use crate::walk::{Bound, Collected, Limits, Walk};
 
@@ -55,6 +55,8 @@ pub struct Iteration {
     pub(crate) health: Arc<ServerHealth>,
     /// How long a lame server is left alone for the zone it failed (RFC 4697 section 2.2.1).
     lame_interval: Duration,
+    /// Whether a slow first name server earns a second query to another (`05-ns-selection.md`).
+    hedge: bool,
     /// How much of the name each server on the way down is told (`03-qname-minimization.md`).
     minimiser: Minimiser,
     /// The answer cache and the generation its keys are under, where the caller lends them.
@@ -229,6 +231,7 @@ impl Iteration {
             priming: Arc::new(Priming::new(ROOT_HINTS.to_vec())),
             health: Arc::default(),
             lame_interval: Self::DEFAULT_LAME_INTERVAL,
+            hedge: true,
             minimiser: Minimiser::default(),
             cache: None,
             #[cfg(any(test, feature = "test-routes"))]
@@ -240,6 +243,13 @@ impl Iteration {
     #[must_use]
     pub fn with_lame_interval(mut self, interval: Duration) -> Self {
         self.lame_interval = interval;
+        self
+    }
+
+    /// The same, asking a second name server where the first is slow, or never.
+    #[must_use]
+    pub fn with_hedge(mut self, hedge: bool) -> Self {
+        self.hedge = hedge;
         self
     }
 
@@ -713,6 +723,8 @@ impl Iteration {
             false => OnMismatch::MoveOn,
         };
         let mut escalate: Option<(IpAddr, SocketAddr)> = None;
+        let mut hedge = self.hedge_for(&servers, walk, asking, query);
+        let mut lost: Option<Lost> = None;
         for server in servers {
             let addresses = match server.addresses.is_empty() {
                 true => {
@@ -737,6 +749,22 @@ impl Iteration {
             let mut tried = false;
             for address in addresses {
                 let socket = self.socket(address);
+                // The losing half of a hedge was asked already. It is booked here as the loop
+                // books any address it asks, so the zone's silence, the refused-reply bound and
+                // the case escalation read it. Asking it again sent a shortened query twice.
+                // Found by review.
+                if let Some(gone) = lost.as_ref().filter(|gone| gone.address == address) {
+                    tried = true;
+                    if !gone.heard {
+                        continue;
+                    }
+                    silence.heard();
+                    if gone.mismatched && !lone && escalate.is_none() {
+                        escalate = Some((address, socket));
+                    }
+                    walk.refuse().map_err(IterationError::Spent)?;
+                    break;
+                }
                 // A shortened query and a whole one can carry the same name and type and still be
                 // two questions, read by two sets of rules. So only a whole one is held to one
                 // exchange per address, and a shortened one spends from the budget alone. Found by
@@ -752,18 +780,40 @@ impl Iteration {
                 }
                 let full = now + self.client.timeout();
                 let until = deadline.min(full);
-                let exchange = self
-                    .client
-                    .exchange(
-                        asking,
-                        UpstreamProtocol::Udp,
-                        &UpstreamAddress::plain(socket),
-                        until,
-                        Recursion::Clear,
-                        on_mismatch,
-                    )
-                    .await;
-                let took = now.elapsed();
+                // The first exchange of the zone can hedge. Whichever reply wins is the one the
+                // rest of this loop reads, so `address` and `socket` name the server that sent it.
+                // The budget is asked again here, because a lookup before this can have spent
+                // the room for two. Found by review.
+                let (address, socket, exchange, took) = match hedge.take() {
+                    Some(plan) if plan.lead == address && walk.permits(2).is_ok() => {
+                        let sent = Outgoing {
+                            asking,
+                            asked,
+                            query,
+                            on_mismatch,
+                            deadline,
+                        };
+                        let raced = self
+                            .race(walk, &sent, (address, socket), plan, until)
+                            .await?;
+                        lost = raced.lost;
+                        (raced.address, raced.socket, raced.exchange, raced.took)
+                    }
+                    _ => {
+                        let exchange = self
+                            .client
+                            .exchange(
+                                asking,
+                                UpstreamProtocol::Udp,
+                                &UpstreamAddress::plain(socket),
+                                until,
+                                Recursion::Clear,
+                                on_mismatch,
+                            )
+                            .await;
+                        (address, socket, exchange, now.elapsed())
+                    }
+                };
                 match query {
                     Query::Whole => walk.charge(socket, &asking.question, exchange.queries),
                     Query::Shortened => walk.spend(exchange.queries),
@@ -913,6 +963,219 @@ impl Iteration {
                  zone"
             );
         }
+    }
+
+    /// The hedge for the first exchange with `servers`, where one is allowed.
+    ///
+    /// Only the lead address hedges, and only where it has a sample, because the wait is measured
+    /// against three times its own average. An address with no sample has no number to be three
+    /// times. The second address is the next one in the order. The walk must have room for two
+    /// exchanges at once, because the permit for the second is taken before the first reply is
+    /// awaited.
+    fn hedge_for(
+        &self,
+        servers: &[Server<'_>],
+        walk: &Walk,
+        asking: &Request<'_>,
+        query: Query,
+    ) -> Option<Hedge> {
+        if !self.hedge || walk.permits(2).is_err() {
+            return None;
+        }
+        let mut addresses = servers
+            .iter()
+            .flat_map(|server| server.addresses.iter().copied());
+        let lead = addresses.next()?;
+        let average = self.health.latency(lead)?;
+        // Another address than the lead. Two NS names can share one, and two exchanges at once
+        // to one address are one server asked twice. Found by review.
+        let second = addresses.find(|address| {
+            *address != lead
+                && (query == Query::Shortened
+                    || !walk.asked(self.socket(*address), &asking.question))
+        })?;
+        Some(Hedge {
+            lead,
+            second,
+            after: average.saturating_mul(3),
+        })
+    }
+
+    /// Ask the lead address, and where it takes three times its average, the second address as
+    /// well. Answers the address whose reply the walk reads, with that reply.
+    ///
+    /// The first useful reply wins, in the sense of RFC 9520 section 2, so a SERVFAIL from one
+    /// does not beat an answer from the other. Where neither is useful, the lead's reply is the
+    /// one read. The other is the loser. A reply it sent is read for its sample alone, and never
+    /// for its data. A loser still waiting is dropped, and one query is charged for it. A lead
+    /// dropped that way gets the time it waited as its sample, because its reply is at least that
+    /// late. A second address dropped that way gets none, because it was only just asked.
+    async fn race(
+        &self,
+        walk: &mut Walk,
+        sent: &Outgoing<'_, '_>,
+        (lead, lead_socket): (IpAddr, SocketAddr),
+        plan: Hedge,
+        until: Instant,
+    ) -> Result<Raced, IterationError> {
+        let started = Instant::now();
+        let lead_address = UpstreamAddress::plain(lead_socket);
+        let first = self.client.exchange(
+            sent.asking,
+            UpstreamProtocol::Udp,
+            &lead_address,
+            until,
+            Recursion::Clear,
+            sent.on_mismatch,
+        );
+        tokio::pin!(first);
+        let wait = tokio::time::sleep_until(started + plan.after);
+        tokio::pin!(wait);
+        let alone = |exchange: Exchange| Raced {
+            address: lead,
+            socket: lead_socket,
+            exchange,
+            took: started.elapsed(),
+            lost: None,
+        };
+        tokio::select! {
+            exchange = &mut first => return Ok(alone(exchange)),
+            () = &mut wait => {}
+        }
+        if Instant::now() >= until {
+            let exchange = first.await;
+            return Ok(alone(exchange));
+        }
+        counter!(HEDGED).increment(1);
+        let second_socket = self.socket(plan.second);
+        let second_started = Instant::now();
+        let second_until = sent.deadline.min(second_started + self.client.timeout());
+        let second_address = UpstreamAddress::plain(second_socket);
+        let second = self.client.exchange(
+            sent.asking,
+            UpstreamProtocol::Udp,
+            &second_address,
+            second_until,
+            Recursion::Clear,
+            sent.on_mismatch,
+        );
+        tokio::pin!(second);
+        let mut lead_done: Option<(Exchange, Duration)> = None;
+        let mut second_done: Option<(Exchange, Duration)> = None;
+        loop {
+            tokio::select! {
+                exchange = &mut first, if lead_done.is_none() => {
+                    lead_done = Some((exchange, started.elapsed()));
+                }
+                exchange = &mut second, if second_done.is_none() => {
+                    second_done = Some((exchange, second_started.elapsed()));
+                }
+            }
+            let lead_useful = lead_done
+                .as_ref()
+                .is_some_and(|(exchange, _)| useful(&exchange.reply, sent));
+            let second_useful = second_done
+                .as_ref()
+                .is_some_and(|(exchange, _)| useful(&exchange.reply, sent));
+            // The lead is read where it is useful, and where both finished and neither is.
+            let lead_read = lead_useful || (second_done.is_some() && !second_useful);
+            if lead_read && let Some((exchange, took)) = lead_done {
+                let lost = self.lose(walk, sent, plan.second, second_socket, second_done, None);
+                // A loser that could not get a socket is this server's own limit, and the lead
+                // said nothing useful either. Reading it as the zone's failure caches a failure
+                // the network did not cause. Found by review.
+                if let (false, Some(limit)) = (lead_useful, lost.no_sockets) {
+                    return Err(IterationError::NoSocketsLeft { limit });
+                }
+                return Ok(Raced {
+                    address: lead,
+                    socket: lead_socket,
+                    exchange,
+                    took,
+                    lost: Some(lost),
+                });
+            }
+            if second_useful && let Some((exchange, took)) = second_done {
+                let waited = started.elapsed();
+                let lost = self.lose(walk, sent, lead, lead_socket, lead_done, Some(waited));
+                return Ok(Raced {
+                    address: plan.second,
+                    socket: second_socket,
+                    exchange,
+                    took,
+                    lost: Some(lost),
+                });
+            }
+        }
+    }
+
+    /// Charge and measure the loser of a hedge, and answer what the loop needs to know about it.
+    /// `done` is its exchange where it finished, and `waited` the sample for one dropped while it
+    /// waited, where it earns one. A loser that finished is measured as it is outside a hedge. It
+    /// is never read for its data.
+    ///
+    /// A loser dropped while it waited is charged [`Exchange::MOST_QUERIES`], because it can have
+    /// sent a datagram and then a stream before it was dropped, and nobody counted them. Charging
+    /// one let later permits pass the bound. Found by review.
+    fn lose(
+        &self,
+        walk: &mut Walk,
+        sent: &Outgoing<'_, '_>,
+        address: IpAddr,
+        socket: SocketAddr,
+        done: Option<(Exchange, Duration)>,
+        waited: Option<Duration>,
+    ) -> Lost {
+        let queries = done
+            .as_ref()
+            .map_or(Exchange::MOST_QUERIES, |(exchange, _)| exchange.queries);
+        match sent.query {
+            Query::Whole => walk.charge(socket, &sent.asking.question, queries),
+            Query::Shortened => walk.spend(queries),
+        }
+        let mut lost = Lost {
+            address,
+            heard: false,
+            mismatched: false,
+            no_sockets: None,
+        };
+        let Some((exchange, took)) = done else {
+            if let Some(waited) = waited {
+                self.health
+                    .record_failure(address, waited, std::time::Instant::now());
+            }
+            return lost;
+        };
+        let replied = exchange.queries > 1;
+        match exchange.reply {
+            Ok(_) => {
+                lost.heard = true;
+                match useful(&exchange.reply, sent) {
+                    true => self.sample(address, took),
+                    // A useless reply is worth what silence is worth.
+                    false => self.sample(address, self.client.timeout()),
+                }
+            }
+            Err(UpstreamError::NoSocketsLeft { limit }) => lost.no_sockets = Some(limit),
+            Err(error) => {
+                lost.mismatched = matches!(error, UpstreamError::CaseMismatch { .. });
+                let told = told(&error, false);
+                lost.heard = replied || matches!(told, Told::UselessReply);
+                match (told, replied) {
+                    (Told::Silence, false) => self.silent(address),
+                    (Told::Silence | Told::UselessReply, _) => {
+                        self.sample(address, self.client.timeout());
+                    }
+                    (Told::Unreachable, _) => self.health.record_failure(
+                        address,
+                        self.client.timeout(),
+                        std::time::Instant::now(),
+                    ),
+                    (Told::Nothing, _) => {}
+                }
+            }
+        }
+        lost
     }
 
     /// Record that `address` replied after `rtt`, into the table that orders the servers.
@@ -1093,6 +1356,63 @@ impl Iteration {
             return *route;
         }
         SocketAddr::new(address, DNS_PORT)
+    }
+}
+
+/// A second query the first exchange of a zone may send.
+#[derive(Debug, Clone, Copy)]
+struct Hedge {
+    /// The address asked first.
+    lead: IpAddr,
+    /// The address asked beside it, where the lead is slow.
+    second: IpAddr,
+    /// How long the lead may take before the second is asked: three times its own average.
+    after: Duration,
+}
+
+/// The reply of a hedge that the walk reads, and what became of the other half.
+struct Raced {
+    address: IpAddr,
+    socket: SocketAddr,
+    exchange: Exchange,
+    took: Duration,
+    lost: Option<Lost>,
+}
+
+/// The half of a hedge whose reply the walk does not read. The loop meets its address later in
+/// the order, and books it there as asked rather than asking it again.
+struct Lost {
+    address: IpAddr,
+    /// Whether it replied, uselessly, which counts against the refused-reply bound and says the
+    /// zone is not silent.
+    heard: bool,
+    /// Whether its reply came back in another case, which makes it the server to escalate.
+    mismatched: bool,
+    /// The socket budget, where it was full for this half.
+    no_sockets: Option<usize>,
+}
+
+/// What one exchange of `ask` sends, which both halves of a hedge share.
+struct Outgoing<'r, 'a> {
+    asking: &'r Request<'r>,
+    asked: Asked<'a>,
+    query: Query,
+    on_mismatch: OnMismatch,
+    deadline: Instant,
+}
+
+/// Whether a reply is useful in the sense of RFC 9520 section 2: the data asked for, a referral
+/// the walk follows, or a denial. Read without the side effects of `judge`, because the loser of
+/// a hedge is never read for its data.
+fn useful(reply: &Result<Message<'static>, UpstreamError>, sent: &Outgoing<'_, '_>) -> bool {
+    let Ok(reply) = reply else {
+        return false;
+    };
+    match Step::read(reply, sent.asked, std::time::Instant::now()).step {
+        Step::Useless(_) => false,
+        Step::Referred(child) => follows(&child, &sent.asking.question),
+        Step::StopShortening(_) => sent.query == Query::Shortened,
+        _ => true,
     }
 }
 
@@ -3679,6 +3999,295 @@ mod tests {
                 Some(Duration::from_millis(300)),
                 "a useless reply is a sample at the timeout"
             );
+        }
+    }
+
+    mod hedge {
+        use super::*;
+        use std::sync::atomic::AtomicU64;
+
+        const SLOW: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 66);
+        const FAST: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 1);
+
+        /// A root that refers `example.com` to `ns1` at `ip(6)` and `ns2` at `ip(3)`.
+        async fn root() -> FakeServer {
+            FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("ns1.example.com", Some(ip(6))),
+                        ("ns2.example.com", Some(ip(3))),
+                    ],
+                ))
+            }))
+            .await
+        }
+
+        /// A server that answers `www.example.com` with `SLOW` after `delay` milliseconds, over
+        /// UDP. Each reply waits in a task of its own, so the wait blocks nothing else. A table that
+        /// slept blocked a thread of the runtime, and the walk's own timer fired late.
+        async fn slow(delay: Arc<AtomicU64>) -> FakeServer {
+            let socket = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
+            let address = socket.local_addr().unwrap();
+            let queries = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&queries);
+            let udp = tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let reply = answer(&query, vec![a("www.example.com", SLOW)]);
+                    let mut wire = Vec::new();
+                    reply.write(&mut wire).unwrap();
+                    let wait = Duration::from_millis(delay.load(Ordering::SeqCst));
+                    let socket = Arc::clone(&socket);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        let _ = socket.send_to(&wire, from).await;
+                    });
+                }
+            });
+            FakeServer {
+                socket: address,
+                queries,
+                tasks: [udp, tokio::spawn(async {})],
+            }
+        }
+
+        async fn fast() -> FakeServer {
+            FakeServer::serve(Box::new(|query| {
+                Some(answer(query, vec![a("www.example.com", FAST)]))
+            }))
+            .await
+        }
+
+        /// `ns1` is the fastest by 10 milliseconds against 20, so it leads turn zero.
+        fn measured(namespace: &Namespace) {
+            let now = std::time::Instant::now();
+            let health = &namespace.iteration.health;
+            health.record(IpAddr::V4(ip(6)), Duration::from_millis(10), now);
+            health.record(IpAddr::V4(ip(3)), Duration::from_millis(20), now);
+        }
+
+        fn address_in(reply: &Message<'_>) -> Option<Ipv4Addr> {
+            reply.answers.iter().find_map(|record| match record.rdata {
+                RData::A(address) => Some(address),
+                _ => None,
+            })
+        }
+
+        /// The lead takes far past three times its average, the second address answers, and the
+        /// resolution ends with the second's answer and two queries spent. The slow one's records
+        /// never reach the client, and it gets a sample for the time it made the walk wait.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_slow_first_address_costs_a_second_query() {
+            let root = root().await;
+            // Inside the timeout, so without the hedge the slow answer is the one that arrives.
+            let delay = Arc::new(AtomicU64::new(150));
+            let slow = slow(Arc::clone(&delay)).await;
+            let fast = fast().await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root), (ip(6), &slow), (ip(3), &fast)],
+                Limits::default(),
+            );
+            measured(&namespace);
+
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(address_in(&reply), Some(FAST));
+            assert_eq!((slow.queries(), fast.queries()), (1, 1));
+            let sampled = namespace.iteration.health.latency(IpAddr::V4(ip(6)));
+            assert!(
+                sampled > Some(Duration::from_millis(10)),
+                "the loser is measured: {sampled:?}"
+            );
+        }
+
+        /// A lead inside its average costs one query, which is the ordinary path.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_first_address_inside_its_average_costs_one_query() {
+            let root = root().await;
+            let slow = slow(Arc::new(AtomicU64::new(0))).await;
+            let fast = fast().await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root), (ip(6), &slow), (ip(3), &fast)],
+                Limits::default(),
+            );
+            namespace.iteration.health.record(
+                IpAddr::V4(ip(6)),
+                Duration::from_millis(100),
+                std::time::Instant::now(),
+            );
+            namespace.iteration.health.record(
+                IpAddr::V4(ip(3)),
+                Duration::from_millis(200),
+                std::time::Instant::now(),
+            );
+
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(address_in(&reply), Some(SLOW));
+            assert_eq!(fast.queries(), 0);
+        }
+
+        /// An address with no sample never hedges, because there is no average to be three times.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_address_with_no_sample_never_hedges() {
+            let root = root().await;
+            let slow = slow(Arc::new(AtomicU64::new(150))).await;
+            let fast = fast().await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root), (ip(6), &slow), (ip(3), &fast)],
+                Limits::default(),
+            );
+
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(address_in(&reply), Some(SLOW));
+            assert_eq!(fast.queries(), 0);
+        }
+
+        /// `hedge = false` sends one query at a time.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_walk_without_the_hedge_sends_one() {
+            let root = root().await;
+            let slow = slow(Arc::new(AtomicU64::new(150))).await;
+            let fast = fast().await;
+            let mut namespace = Namespace::new(
+                &[(ip(1), &root), (ip(6), &slow), (ip(3), &fast)],
+                Limits::default(),
+            );
+            namespace.iteration = namespace.iteration.clone().with_hedge(false);
+            measured(&namespace);
+
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(address_in(&reply), Some(SLOW));
+            assert_eq!(fast.queries(), 0);
+        }
+
+        /// The hedge asks the budget before the first send. With room for one exchange and not
+        /// two, the lead goes out alone.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_hedge_asks_the_budget() {
+            let root = root().await;
+            let slow = slow(Arc::new(AtomicU64::new(150))).await;
+            let fast = fast().await;
+            // The root costs one query, and two exchanges reserve eight.
+            let limits = Limits {
+                queries: 8,
+                ..Limits::default()
+            };
+            let namespace =
+                Namespace::new(&[(ip(1), &root), (ip(6), &slow), (ip(3), &fast)], limits);
+            measured(&namespace);
+
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(address_in(&reply), Some(SLOW));
+            assert_eq!(fast.queries(), 0);
+        }
+
+        /// Where both halves of a hedge stay silent, the zone is silent, and it is remembered as
+        /// failing. The first version booked the loser as never asked, so the zone was not.
+        /// Found by review.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_hedge_where_both_stay_silent_fails_the_zone() {
+            let root = root().await;
+            let first = FakeServer::serve(Box::new(|_| None)).await;
+            let second = FakeServer::serve(Box::new(|_| None)).await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root), (ip(6), &first), (ip(3), &second)],
+                Limits::default(),
+            );
+            measured(&namespace);
+
+            let error = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap_err();
+
+            assert!(error.is_network(), "{error:?}");
+            assert_eq!((first.queries(), second.queries()), (1, 1));
+            assert!(
+                namespace
+                    .iteration
+                    .delegations
+                    .failing(&name("example.com"), std::time::Instant::now())
+            );
+        }
+
+        /// Two NS names that share one address never make a hedge to that address. Found by
+        /// review.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_shared_address_is_not_its_own_hedge() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("ns1.example.com", Some(ip(6))),
+                        ("ns2.example.com", Some(ip(6))),
+                    ],
+                ))
+            }))
+            .await;
+            let slow = slow(Arc::new(AtomicU64::new(150))).await;
+            let namespace = Namespace::new(&[(ip(1), &root), (ip(6), &slow)], Limits::default());
+            measured(&namespace);
+
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(address_in(&reply), Some(SLOW));
+            assert_eq!(slow.queries(), 1);
+        }
+
+        /// A SERVFAIL from the faster address does not win. The walk waits for the slow one, and
+        /// its answer is what the client gets.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_servfail_from_the_faster_address_does_not_win() {
+            let root = root().await;
+            let slow = slow(Arc::new(AtomicU64::new(150))).await;
+            let failing = FakeServer::serve(Box::new(|query| {
+                let mut failed = reply(query, false);
+                failed.set_rcode(Rcode::SERVFAIL);
+                Some(failed)
+            }))
+            .await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root), (ip(6), &slow), (ip(3), &failing)],
+                Limits::default(),
+            );
+            measured(&namespace);
+
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(address_in(&reply), Some(SLOW));
+            assert_eq!((slow.queries(), failing.queries()), (1, 1));
         }
     }
 
