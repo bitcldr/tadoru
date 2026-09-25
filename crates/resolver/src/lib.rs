@@ -11,10 +11,10 @@ pub mod upstream;
 
 pub use assemble::{CachedAnswer, assemble};
 pub use cacheable::{Cacheable, cacheable};
-pub use client::UpstreamClient;
+pub use client::{Exchange, UpstreamClient};
 pub use error::UpstreamError;
 pub use health::{DEFAULT_ALPHA_PERCENT, UpstreamHealth};
 pub use inflight::{InFlight, Joined, Leader};
-pub use request::Request;
+pub use request::{Recursion, Request, Sending};
 pub use resolution::{Resolution, RetryPolicy, is_failure_code};
 pub use upstream::{Upstream, UpstreamAddress, UpstreamProtocol};

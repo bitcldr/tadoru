@@ -425,6 +425,21 @@ is a task below rather than an assumption.
       rounds shaped this: the first version failed over and broke the bound, the
       second kept the bound by not failing over, which left one FORMERR upstream
       able to end a DNSSEC query, because a query with DO set gets no fallback.
+- [x] The cost of an attempt comes from the exchange rather than from its reply. A stream after a
+      truncated datagram is a second query, and reading the reply alone counted it as one. So the
+      bound of RFC 9520 section 3.1 allowed six queries to one address where it meant three. The
+      resolution charges `Exchange::queries` now
+      (`05-recursive-resolver/01-iterative-resolution.md`). Found by review.
+- [x] An address is marked as refusing the OPT record only where dropping that record is allowed.
+      A FORMERR that carries an OPT record of its own is about the question. A request that asked
+      for DNSSEC must not be asked again without the DO bit (RFC 6891 section 6.2.2). The client
+      holds the same two conditions for its own retry, and this held neither. Found by review.
+- [ ] The per-address bound is tested before an attempt and charged after it. So one address can
+      receive more than three queries for one resolution. The worst case is six. An attempt that
+      truncates, falls back to a stream, and then retries with no OPT record spends four, and it
+      starts with two already spent. A ceiling passed into the exchange is the shape that fixes it.
+      The walk of `05-recursive-resolver/01-iterative-resolution.md` needs the same ceiling, so both
+      land together with that file's bounds. Found by review.
 - [x] A referral is caught in both of its shapes. RFC 2308 section 2.1 shows the
       second one: the alias is answered, its target is in another zone, and the
       authority section delegates to that zone. So the test is "no record of the
