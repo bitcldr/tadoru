@@ -291,15 +291,16 @@ that says why.
 
 ### What was built
 
-The first slice is the table and the query limit. The resolution limits, the one-second
-suppression and the connection caps follow in their own slices, and their tasks stay open.
+The first slice was the table and the query limit, and the second the two resolution limits.
+The one-second suppression and the connection caps follow in their own slices, and their tasks
+stay open.
 
 The table is `RateTable` in `pipeline/src/rate.rs`, and `DnsService` holds one, shared by every
 clone and kept across a reload. It is split into 16 shards by a hash seeded per table. Each shard holds
 its share of the bound and a shared bucket of its own. Every datagram takes a lock here, and one
 lock for the table let one client's flood queue every other client behind it. Review found it. The limits come from `ariadne_core::RateLimits`, which `config`
-builds from `server.toml` and the bypass list of `node.toml`. `Spend` holds the query count and
-the window today. Each later slice adds the count it needs.
+builds from `server.toml` and the bypass list of `node.toml`. `Spend` holds the query count, the
+resolution count, the count running and the window. The connection counts come with their slice.
 
 The query count is charged at the top of `DnsService::handle`, before the bytes are parsed,
 rather than in each transport. That is the same point for every transport, and it keeps the
@@ -324,14 +325,34 @@ rate check, and the rest of the query uses the same snapshot. Review found all t
 comes on the first refusal of each key's window, and `dns_rate_limited_total` counts every
 refusal, labelled by `limit` and `scope`.
 
+A resolution is charged in `resolve`, through `InFlight::join_admitted`. The single flight asks
+the table for a permit only where the caller becomes a leader, under its own lock. So a leader
+the limit refuses opens no slot. A cache hit and a waiter never reach the table. The permit
+is a `Resolving` guard. The leader's task holds it until the resolution ends, and dropping it gives the place back,
+whether or not the client is still waiting. A prefix that refuses takes
+back both counts its address was charged, because that resolution never ran. An entry with a resolution running is never
+evicted, so a guard never gives back a place nobody took. A refused resolution comes back as an
+`Answer` marked `limited`. `handle` then drops it over UDP, or refuses and closes a stream, as it
+does for the query limit.
+
+Review of this slice found four defects. The prefix's lock was still held where a refusal gave
+back what the address took. So two keys in one shard deadlocked, under the single flight's lock.
+A refused attempt kept its charge against the address's minute. The log line said a refusal
+lasts until the minute ends, which the in-flight limit does not. And `join_admitted` answered a
+pair that let a leader come back without a permit, so it now answers `Admitted`, whose leader
+carries one.
+
+The tests of the pipeline that are not about limits run with the limits off. They run with the
+access list open to every client for the same reason. The tests of the limits write the limits they mean.
+
 The test for the bound runs 200000 keys, three times the table, rather than the million the
 Testing section names. A million took thirteen seconds in a debug build for the same assertion.
 
 ## Tasks
 
 - [ ] `Spend` with the five counts and the window, and the fixed one-minute window per key
-      starting at that key's first query. The query count and the window landed. The other four
-      come with the tasks below that need them.
+      starting at that key's first query. The query count, the resolution count, the count
+      running and the window landed. The two connection counts come with the connection cap.
 - [x] Two keys per client: the address, and the prefix around it, which is a `/24` for IPv4 and
       a `/56` for IPv6. Both have to pass.
 - [x] The bounded table of 65536 entries. An entry over any limit is pinned until its window
@@ -342,13 +363,14 @@ Testing section names. A million took thirteen seconds in a debug build for the 
 - [x] The query count charged per datagram at the transport, before the bytes are parsed, so a
       flood of malformed packets costs the same as a flood of queries. It is charged at the top
       of `DnsService::handle`, which every transport calls with the bytes it read.
-- [ ] The rest of the check beside the access list at the top of a request, so it runs before the
-      group lookup and before any name is looked up.
-- [ ] The resolution count written where a query becomes a single-flight leader, in both the
+- [x] The rest of the check beside the access list at the top of a request, so it runs before the
+      group lookup and before any name is looked up. The query limit is read there. The
+      resolution limits are read at the leader, because a client past them still reads the cache.
+- [x] The resolution count written where a query becomes a single-flight leader, in both the
       recursive and the forwarding modes, so a cache hit and a waiter cost nothing. The permit and
       the slot are taken under one lock, or a denied leader collects waiters.
-- [ ] The in-flight count up before a walk and down after it, with its own cap.
-- [ ] A client over its resolution limit still answered from the cache.
+- [x] The in-flight count up before a walk and down after it, with its own cap.
+- [x] A client over its resolution limit still answered from the cache.
 - [x] A query over a limit dropped over UDP, and answered REFUSED with the connection closed
       over TCP.
 - [ ] The one-second suppression after a resolution that spent its budget, hit its deadline, or
@@ -363,10 +385,12 @@ Testing section names. A million took thirteen seconds in a debug build for the 
       rule and bypasses nobody. Review asked for this list by name.
 - [ ] `rate_queries_per_minute`, `rate_resolutions_per_minute`, `rate_resolutions_in_flight` and
       `rate_connections` in `server.toml`, with zero turning one off, and rows in
-      `manual/configuration.md`. `rate_queries_per_minute` landed, from 0 to 1000000. The other
-      three come with their limits.
+      `manual/configuration.md`. `rate_queries_per_minute` landed, from 0 to 1000000, then
+      `rate_resolutions_per_minute`, from 0 to 100000, and `rate_resolutions_in_flight`, from 0
+      to 1000. `rate_connections` comes with its limit.
 - [ ] Counters per limit, and one log line per key per window rather than one per query. The
-      query limit has both. The other limits add their label to the same counter.
+      query and resolution limits have both, with `limit` naming which one. The connection cap
+      adds its label to the same counter.
 - [x] `manual/troubleshooting.md` gains the silent client, because there is no refusal to read
       over UDP.
 - [ ] Measure the four defaults with the load the `bench/` directory runs, which

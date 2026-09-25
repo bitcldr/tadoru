@@ -16,6 +16,12 @@ use crate::ip_net::IpNet;
 pub struct RateLimits {
     /// Queries of any kind in one minute, per client address. Zero turns the limit off.
     queries_per_minute: u32,
+    /// Resolutions started in one minute, per client address, which is what a miss costs. Zero
+    /// turns the limit off.
+    resolutions_per_minute: u32,
+    /// Resolutions running at once, per client address, which is the burst neither rate catches.
+    /// Zero turns the limit off.
+    resolutions_in_flight: u16,
     /// The clients no limit applies to.
     bypass: Vec<IpNet>,
 }
@@ -25,25 +31,55 @@ impl RateLimits {
     /// queries a minute, so this covers about a hundred machines behind one address.
     pub const DEFAULT_QUERIES_PER_MINUTE: u32 = 1000;
 
-    /// These limits, with `bypass` exempt from them.
+    /// Resolutions a minute where nobody says otherwise: a machine meeting a hundred new names a
+    /// minute. A browser does that on a busy page, and a scanner does it for ever.
+    pub const DEFAULT_RESOLUTIONS_PER_MINUTE: u32 = 100;
+
+    /// Resolutions at once where nobody says otherwise. More than any client needs, and far less
+    /// than this server can hold.
+    pub const DEFAULT_RESOLUTIONS_IN_FLIGHT: u16 = 10;
+
+    /// These query limits, with the default resolution limits, and `bypass` exempt from them.
     #[must_use]
     pub fn new(queries_per_minute: u32, bypass: Vec<IpNet>) -> Self {
         Self {
             queries_per_minute,
+            resolutions_per_minute: Self::DEFAULT_RESOLUTIONS_PER_MINUTE,
+            resolutions_in_flight: Self::DEFAULT_RESOLUTIONS_IN_FLIGHT,
             bypass,
         }
+    }
+
+    /// The same, with these resolution limits.
+    #[must_use]
+    pub fn with_resolutions(mut self, per_minute: u32, in_flight: u16) -> Self {
+        self.resolutions_per_minute = per_minute;
+        self.resolutions_in_flight = in_flight;
+        self
     }
 
     /// No limit for anybody, for a test that is not about limits.
     #[must_use]
     pub fn off() -> Self {
-        Self::new(0, Vec::new())
+        Self::new(0, Vec::new()).with_resolutions(0, 0)
     }
 
     /// Queries of any kind in one minute, per client address, or `None` where the limit is off.
     #[must_use]
     pub fn queries_per_minute(&self) -> Option<u32> {
         (self.queries_per_minute > 0).then_some(self.queries_per_minute)
+    }
+
+    /// Resolutions started in one minute, per client address, or `None` where the limit is off.
+    #[must_use]
+    pub fn resolutions_per_minute(&self) -> Option<u32> {
+        (self.resolutions_per_minute > 0).then_some(self.resolutions_per_minute)
+    }
+
+    /// Resolutions running at once, per client address, or `None` where the limit is off.
+    #[must_use]
+    pub fn resolutions_in_flight(&self) -> Option<u16> {
+        (self.resolutions_in_flight > 0).then_some(self.resolutions_in_flight)
     }
 
     /// Whether `client` is exempt from every limit.
@@ -72,8 +108,14 @@ mod tests {
 
     #[test]
     fn zero_turns_a_limit_off() {
-        assert_eq!(RateLimits::off().queries_per_minute(), None);
-        assert_eq!(RateLimits::default().queries_per_minute(), Some(1000));
+        let off = RateLimits::off();
+        assert_eq!(off.queries_per_minute(), None);
+        assert_eq!(off.resolutions_per_minute(), None);
+        assert_eq!(off.resolutions_in_flight(), None);
+        let on = RateLimits::default();
+        assert_eq!(on.queries_per_minute(), Some(1000));
+        assert_eq!(on.resolutions_per_minute(), Some(100));
+        assert_eq!(on.resolutions_in_flight(), Some(10));
     }
 
     #[test]

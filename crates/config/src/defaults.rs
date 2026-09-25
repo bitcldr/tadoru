@@ -253,6 +253,24 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # rate_queries_per_minute = 1000
 
+#: How many resolutions one client address can start in a minute. A resolution
+#: is a question the cache could not answer, which costs a forward or a walk
+#: from the root. Past it, this server drops that client's questions the cache
+#: cannot answer, and still answers the ones it can. The subnet around the
+#: address is allowed eight times as many. Zero turns the limit off.
+#:
+#: Between 0 and 100000.
+
+# rate_resolutions_per_minute = 100
+
+#: How many resolutions one client address can have running at once. It stops a
+#: burst that neither rate sees. The subnet around the address is allowed eight
+#: times as many. Zero turns the limit off.
+#:
+#: Between 0 and 1000.
+
+# rate_resolutions_in_flight = 10
+
 #: How much of a name the recursive mode tells each server on the way down.
 #: relaxed tells each server only the next label, and where a server denies a
 #: name in the middle of a chain, asks the whole name once at that zone. strict
@@ -1079,13 +1097,13 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 7);
-        // `root_hints` is not among the 24. Its default is the list built into the server, which
+        // `root_hints` is not among the 26. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            24
+            26
         );
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),

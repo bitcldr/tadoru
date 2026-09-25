@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use ariadne_core::{ClientName, Generation, NegativeAnswer, Observed, RecordSet};
 use cache::{Cache, TtlLimits};
 use metrics::{counter, histogram};
-use resolver::{InFlight, Joined, Request, Resolution, UpstreamHealth, assemble, cacheable};
+use resolver::{Admitted, InFlight, Request, Resolution, UpstreamHealth, assemble, cacheable};
 use state::telemetry::Source;
 
 // `with_upstreams` takes this type, so a caller that cannot name it cannot call
@@ -989,27 +989,8 @@ impl DnsService {
             .rates
             .charge_query(client, &policy.settings.rates, Instant::now())
             .err()?;
-        counter!(
-            telemetry::RATE_LIMITED,
-            "limit" => "queries",
-            "scope" => over.scope.label(),
-        )
-        .increment(1);
-        if over.first {
-            tracing::warn!(
-                key = %over.key,
-                scope = over.scope.label(),
-                limit = "queries",
-                "a client reached its rate limit, and this server drops its queries until the \
-                 minute ends"
-            );
-        }
-        if ctx.transport.is_datagram() {
-            return Some(Response::Drop);
-        }
-        out.clear();
-        out.extend_from_slice(&refused_header(query));
-        Some(Response::AnsweredThenClose)
+        note_limited(over);
+        Some(limited_response(query, ctx, out))
     }
 
     /// Read the compiled blocklists from this pointer.
@@ -1330,6 +1311,12 @@ impl DnsService {
             }
         };
 
+        // A resolution a rate limit refused. The client is past its limit, so it gets what a
+        // query past the query limit gets, and no row: there is no answer to account for.
+        if answer.limited {
+            return limited_response(query, &ctx, out);
+        }
+
         // What the row needs from the answer, taken before the answer's records are
         // moved into the response.
         let (source, upstream) = (answer.source, answer.upstream.clone());
@@ -1638,9 +1625,13 @@ impl DnsService {
             }
             Route::Forwarded(forwarder) => {
                 let forwarder = Arc::clone(forwarder);
-                self.ask_elsewhere(request, policy, Some(forwarder)).await
+                self.ask_elsewhere(request, policy, Some(forwarder), deciding.client)
+                    .await
             }
-            Route::Upstream => self.ask_elsewhere(request, policy, None).await,
+            Route::Upstream => {
+                self.ask_elsewhere(request, policy, None, deciding.client)
+                    .await
+            }
         }
     }
 
@@ -1850,7 +1841,9 @@ impl DnsService {
             },
             ..outside
         };
-        let chased = self.resolve(&forwarder, &outside, policy).await;
+        let chased = self
+            .resolve(&forwarder, &outside, policy, deciding.client)
+            .await;
         Answer {
             rcode: chased.rcode,
             records: aliases.into_iter().chain(chased.records).collect(),
@@ -1876,6 +1869,7 @@ impl DnsService {
         request: &Message<'a>,
         policy: &Arc<Policy>,
         suffix: Option<Arc<Forwarder>>,
+        client: std::net::IpAddr,
     ) -> Answer<'a> {
         // The forwarder of this name's suffix, where it has one, and the ordinary list otherwise.
         // A suffix that names a destination is never NXDOMAIN for want of somewhere to ask, even on
@@ -1903,7 +1897,7 @@ impl DnsService {
             .unwrap_or_else(|| Answer::code(Rcode::REFUSED));
         }
 
-        self.resolve(&forwarder, &forward, policy).await
+        self.resolve(&forwarder, &forward, policy, client).await
     }
 
     /// Whether blocking is off right now.
@@ -2190,6 +2184,7 @@ impl DnsService {
         forwarder: &Arc<Forwarder>,
         request: &Request<'_>,
         policy: &Arc<Policy>,
+        client: std::net::IpAddr,
     ) -> Answer<'static> {
         // Two kinds of query go past the cache in both directions, and both
         // stay that way until phase 07 gives the cache a DNSSEC story.
@@ -2221,9 +2216,27 @@ impl DnsService {
         // is what it may store, not who may share it: the key carries the DO
         // and CD bits, so a query that asked to see what validation hides can
         // only ever share with another that asked the same.
+        // The resolution limits are charged where a query becomes the leader, under the lock
+        // the single flight holds, so a cache hit and a waiter cost nothing against them, and a
+        // leader the limit refuses opens no slot for others to wait on
+        // (`05-recursive-resolver/07-rate-limiting.md`).
         let request = request.clone().into_owned();
-        match policy.asking.join(&request) {
-            Joined::Leader(leader) => {
+        let joined = policy.asking.join_admitted(&request, || {
+            self.rates
+                .start_resolution(client, &policy.settings.rates, Instant::now())
+        });
+        let joined = match joined {
+            Ok(joined) => joined,
+            Err(over) => {
+                note_limited(over);
+                return Answer {
+                    limited: true,
+                    ..Answer::code(Rcode::REFUSED)
+                };
+            }
+        };
+        match joined {
+            Admitted::Leader(leader, resolving) => {
                 // In a task of its own, so no client's disconnection ends a
                 // query that others are waiting for. The leader then waits on
                 // the same channel as everybody else.
@@ -2242,6 +2255,9 @@ impl DnsService {
                     // late waiter find the answer rather than wait for one
                     // that has already gone.
                     leader.finish(Arc::new(fetched));
+                    // The client's place among its resolutions in flight comes back when the
+                    // resolution ends, whether or not that client is still waiting.
+                    drop(resolving);
                 });
                 match answer.recv().await {
                     Ok(answer) => (*answer).clone(),
@@ -2251,7 +2267,7 @@ impl DnsService {
                     Err(_) => Answer::code(Rcode::SERVFAIL),
                 }
             }
-            Joined::Waiter(mut answer) => {
+            Admitted::Waiter(mut answer) => {
                 // The cache again, after subscribing and before waiting. The
                 // leader writes the cache before it sends, so a waiter that
                 // subscribed after the send finds the answer here instead of
@@ -2273,7 +2289,7 @@ impl DnsService {
             }
             // Too many distinct questions at once. Refusing is the answer: a
             // queue here is memory a client chooses the size of.
-            Joined::Refused => Answer::code(Rcode::SERVFAIL),
+            Admitted::Refused => Answer::code(Rcode::SERVFAIL),
         }
     }
 
@@ -2334,6 +2350,7 @@ impl DnsService {
             failed: false,
             authoritative: false,
             blocked: None,
+            limited: false,
         })
     }
 
@@ -2606,6 +2623,7 @@ impl Forwarder {
                     // would claim this server owns the zone.
                     authoritative: false,
                     blocked: None,
+                    limited: false,
                 }
             }
             Err(error) => {
@@ -2651,6 +2669,7 @@ impl Forwarder {
                     // Never. This server walked to the answer and does not hold the zone.
                     authoritative: false,
                     blocked: None,
+                    limited: false,
                 }
             }
             Err(error) => {
@@ -2662,6 +2681,40 @@ impl Forwarder {
             }
         }
     }
+}
+
+/// Count a query a rate limit refused, and log the first refusal of its key's window for that
+/// limit, so a flood makes one line a minute rather than one per query.
+fn note_limited(over: rate::Over) {
+    counter!(
+        telemetry::RATE_LIMITED,
+        "limit" => over.limit.label(),
+        "scope" => over.scope.label(),
+    )
+    .increment(1);
+    if over.first {
+        tracing::warn!(
+            key = %over.key,
+            scope = over.scope.label(),
+            limit = over.limit.label(),
+            "a client reached a rate limit, and this server drops what goes past it"
+        );
+    }
+}
+
+/// What a query a rate limit refused gets: nothing over UDP, and a bare REFUSED with the
+/// connection closed after it over a stream.
+///
+/// Over UDP the query is dropped: REFUSED is an answer, and an answer is what an attacker using
+/// this server as a reflector wants. Over a stream, silence protects nothing, because the
+/// connection already cost this server its state.
+fn limited_response(query: &[u8], ctx: &QueryContext, out: &mut Vec<u8>) -> Response {
+    out.clear();
+    if ctx.transport.is_datagram() {
+        return Response::Drop;
+    }
+    out.extend_from_slice(&refused_header(query));
+    Response::AnsweredThenClose
 }
 
 /// A REFUSED with nothing in it but a header, built from the query's first bytes without
@@ -2861,6 +2914,10 @@ struct Answer<'a> {
     authoritative: bool,
     /// Which rule blocked it, for the log row. `None` for every answer that no rule decided.
     blocked: Option<Blocked>,
+    /// Whether a rate limit refused the resolution this answer needed. Such a query is dropped
+    /// over UDP and refused with the connection closed over a stream, as a query over the query
+    /// limit is (`05-recursive-resolver/07-rate-limiting.md`).
+    limited: bool,
 }
 
 /// What a blocked answer tells the query log.
@@ -3864,6 +3921,7 @@ impl<'a> Answer<'a> {
             authorities: Vec::new(),
             authoritative: false,
             blocked: None,
+            limited: false,
         }
     }
 
@@ -3977,6 +4035,7 @@ impl<'a> Answer<'a> {
             // Not authoritative. This server holds no zone for the name.
             authoritative: false,
             blocked,
+            limited: false,
         }
     }
 
@@ -4012,6 +4071,7 @@ impl<'a> Answer<'a> {
             authorities: Vec::new(),
             authoritative: true,
             blocked: None,
+            limited: false,
         }
     }
 }
@@ -4061,6 +4121,9 @@ mod tests {
     fn settings() -> Settings {
         Settings {
             recursion: everybody(),
+            // No limit, for the same reason: a test that sends a hundred misses from one address
+            // is about the misses. The tests of the limits write the limits they mean.
+            rates: ariadne_core::RateLimits::off(),
             ..Settings::default()
         }
     }
@@ -13654,6 +13717,135 @@ mod tests {
             }
         }
 
+        /// A service forwarding to `upstream`, held to `rates`.
+        fn forwarding(upstream: Upstream, rates: ariadne_core::RateLimits) -> DnsService {
+            let service = service().with_upstreams(vec![upstream]);
+            let running = settings_of(&service);
+            service.built_with(Settings { rates, ..running })
+        }
+
+        /// No query limit, and these resolution limits.
+        fn resolutions(per_minute: u32, in_flight: u16) -> ariadne_core::RateLimits {
+            ariadne_core::RateLimits::new(0, Vec::new()).with_resolutions(per_minute, in_flight)
+        }
+
+        fn named(text: &str) -> Vec<u8> {
+            let mut wire = Vec::new();
+            Name::from_text(text).expect("a name").write(&mut wire);
+            query_for(&wire, RecordType::A)
+        }
+
+        fn from(client: &str) -> QueryContext {
+            QueryContext {
+                client: SocketAddr::new(client.parse().expect("an address"), 53535),
+                ..context(Transport::Udp)
+            }
+        }
+
+        /// Cached answers spend no resolution budget. With a budget of one, the one miss warms
+        /// the cache, and two hundred answers from it follow.
+        #[tokio::test]
+        async fn cached_answers_spend_no_resolution_budget() {
+            let (upstream, asked) = counting_upstream([203, 0, 113, 5]).await;
+            let service = forwarding(upstream, resolutions(1, 10));
+            for _ in 0..200 {
+                let (response, out) =
+                    ask(&service, &named("www.example.com"), Transport::Udp).await;
+                assert_eq!(response, Response::Answered);
+                assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOERROR);
+            }
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+        }
+
+        /// A waiter spends no resolution budget. Fifty queries for one cold name at once make one
+        /// leader, and a budget of one answers all of them.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_waiter_spends_no_resolution_budget() {
+            let (upstream, asked) =
+                slow_upstream(Duration::from_millis(100), [203, 0, 113, 5]).await;
+            let service = forwarding(upstream, resolutions(1, 10));
+            let mut asking = tokio::task::JoinSet::new();
+            for _ in 0..50 {
+                let service = service.clone();
+                asking.spawn(async move {
+                    ask(&service, &named("cold.example.com"), Transport::Udp).await
+                });
+            }
+            while let Some(done) = asking.join_next().await {
+                assert_eq!(done.unwrap().0, Response::Answered);
+            }
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+        }
+
+        /// Misses spend the resolution budget, and the next miss is dropped although the query
+        /// limit is off. A name already in the cache is still answered.
+        #[tokio::test]
+        async fn a_client_past_its_resolution_budget_still_reads_the_cache() {
+            let (upstream, asked) = counting_upstream([203, 0, 113, 5]).await;
+            let service = forwarding(upstream, resolutions(3, 10));
+            for name in ["a.example.com", "b.example.com", "c.example.com"] {
+                let (response, _) = ask(&service, &named(name), Transport::Udp).await;
+                assert_eq!(response, Response::Answered);
+            }
+            let (response, out) = ask(&service, &named("d.example.com"), Transport::Udp).await;
+            assert_eq!(response, Response::Drop);
+            assert!(out.is_empty());
+            let (response, _) = ask(&service, &named("a.example.com"), Transport::Udp).await;
+            assert_eq!(response, Response::Answered, "the cache still answers");
+            assert_eq!(asked.load(Ordering::SeqCst), 3);
+        }
+
+        /// Three resolutions at once, with room for two, is two. The third is dropped although the
+        /// rate has room, which is the burst the window misses.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn resolutions_past_the_in_flight_limit_are_dropped() {
+            let (upstream, _) = slow_upstream(Duration::from_millis(300), [203, 0, 113, 5]).await;
+            let service = forwarding(upstream, resolutions(100, 2));
+            let mut asking = tokio::task::JoinSet::new();
+            for name in ["a.example.com", "b.example.com", "c.example.com"] {
+                let service = service.clone();
+                asking.spawn(async move { ask(&service, &named(name), Transport::Udp).await.0 });
+            }
+            let mut dropped = 0;
+            while let Some(done) = asking.join_next().await {
+                if done.unwrap() == Response::Drop {
+                    dropped += 1;
+                }
+            }
+            assert_eq!(dropped, 1);
+            // Both slots came back when their resolutions ended.
+            let (response, _) = ask(&service, &named("d.example.com"), Transport::Udp).await;
+            assert_eq!(response, Response::Answered);
+        }
+
+        /// A leader the limit refuses opens no slot. A second client asking the same name then
+        /// leads its own resolution rather than waiting on one that never asks.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_denied_leader_collects_no_waiters() {
+            let (upstream, _) = slow_upstream(Duration::from_millis(300), [203, 0, 113, 5]).await;
+            let service = forwarding(upstream, resolutions(100, 1));
+            let busy = service.clone();
+            let running = tokio::spawn(async move {
+                let mut out = Vec::new();
+                busy.handle(&named("slow.example.com"), from("192.0.2.1"), &mut out)
+                    .await
+            });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+
+            let mut out = Vec::new();
+            let denied = service
+                .handle(&named("shared.example.com"), from("192.0.2.1"), &mut out)
+                .await;
+            assert_eq!(denied, Response::Drop, "the first client is at its cap");
+            let mut out = Vec::new();
+            let other = service
+                .handle(&named("shared.example.com"), from("198.51.100.2"), &mut out)
+                .await;
+            assert_eq!(other, Response::Answered);
+            assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOERROR);
+            assert_eq!(running.await.unwrap(), Response::Answered);
+        }
+
         /// A reload keeps the count. A client over its limit stays over under a new generation.
         #[tokio::test]
         async fn a_reload_keeps_the_count() {
@@ -13935,6 +14127,31 @@ mod tests {
             assert_eq!(zone.rcode(), Rcode::NOERROR);
             assert_eq!(refused.rcode(), Rcode::REFUSED);
             assert_eq!(received.load(Ordering::SeqCst), 0);
+        }
+
+        /// A recursive miss counts as a resolution, as a forwarded one does.
+        #[tokio::test]
+        async fn a_walk_counts_as_a_resolution() {
+            let (root, _) = fake_root().await;
+            let service = recursing(root);
+            let running = settings_of(&service);
+            service.reload(
+                2,
+                Settings {
+                    rates: ariadne_core::RateLimits::new(0, Vec::new()).with_resolutions(1, 10),
+                    ..running
+                },
+            );
+            let mut out = Vec::new();
+            let first = service
+                .handle(&query("a.example.test"), context(Transport::Udp), &mut out)
+                .await;
+            let mut out = Vec::new();
+            let second = service
+                .handle(&query("b.example.test"), context(Transport::Udp), &mut out)
+                .await;
+            assert_eq!(first, Response::Answered);
+            assert_eq!(second, Response::Drop);
         }
 
         /// A failure the network caused is remembered, so the next query sends nothing.

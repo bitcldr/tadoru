@@ -43,6 +43,19 @@ pub enum Joined<T> {
     Refused,
 }
 
+/// What joining a question gives a caller that had to be admitted to lead it.
+///
+/// The same three outcomes as [`Joined`], with the permit carried by the leader alone. A pair of a
+/// [`Joined`] and an optional permit let a leader come back without one. Found by review.
+pub enum Admitted<T, P> {
+    /// Nobody was asking, and the admission let this caller lead, with its permit.
+    Leader(Leader<T>, P),
+    /// Somebody is already asking. Wait on this.
+    Waiter(broadcast::Receiver<T>),
+    /// Too many distinct questions are in flight.
+    Refused,
+}
+
 /// The questions with a query already in flight, and who is waiting for each.
 ///
 /// One sender per question rather than a list of channels per waiter. A list
@@ -113,6 +126,26 @@ impl<T: Clone> InFlight<T> {
     /// is no gap between looking and inserting, so two callers cannot both
     /// believe they lead. The lock is not held across anything that waits.
     pub fn join(self: &Arc<Self>, request: &Request<'static>) -> Joined<T> {
+        match self.join_admitted(request, || Ok::<(), ()>(())) {
+            Ok(Admitted::Leader(leader, ())) => Joined::Leader(leader),
+            Ok(Admitted::Waiter(waiting)) => Joined::Waiter(waiting),
+            Ok(Admitted::Refused) | Err(()) => Joined::Refused,
+        }
+    }
+
+    /// The same, asking `admit` before this caller becomes a leader, under the same lock.
+    ///
+    /// `admit` runs only where a new slot would open, which is the one caller that costs a
+    /// resolution. Its permit comes back beside the leader, for the caller to hold while it asks.
+    /// Where it refuses, no slot opens, and its reason comes back instead. A check before the
+    /// join let a caller denied its permit open a slot anyway, and then every waiter behind it
+    /// waited on a leader that was never going to ask
+    /// (`05-recursive-resolver/07-rate-limiting.md`).
+    pub fn join_admitted<P, E>(
+        self: &Arc<Self>,
+        request: &Request<'static>,
+        admit: impl FnOnce() -> Result<P, E>,
+    ) -> Result<Admitted<T, P>, E> {
         let mut asking = match self.asking.lock() {
             Ok(asking) => asking,
             // A panic while holding this lock leaves the map intact: it is a
@@ -128,15 +161,16 @@ impl<T: Clone> InFlight<T> {
             if self.counted {
                 counter!(telemetry::COALESCED).increment(1);
             }
-            return Joined::Waiter(sender.subscribe());
+            return Ok(Admitted::Waiter(sender.subscribe()));
         }
 
         if asking.len() >= self.limit {
             if self.counted {
                 counter!(telemetry::INFLIGHT_REFUSED).increment(1);
             }
-            return Joined::Refused;
+            return Ok(Admitted::Refused);
         }
+        let permit = admit()?;
 
         // Only the leader's key is kept, because only the leader's key goes
         // in the map.
@@ -148,11 +182,14 @@ impl<T: Clone> InFlight<T> {
             gauge!(telemetry::INFLIGHT).set(asking.len() as f64);
         }
 
-        Joined::Leader(Leader {
-            flight: Arc::clone(self),
-            key,
-            sender,
-        })
+        Ok(Admitted::Leader(
+            Leader {
+                flight: Arc::clone(self),
+                key,
+                sender,
+            },
+            permit,
+        ))
     }
 }
 
@@ -229,6 +266,26 @@ mod tests {
 
     fn flight() -> Arc<InFlight<u32>> {
         Arc::new(InFlight::new(InFlight::<u32>::DEFAULT_LIMIT))
+    }
+
+    /// A caller its admission refuses opens no slot, so the next caller leads rather than waits
+    /// on a leader that never asks. A waiter is never asked for a permit.
+    #[test]
+    fn a_denied_leader_opens_no_slot() {
+        let flight = flight();
+        let asked = request("www");
+
+        let denied = flight.join_admitted(&asked, || Err::<(), &str>("over"));
+        assert_eq!(denied.err(), Some("over"));
+
+        let Ok(Admitted::Leader(_leader, 7)) = flight.join_admitted(&asked, || Ok::<u8, ()>(7))
+        else {
+            panic!("the next caller leads, with its permit");
+        };
+        let joined = flight.join_admitted(&asked, || -> Result<u8, ()> {
+            panic!("a waiter is never asked for a permit")
+        });
+        assert!(matches!(joined, Ok(Admitted::Waiter(_))));
     }
 
     #[test]
