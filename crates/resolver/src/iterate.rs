@@ -367,17 +367,27 @@ impl Iteration {
                 // one. Every other zone comes from the store alone.
                 let mut zone = match self.delegations.closest(&effective, qtype, now) {
                     Some(zone) if !zone.apex().is_root() => zone,
-                    _ => self
-                        .root(walk, deadline)
-                        .await
-                        .map_err(IterationError::Priming)?,
+                    _ => {
+                        // A failed root is not primed again while its mark lasts, because priming
+                        // asks the root's servers. Found by review.
+                        if let Some(failed) =
+                            self.delegations
+                                .failing_zone(&effective, &Name::root(), now)
+                        {
+                            return Err(IterationError::Unresolvable { zone: failed });
+                        }
+                        self.root(walk, deadline)
+                            .await
+                            .map_err(IterationError::Priming)?
+                    }
                 };
                 // A zone whose every server failed a moment ago fails again at once, rather than
-                // costing a timeout for every name in it (RFC 9520 section 3.2).
-                if self.delegations.failing(zone.apex(), now) {
-                    return Err(IterationError::Unresolvable {
-                        zone: zone.apex().clone(),
-                    });
+                // costing a timeout for every name in it (RFC 9520 section 3.2). So does a name
+                // in a failed zone below the closest one, whose delegation died: asking its
+                // parent about it is the flood section 3.3 forbids. Review found the first
+                // version reading the closest zone alone.
+                if let Some(failed) = self.delegations.failing_zone(&effective, zone.apex(), now) {
+                    return Err(IterationError::Unresolvable { zone: failed });
                 }
                 // Whether this name is still being shortened (RFC 9156). Every restart starts the
                 // schedule again, because the name it resolves is a new one.
@@ -671,6 +681,16 @@ impl Iteration {
             zone: zone.apex(),
             query,
         };
+        // A zone another resolution found failing since this walk started is not asked either, and
+        // neither is its parent about a name inside it. The name asked is the shortened one where
+        // the query is shortened, which is the zone itself when it failed. Found by review.
+        if let Some(failed) = self.delegations.failing_zone(
+            &asking.question.name,
+            zone.apex(),
+            std::time::Instant::now(),
+        ) {
+            return Err(IterationError::Unresolvable { zone: failed });
+        }
         // Whether every server was asked, and every one stayed silent for the whole of its timeout.
         // That is the one outcome that says the zone is down rather than this name.
         let mut silence = Silence::new();
@@ -806,6 +826,7 @@ impl Iteration {
                     self.judge(walk, &reply, asked, zone, asking, query, address, socket)?
                 {
                     self.sample(address, took);
+                    self.delegations.answered(zone.apex());
                     return Ok(step);
                 }
                 // A reply that says nothing useful is worth what silence is worth. A server that
@@ -869,7 +890,7 @@ impl Iteration {
         if query == Query::Whole && silence.is_whole() {
             let now = std::time::Instant::now();
             self.delegations
-                .fail(zone.apex(), zone.servers().value(), now + self.failure);
+                .fail(zone.apex(), zone.servers().value(), now, self.failure);
         }
         Err(IterationError::Unresolvable {
             zone: zone.apex().clone(),
@@ -3401,6 +3422,75 @@ mod tests {
 
     mod selection {
         use super::*;
+
+        /// A zone whose every server stayed silent is failing, and while the mark lasts no query
+        /// about a name in it goes to the zone, its parent or the root, even after its delegation
+        /// died (RFC 9520 section 3.3). A sibling under the same parent still resolves.
+        #[tokio::test]
+        async fn a_failed_zone_sends_nothing_to_its_ancestors() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(query, "com", &[("ns.com", Some(ip(2)))]))
+            }))
+            .await;
+            let com = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                let mut message = match qname.ends_with("other.com") {
+                    true => referral(query, "other.com", &[("ns1.other.com", Some(ip(4)))]),
+                    false => referral(query, "example.com", &[("ns1.example.com", Some(ip(6)))]),
+                };
+                for record in message
+                    .authorities
+                    .iter_mut()
+                    .chain(message.additionals.iter_mut())
+                {
+                    record.ttl = ttl(1);
+                }
+                Some(message)
+            }))
+            .await;
+            let dead = FakeServer::serve(Box::new(|_| None)).await;
+            let other = FakeServer::serve(Box::new(|query| {
+                Some(answer(
+                    query,
+                    vec![a("www.other.com", Ipv4Addr::new(203, 0, 113, 9))],
+                ))
+            }))
+            .await;
+            let namespace = Namespace::new(
+                &[
+                    (ip(1), &root),
+                    (ip(2), &com),
+                    (ip(6), &dead),
+                    (ip(4), &other),
+                ],
+                Limits::default(),
+            );
+
+            let error = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap_err();
+            assert!(error.is_network(), "{error:?}");
+            let (to_root, to_com, to_dead) = (root.queries(), com.queries(), dead.queries());
+
+            // The child's delegation dies, and the closest zone the store knows is `com` again.
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            let again = namespace
+                .resolve("mail.example.com", RecordType::A)
+                .await
+                .unwrap_err();
+            assert!(again.is_network(), "{again:?}");
+            assert_eq!(root.queries(), to_root);
+            assert_eq!(com.queries(), to_com, "the parent hears nothing");
+            assert_eq!(dead.queries(), to_dead);
+
+            let sibling = namespace
+                .resolve("www.other.com", RecordType::A)
+                .await
+                .unwrap();
+            assert_eq!(sibling.rcode(), Rcode::NOERROR);
+            assert!(com.queries() > to_com, "the parent answers for a sibling");
+        }
 
         /// A zone with a dead server and a live one pays the timeout once. The dead server has
         /// no sample and leads the first choice, its timeout is its sample, and every later
