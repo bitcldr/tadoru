@@ -149,6 +149,15 @@ impl Walk {
         }
     }
 
+    /// Charge queries against the budget without holding the address to the question.
+    ///
+    /// For priming, which asks the hints and a root server on the caller's behalf. Marking those
+    /// questions asked would stop the walk from asking the same address the same question for the
+    /// client, such as the address of a root server's own name. Found by review.
+    pub fn spend(&mut self, queries: u32) {
+        self.spent.queries = self.spent.queries.saturating_add(queries);
+    }
+
     /// Charge the aliases a reply led through, which is the count [`crate::step::Reading`] carries.
     /// The reader follows a chain inside one reply, and those aliases spend from the same count as
     /// a restart does.

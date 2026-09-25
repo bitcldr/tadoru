@@ -21,6 +21,7 @@ use crate::client::UpstreamClient;
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
+use crate::priming::{Priming, PrimingError, ROOT_HINTS};
 use crate::request::{Recursion, Request};
 use crate::step::{Asked, Denial, DenialKind, Query, Reading, Step, own_servers};
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
@@ -32,11 +33,14 @@ const DNS_PORT: u16 = 53;
 /// Resolves a question by walking from the closest known zone down to the one that holds it.
 #[derive(Debug, Clone)]
 pub struct Iteration {
-    client: UpstreamClient,
-    delegations: Arc<Delegations>,
+    pub(crate) client: UpstreamClient,
+    pub(crate) delegations: Arc<Delegations>,
     limits: Limits,
     /// How long a zone whose every server failed is remembered as failing.
     failure: Duration,
+    /// The hints, the single-flight and the cooldown of root priming (`02-root-priming.md`).
+    /// Shared, because one priming serves every query and every clone of this value.
+    pub(crate) priming: Arc<Priming>,
     /// Where a query to one address goes. Every name server listens on port 53, and a test sends
     /// the query to a server of its own instead.
     #[cfg(test)]
@@ -50,10 +54,9 @@ pub struct Iteration {
 /// caused says nothing about the name, and caching it denies a name that works.
 #[derive(Debug, thiserror::Error)]
 pub enum IterationError {
-    /// The store holds no usable delegation at or above the name, the root included.
-    /// `02-root-priming.md` puts the root there.
-    #[error("no zone at or above the name has servers this resolver knows")]
-    NoRoot,
+    /// The store holds no usable root, and priming could not put one there.
+    #[error("no root: {0}")]
+    Priming(PrimingError),
     /// Every server of a zone was asked, and none said anything useful.
     #[error("no server of {zone} answered usefully")]
     Unresolvable { zone: Name<'static> },
@@ -91,7 +94,7 @@ impl IterationError {
     /// A stable label for metrics, so a counter does not move when a message is reworded.
     pub const fn label(&self) -> &'static str {
         match self {
-            Self::NoRoot => "no_root",
+            Self::Priming(_) => "priming",
             Self::Unresolvable { .. } => "unresolvable",
             Self::AliasLoop => "alias_loop",
             Self::Spent(bound) => bound.label(),
@@ -178,6 +181,7 @@ impl Iteration {
             delegations,
             limits,
             failure: Self::DEFAULT_FAILURE,
+            priming: Arc::new(Priming::new(ROOT_HINTS.to_vec())),
             #[cfg(test)]
             routes: Vec::new(),
         }
@@ -186,6 +190,25 @@ impl Iteration {
     /// The same, remembering a failed zone for `failure`.
     pub fn with_failure(mut self, failure: Duration) -> Self {
         self.failure = failure;
+        self
+    }
+
+    /// The same, priming from `hints` rather than from [`ROOT_HINTS`]. An operator with a root of
+    /// their own names its servers here. An empty list is the configuration reader's to refuse,
+    /// because a recursive mode with no way to a root answers nothing.
+    pub fn with_hints(mut self, hints: Vec<IpAddr>) -> Self {
+        let retry_floor = self.priming.retry_floor;
+        let mut priming = Priming::new(hints);
+        priming.retry_floor = retry_floor;
+        self.priming = Arc::new(priming);
+        self
+    }
+
+    /// The same, holding a failed priming off the next one for `floor`.
+    pub fn with_retry_floor(mut self, floor: Duration) -> Self {
+        let mut priming = Priming::new(self.priming.hints.clone());
+        priming.retry_floor = floor;
+        self.priming = Arc::new(priming);
         self
     }
 
@@ -226,10 +249,15 @@ impl Iteration {
             let mut effective: Name<'static> = request.question.name.clone().into_owned();
             loop {
                 let now = std::time::Instant::now();
-                let mut zone = self
-                    .delegations
-                    .closest(&effective, qtype, now)
-                    .ok_or(IterationError::NoRoot)?;
+                // The root comes from priming, which answers from the store where it holds a live
+                // one. Every other zone comes from the store alone.
+                let mut zone = match self.delegations.closest(&effective, qtype, now) {
+                    Some(zone) if !zone.apex().is_root() => zone,
+                    _ => self
+                        .root(walk, deadline)
+                        .await
+                        .map_err(IterationError::Priming)?,
+                };
                 // A zone whose every server failed a moment ago fails again at once, rather than
                 // costing a timeout for every name in it (RFC 9520 section 3.2).
                 if self.delegations.failing(zone.apex(), now) {
@@ -560,7 +588,7 @@ impl Iteration {
     }
 
     /// Where a query to `address` goes.
-    fn socket(&self, address: IpAddr) -> SocketAddr {
+    pub(crate) fn socket(&self, address: IpAddr) -> SocketAddr {
         #[cfg(test)]
         if let Some((_, route)) = self.routes.iter().find(|(from, _)| *from == address) {
             return *route;
@@ -836,6 +864,33 @@ mod tests {
             .unwrap();
             assert!(delegations.insert(root, &Name::root(), std::time::Instant::now()));
             Self { iteration }
+        }
+
+        /// A store with nothing in it, which primes from `hints`.
+        fn cold(routes: &[(Ipv4Addr, &FakeServer)], hints: &[Ipv4Addr], floor: Duration) -> Self {
+            let client = UpstreamClient::new().with_timeout(Duration::from_millis(300));
+            let delegations = Arc::new(Delegations::default());
+            let mut iteration = Iteration::new(client, delegations, Limits::default())
+                .with_hints(hints.iter().map(|hint| IpAddr::V4(*hint)).collect())
+                .with_retry_floor(floor);
+            iteration.routes = routes
+                .iter()
+                .map(|(address, server)| (IpAddr::V4(*address), server.socket))
+                .collect();
+            Self { iteration }
+        }
+
+        /// The same, asking the hints in the order given, so a test knows which comes first.
+        fn cold_in_order(
+            routes: &[(Ipv4Addr, &FakeServer)],
+            hints: &[Ipv4Addr],
+            floor: Duration,
+        ) -> Self {
+            let mut namespace = Self::cold(routes, hints, floor);
+            Arc::get_mut(&mut namespace.iteration.priming)
+                .expect("nobody shares it yet")
+                .shuffled = false;
+            namespace
         }
 
         async fn resolve(
@@ -1840,5 +1895,440 @@ mod tests {
                 .delegations()
                 .failing(&name("example.com"), std::time::Instant::now())
         );
+    }
+
+    mod priming {
+        use super::*;
+        use crate::priming::PrimingError;
+
+        /// A priming response naming `servers`, each with the address given where it has one.
+        fn primed_reply(
+            query: &Message<'_>,
+            servers: &[(&str, Option<Ipv4Addr>)],
+        ) -> Message<'static> {
+            let mut message = reply(query, true);
+            for (server, address) in servers {
+                message.answers.push(ns(".", server));
+                if let Some(address) = address {
+                    message.additionals.push(a(server, *address));
+                }
+            }
+            message
+        }
+
+        /// How many of each question a fake root was asked.
+        #[derive(Default)]
+        struct Asked {
+            priming: AtomicUsize,
+            direct: AtomicUsize,
+        }
+
+        /// A root at `ip(1)` that primes with `servers`, answers a direct question for a server's
+        /// address with `direct`, and refers everything else to `example.com` at `ip(3)`.
+        async fn root(
+            servers: &'static [(&'static str, Option<Ipv4Addr>)],
+            direct: fn(&Message<'_>, &str) -> Message<'static>,
+        ) -> (FakeServer, Arc<Asked>) {
+            slow_root(servers, direct, Duration::ZERO).await
+        }
+
+        /// The same, taking `delay` over each priming answer, so callers overlap.
+        async fn slow_root(
+            servers: &'static [(&'static str, Option<Ipv4Addr>)],
+            direct: fn(&Message<'_>, &str) -> Message<'static>,
+            delay: Duration,
+        ) -> (FakeServer, Arc<Asked>) {
+            let asked_of = Arc::new(Asked::default());
+            let counts = Arc::clone(&asked_of);
+            let server = FakeServer::serve(Box::new(move |query| {
+                let (qname, qtype) = asked(query);
+                Some(match (qname.as_str(), qtype) {
+                    ("", RecordType::NS) => {
+                        counts.priming.fetch_add(1, Ordering::SeqCst);
+                        // Blocking this server's own task is the point: the reply is late, and
+                        // every caller in the meantime joins the flight.
+                        std::thread::sleep(delay);
+                        primed_reply(query, servers)
+                    }
+                    (name, RecordType::A | RecordType::AAAA)
+                        if name.ends_with("root-servers.net") =>
+                    {
+                        counts.direct.fetch_add(1, Ordering::SeqCst);
+                        direct(query, name)
+                    }
+                    _ => referral(query, "example.com", &[("ns1.example.com", Some(ip(3)))]),
+                })
+            }))
+            .await;
+            (server, asked_of)
+        }
+
+        fn nothing(query: &Message<'_>, _: &str) -> Message<'static> {
+            let mut message = reply(query, true);
+            message.set_rcode(Rcode::NXDOMAIN);
+            message
+        }
+
+        fn the_root_itself(query: &Message<'_>, name: &str) -> Message<'static> {
+            match query.questions[0].qtype {
+                RecordType::A => answer(query, vec![a(name, ip(1))]),
+                _ => reply(query, true),
+            }
+        }
+
+        const ONE: &[(&str, Option<Ipv4Addr>)] =
+            &[("a.root-servers.net", Some(Ipv4Addr::new(192, 0, 2, 1)))];
+
+        fn dead_count(servers: &[&FakeServer]) -> usize {
+            servers.iter().map(|server| server.queries()).sum()
+        }
+
+        /// A cold store primes once, and every walk after it reads the root from the store.
+        #[tokio::test]
+        async fn a_cold_store_primes_once() {
+            let (root, asked_of) = root(ONE, nothing).await;
+            let example = example_com().await;
+            let namespace = Namespace::cold(
+                &[(ip(1), &root), (ip(3), &example)],
+                &[ip(1)],
+                Duration::from_secs(5),
+            );
+
+            namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+            namespace
+                .resolve("mail.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(asked_of.priming.load(Ordering::SeqCst), 1);
+        }
+
+        /// A hundred walks at once on a cold store send one priming query between them. The
+        /// root answers late, so every walk joins while the first is still priming.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_hundred_callers_at_once_prime_once() {
+            let (root, asked_of) = slow_root(ONE, nothing, Duration::from_millis(200)).await;
+            let example = example_com().await;
+            let namespace = Namespace::cold(
+                &[(ip(1), &root), (ip(3), &example)],
+                &[ip(1)],
+                Duration::from_secs(5),
+            );
+
+            let mut walks = Vec::new();
+            for _ in 0..100 {
+                let iteration = namespace.iteration.clone();
+                walks.push(tokio::spawn(async move {
+                    let request = Request::new(Question {
+                        name: name("www.example.com"),
+                        qtype: RecordType::A,
+                        qclass: Class::IN,
+                    });
+                    iteration
+                        .resolve(&request, Instant::now() + Duration::from_secs(3))
+                        .await
+                }));
+            }
+            for walk in walks {
+                assert!(walk.await.unwrap().is_ok());
+            }
+
+            assert_eq!(asked_of.priming.load(Ordering::SeqCst), 1);
+        }
+
+        /// No response moves to the next hint, whatever order the hints are asked in.
+        #[tokio::test]
+        async fn no_response_moves_to_the_next_hint() {
+            let (root, asked_of) = root(ONE, nothing).await;
+            let example = example_com().await;
+            let (dead, also_dead) = (
+                FakeServer::serve(Box::new(|_| None)).await,
+                FakeServer::serve(Box::new(|_| None)).await,
+            );
+            let namespace = Namespace::cold_in_order(
+                &[
+                    (ip(1), &root),
+                    (ip(3), &example),
+                    (ip(6), &dead),
+                    (ip(7), &also_dead),
+                ],
+                &[ip(6), ip(7), ip(1)],
+                Duration::from_secs(5),
+            );
+
+            namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                (dead.queries(), also_dead.queries()),
+                (1, 1),
+                "both dead hints first"
+            );
+            assert_eq!(asked_of.priming.load(Ordering::SeqCst), 1);
+        }
+
+        /// Every hint dead answers a failure, and a second walk inside the floor is refused at
+        /// once. After the floor, priming asks again, so a route that came back is found.
+        #[tokio::test]
+        async fn a_failed_priming_holds_the_next_one_off_until_the_floor() {
+            let (dead, also_dead) = (
+                FakeServer::serve(Box::new(|_| None)).await,
+                FakeServer::serve(Box::new(|_| None)).await,
+            );
+            let namespace = Namespace::cold(
+                &[(ip(6), &dead), (ip(7), &also_dead)],
+                &[ip(6), ip(7)],
+                Duration::from_millis(700),
+            );
+
+            let error = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    IterationError::Priming(PrimingError::Unreachable { tried: 2 })
+                ),
+                "{error:?}"
+            );
+            assert!(
+                !error.is_network(),
+                "a failed priming is this server's, and is not cached"
+            );
+
+            let started = std::time::Instant::now();
+            let error = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, IterationError::Priming(PrimingError::Cooling)),
+                "{error:?}"
+            );
+            assert!(started.elapsed() < Duration::from_millis(100));
+            assert_eq!(
+                dead_count(&[&dead, &also_dead]),
+                2,
+                "the second walk sent nothing"
+            );
+
+            tokio::time::sleep(Duration::from_millis(750)).await;
+            let _ = namespace.resolve("www.example.com", RecordType::A).await;
+            assert_eq!(
+                dead_count(&[&dead, &also_dead]),
+                4,
+                "after the floor it asked again"
+            );
+        }
+
+        /// A response the rules refuse moves to the next hint, the same as no response.
+        #[tokio::test]
+        async fn a_refused_response_moves_to_the_next_hint() {
+            let (root, asked_of) = root(ONE, nothing).await;
+            let example = example_com().await;
+            let unauthoritative = FakeServer::serve(Box::new(|query| {
+                let mut message = primed_reply(query, ONE);
+                message.flags = message.flags.with_authoritative(false);
+                Some(message)
+            }))
+            .await;
+            let namespace = Namespace::cold_in_order(
+                &[(ip(1), &root), (ip(3), &example), (ip(8), &unauthoritative)],
+                &[ip(8), ip(1)],
+                Duration::from_secs(5),
+            );
+
+            namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                unauthoritative.queries(),
+                1,
+                "the refused answer came first"
+            );
+            assert_eq!(asked_of.priming.load(Ordering::SeqCst), 1);
+        }
+
+        /// A root server named with no address gets a direct question, sent to the address that
+        /// answered, and its address joins the delegation at the answer rank.
+        #[tokio::test]
+        async fn a_root_server_with_no_address_is_asked_for_it() {
+            const NAMES: &[(&str, Option<Ipv4Addr>)] = &[
+                ("a.root-servers.net", None),
+                ("b.root-servers.net", Some(Ipv4Addr::new(192, 0, 2, 1))),
+            ];
+            let (root, asked_of) = root(NAMES, the_root_itself).await;
+            let example = example_com().await;
+            let namespace = Namespace::cold(
+                &[(ip(1), &root), (ip(3), &example)],
+                &[ip(1)],
+                Duration::from_secs(5),
+            );
+
+            namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                asked_of.direct.load(Ordering::SeqCst),
+                2,
+                "A and AAAA for one name"
+            );
+            let held = namespace
+                .iteration
+                .delegations()
+                .closest(&Name::root(), RecordType::NS, std::time::Instant::now())
+                .unwrap();
+            let found = held
+                .addresses()
+                .iter()
+                .find(|known| *known.value().name() == name("a.root-servers.net"))
+                .expect("the direct answer joined the delegation");
+            assert_eq!(found.source(), Source::Answer);
+        }
+
+        /// A response that already names three servers with an address starts no direct question.
+        #[tokio::test]
+        async fn three_servers_with_an_address_are_enough() {
+            const NAMES: &[(&str, Option<Ipv4Addr>)] = &[
+                ("a.root-servers.net", Some(Ipv4Addr::new(192, 0, 2, 1))),
+                ("b.root-servers.net", Some(Ipv4Addr::new(192, 0, 2, 1))),
+                ("c.root-servers.net", Some(Ipv4Addr::new(192, 0, 2, 1))),
+                ("d.root-servers.net", None),
+            ];
+            let (root, asked_of) = root(NAMES, the_root_itself).await;
+            let example = example_com().await;
+            let namespace = Namespace::cold(
+                &[(ip(1), &root), (ip(3), &example)],
+                &[ip(1)],
+                Duration::from_secs(5),
+            );
+
+            namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(asked_of.direct.load(Ordering::SeqCst), 0);
+        }
+
+        /// A direct reply that is an alias, or that has AA clear, is refused. The server stays
+        /// unusable, and priming still succeeds on the addresses it has.
+        #[tokio::test]
+        async fn a_direct_reply_the_rules_refuse_leaves_the_server_unusable() {
+            const NAMES: &[(&str, Option<Ipv4Addr>)] = &[
+                ("a.root-servers.net", None),
+                ("b.root-servers.net", None),
+                ("c.root-servers.net", Some(Ipv4Addr::new(192, 0, 2, 1))),
+            ];
+            fn refused(query: &Message<'_>, name: &str) -> Message<'static> {
+                match name {
+                    "a.root-servers.net" => answer(query, vec![cname(name, "elsewhere.example")]),
+                    _ => {
+                        let mut message = answer(query, vec![a(name, ip(1))]);
+                        message.flags = message.flags.with_authoritative(false);
+                        message
+                    }
+                }
+            }
+            let (root, _) = root(NAMES, refused).await;
+            let example = example_com().await;
+            let namespace = Namespace::cold(
+                &[(ip(1), &root), (ip(3), &example)],
+                &[ip(1)],
+                Duration::from_secs(5),
+            );
+
+            namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            let held = namespace
+                .iteration
+                .delegations()
+                .closest(&Name::root(), RecordType::NS, std::time::Instant::now())
+                .unwrap();
+            assert_eq!(held.addresses_of(&name("a.root-servers.net")), 0);
+            assert_eq!(held.addresses_of(&name("b.root-servers.net")), 0);
+            assert_eq!(held.addresses_of(&name("c.root-servers.net")), 1);
+        }
+
+        /// A leader whose own deadline is short does not fail the callers waiting behind it. They
+        /// ask again, and one of them primes. Found by review.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_waiter_outlives_a_leader_with_a_short_deadline() {
+            let (root, asked_of) = slow_root(ONE, nothing, Duration::from_millis(250)).await;
+            let example = example_com().await;
+            let namespace = Namespace::cold(
+                &[(ip(1), &root), (ip(3), &example)],
+                &[ip(1)],
+                Duration::from_secs(5),
+            );
+            let request = || {
+                Request::new(Question {
+                    name: name("www.example.com"),
+                    qtype: RecordType::A,
+                    qclass: Class::IN,
+                })
+            };
+
+            let hasty = namespace.iteration.clone();
+            let leader = tokio::spawn(async move {
+                hasty
+                    .resolve(&request(), Instant::now() + Duration::from_millis(100))
+                    .await
+            });
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let patient = namespace.iteration.clone();
+            let waiter = tokio::spawn(async move {
+                patient
+                    .resolve(&request(), Instant::now() + Duration::from_secs(3))
+                    .await
+            });
+
+            assert!(
+                leader.await.unwrap().is_err(),
+                "the hasty caller ran out of time"
+            );
+            assert!(
+                waiter.await.unwrap().is_ok(),
+                "the patient one primed for itself"
+            );
+            assert_eq!(asked_of.priming.load(Ordering::SeqCst), 2);
+        }
+
+        /// A client asking for a root server's address in the walk that primed is answered. The
+        /// priming's own question for it does not count as the walk's. Found by review.
+        #[tokio::test]
+        async fn a_question_priming_asked_is_still_the_walks_to_ask() {
+            const NAMES: &[(&str, Option<Ipv4Addr>)] = &[
+                ("a.root-servers.net", None),
+                ("b.root-servers.net", Some(Ipv4Addr::new(192, 0, 2, 1))),
+            ];
+            let (root, asked_of) = root(NAMES, the_root_itself).await;
+            let namespace = Namespace::cold(&[(ip(1), &root)], &[ip(1)], Duration::from_secs(5));
+
+            let reply = namespace
+                .resolve("a.root-servers.net", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(reply.answers, vec![a("a.root-servers.net", ip(1))]);
+            assert_eq!(
+                asked_of.direct.load(Ordering::SeqCst),
+                3,
+                "the chase's two, and the walk's"
+            );
+        }
     }
 }

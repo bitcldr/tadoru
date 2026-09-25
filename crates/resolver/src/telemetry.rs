@@ -95,6 +95,16 @@ pub const UPSTREAM_DURATION: &str = "dns_upstream_duration_seconds";
 /// share does not fall is a selection that is not working.
 pub const UPSTREAM_CHOSEN: &str = "dns_upstream_chosen_total";
 
+/// Primings of the root: one per priming, however many hints it asked (RFC 9609).
+///
+/// A cold start sends one, and a hundred clients behind it still send one, because the priming is
+/// single-flight. A number that climbs says the store keeps losing the root.
+pub const PRIMINGS: &str = "dns_priming_attempts_total";
+
+/// Primings that asked every hint and got no response the rules take. The log line beside each
+/// names the addresses tried.
+pub const PRIMING_FAILURES: &str = "dns_priming_failures_total";
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -181,5 +191,7 @@ mod tests {
         assert_eq!(INFLIGHT, "dns_inflight_questions");
         assert_eq!(UPSTREAM_CHOSEN, "dns_upstream_chosen_total");
         assert_eq!(UPSTREAM_DURATION, "dns_upstream_duration_seconds");
+        assert_eq!(PRIMINGS, "dns_priming_attempts_total");
+        assert_eq!(PRIMING_FAILURES, "dns_priming_failures_total");
     }
 }
