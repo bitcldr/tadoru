@@ -706,16 +706,23 @@ pub(crate) fn own_servers(
 }
 
 /// Whether any section of the reply shows `name` to be an alias.
-fn is_alias(reply: &Message<'_>, name: &Name<'_>) -> bool {
+///
+/// A CNAME at the name is one. So is a DNAME strictly above it, because a DNAME rewrites every
+/// name below its owner (RFC 6672 section 2.3), and such a name is an alias of the rewritten one.
+/// Found by review.
+pub(crate) fn is_alias(reply: &Message<'_>, name: &Name<'_>) -> bool {
     reply
         .answers
         .iter()
         .chain(&reply.authorities)
         .chain(&reply.additionals)
         .any(|record| {
+            let rtype = record.record_type();
             record.class == Class::IN
-                && record.record_type() == RecordType::CNAME
-                && record.name == *name
+                && ((rtype == RecordType::CNAME && record.name == *name)
+                    || (rtype == RecordType::DNAME
+                        && record.name != *name
+                        && name.is_subdomain_of(&record.name)))
         })
 }
 
@@ -729,7 +736,11 @@ fn is_alias(reply: &Message<'_>, name: &Name<'_>) -> bool {
 /// A server inside the child zone with no address here is left in the NS set with none. RFC 9471
 /// section 3 says the referral is broken, but another server of the set can still answer, so the
 /// walk reads it as one server it cannot use rather than as a failure.
-fn glue(reply: &Message<'_>, apex: &Name<'_>, targets: &[&Name<'static>]) -> Vec<RecordSet> {
+pub(crate) fn glue(
+    reply: &Message<'_>,
+    apex: &Name<'_>,
+    targets: &[&Name<'static>],
+) -> Vec<RecordSet> {
     let mut groups: Vec<Vec<Record<'static>>> = Vec::new();
     let kept = reply.additionals.iter().filter(|record| {
         let rtype = record.record_type();
@@ -756,7 +767,7 @@ fn glue(reply: &Message<'_>, apex: &Name<'_>, targets: &[&Name<'static>]) -> Vec
 ///
 /// A lifetime past what the clock can hold dies at once rather than never. That is the safe
 /// reading, and no TTL a zone can publish reaches it on a clock that counts from boot.
-fn expiry(now: Instant, set: &RecordSet) -> Instant {
+pub(crate) fn expiry(now: Instant, set: &RecordSet) -> Instant {
     now.checked_add(Duration::from_secs(u64::from(set.ttl().seconds())))
         .unwrap_or(now)
 }
