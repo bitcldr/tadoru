@@ -725,11 +725,22 @@ impl Iteration {
         let mut escalate: Option<(IpAddr, SocketAddr)> = None;
         let mut hedge = self.hedge_for(&servers, walk, asking, query);
         let mut lost: Option<Lost> = None;
-        for server in servers {
+        // A server with no address that leads while servers with one follow it leads on an
+        // explore turn. Its lookup gets one timeout, the price of exploring a slow server, so
+        // the servers after it still have the rest of the deadline. Found by review.
+        let exploring = servers
+            .first()
+            .is_some_and(|lead| lead.addresses.is_empty())
+            && servers.iter().any(|server| !server.addresses.is_empty());
+        for (at, server) in servers.into_iter().enumerate() {
             let addresses = match server.addresses.is_empty() {
                 true => {
+                    let until = match exploring && at == 0 {
+                        true => deadline.min(Instant::now() + self.client.timeout()),
+                        false => deadline,
+                    };
                     let mut found = self
-                        .address_of(walk, zone.apex(), server.name, deadline)
+                        .address_of(walk, zone.apex(), server.name, deadline, until)
                         .await?;
                     // A lookup can find an address marked lame for this zone, such as glue that
                     // expired, or one that is down, and the order never saw it. Found by review.
@@ -1257,27 +1268,46 @@ impl Iteration {
     ///
     /// A failure the network caused leaves the server unusable, and another server of the set can
     /// still answer. A failure of this server's own ends the resolution.
+    ///
+    /// The lookup runs until `until`, which is `deadline` or sooner. A lookup cut short by its own
+    /// `until` finds nothing and leaves the resolution its deadline. A lookup that ran and found
+    /// nothing marks the name, so it takes no explore turn for a while. One that found addresses
+    /// clears the mark. A lookup skipped because the walk already resolves that name marks
+    /// nothing, because nothing was looked up. Found by review.
     async fn address_of(
         &self,
         walk: &mut Walk,
         apex: &Name<'static>,
         server: &Name<'static>,
         deadline: Instant,
+        until: Instant,
     ) -> Result<Vec<IpAddr>, IterationError> {
         if !walk.begin_lookup(server).map_err(IterationError::Spent)? {
             return Ok(Vec::new());
         }
-        let found = self.look_up(walk, apex, server, deadline).await;
+        let found = self.look_up(walk, apex, server, until).await;
         walk.end_lookup(server);
         // A bound ends the whole resolution, whoever spent it. Recovering from a spent bound here let
         // the outer walk send queries after the refused-reply bound fired. Found by review.
-        match found {
+        let found = match found {
+            Err(IterationError::DeadlineSpent) if until < deadline => {
+                tracing::debug!(%server, "name server address not found in its time");
+                Ok(Vec::new())
+            }
             Err(error) if error.is_network() && !matches!(error, IterationError::Spent(_)) => {
                 tracing::debug!(%error, %server, "name server address not found");
                 Ok(Vec::new())
             }
             found => found,
+        };
+        if let Ok(addresses) = &found {
+            let now = std::time::Instant::now();
+            match addresses.is_empty() {
+                true => self.health.mark_unfound(server, now),
+                false => self.health.mark_found(server),
+            }
         }
+        found
     }
 
     /// The interim family rule: ask for A records, then for AAAA records where there are none.
@@ -3957,6 +3987,42 @@ mod tests {
                     .health
                     .resting(IpAddr::V4(ip(6)), std::time::Instant::now())
             );
+        }
+
+        /// A name server named outside its zone with no address takes the explore turns, and a
+        /// lookup of it that finds nothing keeps it out of them for a while. Over a hundred
+        /// resolutions the broken name is looked up on one turn, not on ten.
+        #[tokio::test]
+        async fn a_name_whose_lookup_fails_is_looked_up_once() {
+            let lookups = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&lookups);
+            let root = FakeServer::serve(Box::new(move |query| {
+                let (qname, _) = asked(query);
+                Some(match qname.as_str() {
+                    "ns.broken.net" => {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        nxdomain(query, ".")
+                    }
+                    _ => referral(
+                        query,
+                        "example.com",
+                        &[("ns1.example.com", Some(ip(3))), ("ns.broken.net", None)],
+                    ),
+                })
+            }))
+            .await;
+            let example = example_com().await;
+            let namespace = Namespace::new(&[(ip(1), &root), (ip(3), &example)], Limits::default());
+
+            for _ in 0..100 {
+                namespace
+                    .resolve("www.example.com", RecordType::A)
+                    .await
+                    .unwrap();
+            }
+
+            let looked = lookups.load(Ordering::SeqCst);
+            assert!((1..=2).contains(&looked), "{looked} lookups");
         }
 
         /// A server that answers SERVFAIL at once is worth what a silent one is worth. Its quick
