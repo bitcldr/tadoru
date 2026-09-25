@@ -30,6 +30,9 @@ impl Rcode {
     pub const NOTIMP: Self = Self(4);
     /// The server refuses to answer for policy reasons.
     pub const REFUSED: Self = Self(5);
+    /// A name exists that ought not to (RFC 2136 section 2.2). A resolver answers with it where a
+    /// DNAME rewrites a name past 255 octets (RFC 6672 section 2.2).
+    pub const YXDOMAIN: Self = Self(6);
     /// Unsupported EDNS version (RFC 6891). Needs an OPT record to express.
     pub const BADVERS: Self = Self(16);
 
@@ -94,6 +97,7 @@ impl fmt::Display for Rcode {
             Self::NXDOMAIN => "NXDOMAIN",
             Self::NOTIMP => "NOTIMP",
             Self::REFUSED => "REFUSED",
+            Self::YXDOMAIN => "YXDOMAIN",
             Self::BADVERS => "BADVERS",
             Self(other) => return write!(f, "RCODE{other}"),
         };
@@ -111,6 +115,7 @@ mod tests {
     fn well_known_codes_have_the_assigned_values() {
         assert_eq!(Rcode::NOERROR.value(), 0);
         assert_eq!(Rcode::FORMERR.value(), 1);
+        assert_eq!(Rcode::YXDOMAIN.value(), 6);
         assert_eq!(Rcode::SERVFAIL.value(), 2);
         assert_eq!(Rcode::NXDOMAIN.value(), 3);
         assert_eq!(Rcode::NOTIMP.value(), 4);

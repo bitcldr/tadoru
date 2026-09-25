@@ -12,7 +12,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use dns_proto::{Class, Message, Name, Opcode, Question, RData, Rcode, Record, RecordType};
+use dns_proto::{Class, Message, Name, Opcode, Question, Rcode, Record, RecordType};
 use tokio::time::Instant;
 
 use crate::client::UpstreamClient;
@@ -20,9 +20,9 @@ use crate::delegation::{Delegation, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
 use crate::request::{Recursion, Request};
-use crate::step::{Asked, Denial, DenialKind, Query, Step, own_servers};
+use crate::step::{Asked, Denial, DenialKind, Query, Reading, Step, own_servers};
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
-use crate::walk::{Bound, Collected, Limits, Walk, aliases_in};
+use crate::walk::{Bound, Collected, Limits, Walk};
 
 /// The port a name server listens on (RFC 1035 section 4.2).
 const DNS_PORT: u16 = 53;
@@ -106,6 +106,8 @@ enum Resolved {
         denial: Denial,
         records: Vec<Record<'static>>,
     },
+    /// A DNAME made the name too long, which is YXDOMAIN, with the records that led there.
+    TooLong(Vec<Record<'static>>),
 }
 
 /// A future of one walk, boxed because a walk nests: an address lookup is a walk of its own.
@@ -184,23 +186,21 @@ impl Iteration {
                     };
                     match self.ask(walk, &zone, &asking, deadline).await? {
                         Step::Answered { records } => {
-                            walk.follow(aliases_in(&records, qtype))
-                                .map_err(IterationError::Spent)?;
                             collected.extend(records);
                             return Ok(Resolved::Answer(collected.into_records()));
                         }
                         Step::Denied { denial, records } => {
-                            walk.follow(aliases_in(&records, qtype))
-                                .map_err(IterationError::Spent)?;
                             collected.extend(records);
                             return Ok(Resolved::Denial {
                                 denial,
                                 records: collected.into_records(),
                             });
                         }
+                        Step::TooLong { records } => {
+                            collected.extend(records);
+                            return Ok(Resolved::TooLong(collected.into_records()));
+                        }
                         Step::Restart { effective, records } => {
-                            walk.follow(aliases_in(&records, qtype))
-                                .map_err(IterationError::Spent)?;
                             collected.extend(records);
                             break effective;
                         }
@@ -304,7 +304,7 @@ impl Iteration {
                     }
                 };
                 let arrived = std::time::Instant::now();
-                let step = Step::read(&reply, asked, arrived);
+                let Reading { step, followed } = Step::read(&reply, asked, arrived);
                 // A zone that answered can name its own servers beside the answer. That set
                 // outranks the parent's referral, so the next name in the zone goes to the servers
                 // the zone itself chose.
@@ -327,7 +327,11 @@ impl Iteration {
                     }
                     // Only a shortened query gets this, and the walk sends none yet.
                     Step::StopShortening(_) => {}
-                    step => return Ok(step),
+                    // The aliases this reply led through spend from the same bound as a restart.
+                    step => {
+                        walk.follow(followed).map_err(IterationError::Spent)?;
+                        return Ok(step);
+                    }
                 }
                 walk.refuse().map_err(IterationError::Spent)?;
                 // The next server rather than the next address of this one. A reply is what the
@@ -397,6 +401,7 @@ impl Iteration {
                 Resolved::Denial { denial, records } => {
                     (records, denial.kind == DenialKind::NoName)
                 }
+                Resolved::TooLong(records) => (records, true),
             };
             // A name that does not exist has no address of either family, so the second question
             // is not asked. Found by review.
@@ -486,6 +491,10 @@ fn reply_of(request: &Request<'_>, resolved: Resolved) -> Message<'static> {
     let mut reply = Message::response_to(&query, 0);
     match resolved {
         Resolved::Answer(records) => reply.answers = records,
+        Resolved::TooLong(records) => {
+            reply.answers = records;
+            reply.set_rcode(Rcode::YXDOMAIN);
+        }
         Resolved::Denial { denial, records } => {
             reply.answers = records;
             reply.set_rcode(match denial.kind {
@@ -506,7 +515,7 @@ mod tests {
     use super::*;
     use crate::delegation::{Known, Source};
     use ariadne_core::RecordSet;
-    use dns_proto::{Soa, Ttl};
+    use dns_proto::{RData, Soa, Ttl};
     use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -526,6 +535,21 @@ mod tests {
 
     fn cname(owner: &str, target: &str) -> Record<'static> {
         Record::new(name(owner), Class::IN, ttl(300), RData::Cname(name(target)))
+    }
+
+    fn dname(owner: &str, target: &str) -> Record<'static> {
+        let mut wire = Vec::new();
+        name(target).write(&mut wire);
+        Record::new(
+            name(owner),
+            Class::IN,
+            ttl(300),
+            RData::Unknown(
+                dns_proto::UnknownRdata::new(RecordType::DNAME, &wire)
+                    .expect("a payload this test wrote")
+                    .into_owned(),
+            ),
+        )
     }
 
     fn ns(owner: &str, target: &str) -> Record<'static> {
@@ -1464,5 +1488,77 @@ mod tests {
             "{error:?}"
         );
         assert_eq!(root.queries(), 2, "nothing was asked after the bound");
+    }
+
+    /// A zone that answers with a bare DNAME sends the walk to the rewritten name, and the client's
+    /// answer holds the DNAME, the CNAME it implies, and the address at the end.
+    #[tokio::test]
+    async fn a_dname_rewrites_the_walk_and_stays_in_the_answer() {
+        let root = FakeServer::serve(Box::new(|query| {
+            let (qname, _) = asked(query);
+            Some(match qname.ends_with("example.net") {
+                true => referral(query, "example.net", &[("ns.example.net", Some(ip(4)))]),
+                false => referral(query, "example.com", &[("ns.example.com", Some(ip(3)))]),
+            })
+        }))
+        .await;
+        let com = FakeServer::serve(Box::new(|query| {
+            Some(answer(query, vec![dname("example.com", "example.net")]))
+        }))
+        .await;
+        let net = FakeServer::serve(Box::new(|query| {
+            Some(answer(
+                query,
+                vec![a("www.example.net", Ipv4Addr::new(203, 0, 113, 7))],
+            ))
+        }))
+        .await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(3), &com), (ip(4), &net)],
+            Limits::default(),
+        );
+
+        let reply = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            reply.answers,
+            vec![
+                dname("example.com", "example.net"),
+                cname("www.example.com", "www.example.net"),
+                a("www.example.net", Ipv4Addr::new(203, 0, 113, 7)),
+            ]
+        );
+    }
+
+    /// A DNAME that makes the name too long is YXDOMAIN, with the DNAME in the answer.
+    #[tokio::test]
+    async fn a_dname_past_255_octets_answers_yxdomain() {
+        let label = "a".repeat(63);
+        let target = format!("{label}.example.net");
+        let root = FakeServer::serve(Box::new(|query| {
+            Some(referral(
+                query,
+                "example.com",
+                &[("ns.example.com", Some(ip(3)))],
+            ))
+        }))
+        .await;
+        let owned = target.clone();
+        let com = FakeServer::serve(Box::new(move |query| {
+            let mut message = answer(query, vec![dname("example.com", &owned)]);
+            message.set_rcode(Rcode::YXDOMAIN);
+            Some(message)
+        }))
+        .await;
+        let namespace = Namespace::new(&[(ip(1), &root), (ip(3), &com)], Limits::default());
+
+        let long = format!("{label}.{label}.{label}.example.com");
+        let reply = namespace.resolve(&long, RecordType::A).await.unwrap();
+
+        assert_eq!(reply.rcode(), Rcode::YXDOMAIN);
+        assert_eq!(reply.answers, vec![dname("example.com", &target)]);
     }
 }
