@@ -441,15 +441,21 @@ ends. Its lookups time out, and it sees no refusal to read. Over TCP it gets REF
 connection closes. The limit is `rate_queries_per_minute` in `server.toml`, 1000 queries a
 minute per address by default. The /24 or /56 around the address gets eight times that.
 
-The log names the client once a minute, not once per query.
+The log names the client once a minute for each limit, not once per query.
 
 ```
-a client reached its rate limit, and this server drops its queries until the minute ends
+a client reached a rate limit, and this server drops what goes past it
 ```
+
+A client can also reach a limit on the questions the cache cannot answer:
+`rate_resolutions_per_minute`, 100 a minute by default, and `rate_resolutions_in_flight`, 10 at
+once. Such a client still gets answers for the names in the cache, and silence for the rest. The
+limit on questions waiting ends as soon as one of them is answered, rather than at the end of
+the minute.
 
 The line carries the address or the subnet as `key`, and `scope` says which of the two
-reached its limit. The counter `dns_rate_limited_total` counts every dropped query, with the
-same `scope` label and `limit="queries"`.
+reached its limit. `limit` says which limit it was: `queries`, `resolutions` or `in_flight`.
+The counter `dns_rate_limited_total` counts every dropped query, with the same two labels.
 
 If the client is a machine you trust, such as a monitoring box, add its address to
 `rate_bypass` in `node.toml`. If the machine has no reason to ask that much, look at what

@@ -41,6 +41,8 @@ pub struct Server {
     lame_interval: Duration,
     hedge: bool,
     rate_queries_per_minute: u32,
+    rate_resolutions_per_minute: u32,
+    rate_resolutions_in_flight: u16,
     delegation_bytes: usize,
     resolution_deadline: Duration,
     upstream_timeout: Duration,
@@ -114,6 +116,16 @@ impl Server {
     /// (`05-recursive-resolver/07-rate-limiting.md`).
     pub fn rate_queries_per_minute(&self) -> u32 {
         self.rate_queries_per_minute
+    }
+
+    /// How many resolutions one client address can start in a minute, where zero is off.
+    pub fn rate_resolutions_per_minute(&self) -> u32 {
+        self.rate_resolutions_per_minute
+    }
+
+    /// How many resolutions one client address can have running at once, where zero is off.
+    pub fn rate_resolutions_in_flight(&self) -> u16 {
+        self.rate_resolutions_in_flight
     }
 
     /// Whether the recursive mode asks a second name server where the first is slow.
@@ -260,6 +272,12 @@ impl Server {
     /// Queries a minute. Zero turns the limit off. A million is a query every 60 microseconds
     /// from one address, past which a number is a typo rather than a limit.
     const RATE_QUERIES: (u32, u32) = (0, 1_000_000);
+    /// Resolutions a minute. A tenth of the query ceiling, because each one costs a forward or a
+    /// walk.
+    const RATE_RESOLUTIONS: (u32, u32) = (0, 100_000);
+    /// Resolutions at once. The TCP listener holds a thousand connections, and one client with a
+    /// thousand walks running is the whole server.
+    const RATE_IN_FLIGHT: (u32, u32) = (0, 1000);
 
     /// How many names `rebind_allow` may hold.
     ///
@@ -387,6 +405,16 @@ impl Server {
             "rate_queries_per_minute",
             Self::RATE_QUERIES.0 as u64,
             Self::RATE_QUERIES.1 as u64,
+        ),
+        (
+            "rate_resolutions_per_minute",
+            Self::RATE_RESOLUTIONS.0 as u64,
+            Self::RATE_RESOLUTIONS.1 as u64,
+        ),
+        (
+            "rate_resolutions_in_flight",
+            Self::RATE_IN_FLIGHT.0 as u64,
+            Self::RATE_IN_FLIGHT.1 as u64,
         ),
     ];
 
@@ -848,6 +876,29 @@ impl Server {
                     "",
                 )?,
             },
+            rate_resolutions_per_minute: match raw.rate_resolutions_per_minute {
+                None => defaults.rate_resolutions_per_minute,
+                Some(rate) => check::in_range(
+                    file,
+                    "rate_resolutions_per_minute",
+                    rate,
+                    Self::RATE_RESOLUTIONS,
+                    "",
+                )?,
+            },
+            rate_resolutions_in_flight: match raw.rate_resolutions_in_flight {
+                None => defaults.rate_resolutions_in_flight,
+                Some(count) => {
+                    let count = check::in_range(
+                        file,
+                        "rate_resolutions_in_flight",
+                        count,
+                        Self::RATE_IN_FLIGHT,
+                        "",
+                    )?;
+                    u16::try_from(count).unwrap_or(u16::MAX)
+                }
+            },
             delegation_bytes,
             resolution_deadline: Duration::from_millis(deadline_ms),
             upstream_timeout: Duration::from_millis(timeout_ms),
@@ -1193,6 +1244,8 @@ impl Default for Server {
             lame_interval: Duration::from_secs(30 * 60),
             hedge: true,
             rate_queries_per_minute: ariadne_core::RateLimits::DEFAULT_QUERIES_PER_MINUTE,
+            rate_resolutions_per_minute: ariadne_core::RateLimits::DEFAULT_RESOLUTIONS_PER_MINUTE,
+            rate_resolutions_in_flight: ariadne_core::RateLimits::DEFAULT_RESOLUTIONS_IN_FLIGHT,
             delegation_bytes: 8 * 1024 * 1024,
             resolution_deadline: Duration::from_millis(3000),
             upstream_timeout: Duration::from_millis(2000),
@@ -1300,6 +1353,8 @@ impl From<&Server> for raw::Server {
             ),
             hedge: Some(server.hedge),
             rate_queries_per_minute: Some(server.rate_queries_per_minute),
+            rate_resolutions_per_minute: Some(server.rate_resolutions_per_minute),
+            rate_resolutions_in_flight: Some(u32::from(server.rate_resolutions_in_flight)),
             qname_minimization: Some(String::from(server.minimization.as_str())),
             delegation_bytes: Some(server.delegation_bytes as u64),
             resolution_deadline_ms: Some(as_millis(server.resolution_deadline)),
@@ -1807,6 +1862,8 @@ mod tests {
             case("lame_interval_minutes", "30", Some("29"), ""),
             case("lame_interval_minutes", "1440", Some("1441"), ""),
             case("rate_queries_per_minute", "1000000", Some("1000001"), ""),
+            case("rate_resolutions_per_minute", "100000", Some("100001"), ""),
+            case("rate_resolutions_in_flight", "1000", Some("1001"), ""),
             case("cache_bytes", "32768", Some("32767"), ""),
         ];
 

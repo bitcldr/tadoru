@@ -113,6 +113,13 @@ pub struct Server {
     /// rest until the minute ends. 0 to 1000000, and 1000 by default. Zero turns the limit off.
     /// The subnet around the address, a /24 or a /56, is allowed eight times as many.
     pub rate_queries_per_minute: Option<u32>,
+    /// How many resolutions one client address can start in a minute. A resolution is a question
+    /// the cache could not answer, which costs this server a forward or a walk. 0 to 100000, and
+    /// 100 by default. Zero turns the limit off. A client past it still gets cached answers.
+    pub rate_resolutions_per_minute: Option<u32>,
+    /// How many resolutions one client address can have running at once. 0 to 1000, and 10 by
+    /// default. Zero turns the limit off.
+    pub rate_resolutions_in_flight: Option<u32>,
     /// Whether the recursive mode asks a second name server where the first takes three times
     /// its own average to reply. On by default. The first reply that is of use wins. Off, every
     /// zone gets one query at a time.
