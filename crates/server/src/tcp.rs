@@ -148,6 +148,15 @@ pub async fn serve_bound(
         // because a socket this server is already reading from has one.
         let arrived_on = stream.local_addr().unwrap_or(address);
 
+        // The client's own cap, before the listener's: a client over its connection limit is
+        // closed before anything is read. Before, so an accept the full listener refuses still
+        // counts against the client's minute. Found by review. The permit is held for the life
+        // of the connection (`05-recursive-resolver/07-rate-limiting.md`).
+        let Some(admitted) = service.admit_connection(client.ip()) else {
+            debug!(%client, "refused a TCP connection: the client is at its connection limit");
+            continue;
+        };
+
         // Over budget, the connection is closed at once. Dropping the permit
         // guard here is cheaper than leaving the peer waiting in the backlog,
         // and it is visible rather than silent.
@@ -169,6 +178,7 @@ pub async fn serve_bound(
             // drops. A cancelled connection runs no more code, so a release
             // written after the await would not happen at all.
             let _counted = Counted::new(permit);
+            let _admitted = admitted;
             if let Err(error) =
                 serve_connection(stream, client, arrived_on, service, max_udp_payload).await
             {
@@ -362,6 +372,12 @@ pub async fn serve_stream<S>(
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
+    // A stream that did not come through the accept loop is held to the client's connection cap
+    // here instead, so the transport of phase 08 cannot pass round it. Found by review.
+    let Some(_admitted) = service.admit_connection(client.ip()) else {
+        debug!(%client, "refused a stream: the client is at its connection limit");
+        return Ok(());
+    };
     serve_connection(stream, client, arrived_on, service, max_udp_payload).await
 }
 
@@ -571,6 +587,50 @@ mod tests {
         assert!(read.is_ok());
         assert!(rest.is_empty());
         task.await.unwrap();
+    }
+
+    /// A client at its cap on open connections has the next one closed before it is read, and
+    /// a connection it closes gives its place back (`05-recursive-resolver/07-rate-limiting.md`).
+    #[tokio::test]
+    async fn a_client_past_its_connection_cap_is_closed() {
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address();
+        let service = DnsService::new();
+        service.reload(
+            1,
+            pipeline::Settings {
+                zones: zones(),
+                rates: ariadne_core::RateLimits::off().with_connections(1),
+                ..pipeline::Settings::default()
+            },
+        );
+        let serving = tokio::spawn(serve_bound(bound, service, 1232));
+
+        let query = query_bytes(0x2211, b"\x07example\x04test\x00");
+        let mut held = tokio::net::TcpStream::connect(address).await.unwrap();
+        write_message(&mut held, &query).await.unwrap();
+        read_message(&mut held)
+            .await
+            .expect("the first connection is served");
+
+        let mut refused = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut rest = Vec::new();
+        let read = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::io::AsyncReadExt::read_to_end(&mut refused, &mut rest),
+        )
+        .await
+        .expect("the second connection was closed");
+        assert!(read.is_err() || rest.is_empty(), "nothing was sent on it");
+
+        drop(held);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut again = tokio::net::TcpStream::connect(address).await.unwrap();
+        write_message(&mut again, &query).await.unwrap();
+        read_message(&mut again)
+            .await
+            .expect("the closed connection gave its place back");
+        serving.abort();
     }
 
     #[tokio::test]
