@@ -27,7 +27,7 @@ pub use delegation::{Delegation, Known, Signer, Source};
 pub use delegations::Delegations;
 pub use error::UpstreamError;
 pub use health::{DEFAULT_ALPHA_PERCENT, UpstreamHealth};
-pub use inflight::{InFlight, Joined, Leader};
+pub use inflight::{Admitted, InFlight, Joined, Leader};
 pub use iterate::{Iteration, IterationError};
 pub use minimise::{Minimiser, Mode};
 pub use ports::PortSet;

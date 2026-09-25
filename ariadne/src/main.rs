@@ -1121,6 +1121,10 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         rates: ariadne_core::RateLimits::new(
             settings.rate_queries_per_minute(),
             snapshot.node.rate_bypass().to_vec(),
+        )
+        .with_resolutions(
+            settings.rate_resolutions_per_minute(),
+            settings.rate_resolutions_in_flight(),
         ),
     }
 }

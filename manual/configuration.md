@@ -103,6 +103,13 @@ The subnet around it, a /24 for IPv4 and a /56 for IPv6, can send eight times as
 either limit, the server drops that client's queries until its minute ends. Over UDP the
 client gets no answer at all. Over TCP it gets REFUSED, and the connection closes.
 
+A question the cache cannot answer costs this server far more than one it can, because it
+needs a forward or a walk. So a client can also start only `rate_resolutions_per_minute` of
+those in a minute, 100 by default. It can have `rate_resolutions_in_flight` of them waiting at
+once, 10 by default. The subnet gets eight times each. Past either one, the server drops that client's
+questions the cache cannot answer, the same way, and still answers the ones it can. Many
+clients asking one name at once cost one resolution between them.
+
 Each client's minute starts at its first query. The count survives a change to the
 configuration. A client outside `allow_recursion` is not counted, because it gets REFUSED for
 every name this server does not hold anyway.
@@ -125,6 +132,8 @@ it is about one machine.
 | `lame_interval_minutes`  | `30`       | 30 to 1440 min      | How long a name server that answered for a zone it does not hold is left alone |
 | `hedge`                  | `true`     | On or off           | Whether a slow name server earns a second query to another server of its zone |
 | `rate_queries_per_minute` | `1000`    | 0 to 1000000        | Queries one client address can send in a minute. Zero turns the limit off |
+| `rate_resolutions_per_minute` | `100` | 0 to 100000       | Questions the cache cannot answer that one client address can send in a minute |
+| `rate_resolutions_in_flight` | `10`   | 0 to 1000           | Such questions one client address can have waiting at once |
 | `qname_minimization`     | `"relaxed"` | `relaxed`, `strict` or `off` | How much of a name the recursive mode tells each server on the way down |
 | `delegation_bytes`       | `8388608`  | 524288 or more      | How much memory the recursive mode's store of zone cuts accounts for      |
 | `resolution_deadline_ms` | `3000`     | 100 to 10000 ms     | How long one resolution takes at most, across every attempt                |
