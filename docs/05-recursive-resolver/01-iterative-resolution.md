@@ -459,6 +459,60 @@ question at `example.com` goes to the servers of `com` rather than to the server
 `example.com`. Phase 07 asks those questions, and the rule belongs here because it
 decides which server the walk picks.
 
+What was built answers with a copy, with every dead address set left out, and it passes over a
+delegation nobody can use. A dead NS set is one. A delegation whose servers are all inside the zone, with no live address among them, is the
+other. Such an address can only come from the zone, and reaching the zone needs one. So the walk goes back to the parent for a fresh referral.
+A server named outside the zone is resolved by name, so a delegation that names one stays usable
+with no address at all. `02-root-priming.md` reads the root the same way, and every name is inside
+the root.
+
+`insert` takes the zone whose server sent the reply, and it checks each set against that zone.
+A referral comes from a zone strictly above the apex. A zone's own NS set, at the `Zone` rank or
+from an answer, comes from that zone. Every address is at or below the apex, whatever its rank.
+An address for a server outside the zone is data about another zone's name. It belongs in the
+answer cache, where it is read as an answer. Review found the first version letting an
+answer-ranked address through for any name. The reader holds the same rules, and review asked for them at the store as well. A caller that
+passes one zone's reply as another's is then refused rather than trusted.
+
+`insert` then merges what the reply taught into what the store holds, one set at a time, by the
+ranking rule. A set of a lower rank never replaces one of a higher rank. A set of the same rank replaces the
+one held, and a dead set is replaced by anything. An address for a server that the resulting
+NS set no longer names goes.
+
+The store refuses a delegation rather than cutting it. Which part to keep is otherwise the
+order the sender chose. Three bounds do the refusing:
+
+| Bound                    | Value  | Why |
+| ------------------------ | ------ | --- |
+| Servers per delegation   | 20     | The root names 13, and no top-level domain names more. Each server past that is an address lookup the walk can be made to spend |
+| Addresses per server     | 16     | One or two per family is normal, and sixteen leaves room for an anycast operator. It stops one server becoming two hundred addresses tried in turn |
+| Bytes                    | 8 MiB  | One server with its glue costs about 600 bytes, so this holds more than ten thousand zones |
+
+The counts are tested again after the merge, because two referrals inside them can merge into
+one past them. A delegation holds one address set per name and type. A set split in two carries its owner
+twice, and splitting is how a delegation inside the counts grows past its size. The largest delegation the counts allow costs about 54 kibibytes, and a test builds
+it. A shard never has less than 512 kibibytes, so it holds eight of the largest. No delegation the
+counts accept is refused for its size. The budget is a constant for now. Making it a setting
+is a row in `manual/configuration.md` and belongs with the `resolution` setting below.
+
+Eviction takes a sample of eight, the same as the answer cache. A delegation nobody can use goes
+first, then the one used least often, then the deepest, then the least recently used. The count
+of uses comes first because of what a flood looks like here. A hostile zone can answer every name a client asks about with a referral to a new zone below
+it. That fills the store with deep zones, each used once. The top of the tree is used by every walk that does not start below it. Under such a flood, it
+is still not the most recent use in the shard. The answer cache's own flood test showed recency alone losing that way. The first version put
+depth first, on the argument that a flood cannot make its zones shallow. Review was right that a
+flood at depth two then ties with `example.com` and wins on recency. So depth is the tie-break
+between two zones used as often, and the count saturates rather than wraps.
+
+Three more rules came out of review. A dead delegation that a new one replaces starts its count
+again, because the uses belong to what died. The zone an insert stores is never the one that insert evicts. The walk is about to ask it, and
+it has no uses yet. And a shard over its budget in empty buckets gives them back rather than evicting zones. A map
+keeps its buckets after its entries leave.
+
+A shard accounts for the spare room of its tables as well as for its entries, which review found
+missing. And the shard count falls where the budget cannot give each shard the smallest share. A budget
+of 8 mebibytes over 32 shards then spends 8 rather than 16.
+
 `walk.rs` holds the state of one resolution, which is the part that changes:
 
 ```rust
@@ -693,21 +747,21 @@ apex, one for the NS set, and one per glue set that survives the rules.
 - [ ] The reach of a denial: AA required, and a stop at the next known cut or DNAME.
       RFC 8020 then denies no name a child zone answers. The reader holds the AA half, and
       the stop needs the store.
-- [x] `delegation.rs` with `Delegation`, `Source` and `Signer`. `Signer::Unknown` is the
-      only value this phase produces, and the type holds room for the other two (ADR-009).
-- [ ] `delegations.rs` with the bounded store, its byte budget and its per-entry counts.
+- [x] `delegation.rs` with `Delegation`, `Source` and `Signer`. `Signer::Unknown` is the only value this phase produces, and the type holds room for the other two (ADR-009).
+- [x] `delegations.rs` with the bounded store, its byte budget and its per-entry counts.
       `closest` takes the question type, so a DS question starts at the parent.
 - [ ] `walk.rs` with the shared state: what is spent and the names being resolved. The
       records collected across restarts are per question and stay out of it, so a nested
       lookup's aliases cannot reach the client's answer.
 - [ ] An authoritative reply's own NS set stored at the `Zone` rank, which is where
       the higher-ranked copy comes from.
-- [ ] A delegation whose every address expired dropped rather than repaired, so the walk
-      goes back to the parent for a fresh referral.
+- [x] A delegation whose every address expired dropped rather than repaired, so the walk
+      goes back to the parent for a fresh referral. `closest` passes it over, and a server named
+      outside the zone keeps a delegation usable with no address.
 - [ ] `iterate.rs` with the loop: ask, read, act, repeat. `Iteration` holds immutable
       limits, and `resolve` makes one `Walk` and lends it to every nested lookup.
-- [ ] The five bounds, with the table above beside them in the code, and the store's own
-      byte and per-entry counts.
+- [ ] The five bounds, with the table above beside them in the code. The store's own byte
+      and per-entry counts landed with `delegations.rs`.
 - [ ] The interim rule for which address to ask for, in one place, so
       `09-outbound-network.md` replaces it rather than hunting for it.
 - [ ] Alias restarts that keep the records already collected, for CNAME and DNAME together
@@ -719,7 +773,7 @@ apex, one for the NS set, and one per glue set that survives the rules.
 - [ ] Address lookups for a name server outside the child zone, with the cycle set and the
       shared query count. A lookup that meets an alias drops that server (RFC 2181 section
       10.3), which is the half of that rule the reader cannot see.
-- [ ] The four ranks on every set in the store, and the rule that a lower rank never
+- [x] The four ranks on every set in the store, and the rule that a lower rank never
       replaces a higher one. It holds for an NS set and for a name server's addresses. The
       two authority-section ranks are apart, so a referral cannot overwrite the copy a zone
       gave about itself.
@@ -731,7 +785,9 @@ apex, one for the NS set, and one per glue set that survives the rules.
 - [ ] The `resolution` setting in `server.toml`, read into `Resolving` so the invalid state
       does not exist downstream. `forward` is the default. A file that writes `recurse`
       beside a non-empty `forwarders` is refused. Its row goes in
-      `manual/configuration.md`.
+      `manual/configuration.md`. The delegation store's byte budget becomes a setting in the
+      same change, with a row of its own, because `Delegations::DEFAULT_BYTES` is a constant
+      today.
 - [ ] `forwards_anything` renamed, and the RA bit set in the recursive mode through it.
 - [ ] The crate description in `crates/resolver/Cargo.toml` rewritten, because the crate
       stops being only a forwarder.
