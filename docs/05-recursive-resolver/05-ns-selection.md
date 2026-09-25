@@ -406,6 +406,32 @@ rests on its own, so a server with an IPv4 and an IPv6 address costs up to three
 each. The two are separate paths, and one can be down while the other answers. Priming does not
 use the table. It has its own cooldown, and its hints are the root servers of 12 operators.
 
+The failure cache has its two kinds of entry. The entry for a query is the answer cache's, which
+phase 02 built: a failure the network caused is cached as SERVFAIL for `failure_ttl`. The entry
+for a zone is the mark on the store's entry for it, which `Delegations::fail` makes and
+`failing` reads. The mark stays after the zone's delegation dies, which is what section 3.3
+needs.
+
+`Delegations::failing_zone` reads every zone that holds the name, from the name up to the
+closest zone the store knows. The walk fails a name at once where one of them is failing, before
+it sends anything. So a name in a failed zone whose delegation died never reaches the parent,
+and a sibling of the failed zone is not touched. A failure above the closest zone is not read,
+because the walk never asks above it. Review found the first version reading the closest zone
+alone, so a dead delegation sent the walk back to the parent.
+
+`ask` reads the same zones again before it sends, for the name it asks. So a zone that another
+resolution marked in the meantime is not asked either. The walk reads a failed root before it
+primes, because priming asks the root's servers. Eviction counts a dead entry with a live mark
+as live, because the mark keeps the walk from the parent. Two NS sets
+with the same servers in another order are the same set, so a reordered referral keeps the
+mark. Review found all four gaps.
+
+A zone mark lasts `failure_ttl` the first time and twice as long on each repeat, never past five
+minutes. Where two resolutions fail the zone at once, the later end wins, so the mark is never
+shortened. A useful reply from the zone starts the count again, and so does a new NS set. The
+store's own bound holds the marks, because each one is part of an entry. The entry for a query
+has no backoff yet, so RFC 9520 stays `partial` in the index.
+
 So RFC 4697 is `partial` in the index. The choice of section 2.11.1 and the lame table of section
 2.2.1 landed. The throttle that sections 2.4.1 and 2.5.1 ask for did not.
 
@@ -434,11 +460,11 @@ So RFC 4697 is `partial` in the index. The choice of section 2.11.1 and the lame
       and never inherited by a child zone. The class is IN by construction rather than a field.
 - [x] A lame answer recognised from the reader's `Useless` reason and written to that table.
 - [x] Every address lame meaning the whole set is tried anyway, with a counter.
-- [ ] Two kinds of failure cache entry. One for a query, which stops that query. One for a
+- [x] Two kinds of failure cache entry. One for a query, which stops that query. One for a
       zone whose every address is unresponsive. It stops a query about a name inside that zone
       from reaching the zone or any ancestor, and it touches no name outside it. That is
       RFC 9520 section 3.3.
-- [ ] That entry's lifetime: at least a second, at most five minutes, longer on each repeat,
+- [x] That entry's lifetime: at least a second, at most five minutes, longer on each repeat,
       with the minimum a value an operator can raise, and the table bounded.
 - [x] Three resolutions of nothing but timeouts putting an address in a cooldown for a minute,
       skipped rather than sunk, with one probe at the end of it and a reply clearing everything.
@@ -455,8 +481,9 @@ So RFC 4697 is `partial` in the index. The choice of section 2.11.1 and the lame
       comes with the hedge.
 - [x] `docs/00-project/03-rfc-index.md`: rows for RFC 4697 and RFC 4074. Both landed with this
       file, and the task stayed unticked. Found by review.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 9520 credited for the part this file delivers. Its
-      row reads `partial` for phase 02's failure caching already, so this waits for the code.
+- [x] `docs/00-project/03-rfc-index.md`: RFC 9520 credited for the part this file delivers. Its
+      row names phases 02 and 05 and stays `partial`, because the entry for a query has no
+      backoff yet.
 
 ## Testing
 
