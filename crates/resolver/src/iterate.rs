@@ -11,6 +11,7 @@ use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use dns_proto::{Class, Message, Name, Opcode, Question, Rcode, Record, RecordType};
 use tokio::time::Instant;
@@ -33,6 +34,8 @@ pub struct Iteration {
     client: UpstreamClient,
     delegations: Arc<Delegations>,
     limits: Limits,
+    /// How long a zone whose every server failed is remembered as failing.
+    failure: Duration,
     /// Where a query to one address goes. Every name server listens on port 53, and a test sends
     /// the query to a server of its own instead.
     #[cfg(test)]
@@ -113,6 +116,43 @@ enum Resolved {
 /// A future of one walk, boxed because a walk nests: an address lookup is a walk of its own.
 type Walking<'a> = Pin<Box<dyn Future<Output = Result<Resolved, IterationError>> + Send + 'a>>;
 
+/// Whether every server of a zone was asked and stayed silent for the whole of its timeout.
+struct Silence {
+    asked: bool,
+    heard: bool,
+    missed: bool,
+}
+
+impl Silence {
+    const fn new() -> Self {
+        Self {
+            asked: false,
+            heard: false,
+            missed: false,
+        }
+    }
+
+    /// A server replied, or a wait said nothing about whether it would have.
+    fn heard(&mut self) {
+        self.asked = true;
+        self.heard = true;
+    }
+
+    /// A server was asked.
+    fn asked(&mut self) {
+        self.asked = true;
+    }
+
+    /// A server was not asked.
+    fn missed(&mut self) {
+        self.missed = true;
+    }
+
+    fn is_whole(&self) -> bool {
+        self.asked && !self.heard && !self.missed
+    }
+}
+
 /// One name server of a delegation, and how the walk reaches it.
 struct Server<'d> {
     name: &'d Name<'static>,
@@ -122,14 +162,26 @@ struct Server<'d> {
 }
 
 impl Iteration {
+    /// How long a failed zone is remembered where nobody says otherwise. The pipeline's
+    /// `failure_ttl` has the same default, and the pipeline passes its setting through
+    /// [`Iteration::with_failure`].
+    pub const DEFAULT_FAILURE: Duration = Duration::from_secs(60);
+
     pub fn new(client: UpstreamClient, delegations: Arc<Delegations>, limits: Limits) -> Self {
         Self {
             client,
             delegations,
             limits,
+            failure: Self::DEFAULT_FAILURE,
             #[cfg(test)]
             routes: Vec::new(),
         }
+    }
+
+    /// The same, remembering a failed zone for `failure`.
+    pub fn with_failure(mut self, failure: Duration) -> Self {
+        self.failure = failure;
+        self
     }
 
     pub fn delegations(&self) -> &Arc<Delegations> {
@@ -173,6 +225,13 @@ impl Iteration {
                     .delegations
                     .closest(&effective, qtype, now)
                     .ok_or(IterationError::NoRoot)?;
+                // A zone whose every server failed a moment ago fails again at once, rather than
+                // costing a timeout for every name in it (RFC 9520 section 3.2).
+                if self.delegations.failing(zone.apex(), now) {
+                    return Err(IterationError::Unresolvable {
+                        zone: zone.apex().clone(),
+                    });
+                }
                 // One zone cut deeper each turn, until a server says something other than a
                 // referral. The reader refuses a referral that is not deeper, so this ends.
                 let target = loop {
@@ -265,11 +324,15 @@ impl Iteration {
             zone: zone.apex(),
             query: Query::Whole,
         };
+        // Whether every server was asked, and every one stayed silent for the whole of its timeout.
+        // That is the one outcome that says the zone is down rather than this name.
+        let mut silence = Silence::new();
         for server in servers_of(zone) {
             let addresses = match server.addresses.is_empty() {
                 true => self.address_of(walk, server.name, deadline).await?,
                 false => server.addresses,
             };
+            let mut tried = false;
             for address in addresses {
                 let socket = self.socket(address);
                 if walk.asked(socket, &asking.question) {
@@ -280,7 +343,8 @@ impl Iteration {
                 if now >= deadline {
                     return Err(IterationError::DeadlineSpent);
                 }
-                let until = deadline.min(now + self.client.timeout());
+                let full = now + self.client.timeout();
+                let until = deadline.min(full);
                 let exchange = self
                     .client
                     .exchange(
@@ -292,6 +356,13 @@ impl Iteration {
                     )
                     .await;
                 walk.charge(socket, &asking.question, exchange.queries);
+                tried = true;
+                // A second attempt inside one exchange follows a reply: a truncated datagram, or a
+                // server that refused the OPT record. So such a server replied, whatever the second
+                // attempt did. Found by review.
+                if exchange.queries > 1 {
+                    silence.heard();
+                }
                 let reply = match exchange.reply {
                     Ok(reply) => reply,
                     // Ours rather than the server's, so another address cannot relieve it.
@@ -300,9 +371,18 @@ impl Iteration {
                     }
                     Err(error) => {
                         tracing::debug!(%error, %socket, "name server did not answer");
+                        match &error {
+                            // A wait the resolution's deadline cut short says nothing about the
+                            // server, and neither does a reply that arrived and did not parse.
+                            // Found by review.
+                            UpstreamError::TimedOut { .. } if until < full => silence.heard(),
+                            UpstreamError::Unparsable { .. } => silence.heard(),
+                            _ => {}
+                        }
                         continue;
                     }
                 };
+                silence.heard();
                 let arrived = std::time::Instant::now();
                 let Reading { step, followed } = Step::read(&reply, asked, arrived);
                 // A zone that answered can name its own servers beside the answer. That set
@@ -338,6 +418,28 @@ impl Iteration {
                 // server holds, and asking it again at another address reads the same zone.
                 break;
             }
+            // A server this resolution did not ask, because it had no address or every address
+            // was asked already, is a server nobody knows to be down. Found by review.
+            match tried {
+                true => silence.asked(),
+                false => silence.missed(),
+            }
+        }
+        // Every server was asked and none said anything useful, which is the network's failure.
+        // The zone is remembered as failing only where every server was asked and stayed silent. A
+        // zone that replied with nothing useful for this name can still serve the next one, and
+        // remembering it would turn one broken name into a broken zone. The mark is tied to the
+        // NS set asked, so a walk that started before a new referral arrived cannot mark the
+        // servers that referral named.
+        // A walk whose own deadline ran out on the way failed for its own reason. Reporting the
+        // zone as unresolvable caches the name as the network's failure. Found by review.
+        if Instant::now() >= deadline {
+            return Err(IterationError::DeadlineSpent);
+        }
+        if silence.is_whole() {
+            let now = std::time::Instant::now();
+            self.delegations
+                .fail(zone.apex(), zone.servers().value(), now + self.failure);
         }
         Err(IterationError::Unresolvable {
             zone: zone.apex().clone(),
@@ -518,7 +620,6 @@ mod tests {
     use dns_proto::{RData, Soa, Ttl};
     use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
     use tokio::net::UdpSocket;
 
     fn name(text: &str) -> Name<'static> {
@@ -712,13 +813,23 @@ mod tests {
             qname: &str,
             qtype: RecordType,
         ) -> Result<Message<'static>, IterationError> {
+            self.resolve_within(qname, qtype, Duration::from_secs(3))
+                .await
+        }
+
+        async fn resolve_within(
+            &self,
+            qname: &str,
+            qtype: RecordType,
+            within: Duration,
+        ) -> Result<Message<'static>, IterationError> {
             let request = Request::new(Question {
                 name: name(qname),
                 qtype,
                 qclass: Class::IN,
             });
             self.iteration
-                .resolve(&request, Instant::now() + Duration::from_secs(3))
+                .resolve(&request, Instant::now() + within)
                 .await
         }
     }
@@ -1560,5 +1671,133 @@ mod tests {
 
         assert_eq!(reply.rcode(), Rcode::YXDOMAIN);
         assert_eq!(reply.answers, vec![dname("example.com", &target)]);
+    }
+
+    /// A zone whose every server failed is remembered, so a second name in it fails at once and
+    /// sends nothing.
+    #[tokio::test]
+    async fn a_zone_known_to_fail_costs_no_query_for_the_next_name() {
+        let root = FakeServer::serve(Box::new(|query| {
+            Some(referral(
+                query,
+                "example.com",
+                &[("ns1.example.com", Some(ip(6)))],
+            ))
+        }))
+        .await;
+        let dead = FakeServer::serve(Box::new(|_| None)).await;
+        let namespace = Namespace::new(&[(ip(1), &root), (ip(6), &dead)], Limits::default());
+
+        let first = namespace.resolve("www.example.com", RecordType::A).await;
+        let started = std::time::Instant::now();
+        let second = namespace.resolve("mail.example.com", RecordType::A).await;
+
+        assert!(first.unwrap_err().is_network());
+        let error = second.unwrap_err();
+        assert!(
+            matches!(&error, IterationError::Unresolvable { zone } if *zone == name("example.com")),
+            "{error:?}"
+        );
+        assert_eq!(dead.queries(), 1, "the second name sent nothing");
+        assert!(started.elapsed() < Duration::from_millis(100));
+    }
+
+    /// A zone whose servers replied with nothing useful for one name still serves the next. Only
+    /// silence marks a zone as failing.
+    #[tokio::test]
+    async fn a_zone_that_fails_one_name_still_serves_the_next() {
+        let root = FakeServer::serve(Box::new(|query| {
+            Some(referral(
+                query,
+                "example.com",
+                &[("ns1.example.com", Some(ip(3)))],
+            ))
+        }))
+        .await;
+        let example = FakeServer::serve(Box::new(|query| {
+            Some(match asked(query) {
+                (qname, _) if qname == "broken.example.com" => {
+                    let mut failed = reply(query, false);
+                    failed.set_rcode(Rcode::SERVFAIL);
+                    failed
+                }
+                _ => answer(
+                    query,
+                    vec![a("www.example.com", Ipv4Addr::new(203, 0, 113, 1))],
+                ),
+            })
+        }))
+        .await;
+        let namespace = Namespace::new(&[(ip(1), &root), (ip(3), &example)], Limits::default());
+
+        let broken = namespace.resolve("broken.example.com", RecordType::A).await;
+        let fine = namespace.resolve("www.example.com", RecordType::A).await;
+
+        assert!(broken.unwrap_err().is_network());
+        assert_eq!(fine.unwrap().rcode(), Rcode::NOERROR);
+    }
+
+    /// A walk whose own deadline cut the wait short failed for its own reason. It is not the
+    /// network's failure, and the zone is not marked. Found by review.
+    #[tokio::test]
+    async fn a_deadline_that_cuts_the_wait_marks_nothing() {
+        let root = FakeServer::serve(Box::new(|query| {
+            Some(referral(
+                query,
+                "example.com",
+                &[("ns1.example.com", Some(ip(6)))],
+            ))
+        }))
+        .await;
+        let dead = FakeServer::serve(Box::new(|_| None)).await;
+        let namespace = Namespace::new(&[(ip(1), &root), (ip(6), &dead)], Limits::default());
+
+        let error = namespace
+            .resolve_within("www.example.com", RecordType::A, Duration::from_millis(150))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, IterationError::DeadlineSpent), "{error:?}");
+        assert!(
+            !namespace
+                .iteration
+                .delegations()
+                .failing(&name("example.com"), std::time::Instant::now())
+        );
+    }
+
+    /// A zone with one silent server and one this resolution could not ask is not known to be down.
+    #[tokio::test]
+    async fn a_zone_with_a_server_nobody_asked_is_not_marked() {
+        let root = FakeServer::serve(Box::new(|query| {
+            let (qname, _) = asked(query);
+            Some(match qname.ends_with("provider.net") {
+                true => nxdomain(query, "."),
+                false => referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("ns1.example.com", Some(ip(6))),
+                        ("gone.provider.net", None),
+                    ],
+                ),
+            })
+        }))
+        .await;
+        let dead = FakeServer::serve(Box::new(|_| None)).await;
+        let namespace = Namespace::new(&[(ip(1), &root), (ip(6), &dead)], Limits::default());
+
+        let error = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap_err();
+
+        assert!(error.is_network(), "{error:?}");
+        assert!(
+            !namespace
+                .iteration
+                .delegations()
+                .failing(&name("example.com"), std::time::Instant::now())
+        );
     }
 }
