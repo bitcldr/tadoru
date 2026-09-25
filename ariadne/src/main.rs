@@ -938,6 +938,7 @@ fn build_recursion(
     .with_failure(Duration::from_secs(u64::from(settings.failure_ttl())))
     .with_lame_interval(settings.lame_interval())
     .with_hedge(settings.hedge())
+    .with_subnet_exclusions(settings.ecs_exclude().to_vec())
     .with_minimiser(resolver::Minimiser::new(match settings.minimization() {
         config::Minimization::Relaxed => resolver::Mode::Relaxed,
         config::Minimization::Strict => resolver::Mode::Strict,
@@ -1127,6 +1128,14 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
             settings.rate_resolutions_in_flight(),
         )
         .with_connections(settings.rate_connections()),
+        // Both directions of the client subnet option: the bits sent and whether a trusted
+        // sender's option is honoured from `server.toml`, and who is trusted from `node.toml`
+        // (`05-recursive-resolver/08-ecs.md`).
+        subnets: ariadne_core::SubnetPolicy::new(
+            settings.ecs_send(),
+            settings.ecs_accept(),
+            snapshot.node.ecs_trust().to_vec(),
+        ),
     }
 }
 

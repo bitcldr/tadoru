@@ -44,6 +44,9 @@ pub struct Server {
     rate_resolutions_per_minute: u32,
     rate_resolutions_in_flight: u16,
     rate_connections: u16,
+    ecs_send: Option<ariadne_core::SendBits>,
+    ecs_accept: bool,
+    ecs_exclude: Vec<dns_proto::Name<'static>>,
     delegation_bytes: usize,
     resolution_deadline: Duration,
     upstream_timeout: Duration,
@@ -132,6 +135,23 @@ impl Server {
     /// How many TCP connections one client address can hold open at once, where zero is off.
     pub fn rate_connections(&self) -> u16 {
         self.rate_connections
+    }
+
+    /// The bits of a client's address queries carry, or `None` where no option is sent
+    /// (`05-recursive-resolver/08-ecs.md`).
+    pub fn ecs_send(&self) -> Option<ariadne_core::SendBits> {
+        self.ecs_send
+    }
+
+    /// Whether an EDNS Client Subnet option from a trusted sender is honoured.
+    pub fn ecs_accept(&self) -> bool {
+        self.ecs_accept
+    }
+
+    /// Zones whose servers never hear part of a client's address, beside the ones this build
+    /// knows.
+    pub fn ecs_exclude(&self) -> &[dns_proto::Name<'static>] {
+        &self.ecs_exclude
     }
 
     /// Whether the recursive mode asks a second name server where the first is slow.
@@ -618,6 +638,49 @@ impl Server {
             Some(ttl) => check::in_range(file, "failure_ttl", ttl, Self::FAILURE_TTL, " seconds")?,
         };
 
+        let ecs_send = match raw.ecs_send.as_deref() {
+            None => defaults.ecs_send,
+            Some("off") => None,
+            Some(text) => Some(send_bits(file, text)?),
+        };
+        let ecs_accept = match raw.ecs_accept.as_deref() {
+            None => defaults.ecs_accept,
+            Some("off") => false,
+            Some("trusted") => true,
+            Some(other) => {
+                return Err(ConfigError::invalid(
+                    file,
+                    "ecs_accept",
+                    format!("is \"{other}\", and it takes \"off\" or \"trusted\""),
+                ));
+            }
+        };
+
+        let ecs_exclude = match raw.ecs_exclude {
+            None => Vec::new(),
+            Some(entries) => {
+                if entries.len() > Self::MAX_REBIND_ALLOW {
+                    return Err(ConfigError::invalid(
+                        file,
+                        "ecs_exclude",
+                        format!(
+                            "holds {} names, and this file carries {}",
+                            entries.len(),
+                            Self::MAX_REBIND_ALLOW
+                        ),
+                    ));
+                }
+                let mut excluded = Vec::with_capacity(entries.len());
+                for entry in &entries {
+                    let name = dns_proto::Name::from_text(entry).ok_or_else(|| {
+                        ConfigError::invalid(file, "ecs_exclude", format!("{entry} is not a name"))
+                    })?;
+                    excluded.push(name);
+                }
+                excluded
+            }
+        };
+
         let lame_interval = match raw.lame_interval_minutes {
             None => defaults.lame_interval,
             Some(minutes) => {
@@ -879,6 +942,9 @@ impl Server {
                 .case_randomization
                 .unwrap_or(defaults.case_randomization),
             lame_interval,
+            ecs_send,
+            ecs_accept,
+            ecs_exclude,
             hedge: raw.hedge.unwrap_or(defaults.hedge),
             rate_queries_per_minute: match raw.rate_queries_per_minute {
                 None => defaults.rate_queries_per_minute,
@@ -1274,6 +1340,9 @@ impl Default for Server {
             rate_resolutions_per_minute: ariadne_core::RateLimits::DEFAULT_RESOLUTIONS_PER_MINUTE,
             rate_resolutions_in_flight: ariadne_core::RateLimits::DEFAULT_RESOLUTIONS_IN_FLIGHT,
             rate_connections: ariadne_core::RateLimits::DEFAULT_CONNECTIONS,
+            ecs_send: None,
+            ecs_accept: false,
+            ecs_exclude: Vec::new(),
             delegation_bytes: 8 * 1024 * 1024,
             resolution_deadline: Duration::from_millis(3000),
             upstream_timeout: Duration::from_millis(2000),
@@ -1354,6 +1423,28 @@ fn root_hints(file: &Path, entries: &[String]) -> Result<Vec<IpAddr>, ConfigErro
 ///
 /// Used to prove the default file names every setting this type has. A setting
 /// added here and not documented there shows up as a missing key.
+/// `ecs_send` as `IPV4/IPV6`: the bits of each family, 1 to 32 and 1 to 128. Zero is refused,
+/// because an option of no bits sends nothing, which `"off"` says.
+fn send_bits(file: &Path, text: &str) -> Result<ariadne_core::SendBits, ConfigError> {
+    let refuse = || {
+        ConfigError::invalid(
+            file,
+            "ecs_send",
+            format!(
+                "is \"{text}\", and it takes \"off\" or two prefix lengths such as \"24/56\": 1 \
+                 to 32 bits of an IPv4 address and 1 to 128 of an IPv6 one"
+            ),
+        )
+    };
+    let (four, six) = text.split_once('/').ok_or_else(refuse)?;
+    let v4: u8 = four.parse().map_err(|_| refuse())?;
+    let v6: u8 = six.parse().map_err(|_| refuse())?;
+    if !(1..=32).contains(&v4) || !(1..=128).contains(&v6) {
+        return Err(refuse());
+    }
+    Ok(ariadne_core::SendBits { v4, v6 })
+}
+
 impl From<&Server> for raw::Server {
     fn from(server: &Server) -> Self {
         Self {
@@ -1384,6 +1475,15 @@ impl From<&Server> for raw::Server {
             rate_resolutions_per_minute: Some(server.rate_resolutions_per_minute),
             rate_resolutions_in_flight: Some(u32::from(server.rate_resolutions_in_flight)),
             rate_connections: Some(u32::from(server.rate_connections)),
+            ecs_send: Some(match server.ecs_send {
+                None => String::from("off"),
+                Some(bits) => format!("{}/{}", bits.v4, bits.v6),
+            }),
+            ecs_accept: Some(String::from(match server.ecs_accept {
+                true => "trusted",
+                false => "off",
+            })),
+            ecs_exclude: Some(server.ecs_exclude.iter().map(ToString::to_string).collect()),
             qname_minimization: Some(String::from(server.minimization.as_str())),
             delegation_bytes: Some(server.delegation_bytes as u64),
             resolution_deadline_ms: Some(as_millis(server.resolution_deadline)),
@@ -1458,6 +1558,30 @@ mod tests {
     fn parse(text: &str) -> Result<Server, ConfigError> {
         let raw: raw::Server = toml::from_str(text).expect("the test wrote valid TOML");
         Server::validate(raw, Path::new("server.toml"))
+    }
+
+    /// `ecs_send` takes off or two prefix lengths, and `ecs_accept` off or trusted. Both are off
+    /// by default, which is what RFC 7871 section 11.1 asks for.
+    #[test]
+    fn the_client_subnet_settings_are_off_by_default_and_read_strictly() {
+        let default = parse("").unwrap();
+        assert_eq!(default.ecs_send(), None);
+        assert!(!default.ecs_accept());
+        let on = parse("ecs_send = \"24/56\"\necs_accept = \"trusted\"").unwrap();
+        assert_eq!(
+            on.ecs_send(),
+            Some(ariadne_core::SendBits { v4: 24, v6: 56 })
+        );
+        assert!(on.ecs_accept());
+        for bad in ["0/56", "33/56", "24/129", "24", "24/x", "on"] {
+            assert!(
+                parse(&format!("ecs_send = \"{bad}\"")).is_err(),
+                "{bad} is refused"
+            );
+        }
+        assert!(parse("ecs_accept = \"always\"").is_err());
+        let round = Server::validate(raw::Server::from(&on), std::path::Path::new("server.toml"));
+        assert_eq!(round.unwrap(), on, "the file writes back what it read");
     }
 
     #[test]

@@ -393,6 +393,37 @@ impl Clients {
         ClientId::FALLBACK
     }
 
+    /// Who asked, reading what a trusted sender claimed before what the socket says.
+    ///
+    /// A resolver in front of this one sends every query from its own address, so every query
+    /// from it looks like one client. A subnet it claimed, and this server trusts it to claim, is
+    /// the client behind it (ADR-033). The claim selects an exact address where it covers one
+    /// address, and otherwise a subnet at least as wide as the claim: a claimed `/24` falls in a
+    /// written `/16` or `/24`, and not in a `/28`, because the claim does not say which `/28` it
+    /// is. Where the claim selects nothing, the socket decides as [`Clients::of`] does.
+    pub fn of_identity(&self, identity: &crate::Identity) -> ClientId {
+        if let Some(claimed) = identity.delegated.client_subnet() {
+            let address = claimed.address();
+            let whole = match address {
+                IpAddr::V4(_) => 32,
+                IpAddr::V6(_) => 128,
+            };
+            if claimed.prefix() == whole
+                && let Some(id) = self.exact.get(&address)
+            {
+                return *id;
+            }
+            if let Some((_, id)) = self
+                .subnets
+                .iter()
+                .find(|(net, _)| net.prefix() <= claimed.prefix() && net.contains(address))
+            {
+                return *id;
+            }
+        }
+        self.of(&identity.observed)
+    }
+
     /// What one id means, or `None` for an id past the end of this table.
     ///
     /// `Option` rather than the `default` client, because an id this table cannot
@@ -565,6 +596,36 @@ mod tests {
             .name(table.of(observed))
             .expect("an id from this table has a name")
             .to_string()
+    }
+
+    /// A claim from a trusted sender selects the client behind it: a subnet at least as wide as
+    /// the claim, and the socket's own answer where the claim selects nothing.
+    #[test]
+    fn a_claimed_subnet_selects_the_client_behind_the_sender() {
+        let mut table = Clients::default();
+        let wide = add(&mut table, "wide");
+        let narrow = add(&mut table, "narrow");
+        let forwarder = add(&mut table, "forwarder");
+        table.claim_subnet(net("198.51.100.0/24"), wide).unwrap();
+        table.claim_subnet(net("198.51.100.0/28"), narrow).unwrap();
+        table.claim_address(address("10.0.0.5"), forwarder).unwrap();
+        let observed = asked("10.0.0.5", "10.0.0.53");
+        let claimed = |text: &str| {
+            crate::Identity::from_observed(observed)
+                .with_delegated(crate::Delegated::claiming(net(text)))
+        };
+        assert_eq!(table.of_identity(&claimed("198.51.100.0/24")), wide);
+        assert_eq!(
+            table.of_identity(&claimed("198.51.100.0/26")),
+            wide,
+            "a /26 claim does not say which /28 it is"
+        );
+        assert_eq!(table.of_identity(&claimed("198.51.100.0/28")), narrow);
+        assert_eq!(table.of_identity(&claimed("203.0.113.0/24")), forwarder);
+        assert_eq!(
+            table.of_identity(&crate::Identity::from_observed(observed)),
+            forwarder
+        );
     }
 
     #[test]

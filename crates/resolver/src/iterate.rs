@@ -32,7 +32,10 @@ use crate::selection::{Server, ServerHealth, servers_of};
 use crate::step::{
     Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, dname_target, own_servers,
 };
-use crate::telemetry::{HEDGED, LAME_ANSWERS, MINIMISATION_FALLBACKS, MINIMISED, THROTTLED};
+use crate::telemetry::{
+    ECS_MISMATCHES, ECS_SENT, ECS_UNSUPPORTED, HEDGED, LAME_ANSWERS, MINIMISATION_FALLBACKS,
+    MINIMISED, THROTTLED,
+};
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 use crate::walk::{Bound, Collected, Limits, Walk};
 
@@ -57,6 +60,9 @@ pub struct Iteration {
     lame_interval: Duration,
     /// Whether a slow first name server earns a second query to another (`05-ns-selection.md`).
     hedge: bool,
+    /// Suffixes whose servers never hear part of a client's address, beside the ones this build
+    /// knows (`08-ecs.md`).
+    subnet_exclusions: Vec<Name<'static>>,
     /// How much of the name each server on the way down is told (`03-qname-minimization.md`).
     minimiser: Minimiser,
     /// The answer cache and the generation its keys are under, where the caller lends them.
@@ -232,6 +238,7 @@ impl Iteration {
             health: Arc::default(),
             lame_interval: Self::DEFAULT_LAME_INTERVAL,
             hedge: true,
+            subnet_exclusions: Vec::new(),
             minimiser: Minimiser::default(),
             cache: None,
             #[cfg(any(test, feature = "test-routes"))]
@@ -250,6 +257,13 @@ impl Iteration {
     #[must_use]
     pub fn with_hedge(mut self, hedge: bool) -> Self {
         self.hedge = hedge;
+        self
+    }
+
+    /// The same, never telling a server of a zone at one of `suffixes` part of a client's address.
+    #[must_use]
+    pub fn with_subnet_exclusions(mut self, suffixes: Vec<Name<'static>>) -> Self {
+        self.subnet_exclusions = suffixes;
         self
     }
 
@@ -353,7 +367,17 @@ impl Iteration {
     ) -> Result<Message<'static>, IterationError> {
         let mut walk = Walk::new(self.limits);
         let resolved = self.walk(&mut walk, request, deadline).await?;
-        Ok(reply_of(request, resolved))
+        let mut reply = reply_of(request, resolved);
+        // The widest SCOPE a server returned to the client subnet option, carried back on the
+        // option that went out, so the caller can store the answer under that network
+        // (`05-recursive-resolver/08-ecs.md`). A walk whose option no server echoed returns none,
+        // which is SCOPE 0.
+        if let (Some(option), Some(scope)) = (request.client_subnet, walk.subnet_scope()) {
+            let edns = dns_proto::Edns::new(dns_proto::Edns::DEFAULT_PAYLOAD_SIZE)
+                .with_client_subnet(Some(&option.with_scope(scope)));
+            reply.edns = Some(edns);
+        }
+        Ok(reply)
     }
 
     /// One walk, from the closest zone the store knows down to an answer or a denial.
@@ -723,6 +747,13 @@ impl Iteration {
             false => OnMismatch::MoveOn,
         };
         let mut escalate: Option<(IpAddr, SocketAddr)> = None;
+        // Whether a server of this zone may hear the client's subnet at all (RFC 7871 section 12.1).
+        let subnet_zone = asking.client_subnet.is_some()
+            && crate::subnet::may_carry(zone.apex(), &self.subnet_exclusions);
+        let plain = Request {
+            client_subnet: None,
+            ..asking.clone()
+        };
         let mut hedge = self.hedge_for(&servers, walk, asking, query);
         let mut lost: Option<Lost> = None;
         // A server with no address that leads while servers with one follow it leads on an
@@ -811,10 +842,20 @@ impl Iteration {
                         (raced.address, raced.socket, raced.exchange, raced.took)
                     }
                     _ => {
+                        // A server known not to support the option does not hear the address,
+                        // and one with no record hears it once, which is the probe.
+                        let carries = subnet_zone
+                            && !self
+                                .health
+                                .subnet_unsupported(address, std::time::Instant::now());
+                        let sent = match carries {
+                            true => asking,
+                            false => &plain,
+                        };
                         let exchange = self
                             .client
                             .exchange(
-                                asking,
+                                sent,
                                 UpstreamProtocol::Udp,
                                 &UpstreamAddress::plain(socket),
                                 until,
@@ -822,6 +863,21 @@ impl Iteration {
                                 on_mismatch,
                             )
                             .await;
+                        let exchange = match carries {
+                            true => {
+                                self.checked_subnet(
+                                    walk,
+                                    asking,
+                                    &plain,
+                                    address,
+                                    exchange,
+                                    until,
+                                    on_mismatch,
+                                )
+                                .await?
+                            }
+                            false => exchange,
+                        };
                         (address, socket, exchange, now.elapsed())
                     }
                 };
@@ -877,6 +933,13 @@ impl Iteration {
                                 walk.refuse().map_err(IterationError::Spent)?;
                                 break;
                             }
+                            // A reply that did not echo the client subnet is dropped whole, and
+                            // counts as a reply the rules refuse (RFC 7871 section 11.2).
+                            UpstreamError::SubnetMismatch { .. } => {
+                                silence.heard();
+                                walk.refuse().map_err(IterationError::Spent)?;
+                                break;
+                            }
                             _ => {}
                         }
                         continue;
@@ -914,15 +977,42 @@ impl Iteration {
             walk.permit().map_err(IterationError::Spent)?;
             let now = Instant::now();
             if now < deadline {
+                // The same rule for the client subnet as the first exchange, and the same checks on
+                // its reply. The first version sent `asking` whatever the zone was, and read the
+                // reply unchecked. Found by review.
+                let carries = subnet_zone
+                    && !self
+                        .health
+                        .subnet_unsupported(address, std::time::Instant::now());
+                let sent = match carries {
+                    true => asking,
+                    false => &plain,
+                };
+                let until = deadline.min(now + self.client.timeout());
                 let exchange = self
                     .client
                     .exchange_after_mismatch(
-                        asking,
+                        sent,
                         &UpstreamAddress::plain(socket),
-                        deadline.min(now + self.client.timeout()),
+                        until,
                         Recursion::Clear,
                     )
                     .await;
+                let exchange = match carries {
+                    true => {
+                        self.checked_subnet(
+                            walk,
+                            asking,
+                            &plain,
+                            address,
+                            exchange,
+                            until,
+                            OnMismatch::Escalate,
+                        )
+                        .await?
+                    }
+                    false => exchange,
+                };
                 walk.spend(exchange.queries);
                 if let Ok(reply) = exchange.reply {
                     silence.heard();
@@ -976,6 +1066,83 @@ impl Iteration {
         }
     }
 
+    /// The three checks on a reply to a query that carried a client subnet (RFC 7871 sections 7.3
+    /// and 11.2).
+    ///
+    /// A reply whose option does not echo the FAMILY, SOURCE and ADDRESS that went out is dropped
+    /// whole, as a field an attacker has to guess. A REFUSED means the server dislikes the option,
+    /// so the query goes once more without it, and the server is marked as not supporting it. A
+    /// reply with no option means SCOPE 0, and the server is marked the same way, for a day. A
+    /// reply that echoes the option records its SCOPE on the walk, which is what the answer is
+    /// stored under.
+    #[allow(clippy::too_many_arguments)]
+    async fn checked_subnet(
+        &self,
+        walk: &mut Walk,
+        sent: &Request<'_>,
+        plain: &Request<'_>,
+        address: IpAddr,
+        exchange: Exchange,
+        until: Instant,
+        on_mismatch: OnMismatch,
+    ) -> Result<Exchange, IterationError> {
+        counter!(ECS_SENT).increment(1);
+        let Some(option) = sent.client_subnet else {
+            return Ok(exchange);
+        };
+        let Ok(reply) = &exchange.reply else {
+            return Ok(exchange);
+        };
+        let now = std::time::Instant::now();
+        let unsupported = |walk: &mut Walk| {
+            walk.note_subnet_scope(0);
+            if self.health.mark_subnet(address, false, now) {
+                counter!(ECS_UNSUPPORTED).increment(1);
+            }
+        };
+        if reply.rcode() == Rcode::REFUSED {
+            unsupported(walk);
+            walk.permit().map_err(IterationError::Spent)?;
+            let retry = self
+                .client
+                .exchange(
+                    plain,
+                    UpstreamProtocol::Udp,
+                    &UpstreamAddress::plain(self.socket(address)),
+                    until,
+                    Recursion::Clear,
+                    on_mismatch,
+                )
+                .await;
+            return Ok(Exchange {
+                queries: exchange.queries + retry.queries,
+                reply: retry.reply,
+            });
+        }
+        match reply.edns.as_ref().and_then(dns_proto::Edns::client_subnet) {
+            None => {
+                unsupported(walk);
+                Ok(exchange)
+            }
+            Some(Ok(echoed))
+                if echoed.address() == option.address() && echoed.source() == option.source() =>
+            {
+                self.health.mark_subnet(address, true, now);
+                walk.note_subnet_scope(echoed.scope());
+                Ok(exchange)
+            }
+            Some(_) => {
+                counter!(ECS_MISMATCHES).increment(1);
+                Ok(Exchange {
+                    queries: exchange.queries,
+                    reply: Err(UpstreamError::SubnetMismatch {
+                        address: self.socket(address),
+                    }),
+                })
+            }
+        }
+    }
+
     /// The hedge for the first exchange with `servers`, where one is allowed.
     ///
     /// Only the lead address hedges, and only where it has a sample, because the wait is measured
@@ -990,7 +1157,10 @@ impl Iteration {
         asking: &Request<'_>,
         query: Query,
     ) -> Option<Hedge> {
-        if !self.hedge || walk.permits(2).is_err() {
+        // A query that carries part of a client's address is not hedged. Its two halves can go to
+        // servers that differ in whether they support the option, and the checks on the reply
+        // read the one that went out.
+        if !self.hedge || walk.permits(2).is_err() || asking.client_subnet.is_some() {
             return None;
         }
         let mut addresses = servers
@@ -4065,6 +4235,186 @@ mod tests {
                 Some(Duration::from_millis(300)),
                 "a useless reply is a sample at the timeout"
             );
+        }
+    }
+
+    /// The outbound direction of EDNS Client Subnet (`05-recursive-resolver/08-ecs.md`).
+    mod subnet {
+        use super::*;
+        use dns_proto::{ClientSubnet, Edns};
+        use std::sync::Mutex;
+
+        type Seen = Arc<Mutex<Vec<Option<ClientSubnet>>>>;
+
+        fn option_of(query: &Message<'_>) -> Option<ClientSubnet> {
+            query
+                .edns
+                .as_ref()
+                .and_then(Edns::client_subnet)
+                .and_then(Result::ok)
+        }
+
+        /// A server that records the option each query carried and answers with `table`.
+        async fn recording(
+            table: impl Fn(&Message<'_>) -> Option<Message<'static>> + Send + Sync + 'static,
+        ) -> (FakeServer, Seen) {
+            let seen: Seen = Arc::default();
+            let noted = Arc::clone(&seen);
+            let server = FakeServer::serve(Box::new(move |query| {
+                noted.lock().unwrap().push(option_of(query));
+                table(query)
+            }))
+            .await;
+            (server, seen)
+        }
+
+        /// The answer of `example.co.uk`, echoing the option with SCOPE `scope` where the query
+        /// carried one.
+        fn tailored(query: &Message<'_>, scope: u8) -> Message<'static> {
+            let mut message = answer(
+                query,
+                vec![a("www.example.co.uk", Ipv4Addr::new(203, 0, 113, 1))],
+            );
+            message.edns = option_of(query)
+                .map(|option| Edns::new(1232).with_client_subnet(Some(&option.with_scope(scope))));
+            message
+        }
+
+        const CLIENT: &str = "93.184.216.34";
+
+        async fn walked(namespace: &Namespace) -> Result<Message<'static>, IterationError> {
+            let request = Request {
+                client_subnet: Some(ClientSubnet::new(CLIENT.parse().unwrap(), 24)),
+                ..Request::new(Question {
+                    name: name("www.example.co.uk"),
+                    qtype: RecordType::A,
+                    qclass: Class::IN,
+                })
+            };
+            namespace
+                .iteration
+                .resolve(&request, Instant::now() + Duration::from_secs(3))
+                .await
+        }
+
+        /// The root refers `co.uk`, `co.uk` refers `example.co.uk`, and `example` answers.
+        async fn namespace(
+            example: impl Fn(&Message<'_>) -> Option<Message<'static>> + Send + Sync + 'static,
+        ) -> (Namespace, [Seen; 3], [FakeServer; 3]) {
+            let (root, at_root) =
+                recording(|query| Some(referral(query, "co.uk", &[("ns.co.uk", Some(ip(2)))])))
+                    .await;
+            let (suffix, at_suffix) = recording(|query| {
+                Some(referral(
+                    query,
+                    "example.co.uk",
+                    &[("ns1.example.co.uk", Some(ip(3)))],
+                ))
+            })
+            .await;
+            let (zone, at_zone) = recording(example).await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root), (ip(2), &suffix), (ip(3), &zone)],
+                Limits::default(),
+            );
+            (
+                namespace,
+                [at_root, at_suffix, at_zone],
+                [root, suffix, zone],
+            )
+        }
+
+        /// The root and the public suffix never hear the address, although the suffix's apex has
+        /// two labels. The zone that holds the name hears the /24, and its SCOPE comes back on the
+        /// answer.
+        #[tokio::test]
+        async fn only_the_zone_that_holds_the_name_hears_the_subnet() {
+            let (namespace, [at_root, at_suffix, at_zone], _servers) =
+                namespace(|query| Some(tailored(query, 20))).await;
+
+            let reply = walked(&namespace).await.unwrap();
+
+            assert!(at_root.lock().unwrap().iter().all(Option::is_none));
+            assert!(at_suffix.lock().unwrap().iter().all(Option::is_none));
+            let sent = at_zone.lock().unwrap().clone();
+            assert_eq!(
+                sent,
+                vec![Some(ClientSubnet::new(CLIENT.parse().unwrap(), 24))]
+            );
+            let echoed = option_of(&reply).expect("the scope comes back");
+            assert_eq!(echoed.scope(), 20);
+        }
+
+        /// A server that answers without the option is probed once, and then left out of it for
+        /// a day.
+        #[tokio::test]
+        async fn a_server_without_the_option_is_probed_once() {
+            let (namespace, [_, _, at_zone], _servers) = namespace(|query| {
+                let mut message = tailored(query, 0);
+                message.edns = None;
+                Some(message)
+            })
+            .await;
+
+            walked(&namespace).await.unwrap();
+            walked(&namespace).await.unwrap();
+
+            let sent = at_zone.lock().unwrap().clone();
+            assert_eq!(sent.len(), 2);
+            assert!(sent[0].is_some(), "the probe");
+            assert!(sent[1].is_none(), "marked as not supporting it");
+        }
+
+        /// A reply that does not echo the address that went out is dropped whole, so the zone of
+        /// one server fails rather than answering from it.
+        #[tokio::test]
+        async fn a_reply_that_does_not_echo_the_subnet_is_dropped() {
+            let (namespace, _, _servers) = namespace(|query| {
+                let mut message = tailored(query, 24);
+                let other = ClientSubnet::new("198.18.0.1".parse().unwrap(), 24);
+                message.edns = Some(Edns::new(1232).with_client_subnet(Some(&other)));
+                Some(message)
+            })
+            .await;
+
+            let error = walked(&namespace).await.unwrap_err();
+            assert!(error.is_network(), "{error:?}");
+        }
+
+        /// A REFUSED to a query with the option costs one query without it, which answers.
+        #[tokio::test]
+        async fn a_refused_option_costs_one_retry_without_it() {
+            let (namespace, [_, _, at_zone], _servers) = namespace(|query| {
+                Some(match option_of(query) {
+                    Some(_) => {
+                        let mut refused = reply(query, false);
+                        refused.set_rcode(Rcode::REFUSED);
+                        refused
+                    }
+                    None => tailored(query, 0),
+                })
+            })
+            .await;
+
+            let reply = walked(&namespace).await.unwrap();
+
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            let sent = at_zone.lock().unwrap().clone();
+            assert_eq!(sent.len(), 2);
+            assert!(sent[0].is_some() && sent[1].is_none());
+        }
+
+        /// A request that carries no subnet sends none anywhere.
+        #[tokio::test]
+        async fn no_subnet_sends_none() {
+            let (namespace, seen, _servers) = namespace(|query| Some(tailored(query, 0))).await;
+            namespace
+                .resolve("www.example.co.uk", RecordType::A)
+                .await
+                .unwrap();
+            for at in seen {
+                assert!(at.lock().unwrap().iter().all(Option::is_none));
+            }
         }
     }
 

@@ -73,6 +73,13 @@ pub const REFUSED_REBINDING: &str = "rebinding";
 /// counter is the only place an operator sees it.
 pub const RATE_LIMITED: &str = "dns_rate_limited_total";
 
+/// Queries that carried a readable EDNS Client Subnet option (RFC 7871).
+pub const ECS_RECEIVED: &str = "dns_ecs_received_total";
+
+/// EDNS Client Subnet options read and not used, because the sender is not trusted or the inbound
+/// direction is off. The answer to each says it covers every client.
+pub const ECS_IGNORED: &str = "dns_ecs_ignored_total";
+
 /// TCP connections open right now.
 pub const TCP_CONNECTIONS: &str = "dns_tcp_connections_open";
 

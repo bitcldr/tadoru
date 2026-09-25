@@ -468,6 +468,19 @@ If the client is a machine you trust, such as a monitoring box, add its address 
 `rate_bypass` in `node.toml`. If the machine has no reason to ask that much, look at what
 runs on it. A browser and a laptop together ask tens of queries a minute.
 
+## A content network answers from the wrong continent
+
+A name served by a content network resolves to a server far from you, so a download is slow. The
+content network chose that server from the address that asked it, which is this server's own,
+or your provider's resolver's where this server forwards.
+
+In the recursive mode, `ecs_send` in `server.toml` tells such a network part of your client's
+address, so it can choose a nearer server. It helps only where your clients have addresses the
+internet routes. Behind one public address, which is most houses, your clients are on private
+addresses, which no option carries, and the answer does not change. The counter
+`dns_ecs_sent_total` counts the queries that carried the option, and
+`dns_ecs_unsupported_total` counts the servers that answered without it.
+
 ## A client this server does not resolve for
 
 A client outside `allow_recursion` gets REFUSED for every name this server does not hold

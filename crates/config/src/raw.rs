@@ -45,6 +45,10 @@ pub struct Node {
     /// Clients no rate limit applies to, such as a monitoring box that asks every name every
     /// minute. An address or a subnet per entry, up to 64, and empty by default.
     pub rate_bypass: Option<Vec<String>>,
+    /// Senders whose EDNS Client Subnet option this server honours, where `ecs_accept` is
+    /// `"trusted"`. A resolver in front of this one, whose own clients the option names. An
+    /// address or a subnet per entry, up to 64, and empty by default.
+    pub ecs_trust: Option<Vec<String>>,
     /// Where Prometheus reads, as one address, or an empty string to turn it off. The
     /// default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address
     /// that cannot be bound is logged rather than refused: the revision still stands.
@@ -124,6 +128,18 @@ pub struct Server {
     /// can be opened in a minute. A connection past either is closed before it is read. 0 to 1000,
     /// and 20 by default. Zero turns both limits off.
     pub rate_connections: Option<u32>,
+    /// Whether queries this server sends carry part of the client's address (RFC 7871), as
+    /// `"off"` or a pair of prefix lengths such as `"24/56"`: the bits of an IPv4 client and of an
+    /// IPv6 one. Off by default. It gives a server behind one public address nothing, because its
+    /// clients are on private addresses, which no option carries.
+    pub ecs_send: Option<String>,
+    /// Whether an EDNS Client Subnet option from a sender in `ecs_trust` is honoured, as `"off"`
+    /// or `"trusted"`. Off by default. An option from anybody else is read and not used.
+    pub ecs_accept: Option<String>,
+    /// Zones whose servers never hear part of a client's address, beside the root, every
+    /// top-level domain and the common public suffixes such as `co.uk`, which this server already
+    /// leaves out. A name per entry, up to 64, and empty by default.
+    pub ecs_exclude: Option<Vec<String>>,
     /// Whether the recursive mode asks a second name server where the first takes three times
     /// its own average to reply. On by default. The first reply that is of use wins. Off, every
     /// zone gets one query at a time.

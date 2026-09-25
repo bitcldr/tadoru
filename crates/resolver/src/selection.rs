@@ -80,7 +80,14 @@ pub struct ServerHealth {
     lame: Mutex<HashMap<(Name<'static>, IpAddr), Instant>>,
     /// Until when each name server name whose lookup failed is left out of the explore turns.
     unfound: Mutex<HashMap<Name<'static>, Instant>>,
+    /// Whether each address answered a query with an EDNS Client Subnet option with one of its own,
+    /// and until when that is known (`08-ecs.md`).
+    subnet: Mutex<HashMap<IpAddr, (bool, Instant)>>,
 }
+
+/// How long this server remembers whether a server supports the EDNS Client Subnet option. A day,
+/// which is the period RFC 7871 section 12.1 suggests for probing again.
+pub const SUBNET_MEMORY: Duration = Duration::from_secs(24 * 3600);
 
 /// Which server leads an order.
 enum Lead {
@@ -395,6 +402,34 @@ impl ServerHealth {
             }
         }
         unfound.insert(name, now + UNFOUND);
+    }
+
+    /// Whether `address` is known not to support the EDNS Client Subnet option at `now`. An address
+    /// with no record is not, so the next query to it is the probe (RFC 7871 section 12.1).
+    pub fn subnet_unsupported(&self, address: IpAddr, now: Instant) -> bool {
+        lock(&self.subnet)
+            .get(&address)
+            .is_some_and(|(supported, until)| !supported && *until > now)
+    }
+
+    /// Record whether `address` answered the option with one of its own, for a day. Answers
+    /// whether this marked it as not supporting the option where it was not marked so already.
+    pub fn mark_subnet(&self, address: IpAddr, supported: bool, now: Instant) -> bool {
+        let mut known = lock(&self.subnet);
+        if known.len() >= MOST_ADDRESSES && !known.contains_key(&address) {
+            known.retain(|_, (_, until)| *until > now);
+            if known.len() >= MOST_ADDRESSES {
+                // Every record is live. Forgetting one costs one probe, so any one goes.
+                if let Some(any) = known.keys().next().copied() {
+                    known.remove(&any);
+                }
+            }
+        }
+        let was = known
+            .get(&address)
+            .is_some_and(|(held, until)| !held && *until > now);
+        known.insert(address, (supported, now + SUBNET_MEMORY));
+        !supported && !was
     }
 
     /// Record that a lookup of the name server `name` found an address, which ends its mark.
