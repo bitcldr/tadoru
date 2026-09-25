@@ -420,7 +420,12 @@ Testing section names. A million took thirteen seconds in a debug build for the 
       over UDP.
 - [ ] Measure the four defaults with the load the `bench/` directory runs, which
       `04-blocking-and-first-deploy/14-benchmark-harness.md` documents, and write the numbers
-      down. They are a starting point until then, and this task says so.
+      down. They are a starting point until then, and this task says so. (needs `dnsperf` and the
+      second machine of `14-benchmark-harness.md`. The machine this slice was built on has
+      neither.)
+- [x] The benchmark fixture exempts its generator through `rate_bypass`, and its upstream runs
+      with every limit off. The generator is one address sending a hundred thousand queries a
+      second, so the defaults dropped the run. Found by this slice.
 
 ## Testing
 
