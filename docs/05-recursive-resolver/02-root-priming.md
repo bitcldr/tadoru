@@ -231,6 +231,23 @@ is not an answer.
 Fewer than thirteen names is not an error. The count is logged, because an operator
 watching a cold start wants to see what came back.
 
+What was built adds two refusals to the plan's. A root server whose name the response shows to
+be an alias is dropped. That is RFC 2181 section 10.3, and the walk holds the same rule for any
+name server. A response that names more servers than the delegation store takes is refused
+whole rather than cut. The sender chooses the order of the section, so cutting it lets the
+sender choose which servers stay. `Refused` names each reason, for the log line.
+
+Review added three more. A truncated response is refused, as a guard for a caller that did not
+ask again over a stream. A CNAME at the root beside its NS set is a response that says two things
+about one name. A server name below a DNAME is an alias of the rewritten name, so it is dropped
+like one below a CNAME, and the walk's reader holds the same rule. A record repeated in a response
+counts once, because `RecordSet::new` now holds each record of a set once (RFC 2181 section 5).
+
+The list compiled into the build is `ROOT_HINTS`. It holds the 26 addresses of the file
+published on 2026-09-24, one of each family for each of the thirteen servers. A test holds the
+count and the families. It also holds that no address is there twice, and that the walk sends to
+every one of them.
+
 ### Missing addresses
 
 A name with no address in the response is resolved on its own. It uses the same nested
@@ -314,11 +331,11 @@ log line naming the addresses tried.
 
 ## Tasks
 
-- [ ] The built-in hint list, from the published file, with a comment naming the source and
+- [x] The built-in hint list, from the published file, with a comment naming the source and
       the date it was taken, and a test that holds the count.
 - [ ] `root_hints` in `server.toml`: a list of addresses, the built-in list as the default,
       an empty list refused, and a row in `manual/configuration.md`.
-- [ ] `primed`, the acceptance function. The question is the root, NS and IN. The response
+- [x] `primed`, the acceptance function. The question is the root, NS and IN. The response
       code is NOERROR and AA is set. An NS set is in the answer and the authority section is
       empty. Addresses are kept only for the names that NS set holds.
 - [ ] `Priming::root`, which answers from the store where it holds a usable set and primes
@@ -340,7 +357,7 @@ log line naming the addresses tried.
       its address set stored in the answer cache at the `Answer` rank.
 - [ ] The NS set stored at `Source::Answer` and in the answer cache, and the addresses at
       `Source::Additional`, which is the rank RFC 2181 section 5.4.1 gives them.
-- [ ] The NS set held to the root as its owner and to class IN, and the addresses to class
+- [x] The NS set held to the root as its owner and to class IN, and the addresses to class
       IN, so an echoed question is not the only thing tested.
 - [ ] The refresh inside the last tenth of the lifetime, sent to the addresses in the
       store, falling back to the hints where those fail. It is single-flight, it answers

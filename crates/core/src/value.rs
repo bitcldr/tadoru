@@ -38,6 +38,11 @@ impl RecordSet {
     /// what set they belong to. RFC 2181 section 5.2 says a receiver reduces a
     /// set with mixed TTLs to the smallest of them, and that is done here so no
     /// caller has to remember it.
+    ///
+    /// A record that repeats one already in the list is dropped, and the first
+    /// copy keeps its place. RFC 2181 section 5 has a set hold each record
+    /// once, and a sender that repeats one would otherwise inflate every count
+    /// a set is held to.
     pub fn new(records: Vec<Record<'static>>) -> Option<Self> {
         let first = records.first()?;
         let name = first.name.clone();
@@ -52,12 +57,18 @@ impl RecordSet {
             ttl = ttl.min(record.ttl);
         }
 
+        let mut rdata: Vec<RData<'static>> = Vec::with_capacity(records.len());
+        for record in records {
+            if !rdata.contains(&record.rdata) {
+                rdata.push(record.rdata);
+            }
+        }
         Some(Self {
             name,
             class,
             rtype,
             ttl,
-            rdata: records.into_iter().map(|record| record.rdata).collect(),
+            rdata,
         })
     }
 
@@ -270,6 +281,14 @@ mod tests {
     fn mixed_ttls_become_the_smallest() {
         let set = RecordSet::new(vec![address(1, 300), address(2, 60), address(3, 900)]).unwrap();
         assert_eq!(set.ttl().seconds(), 60);
+    }
+
+    /// RFC 2181 section 5: a set holds each record once.
+    #[test]
+    fn a_repeated_record_is_held_once() {
+        let set = RecordSet::new(vec![address(1, 300), address(2, 300), address(1, 60)]).unwrap();
+        assert_eq!(set.count(), 2);
+        assert_eq!(set.ttl().seconds(), 60, "the repeat still lowers the TTL");
     }
 
     #[test]
