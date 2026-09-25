@@ -346,6 +346,18 @@ The refresh is not a background timer. A timer wakes a server that nobody is usi
 the set is only interesting to a query. So the refresh rides on the next query. A server with
 no traffic primes again once traffic returns.
 
+What was built runs the refresh in a task of its own, with a walk of its own. Its deadline is 30
+seconds, because nobody waits for it and a few dead stored addresses cost a timeout each before
+the hints. Review found the first deadline of 4 seconds spent before any hint was asked. A
+response whose NS set is already dead, such as one with a lifetime of zero, is refused. Merged, it
+changes nothing, and the refresh then reported the old set as a new one. Every failed refresh
+logs a warning and counts as a priming failure, but only a cold priming starts the cooldown. The caller already holds the live set,
+so none of its budget goes to the refresh. The refresh takes the same single-flight slot as a cold
+priming. A caller that finds the slot taken does not start a second one. A cold caller that
+arrives after the set died waits for the refresh like any waiter. Only a query that reads the root
+starts a refresh. A name in a zone the store already knows goes to that zone's servers and never
+reads the root.
+
 ### What an operator sees
 
 One log line per priming, at info level, with the address asked, the number of names that
@@ -390,7 +402,7 @@ log line naming the addresses tried.
       cache, and a client's question for it is walked and cached like any other.
 - [x] The NS set held to the root as its owner and to class IN, and the addresses to class
       IN, so an echoed question is not the only thing tested.
-- [ ] The refresh inside the last tenth of the lifetime, sent to the addresses in the
+- [x] The refresh inside the last tenth of the lifetime, sent to the addresses in the
       store, falling back to the hints where those fail. It is single-flight, it answers
       from the live set at once, and a failed refresh leaves that set alone.
 - [x] The log line and the two counters.
