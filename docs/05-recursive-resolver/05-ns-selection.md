@@ -432,6 +432,35 @@ shortened. A useful reply from the zone starts the count again, and so does a ne
 store's own bound holds the marks, because each one is part of an entry. The entry for a query
 has no backoff yet, so RFC 9520 stays `partial` in the index.
 
+The hedge is `Iteration::race`, and it runs on the first exchange that `ask` sends to a zone.
+The lead address must have a sample, and the walk must have room for two exchanges, which
+`Walk::permits` checks before the first send. The second address is the next one in the order.
+Where the lead takes three times its average, the second goes out, and
+`dns_hedged_queries_total` counts it. Both futures run in the one task that owns the walk, under
+one `select!`, so nothing shares a mutable borrow.
+
+The first useful reply wins, by the reader's own rules without the side effects of `judge`.
+Where neither is useful, the lead's reply is the one read. The winner goes through the rest of
+`ask` as any reply does, so its samples, lame marks and refusals are the ordinary ones.
+
+The loser is not waited for, which differs from the design. The walk returns with the winner,
+and a future that outlived the call has nothing to report to. So a loser that already replied is
+measured by its reply, and one still waiting is dropped. A dropped loser is charged four queries,
+the most one exchange sends, because it can have sent a datagram and a stream that nobody
+counted. A lead dropped
+that way gets the time it waited as a sample, because its reply is at least that late. A second
+address dropped that way gets no sample, because it was only just asked, and a short wait makes
+it look fast.
+
+The loop meets the loser's address later in the order and books it there rather than asking it
+again. A loser that replied counts against the refused-reply bound and says the zone is not
+silent. One that replied in another case is the server to escalate. A loser that stayed
+silent is a server asked, so a zone where both halves stay silent is marked as failing. Where the
+loser found the socket budget full and the lead said nothing useful, the walk ends with that
+limit rather than the zone's failure. The budget is asked for two exchanges again at the send,
+because a lookup before it can spend the room. The second address is never the lead's own.
+Review found each of these.
+
 So RFC 4697 is `partial` in the index. The choice of section 2.11.1 and the lame table of section
 2.2.1 landed. The throttle that sections 2.4.1 and 2.5.1 ask for did not.
 
@@ -469,16 +498,15 @@ So RFC 4697 is `partial` in the index. The choice of section 2.11.1 and the lame
 - [x] Three resolutions of nothing but timeouts putting an address in a cooldown for a minute,
       skipped rather than sunk, with one probe at the end of it and a reply clearing everything.
       Where every address of a delegation is in a cooldown, one is probed rather than all.
-- [ ] The hedge: a second address asked where the wait passes three times the first address's
+- [x] The hedge: a second address asked where the wait passes three times the first address's
       own average, and never without a sample. A permit is taken from the `Walk` before each
       send, both by the one task that owns it. The first useful reply wins, the loser is read for
       its sample alone, and its future is dropped at the resolution's deadline.
-- [ ] `lame_interval_minutes` and `hedge` in `server.toml`, with a floor of thirty on the
-      first, and rows in `manual/configuration.md`. `lame_interval_minutes` landed, with a
-      ceiling of a day. `hedge` comes with the hedge.
-- [ ] The three counters, and the lame answer in `manual/troubleshooting.md`. The lame
-      counters, the throttle counter and the troubleshooting entry landed. The hedge counter
-      comes with the hedge.
+- [x] `lame_interval_minutes` and `hedge` in `server.toml`, with a floor of thirty on the
+      first, and rows in `manual/configuration.md`. `lame_interval_minutes` has a ceiling of a
+      day.
+- [x] The three counters, and the lame answer in `manual/troubleshooting.md`. A fourth counts
+      the zones whose every server was lame.
 - [x] `docs/00-project/03-rfc-index.md`: rows for RFC 4697 and RFC 4074. Both landed with this
       file, and the task stayed unticked. Found by review.
 - [x] `docs/00-project/03-rfc-index.md`: RFC 9520 credited for the part this file delivers. Its

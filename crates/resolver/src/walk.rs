@@ -123,7 +123,14 @@ impl Walk {
     /// finishes three past its bound. The walk stops with a query or two unspent instead. Review
     /// found the overshoot.
     pub fn permit(&self) -> Result<(), Bound> {
-        match self.spent.queries + Exchange::MOST_QUERIES <= self.limits.queries {
+        self.permits(1)
+    }
+
+    /// Permission to have `exchanges` in flight at once, taken before the first is sent. A hedge
+    /// takes two, so the second send cannot pass the bound the first left room for.
+    pub fn permits(&self, exchanges: u32) -> Result<(), Bound> {
+        let reserved = Exchange::MOST_QUERIES.saturating_mul(exchanges);
+        match self.spent.queries.saturating_add(reserved) <= self.limits.queries {
             true => Ok(()),
             false => Err(Bound::Queries),
         }
