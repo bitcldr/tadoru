@@ -201,7 +201,7 @@ pub struct Minimiser {
 impl Minimiser {
     /// The next outbound name, or `None` where the walk has reached the effective
     /// name and the real question goes out.
-    pub fn next(&self, ancestor: &Name<'_>, effective: &Name<'_>, step: u8)
+    pub fn next(&self, ancestor: &Name<'_>, name: &Name<'_>, sent: u8)
         -> Option<Name<'static>>;
 }
 ```
@@ -209,6 +209,13 @@ impl Minimiser {
 `next` is a pure function of the ancestor, the target and the step number. So the schedule
 is a unit test over label counts rather than something that has to be watched in a live
 walk.
+
+What was built takes no question type. The one rule that needed it is the DS rule, and the walk
+already holds it: the store answers a DS question from the parent, so the walk's ancestor is
+already one label short. The name one label short is still asked about on the way, and its
+referral takes the real question to the parent. The first version also stopped the shortening
+there, and then the zone above the parent heard the whole name. Review found it. The tenth step
+is always the real question, because RFC 9156 counts it among the ten.
 
 The schedule follows section 2.3. The first `one_label_steps` steps add one label each. The
 labels that are left are spread over the steps that remain, and the remainder goes to the
@@ -331,13 +338,13 @@ That pair is what an operator reports to whoever runs that zone.
 
 - [ ] `Names`, with the client, effective and outbound names in one place, and every rule of
       feature 01 reading the effective one.
-- [ ] `Minimiser::next`: the schedule of section 2.3, with `max_steps` at 10 and
+- [x] `Minimiser::next`: the schedule of section 2.3, with `max_steps` at 10 and
       `one_label_steps` at 4.
-- [ ] The leftover labels spread over the steps that remain, with the remainder on the last
+- [x] The leftover labels spread over the steps that remain, with the remainder on the last
       ones, so 18 labels give 1, 1, 1, 1, 2, 2, 2, 2, 3, 3.
-- [ ] A step that never ends on a label starting with `_`, so a run of them goes out with
+- [x] A step that never ends on a label starting with `_`, so a run of them goes out with
       the label below.
-- [ ] A fixed type for every minimised query, A by default, chosen without reading the
+- [x] A fixed type for every minimised query, A by default, chosen without reading the
       client's question.
 - [ ] The cache read at each child with the original type, which is step 5, so a cached
       denial answers without a query.
