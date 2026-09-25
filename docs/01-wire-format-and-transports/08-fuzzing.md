@@ -57,10 +57,11 @@ poisons whatever caches the value downstream.
 | `read_line`     | One line of a blocklist, in each of the formats the reader knows: a rule or a refusal, and never a panic                                                        | done           |
 | `artifact_decode` | A compiled artifact's bytes: the decoder either gives a revision or refuses, and a checksum mismatch never reads past the buffer                              | done           |
 | `zone_read`     | `Zone::read` on arbitrary text, with the apex chosen by the first byte. The lookup is then held record by record to what the zone holds, rather than to a second lookup | done           |
+| `step_read`     | `Step::read` on a reply, with the kind of query and the zone asked chosen by the first byte. A referral goes strictly deeper with in-bailiwick glue alone. Every other outcome holds records inside the zone asked, and the alias count stays inside the bound | done |
 
 The targets live with the crate they fuzz: `crates/dns-proto/fuzz/` for the first
-six, then `crates/pipeline/fuzz/`, `crates/blocklist/fuzz/` and
-`crates/zone/fuzz/`. Each is its own cargo workspace. They are split because the
+six, then `crates/pipeline/fuzz/`, `crates/blocklist/fuzz/`, `crates/zone/fuzz/` and
+`crates/resolver/fuzz/`. Each is its own cargo workspace. They are split because the
 crate map forbids `dns-proto` from depending on `pipeline`, and a fuzz crate that
 reached across would invert that.
 
