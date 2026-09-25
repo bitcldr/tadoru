@@ -112,8 +112,11 @@ The SOA is what gives the lifetime, so a denial that arrives without one answers
 client and is not cached (RFC 2308 section 5). That is a server sending less than the
 document asks for, and the answer is still true.
 
-**Then a referral.** NS records in the authority section, no SOA, and AA clear. The owner
-of those NS records is the apex of the child zone.
+**Then a referral.** NS records in the authority section, no SOA, and nothing of the type
+asked for. The owner of those NS records is the apex of the child zone. The AA bit does not
+decide it. A referral has AA clear, but a server that sets AA on one is common enough to meet.
+RFC 2308 section 2.2 reads an NS set with no SOA as a referral either way. Reading such a
+reply as NODATA denies a name that exists. Review found the first reader doing that.
 
 **Anything left says nothing.** A failure code, an empty message, a reply to another
 question, or a referral that breaks a rule below. The walk asks the next server.
@@ -228,7 +231,8 @@ no name below it exists either. So the walk stops rather than trying a longer na
 the cache can answer a longer name from that denial.
 
 Two limits come with it. The denial has to arrive with AA set from a server of the zone
-that holds the name, because only that zone can say it. And it reaches down only as far as
+that holds the name, because only that zone can say it. The reach starts at the denied name,
+and not at the apex of the zone that said it. And it reaches down only as far as
 the next zone cut or DNAME the walk knows about. Below a cut a different zone answers, and
 the parent never spoke for it.
 
@@ -260,48 +264,105 @@ changes with this work: it stops being only a forwarder.
 
 Five new files, each with one job.
 
-`step.rs` holds the reader, which is the part with no IO in it. It takes a reply, the name
-and type that went out, the zone just asked, and which of the two kinds of query it was. It
-says what the reply is:
+`step.rs` holds the reader, which is the part with no IO in it. It takes a reply, what went
+out, and the moment the reply arrived. What went out is one value, because it is four facts: the
+name, the type, the zone just asked, and which of the two kinds of query it was. It says what
+the reply is:
 
 ```rust
-enum Step {
-    /// A server answered for the name, with AA set.
-    Answered,
+pub struct Asked<'a> {
+    /// The name that went out, which is the outbound name for a shortened query.
+    pub name: &'a Name<'a>,
+    pub qtype: RecordType,
+    /// The apex of the zone whose server was asked.
+    pub zone: &'a Name<'a>,
+    pub query: Query,
+}
+
+pub enum Query { Whole, Shortened }
+
+pub enum Step {
+    /// A server answered for the name, with AA set. The aliases this reply led
+    /// through come first, then the records of the type asked for.
+    Answered { records: Vec<Record<'static>> },
     /// A zone further down, with the glue that survived the rules.
     Referred(Delegation),
     /// Follow this name and start again, keeping the records collected so far.
     Restart { effective: Name<'static>, records: Vec<Record<'static>> },
-    /// The name does not exist, or holds nothing of this type.
-    Denied(Denial),
+    /// The name does not exist, or holds nothing of this type. The aliases that
+    /// led to it stay, because a chain can end in a denial inside one reply.
+    Denied { denial: Denial, records: Vec<Record<'static>> },
     /// The reply says the walk can stop shortening the name and ask the real
-    /// question. Only a shortened query gets this, and a DNAME is not one of them:
-    /// it rewrites the client's name too (`03-qname-minimization.md`).
-    StopShortening,
+    /// question. Only a shortened query gets this (`03-qname-minimization.md`),
+    /// and it carries what the reply said, which the walk stores.
+    StopShortening(Intermediate),
     /// This server said nothing about the name. Ask the next one.
     Useless(Useless),
 }
 
-struct Denial {
-    /// The name the denial is about, which is the name that went out rather than
-    /// the client's. For a shortened query that is the outbound name
-    /// (`03-qname-minimization.md`). The apex is the zone that said it.
-    name: Name<'static>,
-    apex: Name<'static>,
-    kind: DenialKind,
+pub struct Denial {
+    /// The name the denial is about, which is the end of the chain this reply led
+    /// through. For a shortened query that is the outbound name. The reach of an
+    /// NXDOMAIN starts here.
+    pub name: Name<'static>,
+    pub kind: DenialKind,
     /// `None` where the server sent no SOA. Then the client gets the answer and
-    /// the cache gets nothing, because the lifetime comes from that record
-    /// (RFC 2308 section 5).
-    soa: Option<RecordSet>,
+    /// the cache gets nothing (RFC 2308 section 5).
+    pub soa: Option<RecordSet>,
 }
 
-enum DenialKind {
-    /// No name below this one exists either (RFC 8020).
-    NoName,
-    /// The name exists and holds nothing of this type.
-    NoData,
+pub enum DenialKind { NoName, NoData }
+
+/// What a reply to a shortened query said about the outbound name.
+pub enum Intermediate {
+    /// An alias of it, or records of the fixed type.
+    Records(Vec<Record<'static>>),
+    /// It holds nothing of the fixed type, which is no reason to stop the walk.
+    NoData(Denial),
 }
 ```
+
+Five things changed from the plan while this was built. `Answered` and `Denied` carry the
+records the reply adds to the client's answer. An alias inside one reply is part of that
+answer, and the plan left nowhere to put it. `now` is an argument, because a referral's
+sets die on their own clocks and the reader has no clock of its own. And the reader tests the
+question section again. The reader is the one place every reply passes, and a fuzz target
+feeds it messages no exchange checked.
+
+`Denial` lost its `apex`. The zone that said a denial is the owner of its SOA, and without an
+SOA nothing in the reply names it. The plan filled that gap with the zone asked. That is where the walk sent the question,
+rather than the zone that answered, and one server can hold a zone below it. The reach of RFC 8020 starts at the denied name in any case. Review found both.
+
+`StopShortening` carries what the reply said about the outbound name, because
+`03-qname-minimization.md` stores it. A NODATA at a shortened name is one of those replies
+rather than a denial. It proves the zone asked holds that name, so there is no cut there. RFC 9156 section 3 has
+the walk ask the real question next. Read as a denial, it ended the
+walk with an answer about a name the client never asked about. Review found that as well.
+
+The AA bit splits the reader in two before anything else. An alias, an answer and a denial count only with AA set. So a CNAME in the answer section
+of a referral sends the walk nowhere.
+A referral is read on both sides. With AA set, an NS set and no SOA is a referral. With an SOA beside it, the same NS set is
+part of a NODATA (RFC 2308 section 2.2).
+
+An NXDOMAIN beside a record at the denied name contradicts itself and says nothing. A record of any type counts, an alias included. So does an SOA or an NS set owned by that
+name in the authority section. An alias that a question for the alias did not follow counts as well. The server did not
+follow it either (RFC 1034 section 4.3.2 step 3a). Review found
+each of these on its own round. A response code other than NOERROR and
+NXDOMAIN says nothing, whatever the sections hold.
+
+A chain of aliases inside one reply is followed while each target is inside the zone asked.
+It stops at 12 aliases, which is the walk's own bound on alias restarts. The walk counts the
+aliases the reader collects against that bound. Two aliases of one name with two targets,
+or a chain that comes back to a name, is `Useless::BrokenChain` rather than a guess.
+
+A DNAME is read in one case only, until the DNAME task below lands. Where the server sent the
+synthesized CNAME, the walk follows that alias and the DNAME changes nothing. Where it sent a
+bare DNAME over the name, the reader answers `Useless::Rewritten`. Reading that reply as a
+NODATA denies a name that exists, and asking another server is the safe reading.
+
+A name server whose own name is an alias is dropped where the reply itself shows the alias.
+The rest of that rule belongs to the address lookup below, because that lookup is where the
+alias turns up otherwise.
 
 `Useless` names the reason, because an operator reading a log line needs to know whether a
 server sent a sideways referral or failed to answer. `Step::read` takes borrowed data and
@@ -314,7 +375,11 @@ asking whether a zone cut is there. So an alias or a positive answer at that sho
 means "stop shortening" rather than "restart" or "done". A reader that read the two alike
 restarts the walk at an alias belonging to a name the client never asked about.
 
-`delegation.rs` holds what the walk learns about the namespace:
+`delegation.rs` holds what the walk learns about the namespace. Its constructor is crate-private, and it answers `None` for parts that do not describe one
+delegation. Three shapes are refused. An NS set owned by another name than the apex is one. An address set for a server the NS set does not name is another. A set of a class other than
+IN is the third. The
+reader and the store are the two callers, and a shape the reader refuses cannot be built
+another way. Review found the first constructor taking any three parts.
 
 ```rust
 pub struct Delegation {
@@ -612,21 +677,23 @@ apex, one for the NS set, and one per glue set that survives the rules.
       an EDNS retry and a TCP retry happen inside it. The forwarding path keeps its
       behavior on top of it. `Recursion` and `Sending` carry the caller's choice, and the count
       charges an attempt rather than a packet.
-- [ ] `step.rs` with `Step::read`, in the order the Spec section gives: alias, answer,
+- [x] `step.rs` with `Step::read`, in the order the Spec section gives: alias, answer,
       denial, referral, useless. Every outcome carries what the caller needs. `Denied` holds
       the name, the kind, the zone that said it, and the SOA where there is one.
-- [ ] The alias rules: AA required, a CNAME or ANY question answered rather than followed,
+- [x] The alias rules: AA required, a CNAME or ANY question answered rather than followed,
       and records for the new name taken from the same message only where the answering
       zone covers it.
-- [ ] The referral rules in that reader. One NS set at one owner. Class IN on every record
+- [x] The referral rules in that reader. One NS set at one owner. Class IN on every record
       read, with the OPT record read as EDNS rather than as data. A strict subdomain of the
       zone asked. An ancestor of the effective name. Glue kept only for a named server at
       or below the child apex.
-- [ ] A missing in-domain address left as one unusable name server rather than a failure.
-      A name server whose own name is an alias is dropped (RFC 2181 section 10.3).
+- [x] A missing in-domain address left as one unusable name server rather than a failure.
+      A name server whose own name is an alias is dropped (RFC 2181 section 10.3), where the
+      reply itself shows the alias. The address lookup below carries the rest of the rule.
 - [ ] The reach of a denial: AA required, and a stop at the next known cut or DNAME.
-      RFC 8020 then denies no name a child zone answers.
-- [ ] `delegation.rs` with `Delegation`, `Source` and `Signer`. `Signer::Unknown` is the
+      RFC 8020 then denies no name a child zone answers. The reader holds the AA half, and
+      the stop needs the store.
+- [x] `delegation.rs` with `Delegation`, `Source` and `Signer`. `Signer::Unknown` is the
       only value this phase produces, and the type holds room for the other two (ADR-009).
 - [ ] `delegations.rs` with the bounded store, its byte budget and its per-entry counts.
       `closest` takes the question type, so a DS question starts at the parent.
@@ -646,9 +713,12 @@ apex, one for the NS set, and one per glue set that survives the rules.
 - [ ] Alias restarts that keep the records already collected, for CNAME and DNAME together
       on one count.
 - [ ] DNAME rewriting: strictly below the owner, YXDOMAIN where the result passes 255
-      octets, and the synthesized CNAME kept in the answer.
+      octets, and the synthesized CNAME kept in the answer. It replaces
+      `Useless::Rewritten` in the reader with a restart, and it keeps the DNAME record beside
+      the synthesized CNAME, which the reader drops today.
 - [ ] Address lookups for a name server outside the child zone, with the cycle set and the
-      shared query count.
+      shared query count. A lookup that meets an alias drops that server (RFC 2181 section
+      10.3), which is the half of that rule the reader cannot see.
 - [ ] The four ranks on every set in the store, and the rule that a lower rank never
       replaces a higher one. It holds for an NS set and for a name server's addresses. The
       two authority-section ranks are apart, so a referral cannot overwrite the copy a zone
@@ -689,6 +759,8 @@ test wrote:
   the child apex below the zone asked.
 - **NODATA is not a referral.** NOERROR with AA, an empty answer, a SOA in the authority
   section, and no NS records read as a delegation.
+- **An NS set with no SOA is a referral with AA set as well.** The same reply read as NODATA
+  denies a name that exists (RFC 2308 section 2.2).
 - **A denial with no SOA answers and does not cache.** The outcome carries no lifetime, so
   nothing is stored and the client still gets the truth.
 - **A CNAME question is answered rather than followed**, and so is an ANY question.
