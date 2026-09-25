@@ -32,6 +32,7 @@ jobs:
           - { crate: blocklist, target: read_line }
           - { crate: blocklist, target: artifact_decode }
           - { crate: zone, target: zone_read }
+          - { crate: resolver, target: step_read }
     steps:
       - uses: actions/checkout@v4
 
