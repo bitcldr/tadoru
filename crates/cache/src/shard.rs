@@ -287,6 +287,10 @@ impl Shard {
         self.names.get(key)?.entry.get(rtype, now, tick)
     }
 
+    pub(crate) fn denial(&self, key: &CacheKey, now: Instant, tick: u64) -> Option<&Cached> {
+        self.names.get(key)?.entry.denial(now, tick)
+    }
+
     pub(crate) fn times_asked(&self, hash: u64) -> u8 {
         self.asked.estimate(hash)
     }

@@ -664,6 +664,24 @@ cannot mark the servers the new one names, and a new NS set clears the mark. The
 again after its old copy died keeps it. When the NS set dies before the mark does, the walk still asks
 the parent once. Review found each of these.
 
+`assemble_reaching` holds the reach of a denial (RFC 8020). It does the lookup `assemble` does.
+Where the alias chain ends at a name the cache misses, it climbs from that name toward the root.
+The first ancestor the cache holds a denial for gives the answer, NXDOMAIN, with the chain that
+led there. The climb stops at a cut the store knows, and at a DNAME the cache holds. The cut is
+tested at each name before anything the cache says there. The denial is read through
+`Cache::denial`, because a cached failure of one type can stand beside a denial of the name.
+`Cache::get` answers with the failure. Review found three defects here. The climb started at the
+name asked rather than at the end of the chain. The cut was tested after the denial at the same
+name. And a failure hid the denial.
+
+The AA half of the rule is the reader's, which stores no NXDOMAIN without AA. A forwarded NXDOMAIN
+carries no such proof, so only the recursive mode reads it. `Delegations::is_cut` answers for a
+cut whose servers' records died as well, because the zone was delegated there whatever its
+servers' lifetimes are. A cut the store evicted no longer stops the reach. That matters only
+below a parent that denied a name it delegated. Keeping every cut ever seen is a second table
+with no bound. A query with the DO bit never reads the cache, so no answer from here lacks a proof
+a validating client asked for.
+
 A restart at a name the chain already passed through is a loop across two zones. The walk ends
 it at once. The alias bound ends it as well, but only after twelve more rounds of queries.
 
@@ -881,7 +899,8 @@ apex, one for the NS set, and one per glue set that survives the rules.
       reply itself shows the alias. The address lookup below carries the rest of the rule.
 - [ ] The reach of a denial: AA required, and a stop at the next known cut or DNAME.
       RFC 8020 then denies no name a child zone answers. The reader holds the AA half, and
-      the stop needs the store.
+      `assemble_reaching` holds the stop, reading the store for cuts. Nothing calls it until
+      the `resolution` setting below wires the recursive mode into the pipeline.
 - [x] `delegation.rs` with `Delegation`, `Source` and `Signer`. `Signer::Unknown` is the only value this phase produces, and the type holds room for the other two (ADR-009).
 - [x] `delegations.rs` with the bounded store, its byte budget and its per-entry counts.
       `closest` takes the question type, so a DS question starts at the parent.
@@ -924,7 +943,9 @@ apex, one for the NS set, and one per glue set that survives the rules.
       beside a non-empty `forwarders` is refused. Its row goes in
       `manual/configuration.md`. The delegation store's byte budget becomes a setting in the
       same change, with a row of its own, because `Delegations::DEFAULT_BYTES` is a constant
-      today.
+      today. The recursive mode reads the cache through `assemble_reaching`. It passes `failure_ttl`
+      to `Iteration::with_failure`. And it puts the mode in the cache generation's key, so a
+      forwarded NXDOMAIN is never reached through.
 - [ ] `forwards_anything` renamed, and the RA bit set in the recursive mode through it.
 - [ ] The crate description in `crates/resolver/Cargo.toml` rewritten, because the crate
       stops being only a forwarder.

@@ -12,7 +12,9 @@ use std::time::Instant;
 
 use ariadne_core::{CacheKey, Generation, Value};
 use cache::Cache;
-use dns_proto::{Question, RData, Rcode, Record, RecordType, Ttl};
+use dns_proto::{Name, Question, RData, Rcode, Record, RecordType, Ttl};
+
+use crate::delegations::Delegations;
 
 /// The longest alias chain the cache will follow.
 ///
@@ -62,6 +64,32 @@ pub fn assemble(
     cache: &Cache,
     question: &Question<'_>,
     generation: Generation,
+    now: Instant,
+) -> Option<CachedAnswer> {
+    lookup(cache, question, generation, None, now)
+}
+
+/// The same, and where the chain ends at a name the cache misses, a denial of a name above it that
+/// reaches that far (RFC 8020).
+///
+/// The recursive mode's lookup. The climb starts at the end of the alias chain, because that is the
+/// name that went unanswered, and the aliases that led there stay in the answer. See
+/// [`denial_above`] for the limits.
+pub fn assemble_reaching(
+    cache: &Cache,
+    question: &Question<'_>,
+    generation: Generation,
+    delegations: &Delegations,
+    now: Instant,
+) -> Option<CachedAnswer> {
+    lookup(cache, question, generation, Some(delegations), now)
+}
+
+fn lookup(
+    cache: &Cache,
+    question: &Question<'_>,
+    generation: Generation,
+    reach: Option<&Delegations>,
     now: Instant,
 ) -> Option<CachedAnswer> {
     let mut records: Vec<Record<'static>> = Vec::new();
@@ -123,7 +151,18 @@ pub fn assemble(
         // Otherwise an alias may carry the question onward. A query **for** an
         // alias was answered above, so anything found here is a link rather
         // than the answer.
-        let alias = cache.get(&key, RecordType::CNAME, now)?;
+        let Some(alias) = cache.get(&key, RecordType::CNAME, now) else {
+            // Nothing at the end of the chain. In the recursive mode, a denial above it can still
+            // answer, and the chain that led here goes with it. Found by review: the first version
+            // climbed from the name asked rather than from the end of the chain.
+            let delegations = reach?;
+            let soa = denial_above(cache, &wanted, question, generation, delegations, now)?;
+            return Some(CachedAnswer {
+                rcode: Rcode::NXDOMAIN,
+                records,
+                authorities: vec![soa],
+            });
+        };
         // One alias or none. A name with two of them is a reply the DNS does
         // not allow, and following one of two would answer half a question.
         let links = alias
@@ -147,6 +186,61 @@ pub fn assemble(
     }
 
     None
+}
+
+/// The SOA of a denial of a name above `name`, where the denial reaches that far.
+///
+/// RFC 8020 says an NXDOMAIN for a name means no name below it exists either. So a walk that was
+/// told `foo.example` does not exist can answer `a.b.foo.example` from that denial rather than
+/// asking.
+///
+/// Two limits come with it, from `05-recursive-resolver/01-iterative-resolution.md`. The denial has
+/// to come from the zone that holds the name, with AA set, which is every NXDOMAIN the walk stores:
+/// the reader takes none without AA. A forwarded one carries no such proof, so only the recursive
+/// mode reads this. And the reach stops at the next cut the store knows, and at a DNAME the cache
+/// holds. Below a cut a different zone answers, and the parent never spoke for it. Below a DNAME
+/// the name is rewritten rather than denied.
+///
+/// The cut is tested at each name before anything the cache says there, the name itself included,
+/// because a zone's apex exists whatever its parent says. Found by review. The denial is read on
+/// its own through [`Cache::denial`], because a cached failure of one type can stand beside it and
+/// [`Cache::get`] answers with the failure. Found by review as well.
+///
+/// A cut the store evicted no longer stops the reach. That matters only below a parent that denied
+/// a name it delegated, and keeping every cut the store ever saw is a second table with no bound.
+/// A query with the DO bit never reads the cache, so no answer from here lacks a proof a validating
+/// client asked for.
+fn denial_above(
+    cache: &Cache,
+    name: &Name<'_>,
+    question: &Question<'_>,
+    generation: Generation,
+    delegations: &Delegations,
+    now: Instant,
+) -> Option<Record<'static>> {
+    if delegations.is_cut(name) {
+        return None;
+    }
+    let mut at: Name<'static> = name.parent()?.into_owned();
+    loop {
+        if delegations.is_cut(&at) {
+            return None;
+        }
+        let key = CacheKey::new(at.clone(), question.qclass, generation);
+        if cache
+            .get(&key, RecordType::DNAME, now)
+            .is_some_and(|hit| hit.set().is_some())
+        {
+            return None;
+        }
+        if let Some(hit) = cache.denial(&key, now)
+            && let Value::NameDoesNotExist(denial) = hit.value
+        {
+            return Some(with_ttl(denial.soa, hit.ttl));
+        }
+        let up = at.parent()?.into_owned();
+        at = up;
+    }
 }
 
 /// The same record, with the time to live a client must be told.
@@ -636,5 +730,216 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    mod reach {
+        use super::*;
+        use crate::delegation::{Delegation, Known, Source};
+
+        fn text(name: &str) -> Name<'static> {
+            Name::from_text(name).unwrap()
+        }
+
+        fn deny_text(cache: &Cache, name: &str, now: Instant) {
+            let wire = {
+                let mut wire = Vec::new();
+                text(name).write(&mut wire);
+                wire
+            };
+            deny(cache, &wire, None, 300, now);
+        }
+
+        fn asking(name: &str) -> Question<'static> {
+            Question {
+                name: text(name),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            }
+        }
+
+        /// A store that knows a cut at `apex`.
+        fn cut_at(apex: &str, now: Instant) -> Delegations {
+            let store = Delegations::default();
+            let server = format!("ns.{apex}");
+            let ns = Record::new(
+                text(apex),
+                Class::IN,
+                Ttl::new(3600).unwrap(),
+                RData::Ns(text(&server)),
+            );
+            let glue = Record::new(
+                text(&server),
+                Class::IN,
+                Ttl::new(3600).unwrap(),
+                RData::A(Ipv4Addr::new(192, 0, 2, 53)),
+            );
+            let later = now + Duration::from_secs(3600);
+            let delegation = Delegation::new(
+                text(apex),
+                Known::new(RecordSet::new(vec![ns]).unwrap(), later, Source::Parent),
+                vec![Known::new(
+                    RecordSet::new(vec![glue]).unwrap(),
+                    later,
+                    Source::Additional,
+                )],
+            )
+            .unwrap();
+            let parent = text(apex).parent().unwrap().into_owned();
+            assert!(store.insert(delegation, &parent, now));
+            store
+        }
+
+        /// NXDOMAIN for a name answers every name below it (RFC 8020), with the SOA that said so.
+        #[test]
+        fn a_denial_answers_a_longer_name() {
+            let (cache, now) = (cache(), Instant::now());
+            deny_text(&cache, "foo.example.com", now);
+
+            let answer = assemble_reaching(
+                &cache,
+                &asking("a.b.foo.example.com"),
+                Generation::INITIAL,
+                &Delegations::default(),
+                now,
+            )
+            .expect("the denial reaches below");
+
+            assert_eq!(answer.rcode, Rcode::NXDOMAIN);
+            assert_eq!(answer.authorities.len(), 1);
+            assert!(answer.records.is_empty());
+        }
+
+        /// A cut the store knows below the denied name stops the reach, because a different zone
+        /// answers there. A cut at the name asked stops it too.
+        #[test]
+        fn a_known_cut_stops_the_reach() {
+            let (cache, now) = (cache(), Instant::now());
+            deny_text(&cache, "foo.example.com", now);
+
+            let below = cut_at("b.foo.example.com", now);
+            let question = asking("a.b.foo.example.com");
+            assert_eq!(
+                assemble_reaching(&cache, &question, Generation::INITIAL, &below, now),
+                None
+            );
+
+            let at = cut_at("a.b.foo.example.com", now);
+            assert_eq!(
+                assemble_reaching(&cache, &question, Generation::INITIAL, &at, now),
+                None
+            );
+        }
+
+        /// A DNAME the cache holds between the two names stops the reach, because the name below
+        /// it is rewritten rather than denied.
+        #[test]
+        fn a_dname_stops_the_reach() {
+            let (cache, now) = (cache(), Instant::now());
+            deny_text(&cache, "foo.example.com", now);
+            let mut wire = Vec::new();
+            text("example.net").write(&mut wire);
+            let dname = Record::new(
+                text("b.foo.example.com"),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Unknown(
+                    dns_proto::UnknownRdata::new(RecordType::DNAME, &wire)
+                        .unwrap()
+                        .into_owned(),
+                ),
+            );
+            store(&cache, dname, now);
+
+            let question = asking("a.b.foo.example.com");
+            let store = Delegations::default();
+            assert_eq!(
+                assemble_reaching(&cache, &question, Generation::INITIAL, &store, now),
+                None
+            );
+        }
+
+        /// The climb starts at the end of the alias chain, and the alias stays in the answer.
+        /// Found by review.
+        #[test]
+        fn the_reach_starts_at_the_end_of_the_chain() {
+            let (cache, now) = (cache(), Instant::now());
+            let link = Record::new(
+                text("www.example.com"),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Cname(text("gone.missing.other")),
+            );
+            store(&cache, link.clone(), now);
+            deny_text(&cache, "missing.other", now);
+
+            let answer = assemble_reaching(
+                &cache,
+                &asking("www.example.com"),
+                Generation::INITIAL,
+                &Delegations::default(),
+                now,
+            )
+            .expect("the denial reaches the end of the chain");
+
+            assert_eq!(answer.rcode, Rcode::NXDOMAIN);
+            assert_eq!(answer.records, vec![link]);
+        }
+
+        /// A cached failure of one type beside a denial of the name does not hide the denial.
+        /// Found by review.
+        #[test]
+        fn a_failure_beside_a_denial_does_not_hide_it() {
+            let (cache, now) = (cache(), Instant::now());
+            deny_text(&cache, "foo.example.com", now);
+            assert!(cache.fail(
+                Generation::INITIAL,
+                text("foo.example.com"),
+                Class::IN,
+                RecordType::A,
+                Ttl::new(60).unwrap(),
+                now,
+            ));
+
+            let answer = assemble_reaching(
+                &cache,
+                &asking("a.foo.example.com"),
+                Generation::INITIAL,
+                &Delegations::default(),
+                now,
+            );
+
+            assert_eq!(answer.map(|answer| answer.rcode), Some(Rcode::NXDOMAIN));
+        }
+
+        /// A cut at the denied name itself stops the reach: a zone was delegated there, so the
+        /// name exists whatever the denial says. Found by review.
+        #[test]
+        fn a_cut_at_the_denied_name_stops_the_reach() {
+            let (cache, now) = (cache(), Instant::now());
+            deny_text(&cache, "foo.example.com", now);
+            let store = cut_at("foo.example.com", now);
+
+            let question = asking("a.foo.example.com");
+            assert_eq!(
+                assemble_reaching(&cache, &question, Generation::INITIAL, &store, now),
+                None
+            );
+        }
+
+        /// A NODATA above the name says nothing about the names below it.
+        #[test]
+        fn a_nodata_reaches_nothing() {
+            let (cache, now) = (cache(), Instant::now());
+            let mut wire = Vec::new();
+            text("foo.example.com").write(&mut wire);
+            deny(&cache, &wire, Some(RecordType::A), 300, now);
+
+            let question = asking("a.foo.example.com");
+            let store = Delegations::default();
+            assert_eq!(
+                assemble_reaching(&cache, &question, Generation::INITIAL, &store, now),
+                None
+            );
+        }
     }
 }

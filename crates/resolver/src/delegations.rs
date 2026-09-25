@@ -213,6 +213,16 @@ impl Delegations {
         }
     }
 
+    /// Whether the store holds a zone cut at `name`, live or not.
+    ///
+    /// A cut the store learned stays a cut when its servers' records die: a zone was delegated
+    /// there, and the parent does not speak for the names below it. The reach of a denial
+    /// (RFC 8020) stops here.
+    pub fn is_cut(&self, name: &Name<'_>) -> bool {
+        let name = name.clone().into_owned();
+        self.read(&name).zones.contains_key(&name)
+    }
+
     /// Whether every server of the zone at `apex` is known to fail at `now`.
     pub fn failing(&self, apex: &Name<'_>, now: Instant) -> bool {
         let tick = self.tick(now);
