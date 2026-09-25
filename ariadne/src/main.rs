@@ -1125,7 +1125,8 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         .with_resolutions(
             settings.rate_resolutions_per_minute(),
             settings.rate_resolutions_in_flight(),
-        ),
+        )
+        .with_connections(settings.rate_connections()),
     }
 }
 

@@ -453,8 +453,13 @@ once. Such a client still gets answers for the names in the cache, and silence f
 limit on questions waiting ends as soon as one of them is answered, rather than at the end of
 the minute.
 
+A client that opens more than `rate_connections` TCP connections at once, 20 by default, has
+the next one closed before this server reads it. So has a client that opens five times as many
+in a minute.
+
 The line carries the address or the subnet as `key`, and `scope` says which of the two
-reached its limit. `limit` says which limit it was: `queries`, `resolutions` or `in_flight`.
+reached its limit. `limit` says which limit it was: `queries`, `resolutions`, `in_flight` or
+`connections`.
 The counter `dns_rate_limited_total` counts every dropped query, with the same two labels. It
 also counts, with `limit="suppressed"`, a SERVFAIL for a name whose lookup failed for this
 server's own reason less than a second before.
