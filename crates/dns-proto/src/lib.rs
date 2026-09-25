@@ -10,6 +10,7 @@
 
 mod class;
 mod compress;
+mod ecs;
 mod edns;
 mod error;
 mod flags;
@@ -25,6 +26,7 @@ mod record_type;
 mod ttl;
 
 pub use class::Class;
+pub use ecs::{CLIENT_SUBNET, ClientSubnet, SubnetError};
 pub use edns::{Edns, EdnsOptions};
 pub use error::{ProtoError, Section};
 pub use flags::{Flags, MessageKind};

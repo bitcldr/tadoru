@@ -371,53 +371,122 @@ three values, with what each one costs in plain words. `manual/troubleshooting.m
 where a content network keeps answering from the wrong continent, which is the symptom of the
 feature being off.
 
+### What was built
+
+The option is `ClientSubnet` in `dns-proto`, with `Edns::client_subnet` to read it and
+`Edns::with_client_subnet` to set it. Its reader refuses an unknown family, a length past the
+address, too few or too many octets, and a bit set past SOURCE. A fuzz target holds it to a
+round trip. The pipeline answers FORMERR for any of those and for a query whose SCOPE is not 0.
+
+The policy is `ariadne_core::SubnetPolicy`, built from `ecs_send` and `ecs_accept` in
+`server.toml` and `ecs_trust` in `node.toml`. `inbound_subnet` in the pipeline reads a query's
+option as absent, ignored or honoured. An honoured option fills `Delegated::claiming`, and
+`Clients::of_identity` picks the client by the claimed subnet before the socket's address. A
+claimed subnet selects a written subnet at least as wide as the claim. A claimed `/26` does not
+say which `/28` it is, so it never selects a `/28`.
+
+`outbound_subnet` decides what a query carries. It carries nothing where the direction is off,
+where the option was ignored, or where SOURCE is 0. It carries nothing either where the address
+does not route on the internet, which `routes_publicly` in `core` decides. Otherwise the address, cut to the shorter of the
+configured bits and the client's own SOURCE. It goes on the resolver's `Request`, which is the
+coalescing key. So two networks never share one outgoing query, and the key is unchanged where
+nothing is sent. Only the walk sends it. A forwarder is somebody else's recursive resolver, and
+the option is for the authoritative server that answers.
+
+The walk sends the option to a zone `resolver::subnet::may_carry` allows. That is not the root
+and not a top-level domain. It is not one of the multi-label suffixes this build ships either, and
+not one in `ecs_exclude`. A shortened query of `03-qname-minimization.md` carries none, because it goes to
+the zones above. A server with no record gets the option once, and `ServerHealth` remembers for a
+day whether it echoed it. `checked_subnet` holds a reply to the three checks. A reply with an
+option that does not echo the address and SOURCE is dropped whole, as a reply the rules refuse.
+A REFUSED costs one query without the option. No option means SCOPE 0, and the server is marked
+as not supporting it. A query that carries the option is not hedged, because its two halves can
+go to servers that differ in whether they support it. The widest SCOPE a reply returned comes
+back on the walk's answer.
+
+The network-aware store is `Scoped` in `pipeline/src/scoped.rs`, keyed by name, type, class,
+generation and family. `stored_under` holds the three rules of section 7.3.1, with the exact
+source case as `Match::ExactSource`. So a /0 from a zero source is not the /0 of a zero scope.
+`resolve` reads it before the plain cache. `fetch` writes an answer with a non-zero SCOPE there
+rather than to the plain cache, and a denial always goes to the plain cache. It holds 16
+networks a name, 4096 entries and 4 mebibytes, and the most specific entry goes first. The answer
+to a client whose option was honoured carries the SCOPE the stored network has.
+
+Review found eight gaps, and each one is closed. The case escalation of `04-case-randomization.md`
+sent the option whatever the zone was and read its reply unchecked. Now it takes the same
+decision and the same checks as the first exchange. A claimed network wider than a stored one
+matched it, because its first address was inside. It now matches only where the whole claim
+fits. A SOURCE of 0 and an ignored option both read the store by the sender's own address. The
+second then answered SCOPE 0 for a tailored answer. The store is now read by what the option
+names, and an ignored option reads nothing there. A query with RD clear and a late waiter of a
+flight read the plain cache alone, so they now read the store first. And a tailored alias whose
+target is denied went to the plain cache. Now the alias goes to the store, and the denial to the
+plain cache.
+
+Three rules hold without code of their own. A delegation never reaches the store, because the
+delegation store is apart from it. DNSSEC records never do either, because a query with DNSSEC
+OK skips every cache. And this server never sends its own external address, because the only
+address it sends is a client's.
+
+RFC 7871 is `partial` in the index. No refresh query exists yet, so the rule for one has nothing
+to act on. A change to `ecs_send` does not move the cache generation, so an entry stored under
+the old number of bits stays until it expires.
+
 ## Tasks
 
-- [ ] The option itself in `dns-proto`: code 8, the four fields, truncation to SOURCE bits, the
+- [x] The option itself in `dns-proto`: code 8, the four fields, truncation to SOURCE bits, the
       octet padding. FORMERR for four things. A length that does not match. Bits set past SOURCE. A
-      FAMILY that is neither 1 nor 2. And a query whose SCOPE is not 0.
-- [ ] `ecs_send` in `server.toml`, off by default, taking a prefix length pair, with its row in
+      FAMILY that is neither 1 nor 2. And a query whose SCOPE is not 0. `ClientSubnet` and
+      `Edns::client_subnet` landed, with the first three refusals, a fuzz target and its seeds.
+      The pipeline refuses a query whose SCOPE is not 0.
+- [x] `ecs_send` in `server.toml`, off by default, taking a prefix length pair, with its row in
       `manual/configuration.md` saying what a resolver behind NAT gains from it, which is nothing.
-- [ ] `ecs_accept` in `server.toml` and `ecs_trust` in `node.toml`, both off and empty by default.
+- [x] `ecs_accept` in `server.toml` and `ecs_trust` in `node.toml`, both off and empty by default.
       `ecs_trust` names senders, so it goes through `check::not_a_mapped_client` with every other
       list of client rules: an IPv4 sender written as an IPv6 one is trusted for nothing, because
       that sender arrives as an IPv4 address. Review asked for this list by name.
-- [ ] No option sent where the client's address does not route, because an authoritative server is
+- [x] No option sent where the client's address does not route, because an authoritative server is
       told to ignore one, and no option carrying this server's own external address.
 - [ ] A refresh query carrying the longest SOURCE this server caches rather than one client's.
-- [ ] An inbound option from an untrusted sender read, dropped, and answered with SCOPE 0 rather
+      It needs a refresh of cached answers, and this build makes none yet.
+- [x] An inbound option from an untrusted sender read, dropped, and answered with SCOPE 0 rather
       than REFUSED. The deviation from sections 7.1.1, 7.3.2 and 7.5 is written in the code comment
       as well as here.
-- [ ] An option this server did not honour turning the outbound direction off for that resolution,
+- [x] An option this server did not honour turning the outbound direction off for that resolution,
       so the sender's own address never goes out in its place.
-- [ ] A trusted inbound option bounding the outbound bits, selecting from the scoped store, and
+- [x] A trusted inbound option bounding the outbound bits, selecting from the scoped store, and
       filling `Identity::delegated`, which ADR-033 left empty.
-- [ ] SOURCE 0 honoured transitively: no address in any query of that resolution.
-- [ ] The `Scoped` store: keyed by name, type, class, generation and family. Each entry carries the
+- [x] SOURCE 0 honoured transitively: no address in any query of that resolution.
+- [x] The `Scoped` store: keyed by name, type, class, generation and family. Each entry carries the
       network it is stored under, the scope the server returned, and which clients it answers.
-- [ ] The three storage rules of section 7.3.1, with the exact-source case as a value of `Match`
+- [x] The three storage rules of section 7.3.1, with the exact-source case as a value of `Match`
       rather than a flag, so a /0 from a zero source is not a /0 from a zero scope.
-- [ ] The scoped store read before the plain cache for a name that has an entry in it, so the
+- [x] The scoped store read before the plain cache for a name that has an entry in it, so the
       longest-prefix rule is not broken by the order of two reads.
-- [ ] Only the answer section tied to a network. A delegation stored at scope zero, and every
+- [x] Only the answer section tied to a network. A delegation stored at scope zero, and every
       DNSSEC record but an RRSIG at /0.
-- [ ] The store bounded by networks per name, entries overall and bytes, with the most specific
+- [x] The store bounded by networks per name, entries overall and bytes, with the most specific
       network evicted first.
-- [ ] The coalescing key gaining the outbound network, so two clients in two networks do not share
+- [x] The coalescing key gaining the outbound network, so two clients in two networks do not share
       one outgoing query. With `ecs_send` off the key is unchanged.
-- [ ] No option to the root, to a top-level domain, to a multi-label public suffix this build
+- [x] No option to the root, to a top-level domain, to a multi-label public suffix this build
       ships, or to a suffix an operator adds. The apex of the zone decides, not the depth.
-- [ ] A server with no record probed once, remembered as not supporting the option where it answers
+- [x] A server with no record probed once, remembered as not supporting the option where it answers
       without one, and probed again after a day.
-- [ ] The three checks on an answer: the fields match or the answer is dropped, REFUSED means one
+- [x] The three checks on an answer: the fields match or the answer is dropped, REFUSED means one
       retry without the option, and no option means scope zero.
-- [ ] The answer to a client mirroring the query, with SCOPE set to what was used, which for a
+- [x] The answer to a client mirroring the query, with SCOPE set to what was used, which for a
       scoped entry is the scope that was stored.
-- [ ] The five counters, and the two manual pages.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 7871 with the status the code earns.
-- [ ] Decide whether to take the Public Suffix List as a dependency in place of the shipped list
+- [x] The five counters, and the two manual pages.
+- [x] `docs/00-project/03-rfc-index.md`: RFC 7871 with the status the code earns.
+- [x] Decide whether to take the Public Suffix List as a dependency in place of the shipped list
       of multi-label suffixes. It is a data file of thousands of entries with wildcard and
       exception rules. So it is a decision about a dependency rather than about this feature.
+      Not now. The feature is off by default, the shipped list covers the common suffixes, and
+      `ecs_exclude` covers the rest. The list is worth taking once phase 06 gives the cache a
+      network dimension of its own.
+- [ ] A change to `ecs_send` moving the cache generation, so an entry stored under the old number
+      of bits is not read. Found while building this file.
 
 ## Testing
 

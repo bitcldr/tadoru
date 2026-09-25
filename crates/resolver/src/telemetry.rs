@@ -119,6 +119,16 @@ pub const THROTTLED: &str = "dns_throttled_addresses_total";
 /// average to reply (`05-ns-selection.md`).
 pub const HEDGED: &str = "dns_hedged_queries_total";
 
+/// Queries the walk sent with an EDNS Client Subnet option (RFC 7871).
+pub const ECS_SENT: &str = "dns_ecs_sent_total";
+
+/// Replies whose EDNS Client Subnet option did not echo the FAMILY, SOURCE and ADDRESS that went
+/// out, dropped whole (RFC 7871 section 11.2).
+pub const ECS_MISMATCHES: &str = "dns_ecs_mismatches_total";
+
+/// Name server addresses marked as not supporting the option, for a day.
+pub const ECS_UNSUPPORTED: &str = "dns_ecs_unsupported_total";
+
 /// Queries the walk sent with a shortened name (RFC 9156). Each is a server that was told less
 /// of the name than the client asked about.
 pub const MINIMISED: &str = "dns_minimised_queries_total";
@@ -232,6 +242,9 @@ mod tests {
         assert_eq!(ALL_LAME, "dns_all_lame_total");
         assert_eq!(THROTTLED, "dns_throttled_addresses_total");
         assert_eq!(HEDGED, "dns_hedged_queries_total");
+        assert_eq!(ECS_SENT, "dns_ecs_sent_total");
+        assert_eq!(ECS_MISMATCHES, "dns_ecs_mismatches_total");
+        assert_eq!(ECS_UNSUPPORTED, "dns_ecs_unsupported_total");
         assert_eq!(MINIMISATION_FALLBACKS, "dns_minimisation_fallbacks_total");
         assert_eq!(PRIMING_FAILURES, "dns_priming_failures_total");
     }

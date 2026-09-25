@@ -135,6 +135,14 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # rate_bypass = []
 
+#: Senders whose EDNS Client Subnet option this server honours, where
+#: ecs_accept in server.toml is "trusted": a resolver in front of this one, whose
+#: own clients the option names. An address or a subnet per entry.
+#:
+#: Up to 64 entries. Empty by default.
+
+# ecs_trust = []
+
 #: Where the metrics endpoint listens, or empty to turn it off.
 #:
 #: On the loopback address by default: these numbers describe the inside of the
@@ -280,6 +288,31 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: Between 0 and 1000.
 
 # rate_connections = 20
+
+#: Whether queries this server sends carry part of the client's address, so a
+#: content network can answer from a server near that client. "off", or two
+#: prefix lengths such as "24/56": the bits of an IPv4 client and of an IPv6
+#: one. It costs the client privacy: every server on the way to a name learns
+#: that part of the address. A server behind one public address gains nothing
+#: from it, because its clients are on private addresses, which no option
+#: carries.
+
+# ecs_send = "off"
+
+#: Whether an EDNS Client Subnet option from a sender in ecs_trust in node.toml
+#: is honoured. "off" or "trusted". An option from anybody else is read and not
+#: used, and the answer says it covers every client.
+
+# ecs_accept = "off"
+
+#: Zones whose servers never hear part of a client's address, beside the root,
+#: every top-level domain, and the common public suffixes such as co.uk, which
+#: this server already leaves out. Name a public suffix this server does not
+#: know here.
+#:
+#: Up to 64 names. Empty by default.
+
+# ecs_exclude = []
 
 #: How much of a name the recursive mode tells each server on the way down.
 #: relaxed tells each server only the next label, and where a server denies a
@@ -1106,14 +1139,14 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 7);
-        // `root_hints` is not among the 27. Its default is the list built into the server, which
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 8);
+        // `root_hints` is not among the 30. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            27
+            30
         );
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),

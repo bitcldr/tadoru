@@ -30,6 +30,7 @@ because every setting in it is about this machine's own network.
 | `udp_workers`    | `0`                  | 0 to 256    | UDP workers, each with its own socket. Zero means one per core |
 | `exclude_ports`  | `[]`                 | Ports and ranges | Source ports no query goes out from, such as a port a VPN uses |
 | `rate_bypass`    | `[]`                 | Up to 64 entries | Clients no rate limit applies to, such as a monitoring box |
+| `ecs_trust`      | `[]`                 | Up to 64 entries | Senders whose client subnet option this server honours |
 
 An entry is an IP address, with a port after it or left out to default to 5300. Six
 kinds of entry are refused, each for its own reason. A name needs the resolver this file
@@ -128,6 +129,26 @@ every name this server does not hold anyway.
 that asks every name every minute. It takes addresses and subnets, up to 64, and refuses what
 `allow_recursion` refuses. Zero in `rate_queries_per_minute` turns the limit off for everybody.
 
+### Telling a server where a client is
+
+A query can carry part of the client's address, so a content network answers from a server near
+that client. This is the EDNS Client Subnet option, and both of its directions are off by default.
+
+`ecs_send = "24/56"` makes queries this server sends carry the first 24 bits of an IPv4 client's
+address, or the first 56 of an IPv6 one. It costs the client privacy, because every server on
+the way to a name learns that part of the address. A house behind one public address gains
+nothing from it. Its clients are on private addresses, and no option carries a private address.
+
+The root's servers, every top-level domain's, and the common public suffixes such as `co.uk`
+never get the option. A server that answers without one does not get it again for a day. Name a
+public suffix this server does not know in `ecs_exclude`. Only the recursive mode sends the
+option. A forwarder does not get it.
+
+`ecs_accept = "trusted"` makes this server honour the option from a sender in `ecs_trust`, such
+as a resolver in front of this one. The option then also picks the client in `clients.toml`, by
+the subnet it names. An option from any other sender is read and not used, and the answer says
+it covers every client.
+
 ## `server.toml`: how this server resolves
 
 This file is shared. In a cluster every node runs the same copy of it, because nothing in
@@ -145,6 +166,9 @@ it is about one machine.
 | `rate_resolutions_per_minute` | `100` | 0 to 100000       | Questions the cache cannot answer that one client address can send in a minute |
 | `rate_resolutions_in_flight` | `10`   | 0 to 1000           | Such questions one client address can have waiting at once |
 | `rate_connections`       | `20`       | 0 to 1000           | TCP connections one client address can hold open at once |
+| `ecs_send`               | `"off"`    | `"off"` or two lengths such as `"24/56"` | Whether queries this server sends carry part of the client's address |
+| `ecs_accept`             | `"off"`    | `"off"` or `"trusted"` | Whether a client subnet option from a sender in `ecs_trust` is honoured |
+| `ecs_exclude`            | `[]`       | Up to 64 names      | Zones whose servers never hear part of a client's address |
 | `qname_minimization`     | `"relaxed"` | `relaxed`, `strict` or `off` | How much of a name the recursive mode tells each server on the way down |
 | `delegation_bytes`       | `8388608`  | 524288 or more      | How much memory the recursive mode's store of zone cuts accounts for      |
 | `resolution_deadline_ms` | `3000`     | 100 to 10000 ms     | How long one resolution takes at most, across every attempt                |
