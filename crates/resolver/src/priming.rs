@@ -16,7 +16,7 @@ use metrics::counter;
 use rand::seq::SliceRandom;
 use tokio::time::Instant as Deadline;
 
-use crate::client::Exchange;
+use crate::client::{Exchange, OnMismatch};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
@@ -482,6 +482,8 @@ impl Iteration {
                     &UpstreamAddress::plain(socket),
                     deadline.min(now + self.client.timeout()),
                     Recursion::Clear,
+                    // Another hint answers as well as this one.
+                    OnMismatch::MoveOn,
                 )
                 .await;
             walk.spend(exchange.queries);
@@ -490,6 +492,13 @@ impl Iteration {
                 Ok(reply) => reply,
                 Err(UpstreamError::NoSocketsLeft { limit }) => {
                     return Err(PrimingError::NoSocketsLeft { limit });
+                }
+                // A reply in another case counts against the refused-reply bound like any reply
+                // the rules refuse. Found by review.
+                Err(error @ UpstreamError::CaseMismatch { .. }) => {
+                    tracing::debug!(%error, address = %hint, "a root hint replied in another case");
+                    walk.refuse().map_err(PrimingError::Spent)?;
+                    continue;
                 }
                 Err(error) => {
                     tracing::debug!(%error, address = %hint, "a root hint did not answer");
@@ -600,6 +609,8 @@ impl Iteration {
                         &UpstreamAddress::plain(socket),
                         deadline.min(now + self.client.timeout()),
                         Recursion::Clear,
+                        // The server that answered the priming is the only one asked here.
+                        OnMismatch::Escalate,
                     )
                     .await;
                 walk.spend(exchange.queries);
@@ -608,6 +619,10 @@ impl Iteration {
                     Ok(reply) => reply,
                     Err(UpstreamError::NoSocketsLeft { limit }) => {
                         return Err(PrimingError::NoSocketsLeft { limit });
+                    }
+                    Err(UpstreamError::CaseMismatch { .. }) => {
+                        walk.refuse().map_err(PrimingError::Spent)?;
+                        continue;
                     }
                     Err(_) => continue,
                 };

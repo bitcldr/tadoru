@@ -29,7 +29,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [4034](https://datatracker.ietf.org/doc/html/rfc4034)                                              | Resource Records for DNSSEC                            | 07         | planned |
 | [4035](https://datatracker.ietf.org/doc/html/rfc4035)                                              | Protocol Modifications for DNSSEC                      | 05, 07     | planned |
 | [4255](https://datatracker.ietf.org/doc/html/rfc4255)                                              | SSHFP record                                           | 09         | planned |
-| [4343](https://datatracker.ietf.org/doc/html/rfc4343)                                              | DNS Case Insensitivity Clarification                   | 01, 02     | partial |
+| [4343](https://datatracker.ietf.org/doc/html/rfc4343)                                              | DNS Case Insensitivity Clarification                   | 01, 02, 05 | partial |
 | [4509](https://datatracker.ietf.org/doc/html/rfc4509)                                              | SHA-256 in DS records                                  | 07         | planned |
 | [4592](https://datatracker.ietf.org/doc/html/rfc4592)                                              | Wildcards in the DNS                                   | 09         | planned |
 | [4635](https://datatracker.ietf.org/doc/html/rfc4635)                                              | HMAC SHA TSIG Algorithm Identifiers                    | 10         | planned |
@@ -97,7 +97,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [9520](https://datatracker.ietf.org/doc/html/rfc9520)                                              | Negative Caching of DNS Resolution Failures            | 02, 05     | partial |
 | [9609](https://datatracker.ietf.org/doc/html/rfc9609)                                              | Initializing a Resolver with Priming Queries           | 05         | partial |
 | [5011](https://datatracker.ietf.org/doc/html/rfc5011)                                              | Automated Trust Anchor Updates (added in gap analysis) | 07         | planned |
-| [draft-vixie-dnsext-dns0x20](https://datatracker.ietf.org/doc/html/draft-vixie-dnsext-dns0x20-00)  | 0x20 Case Randomization                                | 05         | planned |
+| [draft-vixie-dnsext-dns0x20](https://datatracker.ietf.org/doc/html/draft-vixie-dnsext-dns0x20-00)  | 0x20 Case Randomization (expired draft)                | 05         | done    |
 | [draft-farrokhi-dnsop-ede-nta](https://datatracker.ietf.org/doc/html/draft-farrokhi-dnsop-ede-nta) | Disclosure of Negative Trust Anchors in DNS Responses  | 07         | planned |
 
 ## DHCP

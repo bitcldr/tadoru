@@ -73,9 +73,15 @@ pub struct Node {
     metrics_listen: Option<SocketAddr>,
     api_listen: Option<SocketAddr>,
     udp_workers: Workers,
+    exclude_ports: Vec<std::ops::RangeInclusive<u16>>,
 }
 
 impl Node {
+    /// The source ports no query goes out from. Empty leaves the operating system to pick.
+    pub fn exclude_ports(&self) -> &[std::ops::RangeInclusive<u16>] {
+        &self.exclude_ports
+    }
+
     /// Where to answer DNS. Both UDP and TCP are served on every one of them,
     /// because a client that gets a truncated answer over UDP asks again over
     /// TCP and expects the same server to be there.
@@ -287,12 +293,18 @@ impl Node {
             }
         };
 
+        let exclude_ports = match raw.exclude_ports {
+            None => Vec::new(),
+            Some(entries) => excluded_ports(file, &entries)?,
+        };
+
         Ok(Self {
             listen,
             recursion,
             metrics_listen,
             api_listen,
             udp_workers,
+            exclude_ports,
         })
     }
 }
@@ -312,6 +324,7 @@ impl Default for Node {
             // needs authentication to be one this server will act on.
             api_listen: None,
             udp_workers: Workers::PerCore,
+            exclude_ports: Vec::new(),
         }
     }
 }
@@ -320,6 +333,70 @@ impl Default for Node {
 ///
 /// Used to prove the default file names every setting this type has. A setting
 /// added here and not documented there shows up as a missing key.
+/// The fewest source ports an exclusion may leave, of the ports from 1024 up. Four times the
+/// socket budget of 1024, so a picked port is free often enough that eight tries find one. The
+/// resolver holds the same number as `ports::MIN_ALLOWED`, and `config` does not depend on it.
+const MIN_ALLOWED_PORTS: u32 = 4096;
+
+/// `exclude_ports`, read and checked: each entry a port or a range of them, and the whole list
+/// leaving enough ports to pick from.
+fn excluded_ports(
+    file: &Path,
+    entries: &[raw::PortEntry],
+) -> Result<Vec<std::ops::RangeInclusive<u16>>, ConfigError> {
+    let mut ranges = Vec::with_capacity(entries.len());
+    for (at, entry) in entries.iter().enumerate() {
+        let setting = format!("exclude_ports[{at}]");
+        let range = match entry {
+            raw::PortEntry::One(port) => *port..=*port,
+            raw::PortEntry::Range(text) => {
+                let parsed = text.split_once('-').and_then(|(low, high)| {
+                    Some((
+                        low.trim().parse::<u16>().ok()?,
+                        high.trim().parse::<u16>().ok()?,
+                    ))
+                });
+                match parsed {
+                    Some((low, high)) if low <= high => low..=high,
+                    _ => {
+                        return Err(ConfigError::invalid(
+                            file,
+                            &setting,
+                            format!(
+                                "{text} is not a range. Write it as \"low-high\", such as \"8000-8100\""
+                            ),
+                        ));
+                    }
+                }
+            }
+        };
+        ranges.push(range);
+    }
+    let left = allowed_ports(&ranges);
+    if left < MIN_ALLOWED_PORTS {
+        return Err(ConfigError::invalid(
+            file,
+            "exclude_ports",
+            format!(
+                "leaves {left} source ports, and a resolver needs at least {MIN_ALLOWED_PORTS}. \
+                 Few source ports give up the protection they give against a forged answer"
+            ),
+        ));
+    }
+    Ok(ranges)
+}
+
+/// How many ports from 1024 up no range of `excluded` covers.
+fn allowed_ports(excluded: &[std::ops::RangeInclusive<u16>]) -> u32 {
+    (1024..=u32::from(u16::MAX))
+        .filter(|port| {
+            !excluded
+                .iter()
+                .any(|range| u32::from(*range.start()) <= *port && *port <= u32::from(*range.end()))
+        })
+        .fold(0, |count, _| count + 1)
+}
+
 impl From<&Node> for raw::Node {
     fn from(node: &Node) -> Self {
         Self {
@@ -347,6 +424,17 @@ impl From<&Node> for raw::Node {
                 Workers::PerCore => 0,
                 Workers::Fixed(n) => u32::try_from(n.get()).unwrap_or(u32::MAX),
             }),
+            exclude_ports: Some(
+                node.exclude_ports
+                    .iter()
+                    .map(|range| match range.start() == range.end() {
+                        true => raw::PortEntry::One(*range.start()),
+                        false => {
+                            raw::PortEntry::Range(format!("{}-{}", range.start(), range.end()))
+                        }
+                    })
+                    .collect(),
+            ),
         }
     }
 }
@@ -604,5 +692,23 @@ mod tests {
             assert_eq!(error.setting.as_deref(), Some("api_listen"), "{text}");
             assert!(error.problem.contains(expected), "{}", error.problem);
         }
+    }
+
+    #[test]
+    fn exclude_ports_takes_ports_and_ranges_and_keeps_enough() {
+        let parse = |text: &str| {
+            let raw: raw::Node = toml::from_str(text).expect("valid TOML");
+            Node::validate(raw, Path::new("node.toml"))
+        };
+        let node = parse("exclude_ports = [4500, \"8000-8100\"]").unwrap();
+        assert_eq!(node.exclude_ports(), [4500..=4500, 8000..=8100]);
+        assert!(parse("").unwrap().exclude_ports().is_empty());
+
+        let error = parse("exclude_ports = [\"1024-62000\"]").unwrap_err();
+        assert_eq!(error.setting.as_deref(), Some("exclude_ports"));
+        let error = parse("exclude_ports = [\"9000-8000\"]").unwrap_err();
+        assert_eq!(error.setting.as_deref(), Some("exclude_ports[0]"));
+        let error = parse("exclude_ports = [\"eight\"]").unwrap_err();
+        assert_eq!(error.setting.as_deref(), Some("exclude_ports[0]"));
     }
 }

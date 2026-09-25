@@ -580,6 +580,22 @@ that allows only a forwarder's address blocks the walk. If you run a root of you
 that `root_hints` names its addresses. The counter `dns_priming_failures_total` counts these
 failures.
 
+## A warning that a reply changed the case of the question
+
+The log says `a server's reply changed the case of the question`, and it names the server and
+the name. This server writes each query's name in a random mixture of upper and lower case, and
+a correct server copies it back exactly. A reply in another case is one of two things: an attack
+that guessed everything else, or a server or a device on the path that rewrites the case.
+
+The server tells the two apart by itself. It asks the same server again over TCP, where nobody
+off the path can answer in its place. If the case changes there too, it asks that server in plain
+case for the next hour. The name still resolves, and the counter `dns_case_mismatches_total`
+counts the replies.
+
+If the line keeps naming one server, that server or something between you and it rewrites the
+case. If it names many servers, suspect the network, such as a router or a firewall that rewrites
+DNS. To rule the feature out, set `case_randomization = false` in `server.toml`.
+
 ## A listener that cannot read or accept
 
 The log says `a listener cannot read or accept`. The machine ran out of something every new
