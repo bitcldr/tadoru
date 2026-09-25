@@ -253,6 +253,8 @@ assemble() {
 	rewrite "$under/server.toml" "^to = " "to = [\"$UPSTREAM\"]"
 	rewrite "$up/node.toml" "^listen = " "listen = [\"$UPSTREAM\"]"
 	rewrite "$under/clients.toml" "^addresses = " "addresses = [\"$GENERATOR\"]"
+	# The generator is exempt from the rate limits, which would otherwise drop the whole run.
+	rewrite "$under/node.toml" "^rate_bypass = " "rate_bypass = [\"$GENERATOR\"]"
 	rewrite "$under/clients.toml" "^group = " "group = \"$GROUP\""
 
 	# The group has to be one the file declares, or the configuration reader refuses the revision.

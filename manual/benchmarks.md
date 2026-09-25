@@ -65,8 +65,9 @@ cd /path/to/ariadne
 ./bench/run.sh load --server 192.168.1.2:5300 --generator 192.168.1.3
 ```
 
-Pass the same `--generator` to both sides. The serving side puts that address in a client entry, and
-the sending side sends from it.
+Pass the same `--generator` to both sides. The serving side puts that address in a client entry and
+in `rate_bypass`, and the sending side sends from it. The generator is one address that sends far
+more queries than any client limit allows. Without the exemption, the rate limits drop the run.
 
 It runs each of the three loads in turn. Each one fills the cache, warms up for 30 seconds, measures
 for 60, and prints a block of numbers. The whole thing takes about five minutes.
