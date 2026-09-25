@@ -596,6 +596,22 @@ If the line keeps naming one server, that server or something between you and it
 case. If it names many servers, suspect the network, such as a router or a firewall that rewrites
 DNS. To rule the feature out, set `case_randomization = false` in `server.toml`.
 
+## A line that a name server answered for a zone it does not hold
+
+The log says `a name server answered for a zone it does not hold`, and it names the zone and the
+server's address. The parent zone lists that server for the zone, but the server answers as
+though it never heard of it. Such a server is called lame. The usual cause is a server that
+moved, while the parent zone still lists its old address.
+
+The server leaves the lame server alone for that zone for `lame_interval_minutes`, 30 by
+default, and asks the zone's other servers. The name still resolves where one of them answers.
+Where every server of the zone is lame, the server asks them anyway, and the counter
+`dns_all_lame_total` goes up. The counter `dns_lame_answers_total` counts each lame answer.
+
+If the zone is yours, fix its listing at the parent zone, or make the server hold the zone. If it
+is not yours, only its owner can fix it. The line comes back after each interval while the server
+stays lame.
+
 ## A listener that cannot read or accept
 
 The log says `a listener cannot read or accept`. The machine ran out of something every new

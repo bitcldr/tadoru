@@ -163,6 +163,19 @@ pub enum Useless {
     Contradicts,
 }
 
+impl Useless {
+    /// Whether the reply says its server does not hold the zone it was asked about, which RFC
+    /// 4697 section 2.2 calls lame.
+    ///
+    /// Three reasons say that. An answer or a denial without AA, a reply with nothing in it, and
+    /// a referral to the zone asked or above it. Each is a server that the parent lists for the
+    /// zone and that does not serve it. A failure code is not one of them. RFC 9520 reads it as a
+    /// failed resolution, and it can pass once the server recovers.
+    pub fn is_lame(&self) -> bool {
+        matches!(self, Self::NotAuthoritative | Self::Empty | Self::NotDeeper)
+    }
+}
+
 impl Step {
     /// Read a reply against what went out.
     ///

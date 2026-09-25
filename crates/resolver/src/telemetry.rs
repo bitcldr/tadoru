@@ -103,6 +103,14 @@ pub const CASE_MISMATCHES: &str = "dns_case_mismatches_total";
 /// Queries sent again in the caller's case after a server was shown to rewrite it.
 pub const UNRANDOMISED_RETRIES: &str = "dns_unrandomised_retries_total";
 
+/// Replies from a name server that answered for a zone as though it did not hold it, which RFC
+/// 4697 section 2.2 calls lame. The info line beside the first one per server and zone names both.
+pub const LAME_ANSWERS: &str = "dns_lame_answers_total";
+
+/// Times every server of a zone was lame, so the walk asked them anyway (RFC 4697 section
+/// 2.2.1). A zone in that state is one its owner has to fix.
+pub const ALL_LAME: &str = "dns_all_lame_total";
+
 /// Queries the walk sent with a shortened name (RFC 9156). Each is a server that was told less
 /// of the name than the client asked about.
 pub const MINIMISED: &str = "dns_minimised_queries_total";
@@ -212,6 +220,8 @@ mod tests {
         assert_eq!(MINIMISED, "dns_minimised_queries_total");
         assert_eq!(CASE_MISMATCHES, "dns_case_mismatches_total");
         assert_eq!(UNRANDOMISED_RETRIES, "dns_unrandomised_retries_total");
+        assert_eq!(LAME_ANSWERS, "dns_lame_answers_total");
+        assert_eq!(ALL_LAME, "dns_all_lame_total");
         assert_eq!(MINIMISATION_FALLBACKS, "dns_minimisation_fallbacks_total");
         assert_eq!(PRIMING_FAILURES, "dns_priming_failures_total");
     }

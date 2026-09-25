@@ -96,6 +96,7 @@ it is about one machine.
 | `resolution`             | `"forward"` | `forward` or `recurse` | Hand a question to `forwarders`, or walk from the root to the zone that holds it |
 | `root_hints`             | The published list | Up to 64 addresses | The addresses the recursive mode asks for the root's servers           |
 | `case_randomization`     | `true`     | On or off           | Whether each outgoing query writes its name in a random mixture of case    |
+| `lame_interval_minutes`  | `30`       | 30 to 1440 min      | How long a name server that answered for a zone it does not hold is left alone |
 | `qname_minimization`     | `"relaxed"` | `relaxed`, `strict` or `off` | How much of a name the recursive mode tells each server on the way down |
 | `delegation_bytes`       | `8388608`  | 524288 or more      | How much memory the recursive mode's store of zone cuts accounts for      |
 | `resolution_deadline_ms` | `3000`     | 100 to 10000 ms     | How long one resolution takes at most, across every attempt                |
@@ -311,6 +312,12 @@ rather than `mail.example.com`, and only the servers of `example.com` hear the w
   server, while other resolvers still reach it. If you prefer losing a name to telling a server
   more of it, choose this mode.
 - `off` sends the whole name to every server.
+
+A zone has several servers, and the server asks the one that answered fastest most of the time.
+A server that answered for a zone as though it did not hold it is called lame. The server then
+leaves it alone for that zone for `lame_interval_minutes`, and asks the others. Where every
+server of a zone is lame, the server asks them anyway. The counter `dns_lame_answers_total`
+counts lame answers, and `dns_all_lame_total` counts the times a zone was asked anyway.
 
 `failure_ttl` and `resolution_deadline_ms` apply in this mode as well. `upstream_timeout_ms`
 is how long the server waits for one name server before it asks the next. A `[[forward]]`
