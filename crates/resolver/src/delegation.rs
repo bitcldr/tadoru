@@ -28,8 +28,9 @@ impl Delegation {
     /// A delegation nobody has looked at for DNSSEC yet, which is every delegation of this phase.
     ///
     /// `None` where the parts do not describe one delegation. The NS set has to be owned by the
-    /// apex, and each address set has to be an A or AAAA set owned by a server the NS set names.
-    /// Every set is class IN, because each class is a namespace of its own.
+    /// apex, and each address set has to be an A or AAAA set owned by a server the NS set names,
+    /// with one set per name and type. Every set is class IN, because each class is a namespace
+    /// of its own.
     /// The reader enforces more than this, because it also knows the zone asked. What is left here
     /// is what no caller holds the context to get wrong on purpose, so a store or a test cannot
     /// build a delegation the reader would have refused on its shape. Crate-private, because only
@@ -54,7 +55,16 @@ impl Delegation {
                 && (address.rtype() == RecordType::A || address.rtype() == RecordType::AAAA)
                 && named(address.name())
         });
-        if !addressed {
+        // One set per name and type. Two A sets for one server are one set split in two, and each
+        // set carries the owner name again, so splitting is how a delegation inside the counts
+        // grows past the size the store allows. Found by review.
+        let distinct = addresses.iter().enumerate().all(|(index, known)| {
+            addresses[..index].iter().all(|earlier| {
+                earlier.value().name() != known.value().name()
+                    || earlier.value().rtype() != known.value().rtype()
+            })
+        });
+        if !addressed || !distinct {
             return None;
         }
         Some(Self {
@@ -92,6 +102,101 @@ impl Delegation {
                 _ => None,
             })
     }
+
+    /// How many addresses the delegation holds for one server, over both families.
+    pub(crate) fn addresses_of(&self, server: &Name<'_>) -> usize {
+        self.addresses
+            .iter()
+            .filter(|known| known.value().name() == server)
+            .map(|known| known.value().count())
+            .sum()
+    }
+
+    /// Take what `incoming` knows, wherever it outranks what this holds.
+    ///
+    /// The rule of RFC 2181 section 5.4.1, one set at a time. A set of a lower rank never replaces
+    /// one of a higher rank, so a referral from the parent cannot overwrite the NS set the zone gave
+    /// about itself, and glue cannot overwrite an address a zone answered with. A set of the same
+    /// rank replaces the one held, because it is the newer copy of the same thing. A set that died
+    /// is replaced by anything, because a dead set of a high rank is still dead.
+    ///
+    /// An address for a server the resulting NS set does not name goes. A new NS set can drop a
+    /// server, and its address is then a record about a name nobody delegated to. An `incoming` of
+    /// another apex changes nothing, because it describes another zone.
+    pub(crate) fn absorb(&mut self, incoming: Self, now: Instant) {
+        if incoming.apex != self.apex {
+            return;
+        }
+        if outranks(&incoming.servers, &self.servers, now) {
+            self.servers = incoming.servers;
+        }
+        for address in incoming.addresses {
+            let held = self.addresses.iter_mut().find(|held| {
+                held.value().name() == address.value().name()
+                    && held.value().rtype() == address.value().rtype()
+            });
+            match held {
+                Some(held) if outranks(&address, held, now) => *held = address,
+                Some(_) => {}
+                None => self.addresses.push(address),
+            }
+        }
+        let servers = self.servers.value();
+        self.addresses.retain(|known| {
+            servers
+                .rdata()
+                .iter()
+                .any(|rdata| matches!(rdata, RData::Ns(target) if target == known.value().name()))
+        });
+    }
+
+    /// The same delegation with every dead address set left out, or `None` where it cannot be used.
+    ///
+    /// A delegation whose NS set died is not used. Neither is one whose servers are all inside the
+    /// zone with no live address among them: such an address can only come from the zone itself,
+    /// and reaching the zone needs one. So the walk goes back to the parent, which answers with a
+    /// fresh referral and fresh glue. A server named outside the zone is resolved by name, so a
+    /// delegation that names one is still usable with no address at all.
+    pub(crate) fn live(&self, now: Instant) -> Option<Self> {
+        if self.servers.expires_at <= now {
+            return None;
+        }
+        let addresses: Vec<Known<RecordSet>> = self
+            .addresses
+            .iter()
+            .filter(|known| known.expires_at > now)
+            .cloned()
+            .collect();
+        let reachable_by_name = self
+            .server_names()
+            .any(|server| !server.is_subdomain_of(&self.apex));
+        if addresses.is_empty() && !reachable_by_name {
+            return None;
+        }
+        Some(Self {
+            apex: self.apex.clone(),
+            servers: self.servers.clone(),
+            addresses,
+            signer: self.signer.clone(),
+        })
+    }
+
+    /// Bytes this delegation owns, for the store's memory bound.
+    pub(crate) fn heap_size(&self) -> usize {
+        self.apex.wire_len()
+            + self.servers.value.heap_size()
+            + self.addresses.capacity() * size_of::<Known<RecordSet>>()
+            + self
+                .addresses
+                .iter()
+                .map(|known| known.value.heap_size())
+                .sum::<usize>()
+    }
+}
+
+/// Whether `incoming` replaces `held` under the ranking of RFC 2181 section 5.4.1.
+fn outranks<T>(incoming: &Known<T>, held: &Known<T>, now: Instant) -> bool {
+    held.expires_at <= now || incoming.source >= held.source
 }
 
 /// One value, with how far it is trusted and when it dies.
@@ -235,6 +340,13 @@ mod tests {
             unnamed.is_none(),
             "an address for a name nobody delegated to"
         );
+
+        let split = Delegation::new(
+            apex.clone(),
+            servers("example.com", "ns1.example.com"),
+            vec![address("ns1.example.com"), address("ns1.example.com")],
+        );
+        assert!(split.is_none(), "two A sets for one server");
 
         let not_ns = Delegation::new(apex.clone(), address("example.com"), Vec::new());
         assert!(not_ns.is_none(), "an address set in place of the NS set");
