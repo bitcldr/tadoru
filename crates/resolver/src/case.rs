@@ -205,10 +205,11 @@ const MOST_ADDRESSES: usize = 4096;
 /// UDP, which let three forged datagrams in an hour turn the randomisation off. A marked server is asked in the case the caller wrote
 /// for an hour. So one injected datagram moves nothing, and an attacker cannot force the fallback.
 ///
-/// `05-ns-selection.md` owns a table of what this server learned about each address, and this
-/// joins it when that lands. Until then it is its own table, shared by every clone of the client.
+/// It is a table of its own rather than part of the walk's `ServerHealth`. The client reads it,
+/// and in both modes, while the walk alone keeps `ServerHealth`. So the server builds one table
+/// once, hands it to the forwarding client and to the walk's, and keeps it across a reload.
 #[derive(Debug, Default)]
-pub(crate) struct CaseMarks {
+pub struct CaseMarks {
     held: Mutex<HashMap<SocketAddr, Mark>>,
 }
 
