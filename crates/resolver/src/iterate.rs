@@ -28,6 +28,7 @@ use crate::error::UpstreamError;
 use crate::minimise::{Minimiser, Mode};
 use crate::priming::{Priming, PrimingError, ROOT_HINTS};
 use crate::request::{Recursion, Request};
+use crate::selection::{ServerHealth, servers_of};
 use crate::step::{
     Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, dname_target, own_servers,
 };
@@ -49,6 +50,9 @@ pub struct Iteration {
     /// The hints, the single-flight and the cooldown of root priming (`02-root-priming.md`).
     /// Shared, because one priming serves every query and every clone of this value.
     pub(crate) priming: Arc<Priming>,
+    /// How fast each name server address answered, which orders the servers of a zone
+    /// (`05-ns-selection.md`). Shared by every clone and carried across a reload.
+    pub(crate) health: Arc<ServerHealth>,
     /// How much of the name each server on the way down is told (`03-qname-minimization.md`).
     minimiser: Minimiser,
     /// The answer cache and the generation its keys are under, where the caller lends them.
@@ -203,14 +207,6 @@ impl Silence {
     }
 }
 
-/// One name server of a delegation, and how the walk reaches it.
-struct Server<'d> {
-    name: &'d Name<'static>,
-    /// The addresses the delegation holds for it. Empty for a server named outside the zone,
-    /// which the walk resolves by name.
-    addresses: Vec<IpAddr>,
-}
-
 impl Iteration {
     /// How long a failed zone is remembered where nobody says otherwise. The pipeline's
     /// `failure_ttl` has the same default, and the pipeline passes its setting through
@@ -224,6 +220,7 @@ impl Iteration {
             limits,
             failure: Self::DEFAULT_FAILURE,
             priming: Arc::new(Priming::new(ROOT_HINTS.to_vec())),
+            health: Arc::default(),
             minimiser: Minimiser::default(),
             cache: None,
             #[cfg(any(test, feature = "test-routes"))]
@@ -274,8 +271,12 @@ impl Iteration {
     /// A reload builds a new `Iteration`, and a new priming state forgets a failure a moment ago,
     /// so every reload during an outage cost a round of timeouts. It also let a priming start
     /// beside one already running. Found by review.
+    ///
+    /// The speed of each name server is carried always. It is a property of the machines, and no
+    /// setting changes it.
     #[must_use]
     pub fn keeping(mut self, previous: &Self) -> Self {
+        self.health = Arc::clone(&previous.health);
         let same = previous.priming.hints == self.priming.hints
             && previous.priming.retry_floor == self.priming.retry_floor
             && Arc::ptr_eq(&previous.delegations, &self.delegations);
@@ -658,7 +659,7 @@ impl Iteration {
         // Whether every server was asked, and every one stayed silent for the whole of its timeout.
         // That is the one outcome that says the zone is down rather than this name.
         let mut silence = Silence::new();
-        let servers = servers_of(zone);
+        let servers = self.health.order(zone, self.delegations.turn(zone.apex()));
         // A reply in another case moves the walk to the next server, and the sequence that tells an
         // attacker from a server that rewrites the case runs once, where no server answered: on
         // the first server that mismatched (`04-case-randomization.md`). A zone with one server
@@ -707,6 +708,7 @@ impl Iteration {
                         on_mismatch,
                     )
                     .await;
+                let took = now.elapsed();
                 match query {
                     Query::Whole => walk.charge(socket, &asking.question, exchange.queries),
                     Query::Shortened => walk.spend(exchange.queries),
@@ -726,6 +728,9 @@ impl Iteration {
                     }
                     Err(error) => {
                         tracing::debug!(%error, %socket, "name server did not answer");
+                        if says_something(&error, until < full) {
+                            self.sample(address, self.client.timeout());
+                        }
                         match &error {
                             // A wait the resolution's deadline cut short says nothing about the
                             // server, and neither does a reply that arrived and did not parse.
@@ -751,8 +756,13 @@ impl Iteration {
                 };
                 silence.heard();
                 if let Some(step) = self.judge(walk, &reply, asked, zone, asking, query, socket)? {
+                    self.sample(address, took);
                     return Ok(step);
                 }
+                // A reply that says nothing useful is worth what silence is worth. A server that
+                // answers SERVFAIL at once was otherwise the fastest, and led nine turns in ten.
+                // Found by review.
+                self.sample(address, self.client.timeout());
                 walk.refuse().map_err(IterationError::Spent)?;
                 // The next server rather than the next address of this one. A reply is what the
                 // server holds, and asking it again at another address reads the same zone.
@@ -815,6 +825,11 @@ impl Iteration {
         Err(IterationError::Unresolvable {
             zone: zone.apex().clone(),
         })
+    }
+
+    /// Record one sample of how long `address` took, into the table that orders the servers.
+    fn sample(&self, address: IpAddr, rtt: Duration) {
+        self.health.record(address, rtt, std::time::Instant::now());
     }
 
     /// Read one reply of `zone`'s server at `socket`, and answer with the step the walk takes, or
@@ -977,37 +992,20 @@ impl Iteration {
     }
 }
 
-/// The servers of `zone` in the order the walk asks them.
+/// Whether a failed exchange says something about the server's speed, which is then a sample at
+/// the timeout.
 ///
-/// The interim order, which `05-ns-selection.md` replaces with one learned from response times.
-/// The servers with an address come first, in the order of the NS set, because asking one costs a
-/// query and asking a server by name costs a lookup first. The servers named outside the zone
-/// follow, in the same order. A server inside the zone with no address is left out: its address
-/// can only come from the zone itself, and reaching the zone needs one (RFC 9471 section 3).
-///
-/// Within one server, IPv4 before IPv6. `09-outbound-network.md` owns that choice, and until it
-/// lands the family every network has goes first.
-fn servers_of(zone: &Delegation) -> Vec<Server<'_>> {
-    let mut known: Vec<Server<'_>> = Vec::new();
-    let mut by_name: Vec<Server<'_>> = Vec::new();
-    for name in zone.server_names() {
-        let mut addresses: Vec<IpAddr> = zone
-            .addresses()
-            .iter()
-            .filter(|known| known.value().name() == name)
-            .flat_map(|known| known.value().rdata())
-            .filter_map(address_of)
-            .filter(|address| sendable(*address))
-            .collect();
-        addresses.sort_by_key(IpAddr::is_ipv6);
-        if !addresses.is_empty() {
-            known.push(Server { name, addresses });
-        } else if !name.is_subdomain_of(zone.apex()) {
-            by_name.push(Server { name, addresses });
-        }
+/// Nothing useful came back, so the server is worth what a silent one is worth. That covers a
+/// wait that ran to the timeout, a refused connection, a reply that did not parse, and a reply in
+/// another case. A server that rewrites the case otherwise stayed unmeasured, and an unmeasured
+/// server leads every choice. Found by review. A wait the resolution's deadline cut short says
+/// nothing, and neither does a deadline spent before the attempt ran.
+fn says_something(error: &UpstreamError, cut_short: bool) -> bool {
+    match error {
+        UpstreamError::TimedOut { .. } => !cut_short,
+        UpstreamError::DeadlineSpent { .. } | UpstreamError::NoSocketsLeft { .. } => false,
+        _ => true,
     }
-    known.extend(by_name);
-    known
 }
 
 /// The restart a DNAME above a shortened name implies for the name the walk resolves.
@@ -3306,6 +3304,95 @@ mod tests {
         }
     }
 
+    mod selection {
+        use super::*;
+
+        /// A zone with a dead server and a live one pays the timeout once. The dead server has
+        /// no sample and leads the first choice, its timeout is its sample, and every later
+        /// resolution goes to the server that answered. The arrival order asked the dead one
+        /// first every time.
+        #[tokio::test]
+        async fn a_silent_server_is_asked_once_and_then_passed_over() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("ns1.example.com", Some(ip(6))),
+                        ("ns2.example.com", Some(ip(3))),
+                    ],
+                ))
+            }))
+            .await;
+            let dead = FakeServer::serve(Box::new(|_| None)).await;
+            let example = example_com().await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root), (ip(6), &dead), (ip(3), &example)],
+                Limits::default(),
+            );
+
+            for _ in 0..5 {
+                let reply = namespace
+                    .resolve("www.example.com", RecordType::A)
+                    .await
+                    .unwrap();
+                assert_eq!(reply.rcode(), Rcode::NOERROR);
+            }
+
+            assert_eq!(dead.queries(), 1);
+            assert_eq!(example.queries(), 5);
+            let health = &namespace.iteration.health;
+            assert_eq!(
+                health.latency(IpAddr::V4(ip(6))),
+                Some(Duration::from_millis(300)),
+                "the timeout is the sample"
+            );
+            assert!(health.latency(IpAddr::V4(ip(3))).is_some());
+        }
+
+        /// A server that answers SERVFAIL at once is worth what a silent one is worth. Its quick
+        /// reply was otherwise the fastest sample, and it led nine turns in ten. Found by review.
+        #[tokio::test]
+        async fn a_server_that_fails_at_once_is_not_the_fastest() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("ns1.example.com", Some(ip(6))),
+                        ("ns2.example.com", Some(ip(3))),
+                    ],
+                ))
+            }))
+            .await;
+            let broken = FakeServer::serve(Box::new(|query| {
+                let mut failed = reply(query, false);
+                failed.set_rcode(Rcode::SERVFAIL);
+                Some(failed)
+            }))
+            .await;
+            let example = example_com().await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root), (ip(6), &broken), (ip(3), &example)],
+                Limits::default(),
+            );
+
+            for _ in 0..5 {
+                namespace
+                    .resolve("www.example.com", RecordType::A)
+                    .await
+                    .unwrap();
+            }
+
+            assert_eq!(broken.queries(), 1);
+            assert_eq!(
+                namespace.iteration.health.latency(IpAddr::V4(ip(6))),
+                Some(Duration::from_millis(300)),
+                "a useless reply is a sample at the timeout"
+            );
+        }
+    }
+
     mod case {
         use super::*;
 
@@ -3420,6 +3507,39 @@ mod tests {
                 4,
                 "marked, so one query in the caller's case"
             );
+        }
+
+        /// A server that rewrites the case is measured as a silent one. It otherwise stayed
+        /// without a sample, and a server without one leads every choice, so every resolution
+        /// paid for its reply. Found by review.
+        #[tokio::test]
+        async fn a_server_that_rewrites_the_case_stops_leading() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("ns1.example.com", Some(ip(6))),
+                        ("ns2.example.com", Some(ip(3))),
+                    ],
+                ))
+            }))
+            .await;
+            let rewriting = FakeServer::serve(Box::new(lowering)).await;
+            let example = example_com().await;
+            let namespace = randomising(Namespace::new(
+                &[(ip(1), &root), (ip(6), &rewriting), (ip(3), &example)],
+                Limits::default(),
+            ));
+
+            for _ in 0..5 {
+                namespace
+                    .resolve("www.example.com", RecordType::A)
+                    .await
+                    .unwrap();
+            }
+
+            assert_eq!(rewriting.queries(), 1);
         }
 
         /// A zone whose only reachable server rewrites the case still resolves. The walk moves on

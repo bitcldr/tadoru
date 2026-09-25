@@ -816,7 +816,8 @@ The second is the budget. An address lookup spends from the same query count as 
 that needed it, so a chain of them cannot multiply the work. The address lookup count
 bounds how many start at all.
 
-What was built asks the servers with an address first, in the order of the NS set. The servers
+What was built asks the servers with an address first, in the order of the NS set.
+`05-ns-selection.md` later replaced that order with one learned from response times. The servers
 named outside the zone come next, in the same order, because each of them costs a lookup before
 it costs a query. A server inside the zone with no address is left out, because only the zone
 can supply that address. A lookup whose answer holds an alias drops that server, which is the
