@@ -352,7 +352,15 @@ giving them turn zero every time, which pinned such a zone to its fastest server
 
 `order` answers the servers rather than the addresses. Each server comes with its addresses in
 order, because the walk resolves a server with no address by its name. Such a server goes last,
-because asking it costs a lookup first. The design did not say where it goes.
+because asking it costs a lookup first. The design did not say where it goes. It also takes part
+in the explore turns once every server with an address has a sample. So a zone whose servers
+inside it answer still measures the ones outside it. Each such turn costs a walk of its own. So a
+lookup that finds nothing keeps the name out of the explore turns for thirty minutes. A lookup
+that finds an address ends the mark, and a lookup skipped for a cycle makes none. On an explore
+turn the lookup gets one timeout, the price of exploring a slow server. The servers after it
+keep the rest of the deadline. Each block of a hundred turns starts its ten explore turns where
+the last block stopped. So a zone with more than ten slower servers still reaches every one.
+Review found all four gaps. The name still comes last in the order, because it is then the only way in.
 
 A name with no sample leads across names too, and the turn rotates among such names. The design
 said that only inside a name. Without it, the first name to be measured leads every turn but the
@@ -472,10 +480,9 @@ So RFC 4697 is `partial` in the index. The choice of section 2.11.1 and the lame
       lives on the delegation, so one busy zone cannot spend a quiet zone's explore turns.
 - [x] `order`, choosing a name server name first and an address of it second, so a name with
       four addresses does not outweigh a name with one.
-- [ ] A name with no address known taking part in the explore turns. Today it goes last and is
-      looked up only where every server with an address failed, so a zone whose servers inside it
-      answer never measures the ones outside it. A lookup is a walk of its own, so a name whose
-      lookup fails needs its own cooldown first. Found by review.
+- [x] A name with no address known taking part in the explore turns. A lookup of it that finds
+      nothing keeps it out of them for thirty minutes, because each such turn is a walk of its
+      own. Found by review.
 - [x] An address with no sample first inside its own name, and the fastest name 90 times in a
       hundred across names.
 - [x] A timeout recorded as a sample at the timeout, so a silent address sinks by the same

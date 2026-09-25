@@ -39,7 +39,13 @@ const QUIET_LIMIT: u16 = 3;
 /// and 2.5.1). At the end of it the address is asked once.
 const REST: Duration = Duration::from_secs(60);
 
-/// The most lame servers the table holds, each for one zone.
+/// How long a name server name whose lookup found nothing is left out of the explore turns. A
+/// name that does not resolve is a mistake in a zone, like a lame delegation, and it waits for a
+/// person as long.
+const UNFOUND: Duration = Duration::from_secs(30 * 60);
+
+/// The most lame servers the table holds, each for one zone. The names whose lookup failed have
+/// the same bound.
 ///
 /// A lame delegation is a mistake somebody has to fix, and a homelab meets a few dozen. A
 /// namespace built to fill the table does fill it, and then the entries closest to their end go.
@@ -72,6 +78,16 @@ pub struct ServerHealth {
     held: Mutex<HashMap<IpAddr, Reached>>,
     /// When each address was marked lame for each zone.
     lame: Mutex<HashMap<(Name<'static>, IpAddr), Instant>>,
+    /// Until when each name server name whose lookup failed is left out of the explore turns.
+    unfound: Mutex<HashMap<Name<'static>, Instant>>,
+}
+
+/// Which server leads an order.
+enum Lead {
+    /// A server with an address, by its position among those.
+    Named(usize),
+    /// A server whose address needs a lookup, by its position among those.
+    Unaddressed(usize),
 }
 
 /// What is known about one address.
@@ -243,7 +259,7 @@ impl ServerHealth {
         // The arrival order is the sender's choice, so the names are sorted before anything is
         // chosen. Two copies of one NS set in two orders then give the same answer.
         servers.sort_by_cached_key(|server| server.name.to_string().to_ascii_lowercase());
-        let (mut named, unaddressed): (Vec<_>, Vec<_>) = servers
+        let (mut named, mut unaddressed): (Vec<_>, Vec<_>) = servers
             .into_iter()
             .partition(|server| !server.addresses.is_empty());
         let not_lame = self.without_lame(zone.apex(), &named, now, interval);
@@ -290,35 +306,101 @@ impl ServerHealth {
         let unmeasured: Vec<usize> = (0..named.len())
             .filter(|index| best(&named[*index]).is_none())
             .collect();
+        // A name with no address known takes part in the explore turns, where its last lookup
+        // did not fail a moment ago. It otherwise went last, and a zone whose other servers
+        // answered never measured it. Found by review.
+        let explorable: Vec<usize> = {
+            let unfound = lock(&self.unfound);
+            (0..unaddressed.len())
+                .filter(|index| {
+                    !unfound
+                        .get(unaddressed[*index].name)
+                        .is_some_and(|until| *until > now)
+                })
+                .collect()
+        };
         let lead = match unmeasured.is_empty() {
-            false => unmeasured.get(nth(turn, unmeasured.len())).copied(),
+            false => unmeasured
+                .get(nth(turn, unmeasured.len()))
+                .copied()
+                .map(Lead::Named),
             true => {
                 let fastest = (0..named.len()).min_by_key(|index| best(&named[*index]));
                 let percent = u32::try_from(turn % 100).unwrap_or(0);
                 match fastest {
                     // The position inside the explore window, so the ten turns spread over the
                     // slower names, as `UpstreamHealth` spreads them.
-                    Some(fastest) if percent >= FASTEST_PERCENT && named.len() > 1 => {
-                        let explore = u64::from(percent - FASTEST_PERCENT);
-                        (0..named.len())
-                            .filter(|index| *index != fastest)
-                            .nth(nth(explore, named.len() - 1))
+                    Some(fastest)
+                        if percent >= FASTEST_PERCENT
+                            && (named.len() > 1 || !explorable.is_empty()) =>
+                    {
+                        // Each block of a hundred turns starts the ten where the last one
+                        // stopped, so a zone with more than ten slower servers still reaches
+                        // every one. The first version started each block at the same place,
+                        // and the eleventh server never led. Found by review.
+                        let explore = (turn / 100)
+                            .saturating_mul(u64::from(100 - FASTEST_PERCENT))
+                            .saturating_add(u64::from(percent - FASTEST_PERCENT));
+                        let slower = named.len() - 1;
+                        let pick = nth(explore, slower + explorable.len());
+                        match pick.checked_sub(slower) {
+                            Some(at) => explorable.get(at).copied().map(Lead::Unaddressed),
+                            None => (0..named.len())
+                                .filter(|index| *index != fastest)
+                                .nth(pick)
+                                .map(Lead::Named),
+                        }
                     }
-                    fastest => fastest,
+                    fastest => fastest.map(Lead::Named),
                 }
             }
         };
 
         let mut ordered = Vec::with_capacity(named.len() + unaddressed.len() + 1);
         ordered.extend(probe);
-        if let Some(lead) = lead {
-            ordered.push(named.remove(lead));
+        match lead {
+            Some(Lead::Named(lead)) => ordered.push(named.remove(lead)),
+            Some(Lead::Unaddressed(lead)) => ordered.push(unaddressed.remove(lead)),
+            None => {}
         }
         named.sort_by_key(|server| best(server));
         ordered.extend(named);
         ordered.extend(unaddressed);
         ordered.extend(last);
         ordered
+    }
+
+    /// Record that a lookup of the name server `name` found no address. The name is left out of
+    /// the explore turns for [`UNFOUND`], because each such turn costs a walk of its own. It is
+    /// still asked where every other server failed, because it is then the only way in.
+    ///
+    /// A full table drops every mark that ended, and where none did, the half closest to its end.
+    /// The first version dropped any one mark, which could be one made a moment ago. Found by
+    /// review.
+    pub fn mark_unfound(&self, name: &Name<'_>, now: Instant) {
+        let mut unfound = lock(&self.unfound);
+        let name = name.clone().into_owned();
+        if unfound.len() >= MOST_LAME && !unfound.contains_key(&name) {
+            unfound.retain(|_, until| *until > now);
+            if unfound.len() >= MOST_LAME {
+                let mut ends: Vec<(Instant, Name<'static>)> = unfound
+                    .iter()
+                    .map(|(name, until)| (*until, name.clone()))
+                    .collect();
+                let middle = ends.len() / 2;
+                ends.select_nth_unstable_by_key(middle, |(until, _)| *until);
+                for (_, name) in &ends[..middle] {
+                    unfound.remove(name);
+                }
+            }
+        }
+        unfound.insert(name, now + UNFOUND);
+    }
+
+    /// Record that a lookup of the name server `name` found an address, which ends its mark.
+    pub fn mark_found(&self, name: &Name<'_>) {
+        let name = name.clone().into_owned();
+        lock(&self.unfound).remove(&name);
     }
 
     /// `named` with every address lame for `zone` taken out, and every server left with none.
@@ -1027,6 +1109,105 @@ mod tests {
         }
         assert!(!health.down(ip(1)));
         assert_eq!(health.latency(ip(1)), Some(TIMEOUT));
+    }
+
+    /// A delegation of `example.com` to `b.example.com` with glue at `ip(2)` and to
+    /// `a.example.net`, which has no address known.
+    fn half_known() -> Delegation {
+        let now = Instant::now();
+        let ttl = Ttl::new(300).unwrap();
+        let ns = ["a.example.net", "b.example.com"]
+            .iter()
+            .map(|server| Record::new(name("example.com"), Class::IN, ttl, RData::Ns(name(server))))
+            .collect();
+        let glue = RecordSet::new(vec![Record::new(
+            name("b.example.com"),
+            Class::IN,
+            ttl,
+            RData::A(Ipv4Addr::new(192, 0, 2, 2)),
+        )])
+        .unwrap();
+        Delegation::new(
+            name("example.com"),
+            Known::new(RecordSet::new(ns).unwrap(), now + HOUR, Source::Parent),
+            vec![Known::new(glue, now + HOUR, Source::Additional)],
+        )
+        .unwrap()
+    }
+
+    /// A name with no address known leads the explore turns like any slower name, so a zone
+    /// whose other server answers still measures it. Found by review.
+    #[test]
+    fn a_name_without_an_address_takes_the_explore_turns() {
+        let zone = half_known();
+        let health = ServerHealth::default();
+        let now = Instant::now();
+        health.record(ip(2), millis(10), now);
+        let leads = (0..100)
+            .filter(|turn| lead(&health, &zone, *turn) == "a.example.net.")
+            .count();
+        assert_eq!(leads, 10);
+    }
+
+    /// A name whose lookup found nothing is left out of the explore turns for a while, because
+    /// each turn costs a walk. It is still in the order, last.
+    #[test]
+    fn a_name_whose_lookup_failed_takes_no_explore_turn() {
+        let zone = half_known();
+        let health = ServerHealth::default();
+        let now = Instant::now();
+        health.record(ip(2), millis(10), now);
+        health.mark_unfound(&name("a.example.net"), now);
+        for turn in 0..100 {
+            assert_eq!(
+                names(&health.order(&zone, turn, now, HOUR)),
+                ["b.example.com.", "a.example.net."]
+            );
+        }
+        let later = now + UNFOUND;
+        assert_eq!(lead(&health, &zone, 95), "b.example.com.");
+        assert_eq!(
+            names(&health.order(&zone, 95, later, HOUR))[0],
+            "a.example.net.",
+            "the cooldown ends"
+        );
+    }
+
+    /// A zone with more than ten slower servers still gives each one a turn, because each block
+    /// of a hundred starts its explore turns where the last block stopped. Found by review.
+    #[test]
+    fn every_slower_server_leads_in_time() {
+        let names: Vec<String> = (1..=12).map(|n| format!("ns{n:02}.example.com")).collect();
+        let servers: Vec<(&str, Vec<u8>)> = names
+            .iter()
+            .zip(1u8..)
+            .map(|(name, last)| (name.as_str(), vec![last]))
+            .collect();
+        let borrowed: Vec<(&str, &[u8])> = servers
+            .iter()
+            .map(|(name, lasts)| (*name, lasts.as_slice()))
+            .collect();
+        let zone = zone(&borrowed);
+        let health = ServerHealth::default();
+        let now = Instant::now();
+        for last in 1u8..=12 {
+            health.record(ip(last), millis(u64::from(last)), now);
+        }
+        let led: std::collections::HashSet<String> =
+            (0..200).map(|turn| lead(&health, &zone, turn)).collect();
+        assert_eq!(led.len(), 12, "{led:?}");
+    }
+
+    /// A lookup that found an address ends the mark at once.
+    #[test]
+    fn a_found_name_takes_explore_turns_again() {
+        let zone = half_known();
+        let health = ServerHealth::default();
+        let now = Instant::now();
+        health.record(ip(2), millis(10), now);
+        health.mark_unfound(&name("a.example.net"), now);
+        health.mark_found(&name("A.Example.Net"));
+        assert_eq!(lead(&health, &zone, 95), "a.example.net.");
     }
 
     #[test]
