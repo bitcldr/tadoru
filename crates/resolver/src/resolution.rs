@@ -244,14 +244,25 @@ impl Resolution {
                 self.client.resolve_until(request, &rotated, deadline).await
             };
 
-            // What that attempt cost the address. An EDNS rejection means the
-            // client asked twice: once with an OPT record and once without.
-            // Counted as two even when the fallback did not run, because
-            // over-counting keeps us inside the bound and under-counting does
-            // not.
-            let cost = match &outcome {
-                Ok(reply) if !blind && refuses_edns(reply.rcode()) => 2,
-                _ => 1,
+            // What that attempt cost the address, which the exchange counted rather
+            // than this guessing from the reply. A stream after a truncated
+            // datagram and a retry without an OPT record are both queries this
+            // client sent, and reading the reply alone missed the first of them.
+            // Review found that under-count.
+            //
+            // A reply that refuses the OPT record costs two whatever it sent. The
+            // fallback usually ran and the count says two already. A DNSSEC query
+            // keeps its OPT record and sends one, and the next attempt to this
+            // address spends a query learning what this one learned, so it is
+            // charged here. Over-counting keeps us inside the bound and
+            // under-counting does not.
+            let refused_edns = matches!(
+                &outcome.reply,
+                Ok(reply) if !blind && refuses_edns(reply.rcode())
+            );
+            let cost = match refused_edns {
+                true => outcome.queries.max(2),
+                false => outcome.queries,
             };
             match spent.iter_mut().find(|(address, _)| *address == target) {
                 Some((_, count)) => *count += cost,
@@ -265,7 +276,7 @@ impl Resolution {
             // rather than look like one with no history. A reply that failed
             // the RFC 5452 checks is not a sample and never reaches here.
             let target = rotated.addresses[0].socket;
-            match &outcome {
+            match &outcome.reply {
                 // A reply carrying a failure code is the upstream saying it cannot
                 // answer, so it is sampled the way a timeout is: at the timeout value
                 // rather than at the clock. An upstream that refuses in a millisecond
@@ -303,14 +314,22 @@ impl Resolution {
                 Err(_) => {}
             }
 
-            match outcome {
+            match outcome.reply {
                 // A failure code is the upstream saying it could not answer, so
                 // the next one gets the question. Without this, one resolver
                 // returning SERVFAIL hides a second that works.
                 Ok(reply) if is_failure_code(reply.rcode()) => {
                     counter!(UPSTREAM_REJECTIONS, "rcode" => reply.rcode().to_string())
                         .increment(1);
-                    if refuses_edns(reply.rcode()) {
+                    // Marked blind only where dropping the OPT record is allowed. The
+                    // reply has to carry none of its own, because a FORMERR that
+                    // carries one is about the question rather than about EDNS. And
+                    // the request must not have asked for DNSSEC, because dropping
+                    // the OPT record drops the DO bit with it. That is the silent
+                    // downgrade of exactly the request that asked not to be
+                    // downgraded (RFC 6891 section 6.2.2), and `UpstreamClient` holds
+                    // the same two conditions for its own retry. Found by review.
+                    if refuses_edns(reply.rcode()) && reply.edns.is_none() && !request.dnssec_ok {
                         edns_blind.push(target);
                     }
                     rejected = Some(reply);
@@ -347,6 +366,7 @@ mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UdpSocket;
 
     /// What a test upstream does with a query.
@@ -1000,6 +1020,126 @@ mod tests {
             assert_eq!(answer.answers[0].rdata, RData::A([8, 8, 8, 8].into()));
             assert_eq!(working.asked(), 1, "{rejection}");
         }
+    }
+
+    /// A DNSSEC request is never asked again without its OPT record.
+    ///
+    /// Dropping the OPT record drops the DO bit with it, so the answer comes back unsigned and the
+    /// client cannot tell. RFC 6891 section 6.2.2 says not to fall back where DNSSEC is required.
+    /// The address is marked blind on a bare FORMERR, and this request must not reach that path.
+    /// Found by review.
+    #[tokio::test]
+    async fn a_dnssec_request_keeps_its_opt_record_on_every_attempt() {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let seen: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+        let recorder = Arc::clone(&seen);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                recorder.lock().unwrap().push(query.edns.is_some());
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.edns = None;
+                reply.set_rcode(Rcode::FORMERR);
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+
+        let request = Request {
+            question: question(),
+            dnssec_ok: true,
+            checking_disabled: false,
+        };
+        let answer = quick()
+            .resolve(&request, &[Upstream::udp([address])], &health())
+            .await
+            .expect("the rejection is the reply");
+
+        assert_eq!(answer.rcode(), Rcode::FORMERR);
+        let asked = seen.lock().unwrap().clone();
+        assert!(!asked.is_empty(), "the fake was never asked");
+        assert!(
+            asked.iter().all(|had_edns| *had_edns),
+            "a DNSSEC request was asked again with no OPT record: {asked:?}"
+        );
+    }
+
+    /// A truncated datagram and the stream that follows it cost the address two.
+    ///
+    /// The exchange counts both, so the third attempt against this address is refused. The cost
+    /// used to be read off the final reply, which saw one query where two went out, and the bound
+    /// of RFC 9520 section 3.1 then allowed three attempts and six queries. Found by review.
+    #[tokio::test]
+    async fn a_stream_after_a_truncated_datagram_costs_the_address_two() {
+        // One port for both, because UDP and TCP port numbers are separate namespaces. That is
+        // what a real server looks like.
+        let datagram = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let shared = datagram.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = datagram.recv_from(&mut buffer).await {
+                counter.fetch_add(1, Ordering::Relaxed);
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.set_rcode(Rcode::NOERROR);
+                reply.flags = reply.flags.with_truncated(true);
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = datagram.send_to(&out, from).await;
+            }
+        });
+        // The stream side refuses, so the resolution keeps retrying rather than stopping at an
+        // answer. SERVFAIL is a reply, so it is what the caller gets in the end.
+        let listener = tokio::net::TcpListener::bind(shared).await.unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut prefix = [0u8; 2];
+                if stream.read_exact(&mut prefix).await.is_err() {
+                    return;
+                }
+                let mut body = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+                if stream.read_exact(&mut body).await.is_err() {
+                    return;
+                }
+                let query = Message::parse(&body).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.set_rcode(Rcode::SERVFAIL);
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let length = u16::try_from(out.len()).unwrap();
+                let _ = stream.write_all(&length.to_be_bytes()).await;
+                let _ = stream.write_all(&out).await;
+            }
+        });
+
+        let resolution = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_millis(200)),
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                max_retries: 3,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let answer = resolution
+            .resolve(
+                &Request::new(question()),
+                &[Upstream::udp([shared])],
+                &health(),
+            )
+            .await
+            .expect("the stream said SERVFAIL, which is a reply");
+
+        assert_eq!(answer.rcode(), Rcode::SERVFAIL);
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            2,
+            "each attempt costs two, so the third one is refused"
+        );
     }
 
     /// RFC 9520 section 3.1 bounds what one lookup sends to one server. An
