@@ -68,7 +68,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [7686](https://datatracker.ietf.org/doc/html/rfc7686)                                              | The `onion` Special-Use Domain Name                    | 04         | partial |
 | [7766](https://datatracker.ietf.org/doc/html/rfc7766)                                              | DNS Transport over TCP                                 | 01         | done    |
 | [7793](https://datatracker.ietf.org/doc/html/rfc7793)                                              | 100.64.0.0/10 in Locally-Served Zones                  | 04         | partial |
-| [7816](https://datatracker.ietf.org/doc/html/rfc7816)                                              | QNAME Minimisation (obsoleted by 9156)                 | 05         | planned |
+| [7816](https://datatracker.ietf.org/doc/html/rfc7816)                                              | QNAME Minimisation (obsoleted by 9156)                 | 05         | partial |
 | [7830](https://datatracker.ietf.org/doc/html/rfc7830)                                              | EDNS(0) Padding                                        | 08         | planned |
 | [7858](https://datatracker.ietf.org/doc/html/rfc7858)                                              | DNS over TLS (DoT)                                     | 08         | planned |
 | [7871](https://datatracker.ietf.org/doc/html/rfc7871)                                              | EDNS Client Subnet (ECS)                               | 05         | planned |
@@ -87,7 +87,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [8945](https://datatracker.ietf.org/doc/html/rfc8945)                                              | TSIG                                                   | 10         | planned |
 | [8976](https://datatracker.ietf.org/doc/html/rfc8976)                                              | ZONEMD Message Digest for Zones                        | 10         | planned |
 | [9103](https://datatracker.ietf.org/doc/html/rfc9103)                                              | Zone Transfer over TLS (XoT)                           | 10         | planned |
-| [9156](https://datatracker.ietf.org/doc/html/rfc9156)                                              | QNAME Minimisation                                     | 05         | planned |
+| [9156](https://datatracker.ietf.org/doc/html/rfc9156)                                              | QNAME Minimisation                                     | 05         | partial |
 | [9250](https://datatracker.ietf.org/doc/html/rfc9250)                                              | DNS over Dedicated QUIC (DoQ)                          | 08, 10     | planned |
 | [9276](https://datatracker.ietf.org/doc/html/rfc9276)                                              | NSEC3 Parameter Guidance                               | 11         | planned |
 | [9432](https://datatracker.ietf.org/doc/html/rfc9432)                                              | DNS Catalog Zones                                      | 10         | planned |

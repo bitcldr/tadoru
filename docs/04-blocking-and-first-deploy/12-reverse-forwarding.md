@@ -464,6 +464,11 @@ missing.
       fix too wide in two ways.
 - [x] One `Upstream` per destination address, so every address is tried and each is measured.
 - [x] The RA bit set for a server that forwards a suffix and names no `forwarders`.
+- [ ] An answer cached for a name under a `[[forward]]` suffix by another route. The cache is
+      keyed by name, and one route can store records for a name under a suffix: an upstream's or
+      the walk's alias chain can reach into it. A later query under that suffix routes to the
+      forward and reads the cache first, so it can be answered from the other route's view.
+      Review of the recursive mode found it, and it predates that mode.
 
 ## Testing
 
