@@ -47,6 +47,11 @@ pub enum UpstreamError {
     #[error("the reply from {address} changed the case of the question")]
     CaseMismatch { address: SocketAddr, stream: bool },
 
+    /// A reply's EDNS Client Subnet option did not echo what went out, which RFC 7871 section 11.2
+    /// answers by dropping the whole reply. The field is one an attacker has to guess.
+    #[error("the reply from {address} did not echo the client subnet that went out")]
+    SubnetMismatch { address: SocketAddr },
+
     /// The upstream answered with a delegation rather than an answer, so it is
     /// not the recursive resolver this server was told it was.
     #[error("{address} answered with a referral, so it is not a recursive resolver")]
@@ -87,6 +92,7 @@ impl UpstreamError {
             Self::Unparsable { .. } => "unparsable",
             Self::TruncatedOverStream { .. } => "truncated_over_stream",
             Self::CaseMismatch { .. } => "case_mismatch",
+            Self::SubnetMismatch { .. } => "subnet_mismatch",
             Self::Referral { .. } => "referral",
             Self::UnsupportedProtocol { .. } => "unsupported_protocol",
             Self::NoAddresses => "no_addresses",

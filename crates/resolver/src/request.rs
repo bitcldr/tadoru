@@ -12,7 +12,7 @@
 //! `04-request-coalescing.md` uses the same three fields for its equality rule,
 //! which is why they sit together in one type.
 
-use dns_proto::{Edns, Message, Opcode, Question};
+use dns_proto::{ClientSubnet, Edns, Message, Opcode, Question};
 
 /// Whether the server being asked is expected to do the work.
 ///
@@ -48,6 +48,11 @@ pub struct Request<'a> {
     pub dnssec_ok: bool,
     /// The client asked the upstream not to validate (RFC 4035 section 3.2.2).
     pub checking_disabled: bool,
+    /// The part of the client's address this query tells the server that answers, or `None`
+    /// where it tells nothing (RFC 7871). Part of the coalescing key, so two clients in two
+    /// networks do not share one outgoing query. Where no option is sent, which is the default,
+    /// the key is what it was (`05-recursive-resolver/08-ecs.md`).
+    pub client_subnet: Option<ClientSubnet>,
 }
 
 impl<'a> Request<'a> {
@@ -57,6 +62,7 @@ impl<'a> Request<'a> {
             question,
             dnssec_ok: false,
             checking_disabled: false,
+            client_subnet: None,
         }
     }
 
@@ -78,6 +84,7 @@ impl<'a> Request<'a> {
             question,
             dnssec_ok: query.edns.as_ref().is_some_and(|edns| edns.dnssec_ok),
             checking_disabled: query.flags.checking_disabled(),
+            client_subnet: None,
         })
     }
 
@@ -86,6 +93,7 @@ impl<'a> Request<'a> {
             question: self.question.into_owned(),
             dnssec_ok: self.dnssec_ok,
             checking_disabled: self.checking_disabled,
+            client_subnet: self.client_subnet,
         }
     }
 
@@ -108,7 +116,10 @@ impl<'a> Request<'a> {
         if sending.edns {
             let mut edns = Edns::new(sending.payload_size);
             edns.dnssec_ok = self.dnssec_ok;
-            query.edns = Some(edns);
+            query.edns = Some(match &self.client_subnet {
+                Some(subnet) => edns.with_client_subnet(Some(subnet)),
+                None => edns,
+            });
         }
         query
     }
@@ -166,6 +177,7 @@ mod tests {
             question: question(),
             dnssec_ok: true,
             checking_disabled: true,
+            client_subnet: None,
         };
         let query = request.to_query(1, asking());
         assert!(!query.flags.authentic_data());
@@ -182,6 +194,7 @@ mod tests {
                 question: question(),
                 dnssec_ok,
                 checking_disabled,
+                client_subnet: None,
             };
             let query = request.to_query(1, asking());
             assert_eq!(query.flags.checking_disabled(), checking_disabled);

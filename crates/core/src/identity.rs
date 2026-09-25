@@ -30,10 +30,19 @@ impl Identity {
     /// Nothing in phase 04 claims an identity or looks one up, so every identity
     /// comes from here. A later phase fills a part rather than replacing this
     /// constructor, so a reader can tell which part an address came from.
+    /// The same, with what a trusted sender claimed.
+    #[must_use]
+    pub const fn with_delegated(mut self, delegated: Delegated) -> Self {
+        self.delegated = delegated;
+        self
+    }
+
     pub const fn from_observed(observed: Observed) -> Self {
         Self {
             observed,
-            delegated: Delegated {},
+            delegated: Delegated {
+                client_subnet: None,
+            },
             derived: Derived {},
         }
     }
@@ -65,7 +74,24 @@ pub struct Observed {
 /// this" gets a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
-pub struct Delegated {}
+pub struct Delegated {
+    /// The client subnet a trusted sender claimed in an EDNS Client Subnet option (RFC 7871).
+    client_subnet: Option<crate::IpNet>,
+}
+
+impl Delegated {
+    /// A claim of `subnet`, from a sender the operator trusts (`05-recursive-resolver/08-ecs.md`).
+    pub const fn claiming(subnet: crate::IpNet) -> Self {
+        Self {
+            client_subnet: Some(subnet),
+        }
+    }
+
+    /// The subnet a trusted sender claimed, where one did.
+    pub const fn client_subnet(&self) -> Option<crate::IpNet> {
+        self.client_subnet
+    }
+}
 
 /// What another store of this server says about the observed address.
 ///

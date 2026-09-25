@@ -99,6 +99,11 @@ pub struct Walk {
     /// count by address alone made three unrelated questions to one root address refuse a fourth.
     /// Found by review.
     sent: Vec<Sent>,
+    /// The widest SCOPE a server returned to an EDNS Client Subnet option of this resolution, or
+    /// `None` where no reply to one came back. The widest, so an answer built from several
+    /// replies is held to the most specific network any of them named
+    /// (`05-recursive-resolver/08-ecs.md`).
+    subnet_scope: Option<u8>,
 }
 
 impl Walk {
@@ -109,7 +114,19 @@ impl Walk {
             resolving: Vec::new(),
             fell_back: false,
             sent: Vec::new(),
+            subnet_scope: None,
         }
+    }
+
+    /// Record the SCOPE a server returned to this resolution's client subnet option. Zero where
+    /// the reply carried none.
+    pub fn note_subnet_scope(&mut self, scope: u8) {
+        self.subnet_scope = Some(self.subnet_scope.map_or(scope, |held| held.max(scope)));
+    }
+
+    /// The widest SCOPE a reply to this resolution returned, or `None` where none came back.
+    pub const fn subnet_scope(&self) -> Option<u8> {
+        self.subnet_scope
     }
 
     pub const fn spent(&self) -> Spent {

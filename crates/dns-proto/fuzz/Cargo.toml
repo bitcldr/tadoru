@@ -58,3 +58,10 @@ path = "fuzz_targets/write_within.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "client_subnet_parse"
+path = "fuzz_targets/client_subnet_parse.rs"
+test = false
+doc = false
+bench = false

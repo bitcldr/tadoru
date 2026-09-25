@@ -83,6 +83,7 @@ jobs:
           - { crate: dns-proto, target: record_parse }
           - { crate: dns-proto, target: message_parse }
           - { crate: dns-proto, target: write_within }
+          - { crate: dns-proto, target: client_subnet_parse }
           - { crate: pipeline, target: pipeline }
           - { crate: blocklist, target: read_line }
           - { crate: blocklist, target: artifact_decode }

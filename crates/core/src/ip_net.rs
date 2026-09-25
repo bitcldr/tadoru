@@ -38,6 +38,14 @@ impl IpNet {
         (mask(address, prefix) == address).then_some(Self { address, prefix })
     }
 
+    /// The range of `prefix` bits starting at `address`, or `None` where the prefix is past the
+    /// width of the address or the address has a bit set past it. The same rules as
+    /// [`IpNet::parse`], for a caller that holds the two parts already.
+    pub fn new(address: IpAddr, prefix: u8) -> Option<Self> {
+        let prefix = bits_within(Some(prefix), width_of(address))?;
+        (mask(address, prefix) == address).then_some(Self { address, prefix })
+    }
+
     /// Whether an address falls inside this range.
     ///
     /// An address of the other family never does: a v4 client is never inside a v6 range,
