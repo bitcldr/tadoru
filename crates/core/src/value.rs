@@ -80,6 +80,14 @@ impl RecordSet {
         self.ttl
     }
 
+    /// The payload of each record, in the order they arrived.
+    ///
+    /// The walk of `05-recursive-resolver/01-iterative-resolution.md` reads the targets out of an
+    /// NS set, and `to_records` would copy the owner name once per record to get them.
+    pub fn rdata(&self) -> &[RData<'static>] {
+        &self.rdata
+    }
+
     /// How many records the set holds. Never zero, because [`RecordSet::new`]
     /// refuses an empty list.
     ///
