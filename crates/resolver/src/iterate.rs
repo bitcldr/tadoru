@@ -32,7 +32,7 @@ use crate::selection::{ServerHealth, servers_of};
 use crate::step::{
     Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, dname_target, own_servers,
 };
-use crate::telemetry::{LAME_ANSWERS, MINIMISATION_FALLBACKS, MINIMISED};
+use crate::telemetry::{LAME_ANSWERS, MINIMISATION_FALLBACKS, MINIMISED, THROTTLED};
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 use crate::walk::{Bound, Collected, Limits, Walk};
 
@@ -700,13 +700,14 @@ impl Iteration {
                         .address_of(walk, zone.apex(), server.name, deadline)
                         .await?;
                     // A lookup can find an address marked lame for this zone, such as glue that
-                    // expired, and the order never saw it. Found by review.
+                    // expired, or one that is down, and the order never saw it. Found by review.
                     if !only_lookups {
                         let now = std::time::Instant::now();
                         found.retain(|address| {
                             !self
                                 .health
                                 .lame(zone.apex(), *address, now, self.lame_interval)
+                                && !self.health.down(*address)
                         });
                     }
                     found
@@ -751,7 +752,8 @@ impl Iteration {
                 // A second attempt inside one exchange follows a reply: a truncated datagram, or a
                 // server that refused the OPT record. So such a server replied, whatever the second
                 // attempt did. Found by review.
-                if exchange.queries > 1 {
+                let replied = exchange.queries > 1;
+                if replied {
                     silence.heard();
                 }
                 let reply = match exchange.reply {
@@ -762,8 +764,19 @@ impl Iteration {
                     }
                     Err(error) => {
                         tracing::debug!(%error, %socket, "name server did not answer");
-                        if says_something(&error, until < full) {
-                            self.sample(address, self.client.timeout());
+                        // A second attempt follows a reply, so a timeout after it is not silence.
+                        // Review found a server that truncates and then drops TCP put to rest.
+                        match (told(&error, until < full), replied) {
+                            (Told::Silence, false) => self.silent(address),
+                            (Told::Silence | Told::UselessReply, _) => {
+                                self.sample(address, self.client.timeout());
+                            }
+                            (Told::Unreachable, _) => self.health.record_failure(
+                                address,
+                                self.client.timeout(),
+                                std::time::Instant::now(),
+                            ),
+                            (Told::Nothing, _) => {}
                         }
                         match &error {
                             // A wait the resolution's deadline cut short says nothing about the
@@ -881,9 +894,21 @@ impl Iteration {
         }
     }
 
-    /// Record one sample of how long `address` took, into the table that orders the servers.
+    /// Record that `address` replied after `rtt`, into the table that orders the servers.
     fn sample(&self, address: IpAddr, rtt: Duration) {
         self.health.record(address, rtt, std::time::Instant::now());
+    }
+
+    /// Record that `address` sent nothing back. The third time in a row rests it for a minute.
+    fn silent(&self, address: IpAddr) {
+        let now = std::time::Instant::now();
+        if self
+            .health
+            .record_silence(address, self.client.timeout(), now)
+        {
+            counter!(THROTTLED).increment(1);
+            tracing::debug!(server = %address, "a name server stayed silent, so it rests for a minute");
+        }
     }
 
     /// Read one reply of `zone`'s server at `socket`, and answer with the step the walk takes, or
@@ -1050,19 +1075,31 @@ impl Iteration {
     }
 }
 
-/// Whether a failed exchange says something about the server's speed, which is then a sample at
-/// the timeout.
-///
-/// Nothing useful came back, so the server is worth what a silent one is worth. That covers a
-/// wait that ran to the timeout, a refused connection, a reply that did not parse, and a reply in
-/// another case. A server that rewrites the case otherwise stayed unmeasured, and an unmeasured
-/// server leads every choice. Found by review. A wait the resolution's deadline cut short says
-/// nothing, and neither does a deadline spent before the attempt ran.
-fn says_something(error: &UpstreamError, cut_short: bool) -> bool {
+/// What a failed exchange says about its server.
+enum Told {
+    /// Nothing about the server, because the wait was ours to cut short.
+    Nothing,
+    /// Nothing came back: a wait that ran to the timeout. It counts toward a rest.
+    Silence,
+    /// A socket error, such as a refused connection. It sinks the server and never rests it,
+    /// because the error can be this machine's own or a forged ICMP message.
+    Unreachable,
+    /// Something came back that the walk cannot use: a reply that did not parse, one in another
+    /// case, or one cut over a stream. The machine is up, so it clears the silence count, but
+    /// the sample is at the timeout. A server that rewrites the case otherwise stayed unmeasured,
+    /// and an unmeasured server leads every choice. Found by review.
+    UselessReply,
+}
+
+/// What `error` says about the server. A wait the resolution's deadline cut short says nothing,
+/// and neither does a deadline spent before the attempt ran.
+fn told(error: &UpstreamError, cut_short: bool) -> Told {
     match error {
-        UpstreamError::TimedOut { .. } => !cut_short,
-        UpstreamError::DeadlineSpent { .. } | UpstreamError::NoSocketsLeft { .. } => false,
-        _ => true,
+        UpstreamError::TimedOut { .. } if cut_short => Told::Nothing,
+        UpstreamError::TimedOut { .. } => Told::Silence,
+        UpstreamError::Socket { .. } => Told::Unreachable,
+        UpstreamError::DeadlineSpent { .. } | UpstreamError::NoSocketsLeft { .. } => Told::Nothing,
+        _ => Told::UselessReply,
     }
 }
 
@@ -3471,6 +3508,45 @@ mod tests {
             }
 
             assert_eq!(lame.queries(), 2);
+        }
+
+        /// A dead server rests after three silent exchanges in a row. Over a hundred resolutions
+        /// it is asked on its first choice and on two explore turns, and then it is left alone
+        /// for the rest of the minute. Without the rest it is asked eleven times.
+        #[tokio::test]
+        async fn a_dead_server_rests_after_three_silences() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("ns1.example.com", Some(ip(6))),
+                        ("ns2.example.com", Some(ip(3))),
+                    ],
+                ))
+            }))
+            .await;
+            let dead = FakeServer::serve(Box::new(|_| None)).await;
+            let example = example_com().await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root), (ip(6), &dead), (ip(3), &example)],
+                Limits::default(),
+            );
+
+            for _ in 0..100 {
+                namespace
+                    .resolve("www.example.com", RecordType::A)
+                    .await
+                    .unwrap();
+            }
+
+            assert_eq!(dead.queries(), 3);
+            assert!(
+                namespace
+                    .iteration
+                    .health
+                    .resting(IpAddr::V4(ip(6)), std::time::Instant::now())
+            );
         }
 
         /// A server that answers SERVFAIL at once is worth what a silent one is worth. Its quick

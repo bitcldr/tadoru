@@ -29,6 +29,16 @@ const MOST_ADDRESSES: usize = 16_384;
 /// measures it again.
 const STALE: Duration = Duration::from_secs(3600);
 
+/// How many exchanges in a row an address can stay silent before the walk rests it. One
+/// resolution sends one address at most three queries (RFC 9520 section 3.1), so this is up to
+/// nine packets with nothing back.
+const QUIET_LIMIT: u16 = 3;
+
+/// How long a silent address rests. It is not asked at all while it rests, not even on an explore
+/// turn, because that is still traffic at a machine that answers nothing (RFC 4697 sections 2.4.1
+/// and 2.5.1). At the end of it the address is asked once.
+const REST: Duration = Duration::from_secs(60);
+
 /// The most lame servers the table holds, each for one zone.
 ///
 /// A lame delegation is a mistake somebody has to fix, and a homelab meets a few dozen. A
@@ -72,25 +82,71 @@ struct Reached {
     latency: u32,
     /// When the last sample arrived, which is what eviction reads.
     used: Instant,
+    /// Exchanges in a row that got nothing back. A reply of any kind clears it.
+    quiet: u16,
+    /// Until when the address rests, after [`QUIET_LIMIT`] silent exchanges in a row.
+    resting_until: Option<Instant>,
 }
 
 impl ServerHealth {
-    /// Record how long `address` took to reply.
+    /// Record that `address` replied, as a sample of `rtt`.
     ///
-    /// A timeout is recorded as a sample at the timeout. That makes a silent server the slowest
-    /// one rather than an unmeasured one, which RFC 4697 section 2.11.1 asks for.
+    /// A reply of any kind clears the silence count and ends a rest, because the machine is up.
+    /// A useless reply still arrives with `rtt` at the timeout, so it sinks by the same arithmetic
+    /// as a silent one.
     pub fn record(&self, address: IpAddr, rtt: Duration, now: Instant) {
-        let sample = u32::try_from(rtt.as_micros()).unwrap_or(u32::MAX).max(1);
         let mut held = self.lock();
-        if held.len() >= MOST_ADDRESSES && !held.contains_key(&address) {
-            evict(&mut held, now);
-        }
-        let reached = held.entry(address).or_insert(Reached {
-            latency: 0,
-            used: now,
-        });
-        reached.latency = blend(reached.latency, sample, DEFAULT_ALPHA_PERCENT);
+        let reached = entry(&mut held, address, now);
+        reached.latency = blend(reached.latency, micros(rtt), DEFAULT_ALPHA_PERCENT);
         reached.used = now;
+        reached.quiet = 0;
+        reached.resting_until = None;
+    }
+
+    /// Record that `address` sent nothing back, as a sample at `timeout`.
+    ///
+    /// A timeout is a sample at the timeout. That makes a silent server the slowest one rather
+    /// than an unmeasured one, which RFC 4697 section 2.11.1 asks for. The third silent exchange
+    /// in a row rests the address for a minute, and so does each one after it. Answers whether
+    /// that started a rest, which is what the walk counts.
+    pub fn record_silence(&self, address: IpAddr, timeout: Duration, now: Instant) -> bool {
+        let mut held = self.lock();
+        let reached = entry(&mut held, address, now);
+        reached.latency = blend(reached.latency, micros(timeout), DEFAULT_ALPHA_PERCENT);
+        reached.used = now;
+        reached.quiet = reached.quiet.saturating_add(1);
+        if reached.quiet < QUIET_LIMIT {
+            return false;
+        }
+        let was = reached.resting_until.is_some_and(|until| until > now);
+        reached.resting_until = Some(now + REST);
+        !was
+    }
+
+    /// Record that an exchange with `address` failed on a socket error, as a sample at `timeout`.
+    ///
+    /// The count of silences stays where it is. A socket error can be this machine's own, such as
+    /// a bind that failed or a link that is down, and a forged ICMP message can raise one. So it
+    /// sinks the address and never rests it. Review found the first version counting it as a
+    /// silence.
+    pub fn record_failure(&self, address: IpAddr, timeout: Duration, now: Instant) {
+        let mut held = self.lock();
+        let reached = entry(&mut held, address, now);
+        reached.latency = blend(reached.latency, micros(timeout), DEFAULT_ALPHA_PERCENT);
+        reached.used = now;
+    }
+
+    /// Whether `address` is down: silent three times in a row, with no reply since. It stays down
+    /// past the end of its rest, until a probe gets a reply.
+    pub fn down(&self, address: IpAddr) -> bool {
+        self.lock().get(&address).is_some_and(Reached::down)
+    }
+
+    /// Whether `address` rests at `now`, after too many silent exchanges in a row.
+    pub fn resting(&self, address: IpAddr, now: Instant) -> bool {
+        self.lock()
+            .get(&address)
+            .is_some_and(|reached| reached.rests(now))
     }
 
     /// The smoothed round-trip time of `address`, or `None` before its first sample.
@@ -169,6 +225,13 @@ impl ServerHealth {
     /// after the servers with no address known, which are not known to be lame. The first version
     /// dropped them where such a server existed, so a failed lookup left the zone unreachable.
     /// Found by review.
+    ///
+    /// An address that rests is left out too. At the end of its minute it is asked once, first,
+    /// which is the probe. One probe per zone per call, the address whose rest ended first, and
+    /// the call claims it for another minute. So concurrent resolutions do not all send it, and a
+    /// zone whose servers are all down gets one query a minute. Review found the first version
+    /// asking a resting address at once where every address rested, and leaving a recovered one
+    /// to wait for an explore turn.
     pub fn order<'d>(
         &self,
         zone: &'d Delegation,
@@ -183,16 +246,29 @@ impl ServerHealth {
         let (mut named, unaddressed): (Vec<_>, Vec<_>) = servers
             .into_iter()
             .partition(|server| !server.addresses.is_empty());
-        let usable = self.without_lame(zone.apex(), &named, now, interval);
-        let mut lame = Vec::new();
-        match usable.is_empty() && !named.is_empty() {
+        let not_lame = self.without_lame(zone.apex(), &named, now, interval);
+        let probe = self.probe(&not_lame, now);
+        let awake = self.without_down(&not_lame);
+        // Asked after the servers with no address known, which are not known to be lame.
+        let mut last = Vec::new();
+        match awake.is_empty() && probe.is_none() && !named.is_empty() {
+            // Every address is lame or down. The lame ones are up, so they are asked anyway
+            // (RFC 4697 section 2.2.1). Where every one is down and none is due a probe, the zone
+            // gets no query until one is.
             true => {
-                counter!(ALL_LAME).increment(1);
-                if !unaddressed.is_empty() {
-                    lame = std::mem::take(&mut named);
+                let lame = self.without_down(&named);
+                if !lame.is_empty() {
+                    counter!(ALL_LAME).increment(1);
+                }
+                match unaddressed.is_empty() {
+                    true => named = lame,
+                    false => {
+                        named = Vec::new();
+                        last = lame;
+                    }
                 }
             }
-            false => named = usable,
+            false => named = awake,
         }
 
         let latencies: HashMap<IpAddr, u32> = {
@@ -233,14 +309,15 @@ impl ServerHealth {
             }
         };
 
-        let mut ordered = Vec::with_capacity(named.len() + unaddressed.len());
+        let mut ordered = Vec::with_capacity(named.len() + unaddressed.len() + 1);
+        ordered.extend(probe);
         if let Some(lead) = lead {
             ordered.push(named.remove(lead));
         }
         named.sort_by_key(|server| best(server));
         ordered.extend(named);
         ordered.extend(unaddressed);
-        ordered.extend(lame);
+        ordered.extend(last);
         ordered
     }
 
@@ -278,9 +355,92 @@ impl ServerHealth {
             .collect()
     }
 
+    /// `named` with every address that is down taken out, and every server left with none. An
+    /// address is down from its third silence in a row until a reply, whether its rest ended or
+    /// not. Only [`Self::probe`] asks one.
+    fn without_down<'d>(&self, named: &[Server<'d>]) -> Vec<Server<'d>> {
+        let held = self.lock();
+        named
+            .iter()
+            .filter_map(|server| {
+                let addresses: Vec<IpAddr> = server
+                    .addresses
+                    .iter()
+                    .copied()
+                    .filter(|address| !held.get(address).is_some_and(Reached::down))
+                    .collect();
+                (!addresses.is_empty()).then_some(Server {
+                    name: server.name,
+                    addresses,
+                })
+            })
+            .collect()
+    }
+
+    /// The address of `named` due a probe at `now`: down, with its rest over, and the one whose
+    /// rest ended first. It is claimed for another minute, so the next call does not hand it out
+    /// again. A reply ends the claim, and a silence renews it.
+    fn probe<'d>(&self, named: &[Server<'d>], now: Instant) -> Option<Server<'d>> {
+        let mut held = self.lock();
+        let (name, address) = named
+            .iter()
+            .flat_map(|server| {
+                server
+                    .addresses
+                    .iter()
+                    .map(move |address| (server.name, *address))
+            })
+            .filter(|(_, address)| {
+                held.get(address)
+                    .is_some_and(|reached| reached.down() && !reached.rests(now))
+            })
+            .min_by_key(|(_, address)| {
+                held.get(address).and_then(|reached| reached.resting_until)
+            })?;
+        if let Some(reached) = held.get_mut(&address) {
+            reached.resting_until = Some(now + REST);
+        }
+        Some(Server {
+            name,
+            addresses: vec![address],
+        })
+    }
+
     fn lock(&self) -> MutexGuard<'_, HashMap<IpAddr, Reached>> {
         lock(&self.held)
     }
+}
+
+impl Reached {
+    fn rests(&self, now: Instant) -> bool {
+        self.resting_until.is_some_and(|until| until > now)
+    }
+
+    /// Silent too many times in a row, with no reply since.
+    fn down(&self) -> bool {
+        self.quiet >= QUIET_LIMIT
+    }
+}
+
+/// The entry for `address`, made where there is none, with room made for it where the table is
+/// full.
+fn entry(held: &mut HashMap<IpAddr, Reached>, address: IpAddr, now: Instant) -> &mut Reached {
+    if held.len() >= MOST_ADDRESSES && !held.contains_key(&address) {
+        evict(held, now);
+    }
+    held.entry(address).or_insert(Reached {
+        latency: 0,
+        used: now,
+        quiet: 0,
+        resting_until: None,
+    })
+}
+
+/// A duration as the microseconds the table holds, at least one.
+fn micros(duration: Duration) -> u32 {
+    u32::try_from(duration.as_micros())
+        .unwrap_or(u32::MAX)
+        .max(1)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -736,6 +896,137 @@ mod tests {
         health.mark_lame(&name("example.com"), ip(2), now, HOUR);
         let order = health.order(&zone, 0, now, HOUR);
         assert_eq!(names(&order), ["a.example.net.", "b.example.com."]);
+    }
+
+    fn silence(health: &ServerHealth, address: IpAddr, times: usize, now: Instant) -> bool {
+        (0..times)
+            .map(|_| health.record_silence(address, TIMEOUT, now))
+            .last()
+            .unwrap_or(false)
+    }
+
+    /// Three silent exchanges in a row rest an address, and the order leaves it out, even on the
+    /// explore turns.
+    #[test]
+    fn three_silences_rest_an_address() {
+        let zone = zone(&[("a.example.com", &[1]), ("b.example.com", &[2])]);
+        let health = ServerHealth::default();
+        let now = Instant::now();
+        health.record(ip(2), millis(10), now);
+        assert!(!silence(&health, ip(1), 2, now));
+        assert!(!health.resting(ip(1), now));
+        assert!(
+            health.record_silence(ip(1), TIMEOUT, now),
+            "the third starts a rest"
+        );
+        assert!(health.resting(ip(1), now));
+        for turn in 0..100 {
+            assert_eq!(
+                names(&health.order(&zone, turn, now, HOUR)),
+                ["b.example.com."]
+            );
+        }
+    }
+
+    /// A reply of any kind clears the count, so only silences in a row add up.
+    #[test]
+    fn a_reply_clears_the_silence_count() {
+        let health = ServerHealth::default();
+        let now = Instant::now();
+        silence(&health, ip(1), 2, now);
+        health.record(ip(1), TIMEOUT, now);
+        silence(&health, ip(1), 2, now);
+        assert!(!health.resting(ip(1), now));
+    }
+
+    /// At the end of the minute the address is asked again. Another silence rests it for another
+    /// minute at once, and a reply ends the rest.
+    #[test]
+    fn one_probe_ends_a_rest() {
+        let health = ServerHealth::default();
+        let now = Instant::now();
+        silence(&health, ip(1), 3, now);
+        let later = now + REST;
+        assert!(!health.resting(ip(1), later));
+        assert!(health.record_silence(ip(1), TIMEOUT, later), "a new minute");
+        assert!(health.resting(ip(1), later));
+        health.record(ip(1), millis(10), later);
+        assert!(!health.resting(ip(1), later));
+    }
+
+    /// Where every address rests, the zone gets no query until a rest ends. Then one address is
+    /// asked, the one whose rest ended first, and the next call does not hand it out again.
+    #[test]
+    fn every_address_resting_costs_one_probe_a_minute() {
+        let zone = zone(&[("a.example.com", &[1]), ("b.example.com", &[2, 3])]);
+        let health = ServerHealth::default();
+        let now = Instant::now();
+        silence(&health, ip(2), 3, now);
+        silence(&health, ip(1), 3, now + millis(1));
+        silence(&health, ip(3), 3, now + millis(2));
+        assert!(health.order(&zone, 0, now + millis(3), HOUR).is_empty());
+        let due = now + REST + millis(5);
+        let order = health.order(&zone, 1, due, HOUR);
+        assert_eq!(names(&order), ["b.example.com."]);
+        assert_eq!(order[0].addresses, vec![ip(2)]);
+        let next = health.order(&zone, 2, due, HOUR);
+        assert_eq!(
+            next.len(),
+            1,
+            "one probe per call, and the first is claimed"
+        );
+        assert_eq!(next[0].addresses, vec![ip(1)]);
+    }
+
+    /// A recovered server is noticed at the end of its minute, even beside a live one. The probe
+    /// leads, and the live server follows it. Found by review.
+    #[test]
+    fn the_probe_leads_beside_a_live_server() {
+        let zone = zone(&[("a.example.com", &[1]), ("b.example.com", &[2])]);
+        let health = ServerHealth::default();
+        let now = Instant::now();
+        health.record(ip(2), millis(10), now);
+        silence(&health, ip(1), 3, now);
+        let due = now + REST;
+        let order = health.order(&zone, 0, due, HOUR);
+        assert_eq!(names(&order), ["a.example.com.", "b.example.com."]);
+        let again = health.order(&zone, 1, due, HOUR);
+        assert_eq!(names(&again), ["b.example.com."]);
+        health.record(ip(1), millis(5), due);
+        assert!(!health.down(ip(1)));
+    }
+
+    /// A lame server is up, so it is asked while every other address rests. A lame address is
+    /// never the probe.
+    #[test]
+    fn a_lame_server_is_asked_while_the_others_rest() {
+        let zone = zone(&[("a.example.com", &[1]), ("b.example.com", &[2])]);
+        let health = ServerHealth::default();
+        let now = Instant::now();
+        health.mark_lame(&name("example.com"), ip(1), now, HOUR);
+        silence(&health, ip(2), 3, now);
+        assert_eq!(
+            names(&health.order(&zone, 0, now + millis(1), HOUR)),
+            ["a.example.com."]
+        );
+        let due = now + REST;
+        assert_eq!(
+            names(&health.order(&zone, 1, due, HOUR)),
+            ["b.example.com."]
+        );
+    }
+
+    /// A socket error sinks an address and never rests it, because it can be this machine's own.
+    /// Found by review.
+    #[test]
+    fn a_socket_error_never_rests_an_address() {
+        let health = ServerHealth::default();
+        let now = Instant::now();
+        for _ in 0..10 {
+            health.record_failure(ip(1), TIMEOUT, now);
+        }
+        assert!(!health.down(ip(1)));
+        assert_eq!(health.latency(ip(1)), Some(TIMEOUT));
     }
 
     #[test]
