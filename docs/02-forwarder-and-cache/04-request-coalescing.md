@@ -188,6 +188,10 @@ distinct question and removes a whole class of surprise.
       wire: twenty clients asking one name at once produced one upstream query
       and seventeen shared answers, the other three arriving after the cache
       was written.
+- [ ] A waiter with the DO or CD bit that joins in the moment between the leader's answer and
+      the leader leaving gets SERVFAIL. Such a query reads no cache, so the second look that
+      saves any other waiter finds nothing. The entry needs to keep the answer it sent until the
+      leader leaves. Review of the recursive mode found it, and it predates that mode.
 
 ## Testing
 

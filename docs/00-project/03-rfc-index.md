@@ -73,10 +73,10 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [7858](https://datatracker.ietf.org/doc/html/rfc7858)                                              | DNS over TLS (DoT)                                     | 08         | planned |
 | [7871](https://datatracker.ietf.org/doc/html/rfc7871)                                              | EDNS Client Subnet (ECS)                               | 05         | planned |
 | [7873](https://datatracker.ietf.org/doc/html/rfc7873)                                              | DNS Cookies                                            | 05         | planned |
-| [8020](https://datatracker.ietf.org/doc/html/rfc8020)                                              | NXDOMAIN Really Means There Is Nothing Underneath       | 05         | planned |
+| [8020](https://datatracker.ietf.org/doc/html/rfc8020)                                              | NXDOMAIN Really Means There Is Nothing Underneath       | 05         | partial |
 | [8080](https://datatracker.ietf.org/doc/html/rfc8080)                                              | EdDSA for DNSSEC                                       | 07, 11     | planned |
 | [8085](https://datatracker.ietf.org/doc/html/rfc8085)                                              | UDP Usage Guidelines                                   | 02         | planned |
-| [8109](https://datatracker.ietf.org/doc/html/rfc8109)                                              | Priming Queries (obsoleted by 9609)                    | 05         | planned |
+| [8109](https://datatracker.ietf.org/doc/html/rfc8109)                                              | Priming Queries (obsoleted by 9609)                    | 05         | partial |
 | [8215](https://datatracker.ietf.org/doc/html/rfc8215)                                              | Local-Use IPv4/IPv6 Translation Prefix                 | 04         | partial |
 | [8375](https://datatracker.ietf.org/doc/html/rfc8375)                                              | Special-Use Domain 'home.arpa.'                        | 04         | partial |
 | [8484](https://datatracker.ietf.org/doc/html/rfc8484)                                              | DNS over HTTPS (DoH)                                   | 08         | planned |
@@ -95,7 +95,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [9462](https://datatracker.ietf.org/doc/html/rfc9462)                                              | Discovery of Designated Resolvers (DDR)                | 08         | planned |
 | [9471](https://datatracker.ietf.org/doc/html/rfc9471)                                              | DNS Glue Requirements in Referral Responses            | 05         | partial |
 | [9520](https://datatracker.ietf.org/doc/html/rfc9520)                                              | Negative Caching of DNS Resolution Failures            | 02, 05     | partial |
-| [9609](https://datatracker.ietf.org/doc/html/rfc9609)                                              | Initializing a Resolver with Priming Queries           | 05         | planned |
+| [9609](https://datatracker.ietf.org/doc/html/rfc9609)                                              | Initializing a Resolver with Priming Queries           | 05         | partial |
 | [5011](https://datatracker.ietf.org/doc/html/rfc5011)                                              | Automated Trust Anchor Updates (added in gap analysis) | 07         | planned |
 | [draft-vixie-dnsext-dns0x20](https://datatracker.ietf.org/doc/html/draft-vixie-dnsext-dns0x20-00)  | 0x20 Case Randomization                                | 05         | planned |
 | [draft-farrokhi-dnsop-ede-nta](https://datatracker.ietf.org/doc/html/draft-farrokhi-dnsop-ede-nta) | Disclosure of Negative Trust Anchors in DNS Responses  | 07         | planned |

@@ -230,36 +230,10 @@ pub(crate) fn address_of(rdata: &RData<'_>) -> Option<IpAddr> {
     }
 }
 
-/// Whether the walk sends a query to `address`.
-///
-/// Never to an address that is not a host somewhere on a network, in either family:
-///
-/// - unspecified, and the rest of 0.0.0.0/8, which is "this network" (RFC 6890 section 2.2.2);
-/// - loopback, which is this machine, and this server among it;
-/// - link-local, which needs an interface to mean anything and holds the metadata service of
-///   most clouds at 169.254.169.254;
-/// - multicast, and the IPv4 broadcast address.
-///
-/// Any zone can name any address for its server. A zone that names 127.0.0.1 turns the walk on
-/// this server itself, or on a service on this machine. Found by review. A private address is
-/// allowed, because a zone delegated to a server inside the network the operator runs is real.
-/// The rebinding check is about answers, and this rule is about the servers asked.
+/// Whether the walk sends a query to `address`: a host somewhere on a network. The rule is in
+/// `ariadne_core::destination`, because the configuration reader holds a root hint to it as well.
 pub(crate) fn sendable(address: IpAddr) -> bool {
-    match address.to_canonical() {
-        IpAddr::V4(four) => {
-            !(four.octets()[0] == 0
-                || four.is_loopback()
-                || four.is_link_local()
-                || four.is_multicast()
-                || four.is_broadcast())
-        }
-        IpAddr::V6(six) => {
-            !(six.is_unspecified()
-                || six.is_loopback()
-                || six.is_unicast_link_local()
-                || six.is_multicast())
-        }
-    }
+    ariadne_core::destination::sendable(address)
 }
 
 /// Whether `incoming` replaces `held` under the ranking of RFC 2181 section 5.4.1.
@@ -427,29 +401,6 @@ mod tests {
         );
         let other_class = Delegation::new(apex, known(chaos, Source::Parent), Vec::new());
         assert!(other_class.is_none(), "an NS set of another class");
-    }
-
-    #[test]
-    fn the_walk_sends_to_no_address_that_is_not_a_host_on_a_network() {
-        let refused = [
-            "0.0.0.0",
-            "0.1.2.3",
-            "127.0.0.53",
-            "169.254.169.254",
-            "224.0.0.251",
-            "255.255.255.255",
-            "::",
-            "::1",
-            "fe80::1",
-            "ff02::fb",
-            "::ffff:127.0.0.1",
-        ];
-        for address in refused {
-            assert!(!sendable(address.parse().unwrap()), "{address}");
-        }
-        for address in ["192.0.2.1", "10.0.0.53", "2001:db8::53", "::ffff:192.0.2.1"] {
-            assert!(sendable(address.parse().unwrap()), "{address}");
-        }
     }
 
     /// A set that arrived dead replaces nothing, whatever its rank. It is for the resolution that

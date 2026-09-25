@@ -9,7 +9,7 @@
 //!
 //! See `docs/03-config-store-and-api/02-config-files.md`.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::time::Duration;
 
@@ -33,7 +33,10 @@ const DNS_PORT: u16 = 53;
 /// ceiling, and nothing downstream checks again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Server {
-    forwarders: Vec<SocketAddr>,
+    resolving: Resolving,
+    /// `None` for the list built into the server, which the resolver owns.
+    root_hints: Option<Vec<IpAddr>>,
+    delegation_bytes: usize,
     resolution_deadline: Duration,
     upstream_timeout: Duration,
     max_retries: usize,
@@ -50,11 +53,44 @@ pub struct Server {
     retention_days: u32,
 }
 
+/// How a question no zone and no `[[forward]]` covers is answered.
+///
+/// One value for the setting and the list together, so "recurse, and here are forwarders" is not a
+/// state anything downstream can meet. The reader refuses that file.
+/// See `docs/05-recursive-resolver/01-iterative-resolution.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resolving {
+    /// Hand the question to these. Empty means nothing is forwarded, and the server answers only
+    /// from its own data.
+    Forward(Vec<SocketAddr>),
+    /// Walk from the root.
+    Recurse,
+}
+
 impl Server {
     /// Where to send a question this server cannot answer itself. Empty means
-    /// it forwards nothing and answers only from its own data.
+    /// it forwards nothing and answers only from its own data, and it is empty in the recursive
+    /// mode.
     pub fn forwarders(&self) -> &[SocketAddr] {
-        &self.forwarders
+        match &self.resolving {
+            Resolving::Forward(forwarders) => forwarders,
+            Resolving::Recurse => &[],
+        }
+    }
+
+    /// Whether this server forwards or walks.
+    pub fn resolving(&self) -> &Resolving {
+        &self.resolving
+    }
+
+    /// The addresses priming asks, or `None` for the list built into the server.
+    pub fn root_hints(&self) -> Option<&[IpAddr]> {
+        self.root_hints.as_deref()
+    }
+
+    /// How much memory the store of zone cuts accounts for.
+    pub fn delegation_bytes(&self) -> usize {
+        self.delegation_bytes
     }
 
     /// How long one resolution takes at most, across every attempt and every
@@ -147,6 +183,12 @@ impl Server {
     /// shard count comes from the machine, so this refuses only the values that
     /// never reach that check.
     const LEAST_CACHE_BYTES: u64 = 32_768;
+    /// One shard of the store of zone cuts, which holds eight of the largest delegation that store
+    /// takes. The store enforces the same floor per shard (`Delegations::MIN_SHARD_BYTES`).
+    const LEAST_DELEGATION_BYTES: u64 = 524_288;
+    /// How many root hints the file may carry. The published list is 26 addresses, and an operator's
+    /// own root has a few.
+    pub const MAX_ROOT_HINTS: usize = 64;
     /// A day. A floor longer than this is not a cache, it is a zone.
     const MINIMUM_TTL: (u32, u32) = (0, 86_400);
     /// A minute to a week, which is what a ceiling is worth bounding to.
@@ -288,7 +330,7 @@ impl Server {
         let defaults = Self::default();
 
         let forwarders = match raw.forwarders {
-            None => defaults.forwarders,
+            None => defaults.forwarders().to_vec(),
             Some(entries) => {
                 let mut forwarders = Vec::with_capacity(entries.len());
                 // The index is in the setting, so a refusal about the third entry says
@@ -299,6 +341,54 @@ impl Server {
                     forwarders.push(check::destination(file, &setting, entry, DNS_PORT)?);
                 }
                 forwarders
+            }
+        };
+
+        // The mode and the list are read into one value, and a file that asks for both is refused.
+        // An operator who wrote both means one of them, and the file cannot say which. An empty
+        // list beside `recurse` says the same thing twice, so it is allowed.
+        let resolving = match raw.resolution.as_deref() {
+            None | Some("forward") => Resolving::Forward(forwarders),
+            Some("recurse") if forwarders.is_empty() => Resolving::Recurse,
+            Some("recurse") => {
+                return Err(ConfigError::invalid(
+                    file,
+                    "resolution",
+                    "recurse walks from the root, and forwarders names resolvers to hand every                      question to. Write one of them: remove forwarders to recurse, or set                      resolution to forward"
+                        .to_string(),
+                ));
+            }
+            Some(other) => {
+                return Err(ConfigError::invalid(
+                    file,
+                    "resolution",
+                    format!("{other} is not a mode. Write forward or recurse"),
+                ));
+            }
+        };
+
+        let root_hints = match raw.root_hints {
+            None => None,
+            Some(entries) => Some(root_hints(file, &entries)?),
+        };
+
+        let delegation_bytes = match raw.delegation_bytes {
+            None => defaults.delegation_bytes,
+            Some(bytes) => {
+                let bytes = check::at_least(
+                    file,
+                    "delegation_bytes",
+                    bytes,
+                    Self::LEAST_DELEGATION_BYTES,
+                    " bytes",
+                )?;
+                usize::try_from(bytes).map_err(|_| {
+                    ConfigError::invalid(
+                        file,
+                        "delegation_bytes",
+                        format!("{bytes} bytes is more than this machine can address"),
+                    )
+                })?
             }
         };
 
@@ -635,7 +725,9 @@ impl Server {
         };
 
         Ok(Self {
-            forwarders,
+            resolving,
+            root_hints,
+            delegation_bytes,
             resolution_deadline: Duration::from_millis(deadline_ms),
             upstream_timeout: Duration::from_millis(timeout_ms),
             max_retries: max_retries as usize,
@@ -973,7 +1065,9 @@ impl Default for Server {
     /// `defaults.rs` compares the two so they cannot drift apart.
     fn default() -> Self {
         Self {
-            forwarders: Vec::new(),
+            resolving: Resolving::Forward(Vec::new()),
+            root_hints: None,
+            delegation_bytes: 8 * 1024 * 1024,
             resolution_deadline: Duration::from_millis(3000),
             upstream_timeout: Duration::from_millis(2000),
             max_retries: 2,
@@ -992,6 +1086,63 @@ impl Default for Server {
     }
 }
 
+/// The root hints of the file, checked: IP addresses of hosts on a network, none twice, and at
+/// least one.
+///
+/// An address rather than an address and a port, because a root server listens on 53 and a hint
+/// is a way to reach one. The walk never asks an address that is not a host on a network, such as
+/// loopback, so a hint there is one priming would ask and the walk would then refuse to use.
+fn root_hints(file: &Path, entries: &[String]) -> Result<Vec<IpAddr>, ConfigError> {
+    if entries.is_empty() {
+        return Err(ConfigError::invalid(
+            file,
+            "root_hints",
+            "is empty, and a recursive server with no way to reach a root answers nothing. Leave              it out to use the list built into the server"
+                .to_string(),
+        ));
+    }
+    if entries.len() > Server::MAX_ROOT_HINTS {
+        return Err(ConfigError::invalid(
+            file,
+            "root_hints",
+            format!(
+                "holds {} addresses, and this file carries {}",
+                entries.len(),
+                Server::MAX_ROOT_HINTS
+            ),
+        ));
+    }
+    let mut hints: Vec<IpAddr> = Vec::with_capacity(entries.len());
+    for (at, entry) in entries.iter().enumerate() {
+        let setting = format!("root_hints[{at}]");
+        let address: IpAddr = entry.parse().map_err(|_| {
+            ConfigError::invalid(
+                file,
+                &setting,
+                format!("{entry} is not an IP address. Write one address, with no port"),
+            )
+        })?;
+        if !ariadne_core::destination::sendable(address) {
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                format!(
+                    "{address} is not a host on a network, such as loopback, link-local or                      multicast. The recursive walk never sends a query there"
+                ),
+            ));
+        }
+        if hints.contains(&address) {
+            return Err(ConfigError::invalid(
+                file,
+                &setting,
+                format!("{address} is named twice"),
+            ));
+        }
+        hints.push(address);
+    }
+    Ok(hints)
+}
+
 /// The domain value back in the shape of the file, every field written.
 ///
 /// Used to prove the default file names every setting this type has. A setting
@@ -999,7 +1150,25 @@ impl Default for Server {
 impl From<&Server> for raw::Server {
     fn from(server: &Server) -> Self {
         Self {
-            forwarders: Some(server.forwarders.iter().map(ToString::to_string).collect()),
+            forwarders: Some(
+                server
+                    .forwarders()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
+            resolution: Some(String::from(match server.resolving {
+                Resolving::Forward(_) => "forward",
+                Resolving::Recurse => "recurse",
+            })),
+            // Left out for the built-in list, which has no spelling in this file. Writing the 26
+            // addresses here would turn a server that follows the published list into one that
+            // pinned it.
+            root_hints: server
+                .root_hints
+                .as_ref()
+                .map(|hints| hints.iter().map(ToString::to_string).collect()),
+            delegation_bytes: Some(server.delegation_bytes as u64),
             resolution_deadline_ms: Some(as_millis(server.resolution_deadline)),
             upstream_timeout_ms: Some(as_millis(server.upstream_timeout)),
             max_retries: Some(u32::try_from(server.max_retries).unwrap_or(u32::MAX)),
@@ -1079,6 +1248,62 @@ mod tests {
         assert_eq!(parse("").unwrap(), Server::default());
     }
 
+    /// The mode and the list are one value. A file that asks to walk and names forwarders says two
+    /// things, and an empty list beside `recurse` says the same thing twice.
+    #[test]
+    fn recursion_beside_forwarders_is_refused() {
+        assert_eq!(
+            parse("resolution = \"recurse\"").unwrap().resolving(),
+            &Resolving::Recurse
+        );
+        assert_eq!(
+            parse("resolution = \"recurse\"\nforwarders = []")
+                .unwrap()
+                .resolving(),
+            &Resolving::Recurse
+        );
+        let error = parse("resolution = \"recurse\"\nforwarders = [\"9.9.9.9\"]").unwrap_err();
+        assert_eq!(error.setting.as_deref(), Some("resolution"));
+        let error = parse("resolution = \"iterate\"").unwrap_err();
+        assert_eq!(error.setting.as_deref(), Some("resolution"));
+        assert!(error.to_string().contains("forward or recurse"), "{error}");
+        assert_eq!(
+            parse("forwarders = [\"9.9.9.9\"]").unwrap().resolving(),
+            &Resolving::Forward(vec!["9.9.9.9:53".parse().unwrap()]),
+            "forward is the default"
+        );
+    }
+
+    /// A root hint is an address of a host on a network, named once, and a list holds one at
+    /// least. Left out, the server uses its own list.
+    #[test]
+    fn root_hints_are_held_to_what_the_walk_asks() {
+        assert_eq!(parse("").unwrap().root_hints(), None);
+        let hints = parse("root_hints = [\"192.0.2.53\", \"2001:db8::53\"]").unwrap();
+        assert_eq!(hints.root_hints().map(<[IpAddr]>::len), Some(2));
+
+        for (text, setting) in [
+            ("root_hints = []", "root_hints"),
+            ("root_hints = [\"127.0.0.1\"]", "root_hints[0]"),
+            (
+                "root_hints = [\"192.0.2.53\", \"192.0.2.53\"]",
+                "root_hints[1]",
+            ),
+            ("root_hints = [\"a.root-servers.net\"]", "root_hints[0]"),
+            ("root_hints = [\"192.0.2.53:53\"]", "root_hints[0]"),
+        ] {
+            let error = parse(text).unwrap_err();
+            assert_eq!(error.setting.as_deref(), Some(setting), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_delegation_store_has_a_floor() {
+        assert_eq!(parse("").unwrap().delegation_bytes(), 8 * 1024 * 1024);
+        let error = parse("delegation_bytes = 1024").unwrap_err();
+        assert_eq!(error.setting.as_deref(), Some("delegation_bytes"));
+    }
+
     #[test]
     fn every_value_set_reaches_the_domain_type() {
         let server = parse(
@@ -1101,8 +1326,8 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(server.forwarders[0].port(), 53);
-        assert_eq!(server.forwarders[1].port(), 5353);
+        assert_eq!(server.forwarders()[0].port(), 53);
+        assert_eq!(server.forwarders()[1].port(), 5353);
         assert_eq!(server.resolution_deadline, Duration::from_millis(5000));
         assert_eq!(server.upstream_timeout, Duration::from_millis(1500));
         assert_eq!(server.max_retries, 4);
@@ -1772,7 +1997,7 @@ mod tests {
 
     #[test]
     fn no_forwarders_is_permitted_and_means_no_forwarding() {
-        assert!(parse("forwarders = []").unwrap().forwarders.is_empty());
+        assert!(parse("forwarders = []").unwrap().forwarders().is_empty());
     }
 
     #[test]
