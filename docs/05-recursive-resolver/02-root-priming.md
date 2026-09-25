@@ -110,7 +110,8 @@ not the addresses, and this phase has no validator at all.
 
 This build sends the priming query with the DO (DNSSEC OK) bit clear while there is
 nothing to validate with. Phase 07 sets it and validates the NS set, and
-`07-dnssec-validation` owns that change.
+`07-dnssec-validation` owns that change. That is the part of RFC 9609 this file leaves, and the
+reason the index marks it `partial`. Everything else in the document is built.
 
 ## Design
 
@@ -142,6 +143,17 @@ it is a task like refreshing any vendored data, and the file says so.
 
 An empty list is refused. A server in the recursive mode with no way to reach a root
 answers nothing. An empty list is a mistake rather than a choice.
+
+What was built holds a hint to more than the plan did. It is one IP address with no port, at most
+64 of them, none named twice, and each a host on a network. That last rule is the one the walk
+holds, in `ariadne_core::destination`, so a hint the reader takes is one the walk asks. The
+built-in list stays in `resolver`, and the configuration records only whether a list was
+written. So `server.toml` has no line to uncomment for it. The built-in list has no spelling
+there, and writing the 26 addresses back pins a list the server means to follow. For the same
+reason, `ariadne config show server.root_hints` answers with a comment saying the built-in list
+is in use. A hint that is one of this node's own listeners on port 53 is refused as the change is
+applied. A forwarder that is one is refused the same way. Priming then asks this server for the
+root, and this server asks itself.
 
 ### The module
 
@@ -374,7 +386,7 @@ log line naming the addresses tried.
 
 - [x] The built-in hint list, from the published file, with a comment naming the source and
       the date it was taken, and a test that holds the count.
-- [ ] `root_hints` in `server.toml`: a list of addresses, the built-in list as the default,
+- [x] `root_hints` in `server.toml`: a list of addresses, the built-in list as the default,
       an empty list refused, and a row in `manual/configuration.md`.
 - [x] `primed`, the acceptance function. The question is the root, NS and IN. The response
       code is NOERROR and AA is set. An NS set is in the answer and the authority section is
@@ -406,9 +418,9 @@ log line naming the addresses tried.
       store, falling back to the hints where those fail. It is single-flight, it answers
       from the live set at once, and a failed refresh leaves that set alone.
 - [x] The log line and the two counters.
-- [ ] `manual/troubleshooting.md` gains the unreachable-root refusal, with the message an
+- [x] `manual/troubleshooting.md` gains the unreachable-root refusal, with the message an
       operator reads.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 9609 moves off `planned`, and RFC 8109 keeps
+- [x] `docs/00-project/03-rfc-index.md`: RFC 9609 moves off `planned`, and RFC 8109 keeps
       its row as the document 9609 replaced.
 
 ## Testing

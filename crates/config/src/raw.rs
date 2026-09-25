@@ -61,14 +61,30 @@ pub struct Node {
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Server {
-    /// Where to send a question this server cannot answer. An address with a port after
-    /// it, or without one to default to 53. A name is refused, because resolving one
+    /// Where to send a question this server cannot answer, in the `forward` mode. An address
+    /// with a port after it, or without one to default to 53. A name is refused, because resolving one
     /// needs the resolver this list configures. A wildcard address and a port of zero
     /// are refused as well: neither is somewhere to send a query, and a wildcard means
     /// this machine. An entry that is one of this machine's own listening addresses is
     /// refused as the change is applied. Empty by default, which answers NXDOMAIN for
     /// every name this server does not hold.
     pub forwarders: Option<Vec<String>>,
+    /// How a question no zone and no `[[forward]]` covers is answered. `forward` hands it to
+    /// `forwarders`, and `recurse` walks from the root down to the servers that hold the name.
+    /// `forward` by default, because this build does not yet check the signatures of an answer it
+    /// walked to. `recurse` beside a non-empty `forwarders` is refused, because the file then says
+    /// two things.
+    pub resolution: Option<String>,
+    /// The addresses the recursive mode asks for the root's servers when it has none, one IP
+    /// address per entry and no port. At most 64. Left out, the server uses the list built into
+    /// it, which is the one the root's operator publishes. An empty list is refused, because a
+    /// recursive server with no way to a root answers nothing. So is an address that is not a
+    /// host on a network, such as loopback, and an address named twice.
+    pub root_hints: Option<Vec<String>>,
+    /// How much memory the recursive mode's store of zone cuts accounts for, in bytes. At least
+    /// 524288, and 8388608 by default. Nothing in it is served to a client: it is what the walk
+    /// learned about which servers hold which zone.
+    pub delegation_bytes: Option<u64>,
     /// How long one resolution takes at most, across every attempt, in milliseconds.
     /// 100 to 10000, and 3000 by default.
     pub resolution_deadline_ms: Option<u64>,

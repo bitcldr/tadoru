@@ -497,6 +497,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         service: service.clone(),
         cache: Arc::clone(&cache),
         queries: queries.clone(),
+        walking: std::sync::Mutex::default(),
         metrics: std::sync::OnceLock::new(),
     });
 
@@ -894,6 +895,49 @@ fn build_forwarding(settings: &config::Server) -> Forwarding {
     }
 }
 
+/// The walk from the root, where the generation asks for it.
+///
+/// One store of zone cuts for the whole run, passed in rather than built here, so a reload keeps
+/// what the walk learned. The rest is per generation: the hints, the per-server timeout and the
+/// failure time each come from `server.toml`, and a new `Iteration` starts with a priming state of
+/// its own (`05-recursive-resolver/02-root-priming.md`).
+fn build_recursion(settings: &config::Server, walking: &Walking) -> Option<resolver::Iteration> {
+    if *settings.resolving() != config::Resolving::Recurse {
+        return None;
+    }
+    let client = UpstreamClient::new().with_timeout(settings.upstream_timeout());
+    let walk = resolver::Iteration::new(
+        client,
+        Arc::clone(&walking.delegations),
+        resolver::Limits::default(),
+    )
+    .with_hints(hints_of(settings))
+    .with_failure(Duration::from_secs(u64::from(settings.failure_ttl())));
+    Some(match &walking.previous {
+        Some(previous) => walk.keeping(previous),
+        None => walk,
+    })
+}
+
+/// The addresses priming asks: the file's, or the list built into the resolver.
+fn hints_of(settings: &config::Server) -> Vec<std::net::IpAddr> {
+    settings.root_hints().map_or_else(
+        || resolver::ROOT_HINTS.to_vec(),
+        <[std::net::IpAddr]>::to_vec,
+    )
+}
+
+/// What the recursive mode carries from one generation to the next.
+///
+/// The store of zone cuts, for the hints and the budget it was built under, and the walk the last
+/// generation ran, whose priming state the next one keeps where nothing it depends on moved.
+#[derive(Default)]
+struct Walking {
+    delegations: Arc<resolver::Delegations>,
+    hints: Vec<std::net::IpAddr>,
+    previous: Option<resolver::Iteration>,
+}
+
 /// What each group blocks, from the two files of one generation.
 ///
 /// The keys are built here because this is the one place that reads both files:
@@ -971,7 +1015,7 @@ fn build_groups(snapshot: &config::Snapshot) -> pipeline::Groups {
 /// The whole snapshot rather than a field per file. Everything here comes from one revision, and
 /// a caller that handed over the blocking of one revision and the patterns of another would build
 /// a group whose rules were never checked together.
-fn build_settings(snapshot: &config::Snapshot) -> pipeline::Settings {
+fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::Settings {
     let (settings, blocking, clients) = (&snapshot.server, &snapshot.blocking, &snapshot.clients);
     // From `node.toml` rather than from the shared file, because it is about the networks this
     // machine is plugged into. A cluster does not share it
@@ -1021,6 +1065,7 @@ fn build_settings(snapshot: &config::Snapshot) -> pipeline::Settings {
         deadline: settings.resolution_deadline() + ANSWER_ALLOWANCE,
         failure_ttl: Ttl::new(settings.failure_ttl()).unwrap_or(Ttl::ZERO),
         forwarding: build_forwarding(settings),
+        recurse: build_recursion(settings, walking),
         // The suffixes that go somewhere of the operator's choosing, checked where the revision
         // was (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). The pipeline builds one
         // client per entry, so the timeout and the retry policy of the list above apply to each.
@@ -1093,6 +1138,15 @@ struct Reload {
     cache: Arc<cache::Cache>,
     /// The query log, for the retention a generation asks for.
     queries: Option<Arc<state::TelemetryStore>>,
+    /// What the recursive mode learned about zone cuts, and the walk that used it, kept across
+    /// reloads.
+    ///
+    /// The store is replaced where a generation asks for another budget or other hints. The
+    /// store sizes its shards once, so a new budget is a new store. Other hints are another root,
+    /// and what the store learned under the old one is about another namespace. Review found the
+    /// first version keeping the old root for the six days it lives. The walk learns the top of
+    /// the tree again in a few queries.
+    walking: std::sync::Mutex<Walking>,
     /// Where `/metrics` was installed, if it was.
     ///
     /// The exporter installs a process-wide recorder that can be installed once,
@@ -1111,6 +1165,24 @@ impl Reload {
         // months later when a restart will not come back up.
         node_refusals(&self.config_root, &snapshot.server, &snapshot.node)?;
         self.listeners.bind_for(snapshot)
+    }
+
+    /// The settings for `snapshot`, with the recursive mode's store kept where its budget and its
+    /// hints are the same, and the walk remembered for the next generation.
+    fn settings_for(&self, snapshot: &config::Snapshot) -> pipeline::Settings {
+        let mut walking = match self.walking.lock() {
+            Ok(walking) => walking,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let server = &snapshot.server;
+        let hints = hints_of(server);
+        if walking.delegations.budget() != server.delegation_bytes() || walking.hints != hints {
+            walking.delegations = Arc::new(resolver::Delegations::new(server.delegation_bytes()));
+            walking.hints = hints;
+        }
+        let settings = build_settings(snapshot, &walking);
+        walking.previous = settings.recurse.clone();
+        settings
     }
 
     /// Whether `/metrics` is being served, for the start to check.
@@ -1145,7 +1217,7 @@ impl Reload {
         // ones as well. The other order leaves a moment where a query fetched
         // under the old upstreams is stored under the new bounds.
         self.service
-            .reload(snapshot.revision, build_settings(snapshot));
+            .reload(snapshot.revision, self.settings_for(snapshot));
         let (limits, bytes) = cache_policy(settings);
         self.cache.reload(limits, bytes);
 
@@ -1629,7 +1701,7 @@ mod tests {
         );
         // Through `build_settings` rather than `build_groups`, because that is the seam the
         // server runs and it is where a caller could pair two revisions. Review asked for it.
-        let settings = build_settings(&snapshot);
+        let settings = build_settings(&snapshot, &Walking::default());
         let groups = &settings.groups;
         assert_eq!(groups.len(), 3, "one group of the file went missing");
 
@@ -1723,15 +1795,18 @@ mod tests {
 
         let patterns =
             config::patterns::compile(std::path::Path::new("."), &blocking, &clients).unwrap();
-        let settings = build_settings(&config::Snapshot::new(
-            9,
-            config::Node::default(),
-            config::Server::default(),
-            blocking,
-            clients,
-            patterns,
-            std::sync::Arc::default(),
-        ));
+        let settings = build_settings(
+            &config::Snapshot::new(
+                9,
+                config::Node::default(),
+                config::Server::default(),
+                blocking,
+                clients,
+                patterns,
+                std::sync::Arc::default(),
+            ),
+            &Walking::default(),
+        );
         let groups = &settings.groups;
 
         // The default group wrote neither, so it takes both baselines.
@@ -1776,6 +1851,7 @@ mod tests {
             service: DnsService::new().with_cache(Arc::clone(&cache)),
             cache,
             queries: None,
+            walking: std::sync::Mutex::default(),
             metrics: std::sync::OnceLock::new(),
         };
 

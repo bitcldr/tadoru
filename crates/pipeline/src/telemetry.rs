@@ -37,6 +37,11 @@ pub const TRUNCATED: &str = "dns_truncated_responses_total";
 /// REFUSED, and the error's own label when nobody answered at all.
 pub const FORWARD_FAILURES: &str = "dns_forward_failures_total";
 
+/// Questions the recursive mode could not walk to an answer, labelled by the reason: `unresolvable`
+/// and `alias_loop` are the network's, and the rest are this server's own, such as `queries` for a
+/// spent budget or `priming` for a root it could not reach.
+pub const RECURSION_FAILURES: &str = "dns_recursion_failures_total";
+
 /// Queries this server refused to serve, labelled by the reason.
 ///
 /// Two labels (`04-blocking-and-first-deploy/11-first-deploy-safety.md`). `recursion` is a
