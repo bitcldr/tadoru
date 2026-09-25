@@ -470,6 +470,16 @@ impl<'a> Name<'a> {
         })
     }
 
+    /// Whether these two names hold the same bytes, case included.
+    ///
+    /// `PartialEq` is the DNS comparison and folds case (RFC 4343), which is right everywhere
+    /// but here. The case is the carrier for `05-recursive-resolver/04-case-randomization.md`,
+    /// so this one reads the bytes. A name that is `==` another can still differ here, and that
+    /// difference is the whole point of it.
+    pub fn eq_exact(&self, other: &Name<'_>) -> bool {
+        self.bytes.as_ref() == other.bytes.as_ref()
+    }
+
     /// Take ownership so the name can outlive the packet buffer, for example to
     /// go into a cache entry.
     pub fn into_owned(self) -> Name<'static> {
@@ -514,9 +524,10 @@ impl<'a> Iterator for Labels<'a> {
     }
 }
 
-/// Case-insensitive for ASCII letters, as the DNS requires. The original bytes
+/// Case-insensitive for ASCII letters, as the DNS requires (RFC 4343). The original bytes
 /// are preserved for the 0x20 randomization check in phase 05, so only
-/// comparison folds case, never storage.
+/// comparison folds case, never storage. [`Name::eq_exact`] is the one comparison
+/// that does not fold, and it exists for that check alone.
 impl PartialEq for Name<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.bytes.len() == other.bytes.len()
@@ -571,6 +582,16 @@ mod tests {
     const SIMPLE: &[u8] = b"\x07example\x03com\x00!";
 
     /// The labels below the owner stay, with their case, and the owner's labels become the target's.
+    /// `eq_exact` refuses a pair that `==` accepts, which is the whole difference between them.
+    #[test]
+    fn eq_exact_reads_the_case_and_eq_does_not() {
+        let mixed = Name::from_text("WwW.eXamPLe.CoM").unwrap();
+        let lower = Name::from_text("www.example.com").unwrap();
+        assert_eq!(mixed, lower);
+        assert!(!mixed.eq_exact(&lower));
+        assert!(mixed.eq_exact(&mixed.clone()));
+    }
+
     #[test]
     fn a_dname_rewrites_the_names_below_its_owner() {
         let name = Name::from_text("WWW.example.com").unwrap();

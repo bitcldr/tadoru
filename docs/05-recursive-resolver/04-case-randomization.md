@@ -131,11 +131,69 @@ nothing to them:
 A late reply to a finished query arrives at a closed port rather than at the matching
 function. That is a property of the socket per query rather than a rule anybody wrote.
 
-Two measures are not built and are not this file's. Section 6's rule about accepting only
-data the sender is authoritative for is the bailiwick rule of `01-iterative-resolution.md`,
-which no code implements yet. Section 9.2's recommendation to use several source addresses
-unpredictably is `09-outbound-network.md`. Review found this file claiming one gap where
+Two measures are not this file's. Section 6's rule about accepting only data the sender is
+authoritative for is the bailiwick rule of `01-iterative-resolution.md`, which the walk's reader
+now holds. Section 9.2's recommendation to use several source addresses unpredictably is
+`09-outbound-network.md`, which is not built. Review found this file claiming one gap where
 there are three.
+
+### What was built
+
+The case sequence lives inside `UpstreamClient::exchange`. The stream after a truncated datagram
+and the retry without an OPT record live there too. All three are ways one exchange asks one
+address. The caller says what a mismatch costs with `OnMismatch`. `MoveOn` gives the server up
+for the question, and the walk then asks the next server of the zone. `Escalate` runs the three
+steps: randomised over UDP, randomised over TCP, and then in the caller's case. The sequence
+spends three queries at most. An exchange that ran it skips the retry without an OPT record, so
+one exchange still charges four at most.
+
+The walk moves on from every server of a zone that has more than one. Where no server answered
+and one of them replied in another case, the first such server gets the rest of the sequence.
+`exchange_after_mismatch` runs it. That starts at TCP, so the server costs three queries,
+the same as a zone of one server, which escalates at once. The plan was to escalate on the last
+server listed. Review found the gap: a silent last server, or one with no address, left the zone
+unresolvable where the one reachable server rewrote the case.
+
+Priming moves on to the next hint, and the forwarding path always escalates. In the walk, silent
+servers after the one that mismatched can spend the deadline first. The zone then fails as a silent zone
+does, which is the cost of asking every server before the slow sequence.
+
+A server that refuses the OPT record answers FORMERR, and the retry without the record can then
+mismatch. Under `Escalate` the sequence runs from there without the record, which is four queries
+in the exchange. Review found that the first version never took such a server to TCP, so it was
+never marked and failed every time. The sequence itself does not fall back from EDNS. A server
+that rewrites the case in its FORMERR fails once, because the TCP queries carry the record as well.
+The mark then sends the next query in the caller's case, and that one gets the fallback.
+
+A reply in another case counts against the bound on refused replies, in the walk and in
+priming. Without that, a zone of servers that all rewrite the case spent the whole query budget.
+Review found it.
+
+The marks live on the client as `CaseMarks`, shared by every clone, so the walk and the
+forwarding path read one table. `05-ns-selection.md` owns the per-address table this belongs in.
+When that table lands, the marks move there. A mismatch over UDP earns a strike only where the
+TCP query that follows it fails. A clean reply over TCP says the datagram was somebody else's,
+so it earns nothing. The first version struck every UDP mismatch, and review found that this let
+an attacker mark a server with three injected datagrams. The strike is one per exchange with one
+address, and the walk asks one address one question once. A flood of mismatching datagrams
+inside one exchange earns one strike, because the first one ends it. The table holds 4096
+addresses at most, and each revision builds a new client, so a reload forgets the marks. That
+costs one extra query against a server that rewrites the case.
+
+`read_reply` in `case.rs` is the three-step read, for both transports. It parses the whole
+message before it reports a mismatch, so only a reply that parses counts as one. A datagram that
+does not parse is `Unparsable`, whatever its case. Review found the first version reporting a
+mismatch first, so a broken datagram earned a strike.
+
+The pass after the parse puts the caller's case back into every name that shares a suffix with
+the name that went out. It rewrites the longest shared suffix. So a CNAME target such as
+`cdn.ExAmPle.com` gets its case back where it shares only the zone with the question. The pass
+covers the owners and the names inside NS, CNAME, PTR, MX, SRV, SOA, MINFO and the mailbox types.
+A name inside a type this build does not parse stays as the server wrote it.
+
+`exclude_ports` applies to TCP as well as to UDP. A port an operator keeps free, such as a VPN's,
+is one this server leaves alone for both. `PortSet` picks from the allowed ports from 1024 up, and
+the configuration reader holds the same floor of 4096.
 
 ### Comparing a name with its case
 
@@ -396,49 +454,50 @@ signed.
 
 ## Tasks
 
-- [ ] `Name::eq_exact`, with a doc comment on it and on `PartialEq` naming each other, and a
+- [x] `Name::eq_exact`, with a doc comment on it and on `PartialEq` naming each other, and a
       test that they disagree.
-- [ ] `randomise_case`, walking the labels rather than the bytes, from the generator the
+- [x] `randomise_case`, walking the labels rather than the bytes, from the generator the
       identifier already uses.
-- [ ] The outbound name randomised after `03-qname-minimization.md` shortens it, so one
+- [x] The outbound name randomised after `03-qname-minimization.md` shortens it, so one
       order covers both.
-- [ ] `answers` answering `Matched` rather than a boolean, so the receive loop tells a case
-      mismatch from a datagram that answers somebody else.
-- [ ] The three-step read: the header and the question alone, then the tests, then the
+- [x] `answers` answering `Matched` rather than a boolean, so the receive loop tells a case
+      mismatch from a datagram that answers somebody else. It is `read_reply` answering `Read`,
+      which holds the parsed reply as well.
+- [x] The three-step read: the header and the question alone, then the tests, then the
       overwrite of the question's name and the parse of the whole message.
-- [ ] The name written back being the outbound name before its case was randomised, which for
+- [x] The name written back being the outbound name before its case was randomised, which for
       a shortened query is not the effective name.
-- [ ] The overwrite refused where the question's name is compressed or where there is not
+- [x] The overwrite refused where the question's name is compressed or where there is not
       exactly one question, so the span it copies over is the whole name.
-- [ ] The pass after parsing that rewrites any suffix equal to the outbound name, in an owner
+- [x] The pass after parsing that rewrites any suffix equal to the outbound name, in an owner
       and in the name fields of record data, for the names a server wrote out in full.
-- [ ] Both transports covered, so a query sent over TCP gets the same read.
-- [ ] A mismatching server dropped for the rest of the resolution, and the next server asked.
-- [ ] The three steps per address inside one resolution: randomised over UDP, randomised over
+- [x] Both transports covered, so a query sent over TCP gets the same read.
+- [x] A mismatching server dropped for the rest of the resolution, and the next server asked.
+- [x] The three steps per address inside one resolution: randomised over UDP, randomised over
       TCP on a case mismatch, then unrandomised on a mismatch there too. Three transmissions,
       which is what `resolution.rs` already allows.
-- [ ] A mismatching server dropped for the sequence rather than for the resolution, so a fresh
+- [x] A mismatching server dropped for the sequence rather than for the resolution, so a fresh
       sequence asks it again.
-- [ ] Nothing but a case mismatch reaching any of this. A timeout, a SERVFAIL and a reply that
+- [x] Nothing but a case mismatch reaching any of this. A timeout, a SERVFAIL and a reply that
       fails an RFC 5452 attribute go to the paths that already handle them.
-- [ ] The mark for a server that does not copy the case. A mismatch over TCP marks it at
+- [x] The mark for a server that does not copy the case. A mismatch over TCP marks it at
       once, because that is proof. A mismatch over UDP earns one strike per resolution per
       address, and three strikes inside an hour mark it as well. The mark expires in an hour.
-      It lives in the per-address table of `05-ns-selection.md`, or on the upstream's health
-      record in the forwarding mode.
-- [ ] `case_randomization` in `server.toml`, on by default, with its row in
+      It lives in `CaseMarks` on the client, one table for both modes. Once the per-address
+      table of `05-ns-selection.md` exists, it takes the marks over.
+- [x] `case_randomization` in `server.toml`, on by default, with its row in
       `manual/configuration.md`.
-- [ ] `exclude_ports` in `node.toml`. Where the list is not empty, the port is picked at
+- [x] `exclude_ports` in `node.toml`. Where the list is not empty, the port is picked at
       random from the allowed set and bound, with at most eight tries on a collision. A list
       leaving fewer than 4096 ports is refused. Its row goes in `manual/configuration.md`.
-- [ ] A counter for mismatches and one for unrandomised retries, and a warning line naming
+- [x] A counter for mismatches and one for unrandomised retries, and a warning line naming
       the server and the name.
-- [ ] `manual/troubleshooting.md` gains the mismatch: what the line means, that it is an
+- [x] `manual/troubleshooting.md` gains the mismatch: what the line means, that it is an
       attack or a middlebox, and which setting turns the feature off.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 5452 and RFC 4343 move off `planned` for the
+- [x] `docs/00-project/03-rfc-index.md`: RFC 5452 and RFC 4343 move off `planned` for the
       part this delivers, and the draft's row gets the same treatment with its status as a
       draft written beside it.
-- [ ] `docs/05-recursive-resolver/00-phase.md` says that DNS cookies are unowned, so the gap
+- [x] `docs/05-recursive-resolver/00-phase.md` says that DNS cookies are unowned, so the gap
       is visible in the phase rather than only here.
 
 ## Testing

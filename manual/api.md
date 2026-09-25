@@ -309,6 +309,7 @@ Role: `operator` or `admin`.
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `allow_recursion` | array of string | no | Which clients this server resolves for. An address or a subnet per entry, and a query from anywhere else is answered REFUSED. The default is loopback and the private ranges. An empty list resolves for nobody, which is a server that answers its own zones alone. |
 | body | `api_listen` | string | no | Where the management API listens on the network. Refused today, whatever it says: the API keeps to its socket until the transports carry TLS. |
+| body | `exclude_ports` | array of [`PortEntry`](#schema-portentry) | no | Source ports this server never sends a query from, such as a port a VPN on this machine uses. A number for one port, or a string such as `"8000-8100"` for a range. Empty by default, and then the operating system picks each port. A list that leaves fewer than 4096 of the ports from 1024 up is refused, because a resolver with few source ports has given up the protection they give against a forged answer. |
 | body | `listen` | array of string | no | Where to answer DNS, on UDP and TCP for every entry. An address with a port after it, or without one to default to 5300. A name, a wildcard address and port zero are all refused. The default is `["127.0.0.1:5300"]`. |
 | body | `metrics_listen` | string | no | Where Prometheus reads, as one address, or an empty string to turn it off. The default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address that cannot be bound is logged rather than refused: the revision still stands. Moving it and turning it off take effect at the next start, because the exporter installs a process-wide recorder that keeps one address for the life of the process. |
 | body | `udp_workers` | integer | no | How many UDP workers to run, each with its own socket. 0 to 256, and zero means one per core, which is the default. |
@@ -450,6 +451,7 @@ Role: `operator` or `admin`.
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `cache_bytes` | integer | no | How much memory the cache accounts for, in bytes. At least 32768, and 67108864 by default. The cache divides it between shards, so a budget near the floor leaves each shard very little. |
+| body | `case_randomization` | boolean | no | Whether each outgoing query writes its name in a random mixture of upper and lower case, and refuses a reply whose question comes back in another one. Every server treats the two as one name, so this costs nothing, and each letter is a bit a forged answer has to guess. On by default. A server that rewrites the case is found and asked in plain case for an hour. Turn it off to rule it out while debugging a middlebox. |
 | body | `delegation_bytes` | integer | no | How much memory the recursive mode's store of zone cuts accounts for, in bytes. At least 524288, and 8388608 by default. Nothing in it is served to a client: it is what the walk learned about which servers hold which zone. |
 | body | `failure_ttl` | integer | no | How long a resolution failure is remembered, in seconds (RFC 9520). 1 to 300, and 60 by default. |
 | body | `forward` | array of [`Forward`](#schema-forward) | no | The suffixes that go to a resolver of your choosing rather than to `forwarders`. 32 at most, and none by default. Each is a `[[forward]]` table. |
@@ -1679,9 +1681,18 @@ What a new token is asked for.
 | --- | --- | --- | --- |
 | `allow_recursion` | array of string | no | Which clients this server resolves for. An address or a subnet per entry, and a query from anywhere else is answered REFUSED. The default is loopback and the private ranges. An empty list resolves for nobody, which is a server that answers its own zones alone. |
 | `api_listen` | string | no | Where the management API listens on the network. Refused today, whatever it says: the API keeps to its socket until the transports carry TLS. |
+| `exclude_ports` | array of [`PortEntry`](#schema-portentry) | no | Source ports this server never sends a query from, such as a port a VPN on this machine uses. A number for one port, or a string such as `"8000-8100"` for a range. Empty by default, and then the operating system picks each port. A list that leaves fewer than 4096 of the ports from 1024 up is refused, because a resolver with few source ports has given up the protection they give against a forged answer. |
 | `listen` | array of string | no | Where to answer DNS, on UDP and TCP for every entry. An address with a port after it, or without one to default to 5300. A name, a wildcard address and port zero are all refused. The default is `["127.0.0.1:5300"]`. |
 | `metrics_listen` | string | no | Where Prometheus reads, as one address, or an empty string to turn it off. The default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address that cannot be bound is logged rather than refused: the revision still stands. Moving it and turning it off take effect at the next start, because the exporter installs a process-wide recorder that keeps one address for the life of the process. |
 | `udp_workers` | integer | no | How many UDP workers to run, each with its own socket. 0 to 256, and zero means one per core, which is the default. |
+
+<a id="schema-portentry"></a>
+
+### PortEntry
+
+One entry of `exclude_ports`: a port, or a range written as `"low-high"`.
+
+No fields.
 
 <a id="schema-problem"></a>
 
@@ -1801,6 +1812,7 @@ One revision, as the history shows it.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `cache_bytes` | integer | no | How much memory the cache accounts for, in bytes. At least 32768, and 67108864 by default. The cache divides it between shards, so a budget near the floor leaves each shard very little. |
+| `case_randomization` | boolean | no | Whether each outgoing query writes its name in a random mixture of upper and lower case, and refuses a reply whose question comes back in another one. Every server treats the two as one name, so this costs nothing, and each letter is a bit a forged answer has to guess. On by default. A server that rewrites the case is found and asked in plain case for an hour. Turn it off to rule it out while debugging a middlebox. |
 | `delegation_bytes` | integer | no | How much memory the recursive mode's store of zone cuts accounts for, in bytes. At least 524288, and 8388608 by default. Nothing in it is served to a client: it is what the walk learned about which servers hold which zone. |
 | `failure_ttl` | integer | no | How long a resolution failure is remembered, in seconds (RFC 9520). 1 to 300, and 60 by default. |
 | `forward` | array of [`Forward`](#schema-forward) | no | The suffixes that go to a resolver of your choosing rather than to `forwarders`. 32 at most, and none by default. Each is a `[[forward]]` table. |

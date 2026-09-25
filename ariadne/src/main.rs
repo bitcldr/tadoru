@@ -872,7 +872,7 @@ fn report_blocklists(
 }
 
 /// Turn the forwarder list and its policy into what the pipeline takes.
-fn build_forwarding(settings: &config::Server) -> Forwarding {
+fn build_forwarding(settings: &config::Server, node: &config::Node) -> Forwarding {
     // One upstream per address rather than one holding them all. They are
     // separate operators as far as this server knows.
     let upstreams: Vec<Upstream> = settings
@@ -886,7 +886,13 @@ fn build_forwarding(settings: &config::Server) -> Forwarding {
         max_retries: settings.max_retries(),
         ..RetryPolicy::default()
     };
-    let client = UpstreamClient::new().with_timeout(settings.upstream_timeout());
+    // The case of each query's name and the source ports it may use are both RFC 5452's
+    // protection against a forged answer, and a forwarder copies the question back like any server
+    // (`05-recursive-resolver/04-case-randomization.md`).
+    let client = UpstreamClient::new()
+        .with_timeout(settings.upstream_timeout())
+        .with_case_randomisation(settings.case_randomization())
+        .with_excluded_ports(node.exclude_ports());
 
     Forwarding {
         upstreams,
@@ -901,11 +907,18 @@ fn build_forwarding(settings: &config::Server) -> Forwarding {
 /// what the walk learned. The rest is per generation: the hints, the per-server timeout and the
 /// failure time each come from `server.toml`, and a new `Iteration` starts with a priming state of
 /// its own (`05-recursive-resolver/02-root-priming.md`).
-fn build_recursion(settings: &config::Server, walking: &Walking) -> Option<resolver::Iteration> {
+fn build_recursion(
+    settings: &config::Server,
+    node: &config::Node,
+    walking: &Walking,
+) -> Option<resolver::Iteration> {
     if *settings.resolving() != config::Resolving::Recurse {
         return None;
     }
-    let client = UpstreamClient::new().with_timeout(settings.upstream_timeout());
+    let client = UpstreamClient::new()
+        .with_timeout(settings.upstream_timeout())
+        .with_case_randomisation(settings.case_randomization())
+        .with_excluded_ports(node.exclude_ports());
     let walk = resolver::Iteration::new(
         client,
         Arc::clone(&walking.delegations),
@@ -1069,8 +1082,8 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // the whole query, so the second must outlast the first.
         deadline: settings.resolution_deadline() + ANSWER_ALLOWANCE,
         failure_ttl: Ttl::new(settings.failure_ttl()).unwrap_or(Ttl::ZERO),
-        forwarding: build_forwarding(settings),
-        recurse: build_recursion(settings, walking),
+        forwarding: build_forwarding(settings, &snapshot.node),
+        recurse: build_recursion(settings, &snapshot.node, walking),
         // The suffixes that go somewhere of the operator's choosing, checked where the revision
         // was (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). The pipeline builds one
         // client per entry, so the timeout and the retry policy of the list above apply to each.

@@ -95,6 +95,14 @@ pub const UPSTREAM_DURATION: &str = "dns_upstream_duration_seconds";
 /// share does not fall is a selection that is not working.
 pub const UPSTREAM_CHOSEN: &str = "dns_upstream_chosen_total";
 
+/// Replies whose question came back in another case than the one sent
+/// (draft-vixie-dnsext-dns0x20). An attack, or a server or middlebox that rewrites the case, and
+/// the warning line beside each names the server.
+pub const CASE_MISMATCHES: &str = "dns_case_mismatches_total";
+
+/// Queries sent again in the caller's case after a server was shown to rewrite it.
+pub const UNRANDOMISED_RETRIES: &str = "dns_unrandomised_retries_total";
+
 /// Queries the walk sent with a shortened name (RFC 9156). Each is a server that was told less
 /// of the name than the client asked about.
 pub const MINIMISED: &str = "dns_minimised_queries_total";
@@ -202,6 +210,8 @@ mod tests {
         assert_eq!(UPSTREAM_DURATION, "dns_upstream_duration_seconds");
         assert_eq!(PRIMINGS, "dns_priming_attempts_total");
         assert_eq!(MINIMISED, "dns_minimised_queries_total");
+        assert_eq!(CASE_MISMATCHES, "dns_case_mismatches_total");
+        assert_eq!(UNRANDOMISED_RETRIES, "dns_unrandomised_retries_total");
         assert_eq!(MINIMISATION_FALLBACKS, "dns_minimisation_fallbacks_total");
         assert_eq!(PRIMING_FAILURES, "dns_priming_failures_total");
     }

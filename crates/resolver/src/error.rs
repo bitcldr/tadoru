@@ -42,6 +42,11 @@ pub enum UpstreamError {
     #[error("truncated reply over a stream from {address}")]
     TruncatedOverStream { address: SocketAddr },
 
+    /// A reply matched every attribute of the query but the case of its name. `stream` says
+    /// whether it came over TCP, where only the server can have written it.
+    #[error("the reply from {address} changed the case of the question")]
+    CaseMismatch { address: SocketAddr, stream: bool },
+
     /// The upstream answered with a delegation rather than an answer, so it is
     /// not the recursive resolver this server was told it was.
     #[error("{address} answered with a referral, so it is not a recursive resolver")]
@@ -81,6 +86,7 @@ impl UpstreamError {
             Self::Socket { .. } => "socket",
             Self::Unparsable { .. } => "unparsable",
             Self::TruncatedOverStream { .. } => "truncated_over_stream",
+            Self::CaseMismatch { .. } => "case_mismatch",
             Self::Referral { .. } => "referral",
             Self::UnsupportedProtocol { .. } => "unsupported_protocol",
             Self::NoAddresses => "no_addresses",
