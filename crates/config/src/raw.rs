@@ -55,6 +55,20 @@ pub struct Node {
     /// How many UDP workers to run, each with its own socket. 0 to 256, and zero means
     /// one per core, which is the default.
     pub udp_workers: Option<u32>,
+    /// Source ports this server never sends a query from, such as a port a VPN on this machine
+    /// uses. A number for one port, or a string such as `"8000-8100"` for a range. Empty by
+    /// default, and then the operating system picks each port. A list that leaves fewer than
+    /// 4096 of the ports from 1024 up is refused, because a resolver with few source ports has
+    /// given up the protection they give against a forged answer.
+    pub exclude_ports: Option<Vec<PortEntry>>,
+}
+
+/// One entry of `exclude_ports`: a port, or a range written as `"low-high"`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(untagged)]
+pub enum PortEntry {
+    One(u16),
+    Range(String),
 }
 
 /// `server.toml`: how this server resolves.
@@ -81,6 +95,12 @@ pub struct Server {
     /// recursive server with no way to a root answers nothing. So is an address that is not a
     /// host on a network, such as loopback, and an address named twice.
     pub root_hints: Option<Vec<String>>,
+    /// Whether each outgoing query writes its name in a random mixture of upper and lower case,
+    /// and refuses a reply whose question comes back in another one. Every server treats the
+    /// two as one name, so this costs nothing, and each letter is a bit a forged answer has to
+    /// guess. On by default. A server that rewrites the case is found and asked in plain case
+    /// for an hour. Turn it off to rule it out while debugging a middlebox.
+    pub case_randomization: Option<bool>,
     /// How much of a name the recursive mode tells each server on the way down (RFC 9156).
     /// `relaxed` tells each one only the next label, and where a server denies a name in the
     /// middle of a chain, asks the whole name once at that zone. `strict` never sends the whole

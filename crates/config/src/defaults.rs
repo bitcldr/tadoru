@@ -159,6 +159,13 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # udp_workers = 0
 
+#: Source ports no query goes out from, such as a port a VPN on this machine
+#: uses. A number for one port, or a string such as "8000-8100" for a range.
+#: Empty means the operating system picks every port. A list that leaves fewer
+#: than 4096 of the ports from 1024 up is refused.
+
+# exclude_ports = []
+
 #: }}}
 "#;
 
@@ -206,6 +213,14 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: here, so this setting has no line to uncomment. Write it as:
 #:
 #:     root_hints = ["192.0.2.53", "2001:db8::53"]
+
+#: Whether each outgoing query writes its name in a random mixture of upper and
+#: lower case, and refuses a reply whose question comes back in another one.
+#: Every server treats the two as one name, and each letter is a bit a forged
+#: answer has to guess. A server that rewrites the case is found and asked in
+#: plain case for an hour. Turn it off only to debug a middlebox.
+
+# case_randomization = true
 
 #: How much of a name the recursive mode tells each server on the way down.
 #: relaxed tells each server only the next label, and where a server denies a
@@ -1032,14 +1047,14 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 5);
-        // `root_hints` is not among the 20. Its default is the list built into the server, which
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 6);
+        // `root_hints` is not among the 21. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            20
+            21
         );
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),

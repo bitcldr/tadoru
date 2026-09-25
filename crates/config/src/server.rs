@@ -37,6 +37,7 @@ pub struct Server {
     /// `None` for the list built into the server, which the resolver owns.
     root_hints: Option<Vec<IpAddr>>,
     minimization: Minimization,
+    case_randomization: bool,
     delegation_bytes: usize,
     resolution_deadline: Duration,
     upstream_timeout: Duration,
@@ -95,6 +96,11 @@ impl Minimization {
 }
 
 impl Server {
+    /// Whether each outgoing query writes its name in a random case (draft-vixie-dnsext-dns0x20).
+    pub fn case_randomization(&self) -> bool {
+        self.case_randomization
+    }
+
     /// How much of a name the recursive mode tells each server.
     pub fn minimization(&self) -> Minimization {
         self.minimization
@@ -776,6 +782,9 @@ impl Server {
             resolving,
             root_hints,
             minimization,
+            case_randomization: raw
+                .case_randomization
+                .unwrap_or(defaults.case_randomization),
             delegation_bytes,
             resolution_deadline: Duration::from_millis(deadline_ms),
             upstream_timeout: Duration::from_millis(timeout_ms),
@@ -1117,6 +1126,7 @@ impl Default for Server {
             resolving: Resolving::Forward(Vec::new()),
             root_hints: None,
             minimization: Minimization::Relaxed,
+            case_randomization: true,
             delegation_bytes: 8 * 1024 * 1024,
             resolution_deadline: Duration::from_millis(3000),
             upstream_timeout: Duration::from_millis(2000),
@@ -1218,6 +1228,7 @@ impl From<&Server> for raw::Server {
                 .root_hints
                 .as_ref()
                 .map(|hints| hints.iter().map(ToString::to_string).collect()),
+            case_randomization: Some(server.case_randomization),
             qname_minimization: Some(String::from(server.minimization.as_str())),
             delegation_bytes: Some(server.delegation_bytes as u64),
             resolution_deadline_ms: Some(as_millis(server.resolution_deadline)),
