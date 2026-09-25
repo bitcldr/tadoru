@@ -36,6 +36,7 @@ pub struct Server {
     resolving: Resolving,
     /// `None` for the list built into the server, which the resolver owns.
     root_hints: Option<Vec<IpAddr>>,
+    minimization: Minimization,
     delegation_bytes: usize,
     resolution_deadline: Duration,
     upstream_timeout: Duration,
@@ -67,7 +68,38 @@ pub enum Resolving {
     Recurse,
 }
 
+/// How much of a name the recursive mode tells each server on the way down (RFC 9156).
+///
+/// The resolver's own type holds the schedule. This one is the setting, because `config` does not
+/// depend on the resolver. See `docs/05-recursive-resolver/03-qname-minimization.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Minimization {
+    /// Shorten, and ask the whole name once where a server denies a name in the middle of a chain.
+    #[default]
+    Relaxed,
+    /// Shorten, and never fall back.
+    Strict,
+    /// Send the whole name.
+    Off,
+}
+
+impl Minimization {
+    /// The word the file spells it with.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Relaxed => "relaxed",
+            Self::Strict => "strict",
+            Self::Off => "off",
+        }
+    }
+}
+
 impl Server {
+    /// How much of a name the recursive mode tells each server.
+    pub fn minimization(&self) -> Minimization {
+        self.minimization
+    }
+
     /// Where to send a question this server cannot answer itself. Empty means
     /// it forwards nothing and answers only from its own data, and it is empty in the recursive
     /// mode.
@@ -363,6 +395,22 @@ impl Server {
                     file,
                     "resolution",
                     format!("{other} is not a mode. Write forward or recurse"),
+                ));
+            }
+        };
+
+        // Read in the forwarding mode as well, and inert there. An operator who switches to
+        // `recurse` later wants the setting they wrote to take effect.
+        let minimization = match raw.qname_minimization.as_deref() {
+            None => defaults.minimization,
+            Some("relaxed") => Minimization::Relaxed,
+            Some("strict") => Minimization::Strict,
+            Some("off") => Minimization::Off,
+            Some(other) => {
+                return Err(ConfigError::invalid(
+                    file,
+                    "qname_minimization",
+                    format!("{other} is not a mode. Write relaxed, strict or off"),
                 ));
             }
         };
@@ -727,6 +775,7 @@ impl Server {
         Ok(Self {
             resolving,
             root_hints,
+            minimization,
             delegation_bytes,
             resolution_deadline: Duration::from_millis(deadline_ms),
             upstream_timeout: Duration::from_millis(timeout_ms),
@@ -1067,6 +1116,7 @@ impl Default for Server {
         Self {
             resolving: Resolving::Forward(Vec::new()),
             root_hints: None,
+            minimization: Minimization::Relaxed,
             delegation_bytes: 8 * 1024 * 1024,
             resolution_deadline: Duration::from_millis(3000),
             upstream_timeout: Duration::from_millis(2000),
@@ -1168,6 +1218,7 @@ impl From<&Server> for raw::Server {
                 .root_hints
                 .as_ref()
                 .map(|hints| hints.iter().map(ToString::to_string).collect()),
+            qname_minimization: Some(String::from(server.minimization.as_str())),
             delegation_bytes: Some(server.delegation_bytes as u64),
             resolution_deadline_ms: Some(as_millis(server.resolution_deadline)),
             upstream_timeout_ms: Some(as_millis(server.upstream_timeout)),
@@ -1295,6 +1346,25 @@ mod tests {
             let error = parse(text).unwrap_err();
             assert_eq!(error.setting.as_deref(), Some(setting), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn minimization_is_one_of_three_modes() {
+        assert_eq!(parse("").unwrap().minimization(), Minimization::Relaxed);
+        assert_eq!(
+            parse("qname_minimization = \"strict\"")
+                .unwrap()
+                .minimization(),
+            Minimization::Strict
+        );
+        assert_eq!(
+            parse("qname_minimization = \"off\"")
+                .unwrap()
+                .minimization(),
+            Minimization::Off
+        );
+        let error = parse("qname_minimization = \"on\"").unwrap_err();
+        assert_eq!(error.setting.as_deref(), Some("qname_minimization"));
     }
 
     #[test]

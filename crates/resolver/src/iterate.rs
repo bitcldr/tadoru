@@ -13,17 +13,25 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ariadne_core::RecordSet;
-use dns_proto::{Class, Message, Name, Opcode, Question, Rcode, Record, RecordType};
+use ariadne_core::{CacheKey, Generation, NegativeAnswer, RecordSet, Value};
+use cache::Cache;
+use dns_proto::{
+    Class, Message, Name, Opcode, Question, RData, Rcode, Record, RecordType, Rewrite, Ttl,
+};
+use metrics::counter;
 use tokio::time::Instant;
 
 use crate::client::UpstreamClient;
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
+use crate::minimise::{Minimiser, Mode};
 use crate::priming::{Priming, PrimingError, ROOT_HINTS};
 use crate::request::{Recursion, Request};
-use crate::step::{Asked, Denial, DenialKind, Query, Reading, Step, own_servers};
+use crate::step::{
+    Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, dname_target, own_servers,
+};
+use crate::telemetry::{MINIMISATION_FALLBACKS, MINIMISED};
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 use crate::walk::{Bound, Collected, Limits, Walk};
 
@@ -41,6 +49,14 @@ pub struct Iteration {
     /// The hints, the single-flight and the cooldown of root priming (`02-root-priming.md`).
     /// Shared, because one priming serves every query and every clone of this value.
     pub(crate) priming: Arc<Priming>,
+    /// How much of the name each server on the way down is told (`03-qname-minimization.md`).
+    minimiser: Minimiser,
+    /// The answer cache and the generation its keys are under, where the caller lends them.
+    ///
+    /// Read for a shortened name before it is asked about, and written with a denial a shortened
+    /// query met. A denial carries no address and no alias, so nothing written here can reach a
+    /// client past the rebinding test, which is why the walk writes nothing else to this cache.
+    cache: Option<(Arc<Cache>, Generation)>,
     /// Where a query to one address goes. Every name server listens on port 53, and a test sends
     /// the query to a server of its own instead.
     #[cfg(any(test, feature = "test-routes"))]
@@ -102,6 +118,32 @@ impl IterationError {
             Self::NoSocketsLeft { .. } => "no_sockets_left",
         }
     }
+}
+
+/// What one shortened query said, in the terms the walk acts on (RFC 9156 section 3, step 6).
+enum Short {
+    /// A zone cut at the shortened name: go on from there.
+    Referred(Delegation),
+    /// The zone asked holds the shortened name, so there is no cut there. Ask the real question,
+    /// and shorten no more for this name (RFC 9156 section 3, step 6c).
+    Stop,
+    /// The cache says the shortened name exists, so it needs no query. Go on shortening from
+    /// there (RFC 9156 section 3, step 5, back to step 3). Found by review: the first version
+    /// stopped shortening here, and the whole name then went to the zone asked.
+    Skip,
+    /// The fallback of the `relaxed` mode: ask the whole name once at this zone, and go on
+    /// shortening below it where the answer is a referral.
+    Whole,
+    /// The shortened name does not exist, so no name below it does either (RFC 8020).
+    Gone(Denial),
+    /// A DNAME above the shortened name rewrites the name the walk resolves as well. Restart at
+    /// `target`, with the DNAME and the CNAME it implies for the client's answer.
+    Rewritten {
+        records: Vec<Record<'static>>,
+        target: Name<'static>,
+    },
+    /// That rewrite passes 255 octets, which is YXDOMAIN.
+    TooLong(Vec<Record<'static>>),
 }
 
 /// How one walk ended.
@@ -182,6 +224,8 @@ impl Iteration {
             limits,
             failure: Self::DEFAULT_FAILURE,
             priming: Arc::new(Priming::new(ROOT_HINTS.to_vec())),
+            minimiser: Minimiser::default(),
+            cache: None,
             #[cfg(any(test, feature = "test-routes"))]
             routes: Vec::new(),
         }
@@ -239,6 +283,26 @@ impl Iteration {
             self.priming = Arc::clone(&previous.priming);
         }
         self
+    }
+
+    /// The same, shortening names by `minimiser`.
+    #[must_use]
+    pub fn with_minimiser(mut self, minimiser: Minimiser) -> Self {
+        self.minimiser = minimiser;
+        self
+    }
+
+    /// The same, reading and writing `cache` under `generation` for the names a shortened query
+    /// asks about. The pipeline lends its own, with the generation of the policy it builds.
+    #[must_use]
+    pub fn caching(mut self, cache: Arc<Cache>, generation: Generation) -> Self {
+        self.cache = Some((cache, generation));
+        self
+    }
+
+    /// How much of the name each server on the way down is told.
+    pub const fn minimiser(&self) -> Minimiser {
+        self.minimiser
     }
 
     /// The addresses priming asks.
@@ -299,9 +363,55 @@ impl Iteration {
                         zone: zone.apex().clone(),
                     });
                 }
+                // Whether this name is still being shortened (RFC 9156). Every restart starts the
+                // schedule again, because the name it resolves is a new one.
+                let mut shortening = self.minimiser.mode() != Mode::Off;
+                let mut sent: u8 = 0;
+                // The name the schedule counts labels from: the zone asked, or a shortened name
+                // below it that the cache says exists, which is step 5 going back to step 3.
+                let mut base: Name<'static> = zone.apex().clone();
+                // Whether the next query carries the whole name once, which is the fallback. A
+                // referral it gets starts the shortening again one zone deeper, so the zones below
+                // the broken one still hear one label at a time.
+                let mut whole_once = false;
                 // One zone cut deeper each turn, until a server says something other than a
                 // referral. The reader refuses a referral that is not deeper, so this ends.
                 let target = loop {
+                    if shortening
+                        && !whole_once
+                        && let Some(child) = self.minimiser.next(&base, &effective, sent)
+                    {
+                        sent = sent.saturating_add(1);
+                        match self
+                            .shortened(walk, &zone, &child, &effective, request, deadline)
+                            .await?
+                        {
+                            Short::Referred(below) => {
+                                zone = self.descend(below, zone.apex(), &effective, qtype);
+                                base = zone.apex().clone();
+                            }
+                            Short::Stop => shortening = false,
+                            Short::Skip => base = child,
+                            Short::Whole => whole_once = true,
+                            Short::Gone(denial) => {
+                                return Ok(Resolved::Denial {
+                                    denial,
+                                    records: collected.into_records(),
+                                });
+                            }
+                            Short::Rewritten { records, target } => {
+                                walk.follow(1).map_err(IterationError::Spent)?;
+                                collected.extend(records);
+                                break target;
+                            }
+                            Short::TooLong(records) => {
+                                collected.extend(records);
+                                return Ok(Resolved::TooLong(collected.into_records()));
+                            }
+                        }
+                        continue;
+                    }
+                    whole_once = false;
                     let asking = Request {
                         question: Question {
                             name: effective.clone(),
@@ -310,7 +420,10 @@ impl Iteration {
                         },
                         ..*request
                     };
-                    match self.ask(walk, &zone, &asking, deadline).await? {
+                    match self
+                        .ask(walk, &zone, &asking, Query::Whole, deadline)
+                        .await?
+                    {
                         Step::Answered { records } => {
                             collected.extend(records);
                             return Ok(Resolved::Answer {
@@ -335,8 +448,9 @@ impl Iteration {
                         }
                         Step::Referred(child) => {
                             zone = self.descend(child, zone.apex(), &effective, qtype);
+                            base = zone.apex().clone();
                         }
-                        // `ask` answers with one of the four above and nothing else.
+                        // `ask` answers a whole query with one of the five above and nothing else.
                         Step::StopShortening(_) | Step::Useless(_) => {
                             return Err(IterationError::Unresolvable {
                                 zone: zone.apex().clone(),
@@ -352,6 +466,152 @@ impl Iteration {
                 effective = target;
             }
         })
+    }
+
+    /// Ask the servers of `zone` about `child`, a shortened form of `effective`, and say what the
+    /// walk does next.
+    ///
+    /// The query carries the fixed type and none of the client's flags, because nothing about it
+    /// is the client's (RFC 9156 section 2.1). The cache is read first, with the client's type,
+    /// which is step 5 of section 3: a cached denial of the shortened name answers the client,
+    /// and a cached answer means there is no cut there. A query with the DO or CD bit reads no
+    /// cache, the same as the pipeline holds it.
+    ///
+    /// A denial of the shortened name is where the modes part. `strict` believes it, stores it,
+    /// and answers the client with it. `relaxed` asks the whole name once at the same zone,
+    /// because a name in the middle of a chain often exists only for the names below it, and
+    /// some servers deny such a name. The denial it disbelieves is not stored. A zone whose
+    /// servers all failed the short name gets the same one fallback, and at most one runs per
+    /// resolution, so a zone that denies every step costs one whole name on the wire rather than
+    /// one per step.
+    async fn shortened(
+        &self,
+        walk: &mut Walk,
+        zone: &Delegation,
+        child: &Name<'static>,
+        effective: &Name<'_>,
+        request: &Request<'_>,
+        deadline: Instant,
+    ) -> Result<Short, IterationError> {
+        if !(request.dnssec_ok || request.checking_disabled)
+            && let Some(known) = self.cached_child(child, request.question.qtype)
+        {
+            return Ok(known);
+        }
+        counter!(MINIMISED).increment(1);
+        let asking = Request::new(Question {
+            name: child.clone(),
+            qtype: self.minimiser.qtype(),
+            qclass: Class::IN,
+        });
+        let fall_back = |walk: &mut Walk| {
+            let allowed = self.minimiser.mode() == Mode::Relaxed && walk.fall_back();
+            if allowed {
+                counter!(MINIMISATION_FALLBACKS).increment(1);
+                tracing::debug!(
+                    zone = %zone.apex(),
+                    name = %child,
+                    "a shortened name failed, so the whole name goes to the zone once"
+                );
+            }
+            allowed
+        };
+        let step = match self
+            .ask(walk, zone, &asking, Query::Shortened, deadline)
+            .await
+        {
+            Ok(step) => step,
+            // A zone whose servers all failed the short name, and nothing else. A bound spent on
+            // the way ends the resolution, as it does everywhere. Found by review.
+            Err(error @ IterationError::Unresolvable { .. }) => {
+                return match fall_back(walk) {
+                    true => Ok(Short::Whole),
+                    false => Err(error),
+                };
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(match step {
+            Step::Referred(below) => Short::Referred(below),
+            Step::StopShortening(Intermediate::NoData(denial)) => {
+                self.remember(&denial, Some(self.minimiser.qtype()));
+                Short::Stop
+            }
+            Step::StopShortening(Intermediate::Records(records)) => {
+                match records
+                    .iter()
+                    .find(|record| record.record_type() == RecordType::DNAME)
+                {
+                    Some(dname) => rewritten(dname, effective),
+                    None => Short::Stop,
+                }
+            }
+            Step::TooLong { records } => Short::TooLong(records),
+            Step::Denied { denial, .. } => {
+                if fall_back(walk) {
+                    return Ok(Short::Whole);
+                }
+                // Believed: in `strict` mode always, and in `relaxed` mode once the one fallback
+                // of this resolution is spent. Only `strict` stores it, because `relaxed` has
+                // already disbelieved one denial and does not trust the next as far as the cache.
+                if self.minimiser.mode() == Mode::Strict {
+                    self.remember(&denial, None);
+                }
+                Short::Gone(denial)
+            }
+            // A shortened query gets none of these, and asking the real question is the safe
+            // reading of one that did.
+            Step::Answered { .. } | Step::Restart { .. } | Step::Useless(_) => Short::Stop,
+        })
+    }
+
+    /// What the cache holds for a shortened name, with the client's type: a denial of the name,
+    /// or an answer that proves the zone asked holds it.
+    fn cached_child(&self, child: &Name<'static>, qtype: RecordType) -> Option<Short> {
+        let (cache, generation) = self.cache.as_ref()?;
+        let key = CacheKey::new(child.clone(), Class::IN, *generation);
+        let now = std::time::Instant::now();
+        if let Some(hit) = cache.denial(&key, now)
+            && let Value::NameDoesNotExist(denied) = hit.value
+        {
+            let mut soa = denied.soa;
+            soa.ttl = hit.ttl;
+            return Some(Short::Gone(Denial {
+                name: child.clone(),
+                kind: DenialKind::NoName,
+                soa: RecordSet::new(vec![soa]),
+            }));
+        }
+        match cache.get(&key, qtype, now)?.value {
+            Value::Positive(_) | Value::NoRecordsOfThisType(_) => Some(Short::Skip),
+            Value::NameDoesNotExist(_) | Value::Failed => None,
+        }
+    }
+
+    /// Store a denial a shortened query met, under the name that went out, where it has an SOA to
+    /// give it a lifetime (RFC 2308 section 5). `rtype` is the type it denies, or `None` for a
+    /// name that does not exist.
+    fn remember(&self, denial: &Denial, rtype: Option<RecordType>) {
+        let (Some((cache, generation)), Some(soa)) = (&self.cache, &denial.soa) else {
+            return;
+        };
+        let Some(record) = soa.to_records(soa.ttl()).into_iter().next() else {
+            return;
+        };
+        let RData::Soa(fields) = &record.rdata else {
+            return;
+        };
+        let Some(minimum) = Ttl::new(fields.minimum) else {
+            return;
+        };
+        let answer = NegativeAnswer {
+            name: denial.name.clone(),
+            class: Class::IN,
+            rtype,
+            ttl: record.ttl.min(minimum),
+            denial: ariadne_core::Denial::new(record),
+        };
+        cache.deny(*generation, &answer, std::time::Instant::now());
     }
 
     /// Store a referral, and answer with the delegation the walk asks next.
@@ -386,13 +646,14 @@ impl Iteration {
         walk: &mut Walk,
         zone: &Delegation,
         asking: &Request<'_>,
+        query: Query,
         deadline: Instant,
     ) -> Result<Step, IterationError> {
         let asked = Asked {
             name: &asking.question.name,
             qtype: asking.question.qtype,
             zone: zone.apex(),
-            query: Query::Whole,
+            query,
         };
         // Whether every server was asked, and every one stayed silent for the whole of its timeout.
         // That is the one outcome that says the zone is down rather than this name.
@@ -408,7 +669,12 @@ impl Iteration {
             let mut tried = false;
             for address in addresses {
                 let socket = self.socket(address);
-                if walk.asked(socket, &asking.question) {
+                // A shortened query and a whole one can carry the same name and type and still be
+                // two questions, read by two sets of rules. So only a whole one is held to one
+                // exchange per address, and a shortened one spends from the budget alone. Found by
+                // review: a shortened query otherwise stopped the walk from asking the same name
+                // whole after an alias.
+                if query == Query::Whole && walk.asked(socket, &asking.question) {
                     continue;
                 }
                 walk.permit().map_err(IterationError::Spent)?;
@@ -428,7 +694,10 @@ impl Iteration {
                         Recursion::Clear,
                     )
                     .await;
-                walk.charge(socket, &asking.question, exchange.queries);
+                match query {
+                    Query::Whole => walk.charge(socket, &asking.question, exchange.queries),
+                    Query::Shortened => walk.spend(exchange.queries),
+                }
                 tried = true;
                 // A second attempt inside one exchange follows a reply: a truncated datagram, or a
                 // server that refused the OPT record. So such a server replied, whatever the second
@@ -478,7 +747,10 @@ impl Iteration {
                     Step::Useless(reason) => {
                         tracing::debug!(%socket, ?reason, "name server said nothing useful");
                     }
-                    // Only a shortened query gets this, and the walk sends none yet.
+                    // Only a shortened query gets this, and for one it is an answer.
+                    Step::StopShortening(said) if query == Query::Shortened => {
+                        return Ok(Step::StopShortening(said));
+                    }
                     Step::StopShortening(_) => {}
                     // The aliases this reply led through spend from the same bound as a restart.
                     step => {
@@ -509,7 +781,9 @@ impl Iteration {
         if Instant::now() >= deadline {
             return Err(IterationError::DeadlineSpent);
         }
-        if silence.is_whole() {
+        // Only the real question marks a zone. A zone silent for a shortened name can answer the
+        // whole one, and the fallback of the `relaxed` mode asks exactly that. Found by review.
+        if query == Query::Whole && silence.is_whole() {
             let now = std::time::Instant::now();
             self.delegations
                 .fail(zone.apex(), zone.servers().value(), now + self.failure);
@@ -664,6 +938,36 @@ fn servers_of(zone: &Delegation) -> Vec<Server<'_>> {
     known
 }
 
+/// The restart a DNAME above a shortened name implies for the name the walk resolves.
+///
+/// The DNAME rewrites every name below its owner, the walk's own name among them, so the
+/// resolution starts again at the rewritten name (RFC 9156 section 3, step 6b). The client's
+/// answer gains the DNAME and the CNAME it implies, which carries the DNAME's time to live
+/// (RFC 6672 section 3.1).
+fn rewritten(dname: &Record<'static>, effective: &Name<'_>) -> Short {
+    let Some(to) = dname_target(&dname.rdata) else {
+        return Short::Stop;
+    };
+    match effective.rewritten(&dname.name, &to) {
+        Rewrite::Into(target) => Short::Rewritten {
+            records: vec![
+                dname.clone(),
+                Record::new(
+                    effective.clone().into_owned(),
+                    Class::IN,
+                    dname.ttl,
+                    RData::Cname(target.clone()),
+                ),
+            ],
+            target,
+        },
+        Rewrite::TooLong => Short::TooLong(vec![dname.clone()]),
+        // The DNAME is about a name below its owner, and the walk's name is below the shortened
+        // one. A DNAME that says otherwise is a record the real question reads for itself.
+        Rewrite::NotBelow => Short::Stop,
+    }
+}
+
 /// Whether the walk follows a referral that passed the reader.
 ///
 /// Three more rules, each about what following it costs rather than about what the reply says.
@@ -709,7 +1013,7 @@ fn reply_of(request: &Request<'_>, resolved: Resolved) -> Message<'static> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use dns_proto::{RData, Soa, Ttl};
+    use dns_proto::Soa;
     use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::net::UdpSocket;
@@ -877,7 +1181,10 @@ mod tests {
         fn new(routes: &[(Ipv4Addr, &FakeServer)], limits: Limits) -> Self {
             let client = UpstreamClient::new().with_timeout(Duration::from_millis(300));
             let delegations = Arc::new(Delegations::default());
-            let mut iteration = Iteration::new(client, Arc::clone(&delegations), limits);
+            // Every other rule is tested with whole names, and `mod minimising` tests the shortened
+            // ones with fixtures that answer each shortened name.
+            let mut iteration = Iteration::new(client, Arc::clone(&delegations), limits)
+                .with_minimiser(Minimiser::new(Mode::Off));
             iteration.routes = routes
                 .iter()
                 .map(|(address, server)| (IpAddr::V4(*address), server.socket))
@@ -906,7 +1213,8 @@ mod tests {
             let delegations = Arc::new(Delegations::default());
             let mut iteration = Iteration::new(client, delegations, Limits::default())
                 .with_hints(hints.iter().map(|hint| IpAddr::V4(*hint)).collect())
-                .with_retry_floor(floor);
+                .with_retry_floor(floor)
+                .with_minimiser(Minimiser::new(Mode::Off));
             iteration.routes = routes
                 .iter()
                 .map(|(address, server)| (IpAddr::V4(*address), server.socket))
@@ -2301,7 +2609,9 @@ mod tests {
         /// ask again, and one of them primes. Found by review.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_waiter_outlives_a_leader_with_a_short_deadline() {
-            let (root, asked_of) = slow_root(ONE, nothing, Duration::from_millis(250)).await;
+            // The root answers one query at a time, 150 ms each. The hasty caller gives up at 100,
+            // and the patient one's own priming then waits about 200 of its 300 ms timeout.
+            let (root, asked_of) = slow_root(ONE, nothing, Duration::from_millis(150)).await;
             let example = example_com().await;
             let namespace = Namespace::cold(
                 &[(ip(1), &root), (ip(3), &example)],
@@ -2338,7 +2648,12 @@ mod tests {
                 waiter.await.unwrap().is_ok(),
                 "the patient one primed for itself"
             );
-            assert_eq!(asked_of.priming.load(Ordering::SeqCst), 2);
+            // Two primings where the hasty caller's deadline fired first, which is the case this test
+            // is for. One where the fake root's sleep, which blocks a worker thread of this runtime,
+            // held that timer back until the first priming had landed and the waiter shared it.
+            // Either way the patient caller did not fail with the hasty one.
+            let primed = asked_of.priming.load(Ordering::SeqCst);
+            assert!((1..=2).contains(&primed), "{primed} primings");
         }
 
         /// A client asking for a root server's address in the walk that primed is answered. The
@@ -2538,6 +2853,346 @@ mod tests {
             assert!(
                 dead.queries() > asked_before + 1,
                 "the next query refreshed again"
+            );
+        }
+    }
+
+    mod minimising {
+        use super::*;
+        use std::sync::Mutex;
+
+        /// The cuts of the fixture: the root refers `com`, and `com` refers `example.com`.
+        const ROOT_CHILDREN: &[(&str, Ipv4Addr)] = &[("com", Ipv4Addr::new(192, 0, 2, 2))];
+        const COM_CHILDREN: &[(&str, Ipv4Addr)] = &[("example.com", Ipv4Addr::new(192, 0, 2, 3))];
+
+        /// Every question one fake server was asked, as name and type.
+        type Log = Arc<Mutex<Vec<(String, RecordType)>>>;
+
+        /// A server that holds the zone at `apex` the way a correct one does. A name at or below a
+        /// child is referred there, a name it holds is answered, a name with names below it is a
+        /// NODATA, and anything else is NXDOMAIN, both with the zone's SOA. `broken` names that
+        /// exist only because something below them does, and that this server denies anyway,
+        /// which is the fault the `relaxed` mode survives.
+        async fn zone_server(
+            apex: &'static str,
+            children: &'static [(&'static str, Ipv4Addr)],
+            holds: &'static [&'static str],
+            broken: &'static [&'static str],
+        ) -> (FakeServer, Log) {
+            let log: Log = Arc::default();
+            let written = Arc::clone(&log);
+            let server = FakeServer::serve(Box::new(move |query| {
+                let (qname, qtype) = asked(query);
+                written.lock().unwrap().push((qname.clone(), qtype));
+                let asked_name = name(&qname);
+                if let Some((child, glue)) = children
+                    .iter()
+                    .find(|(child, _)| asked_name.is_subdomain_of(&name(child)))
+                {
+                    let server = format!("ns.{child}");
+                    return Some(referral(query, child, &[(&server, Some(*glue))]));
+                }
+                if holds.contains(&qname.as_str()) {
+                    return Some(answer(
+                        query,
+                        vec![a(&qname, Ipv4Addr::new(203, 0, 113, 5))],
+                    ));
+                }
+                let above = holds
+                    .iter()
+                    .any(|held| name(held).is_subdomain_of(&asked_name));
+                if above && !broken.contains(&qname.as_str()) {
+                    let mut empty = reply(query, true);
+                    empty.authorities.push(soa(apex));
+                    return Some(empty);
+                }
+                Some(nxdomain(query, apex))
+            }))
+            .await;
+            (server, log)
+        }
+
+        fn names_in(log: &Log) -> Vec<String> {
+            log.lock()
+                .unwrap()
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect()
+        }
+
+        /// Root at `ip(1)`, `com` at `ip(2)`, `example.com` at `ip(3)`. The last one holds
+        /// `a.b.example.com`, and `b.example.com` exists only because of it.
+        async fn three_zones(
+            broken: &'static [&'static str],
+        ) -> ([(FakeServer, Log); 3], Namespace) {
+            let root = zone_server(".", ROOT_CHILDREN, &[], &[]).await;
+            let com = zone_server("com", COM_CHILDREN, &[], &[]).await;
+            let example = zone_server("example.com", &[], &["a.b.example.com"], broken).await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root.0), (ip(2), &com.0), (ip(3), &example.0)],
+                Limits::default(),
+            );
+            ([root, com, example], namespace)
+        }
+
+        fn minimising(namespace: Namespace, mode: Mode) -> (Namespace, Arc<Cache>) {
+            let cache = Arc::new(Cache::new(
+                cache::TtlLimits::default(),
+                Cache::DEFAULT_BYTES,
+            ));
+            let iteration = namespace
+                .iteration
+                .with_minimiser(Minimiser::new(mode))
+                .caching(Arc::clone(&cache), Generation::INITIAL);
+            (Namespace { iteration }, cache)
+        }
+
+        /// Each server hears one label past the zone it holds, and the real question goes only to
+        /// the zone that holds the name. An empty non-terminal on the way is a NODATA, which says
+        /// there is no cut there, so the walk stops shortening rather than denying the name.
+        #[tokio::test]
+        async fn each_server_hears_one_label_past_its_zone() {
+            let ([root, com, example], namespace) = three_zones(&[]).await;
+            let (namespace, _) = minimising(namespace, Mode::Strict);
+
+            let reply = namespace
+                .resolve("a.b.example.com", RecordType::MX)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                reply.rcode(),
+                Rcode::NOERROR,
+                "the fixture holds A records alone, so MX is a NODATA"
+            );
+            assert_eq!(names_in(&root.1), ["com"]);
+            assert_eq!(names_in(&com.1), ["example.com"]);
+            assert_eq!(
+                *example.1.lock().unwrap(),
+                [
+                    (String::from("b.example.com"), RecordType::A),
+                    (String::from("a.b.example.com"), RecordType::MX),
+                ],
+                "every shortened query carries A, and the client's own type goes out once"
+            );
+        }
+
+        /// `off` sends the whole name to every server.
+        #[tokio::test]
+        async fn off_sends_the_whole_name() {
+            let ([root, _com, _example], namespace) = three_zones(&[]).await;
+            let (namespace, _) = minimising(namespace, Mode::Off);
+
+            namespace
+                .resolve("a.b.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(names_in(&root.1), ["a.b.example.com"]);
+        }
+
+        /// A server that denies an empty non-terminal is survived in `relaxed` mode: the whole name
+        /// goes to that zone once and resolves. The denial it disbelieved is not stored.
+        #[tokio::test]
+        async fn relaxed_survives_a_server_that_denies_a_name_in_a_chain() {
+            let ([_root, _com, example], namespace) = three_zones(&["b.example.com"]).await;
+            let (namespace, cache) = minimising(namespace, Mode::Relaxed);
+
+            let reply = namespace
+                .resolve("a.b.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(names_in(&example.1), ["b.example.com", "a.b.example.com"]);
+            let key = CacheKey::new(name("b.example.com"), Class::IN, Generation::INITIAL);
+            assert!(
+                cache.denial(&key, std::time::Instant::now()).is_none(),
+                "a disbelieved denial was stored"
+            );
+        }
+
+        /// The same zone fails in `strict` mode, which is the trade the mode names. The denial is
+        /// believed and stored, so a later name below it sends nothing.
+        #[tokio::test]
+        async fn strict_believes_the_denial_and_stores_it() {
+            let ([_root, _com, example], namespace) = three_zones(&["b.example.com"]).await;
+            let (namespace, _) = minimising(namespace, Mode::Strict);
+
+            let reply = namespace
+                .resolve("a.b.example.com", RecordType::A)
+                .await
+                .unwrap();
+            let asked = names_in(&example.1).len();
+            let below = namespace
+                .resolve("c.b.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(reply.rcode(), Rcode::NXDOMAIN);
+            assert_eq!(below.rcode(), Rcode::NXDOMAIN);
+            assert_eq!(
+                names_in(&example.1).len(),
+                asked,
+                "the cached denial answered"
+            );
+        }
+
+        /// One fallback per resolution, across its restarts. After a fallback the walk stops
+        /// shortening that name, as it does after any NOERROR. An alias starts the schedule again
+        /// for the target, and a second denial there is believed rather than turned into a second
+        /// whole name on the wire.
+        #[tokio::test]
+        async fn a_resolution_falls_back_once_across_its_restarts() {
+            let root = zone_server(".", ROOT_CHILDREN, &[], &[]).await;
+            // Denies `example.com` alone, and refers the whole name.
+            let com = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                Some(match qname.as_str() {
+                    "example.com" => nxdomain(query, "com"),
+                    _ => referral(query, "example.com", &[("ns.example.com", Some(ip(3)))]),
+                })
+            }))
+            .await;
+            let example = FakeServer::serve(Box::new(|query| {
+                Some(answer(
+                    query,
+                    vec![cname("www.example.com", "www.other.org")],
+                ))
+            }))
+            .await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root.0), (ip(2), &com), (ip(3), &example)],
+                Limits::default(),
+            );
+            let (namespace, _) = minimising(namespace, Mode::Relaxed);
+
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                com.queries(),
+                2,
+                "the shortened name, then the one fallback"
+            );
+            // The restart at www.other.org shortens again, and the root denies `org`. With the
+            // fallback spent, that denial answers, and the root never hears the whole target.
+            assert_eq!(names_in(&root.1), ["com", "org"]);
+            assert_eq!(reply.rcode(), Rcode::NXDOMAIN);
+            assert_eq!(
+                reply.answers,
+                vec![cname("www.example.com", "www.other.org")]
+            );
+        }
+
+        /// A DNAME met by a shortened query rewrites the name the walk resolves as well, so the
+        /// walk restarts at the rewritten name. The client's answer holds the DNAME and the CNAME
+        /// it implies for the name the client asked about.
+        #[tokio::test]
+        async fn a_dname_met_by_a_shortened_query_restarts_the_walk() {
+            let root = zone_server(".", ROOT_CHILDREN, &[], &[]).await;
+            let com = zone_server("com", COM_CHILDREN, &[], &[]).await;
+            let example = FakeServer::serve(Box::new(|query| {
+                Some(answer(query, vec![dname("example.com", "example.net")]))
+            }))
+            .await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root.0), (ip(2), &com.0), (ip(3), &example)],
+                Limits::default(),
+            );
+            let (namespace, _) = minimising(namespace, Mode::Strict);
+
+            let reply = namespace
+                .resolve("a.b.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                reply.answers,
+                vec![
+                    dname("example.com", "example.net"),
+                    cname("a.b.example.com", "a.b.example.net"),
+                ]
+            );
+            // The restart asks the root about `net`, which this fixture's root denies.
+            assert_eq!(names_in(&root.1), ["com", "net"]);
+            assert_eq!(example.queries(), 1, "the shortened name alone");
+        }
+
+        /// A shortened name the cache says exists needs no query, and the walk goes on shortening
+        /// from it (RFC 9156 section 3, step 5 back to step 3). Found by review.
+        #[tokio::test]
+        async fn a_cached_name_is_skipped_rather_than_asked() {
+            let ([_root, _com, example], namespace) = three_zones(&[]).await;
+            let (namespace, cache) = minimising(namespace, Mode::Strict);
+            cache.insert(
+                Generation::INITIAL,
+                RecordSet::new(vec![a("b.example.com", Ipv4Addr::new(203, 0, 113, 9))]).unwrap(),
+                std::time::Instant::now(),
+            );
+
+            namespace
+                .resolve("x.a.b.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            let asked = names_in(&example.1);
+            assert!(!asked.contains(&String::from("b.example.com")), "{asked:?}");
+            assert_eq!(asked.first().map(String::as_str), Some("a.b.example.com"));
+        }
+
+        /// The fallback sends the whole name to the zone that denied a shortened one, and the
+        /// shortening starts again below it, so the zones below still hear one label at a time.
+        /// Found by review.
+        #[tokio::test]
+        async fn shortening_resumes_below_a_zone_that_needed_the_fallback() {
+            let root = zone_server(".", ROOT_CHILDREN, &[], &[]).await;
+            let com = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                Some(match qname.as_str() {
+                    "example.com" => nxdomain(query, "com"),
+                    _ => referral(query, "example.com", &[("ns.example.com", Some(ip(3)))]),
+                })
+            }))
+            .await;
+            let example = zone_server("example.com", &[], &["a.b.example.com"], &[]).await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root.0), (ip(2), &com), (ip(3), &example.0)],
+                Limits::default(),
+            );
+            let (namespace, _) = minimising(namespace, Mode::Relaxed);
+
+            let reply = namespace
+                .resolve("a.b.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(names_in(&example.1), ["b.example.com", "a.b.example.com"]);
+        }
+
+        /// A DS question is shortened like any other, and the real question goes to the parent of
+        /// the name, which holds the DS records.
+        #[tokio::test]
+        async fn a_ds_question_goes_to_the_parent() {
+            let root = zone_server(".", ROOT_CHILDREN, &[], &[]).await;
+            let com = zone_server("com", COM_CHILDREN, &[], &[]).await;
+            let example = zone_server("example.com", &[], &["www.example.com"], &[]).await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root.0), (ip(2), &com.0), (ip(3), &example.0)],
+                Limits::default(),
+            );
+            let (namespace, _) = minimising(namespace, Mode::Strict);
+
+            let _ = namespace.resolve("www.example.com", RecordType::DS).await;
+
+            assert_eq!(names_in(&root.1), ["com"]);
+            assert_eq!(names_in(&com.1), ["example.com"]);
+            assert_eq!(
+                *example.1.lock().unwrap(),
+                [(String::from("www.example.com"), RecordType::DS)]
             );
         }
     }

@@ -207,6 +207,16 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #:
 #:     root_hints = ["192.0.2.53", "2001:db8::53"]
 
+#: How much of a name the recursive mode tells each server on the way down.
+#: relaxed tells each server only the next label, and where a server denies a
+#: name in the middle of a chain, asks the whole name once at that zone. strict
+#: never falls back, so a zone whose servers answer such a name wrongly stops
+#: resolving here while other resolvers still reach it. off sends the whole
+#: name to every server. The forwarding mode sends whole names whatever this
+#: says.
+
+# qname_minimization = "relaxed"
+
 #: How much memory the recursive mode's store of zone cuts accounts for: which
 #: servers hold which zone. Nothing in it is served to a client.
 #:
@@ -1023,13 +1033,13 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 5);
-        // `root_hints` is not among the 19. Its default is the list built into the server, which
+        // `root_hints` is not among the 20. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            19
+            20
         );
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),

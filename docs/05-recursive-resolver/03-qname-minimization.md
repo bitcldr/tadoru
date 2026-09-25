@@ -254,9 +254,12 @@ The whole name then goes out once, and the answer to that is read like any other
 Four rules keep the fallback from becoming a hole, and review found every one of them
 missing.
 
-The short query goes to every server of the ancestor first. One server answering NXDOMAIN
-for an intermediate name is one broken server, and the others answer correctly. Only a zone
-where every server denies it is worth the whole name.
+The plan sent the short query to every server of the ancestor first. Then one broken server out
+of several was no reason to send the whole name. What was built drops that rule, and the
+first denial is the trigger. A name that does not exist is common, and every server of its zone
+denies it. Under `com`, the rule cost thirteen queries and then the fallback for each such name,
+out of a budget of 64. Unbound's relaxed mode takes the first denial the same way. What it gives up is
+the whole name of a name that does not exist. It goes to a zone that just denied part of it.
 
 A denial the walk is about to disbelieve is not stored. Storing it and then ignoring it
 answers the next client from a denial this one refused to act on. Two clients then get
@@ -278,6 +281,45 @@ in those words, because it is a real trade and not a tuning knob.
 
 The default is `relaxed` for one reason: a server that stops resolving names other
 resolvers resolve gets replaced, and then the privacy is worth nothing.
+
+### What was built
+
+The walk of `01-iterative-resolution.md` holds the three names as three values in one loop,
+rather than a struct. The client's name is the request's, and the effective name moves on a
+restart. The outbound name lives for the one shortened query that carries it. `Iteration::shortened`
+sends that query and says what the walk does next. A referral moves the ancestor. A NODATA, or
+any other answer, stops the shortening for the rest of that name, as step 6c says. A denial is
+where the modes part, and a DNAME rewrites the walk's own name and restarts it.
+
+The fallback asks the whole name once, at the zone that denied the short one. Where that answer
+is a referral, the shortening starts again below it, so the zones below still hear one label at a
+time. Review found the first version stopping the shortening after a fallback, which sent the
+whole name to every zone below. The bound of one fallback holds for the whole resolution, its
+alias restarts included, and a second denial is believed.
+
+Only a zone whose servers all failed the short name, or a denial, starts the fallback. A bound
+spent on the way ends the resolution, as it does everywhere. A shortened query never marks a zone
+as failing, because a zone silent for the short name can answer the whole one. And a shortened
+query spends from the budget without holding the address to the question. A later whole query
+with the same name and type is another question, read by other rules. Review found each of
+these.
+
+The walk reads the cache at each shortened name, with the client's type, before it asks. A
+cached denial answers the client. A cached answer means the name exists, so it needs no query,
+and the shortening goes on from it (step 5, back to step 3). The first version stopped the
+shortening there, which review found. The cache generation's key holds the minimisation mode,
+because `strict` stores a denial that `relaxed` tests with the whole name first. A query with the DO or
+CD bit reads nothing, the same as the pipeline holds it. The walk writes two things there. One is a
+NODATA for the shortened name and the fixed type. The other, in `strict` mode, is a denial of the
+shortened name.
+Both carry an SOA, or nothing is written. Neither holds an address or an alias, so neither can
+reach a client past the rebinding test. That is why the walk writes nothing else. A positive answer
+for a shortened name is not stored. It costs one query where a client later asks the fixed type
+at that name.
+
+The pipeline lends the walk its cache and the generation of the policy it builds, through
+`Iteration::caching`. A shortened query carries none of the client's flags, because nothing about
+it is the client's.
 
 ### Where it does not apply
 
@@ -336,8 +378,9 @@ That pair is what an operator reports to whoever runs that zone.
 
 ## Tasks
 
-- [ ] `Names`, with the client, effective and outbound names in one place, and every rule of
-      feature 01 reading the effective one.
+- [x] `Names`, with the client, effective and outbound names in one place, and every rule of
+      feature 01 reading the effective one. They are three values in the walk's one loop rather
+      than a struct.
 - [x] `Minimiser::next`: the schedule of section 2.3, with `max_steps` at 10 and
       `one_label_steps` at 4.
 - [x] The leftover labels spread over the steps that remain, with the remainder on the last
@@ -346,9 +389,9 @@ That pair is what an operator reports to whoever runs that zone.
       the label below.
 - [x] A fixed type for every minimised query, A by default, chosen without reading the
       client's question.
-- [ ] The cache read at each child with the original type, which is step 5, so a cached
+- [x] The cache read at each child with the original type, which is step 5, so a cached
       denial answers without a query.
-- [ ] Each outcome of step 6 wired to the outcome the walk already reads: a referral back to
+- [x] Each outcome of step 6 wired to the outcome the walk already reads: a referral back to
       step 1, a DNAME to a restart, any other NOERROR to the real question, NXDOMAIN to an
       answer.
 - [x] Feature 01's reader taking which kind of query it is reading, and answering
@@ -358,27 +401,28 @@ That pair is what an operator reports to whoever runs that zone.
       task below owns that restart.
 - [x] Every rule that matches a reply reading the name that went out, which is the outbound
       name for a shortened query, including the name a denial is about.
-- [ ] The child stopping one label short for a parent-side type, and the real DS question
+- [x] The child stopping one label short for a parent-side type, and the real DS question
       going to the ancestor.
-- [ ] `qname_minimization` in `server.toml` with `relaxed`, `strict` and `off`, `relaxed` as
+- [x] `qname_minimization` in `server.toml` with `relaxed`, `strict` and `off`, `relaxed` as
       the default, and a row in `manual/configuration.md`.
-- [ ] The fallback in `relaxed` mode, on an intermediate NXDOMAIN and on a failure from
+- [x] The fallback in `relaxed` mode, on an intermediate NXDOMAIN and on a failure from
       every server of the ancestor, asking the whole name once.
-- [ ] Every server of the ancestor tried with the short name before any fallback, so one
-      broken server is not a reason to send the whole name. The condition is that no server
-      gave a usable answer, whatever mixture of denial, timeout and failure that was.
-- [ ] A denial the walk is about to disbelieve left unstored, and at most one fallback per
+- [x] The fallback's trigger: the first denial of the short name, or a failure from every
+      server of the ancestor. The plan asked every server first. What was built does not, because
+      a name that does not exist then cost every server of its zone. The Design section
+      says why.
+- [x] A denial the walk is about to disbelieve left unstored, and at most one fallback per
       resolution, spending from the same budget.
-- [ ] The setting read on the recursive path alone, and inert in the forwarding mode.
-- [ ] Everything stored under the outbound name and the fixed type, never under the client's
+- [x] The setting read on the recursive path alone, and inert in the forwarding mode.
+- [x] Everything stored under the outbound name and the fixed type, never under the client's
       name or type. A NODATA is a denial of one type at that name, with a SOA, and never a
       denial of the name itself.
-- [ ] An intermediate answer and an intermediate alias kept out of the effective name and out
+- [x] An intermediate answer and an intermediate alias kept out of the effective name and out
       of the records collected for the client.
-- [ ] The two counters and the debug line naming the zone that needed a fallback.
-- [ ] `manual/configuration.md` says what each mode costs, in the words an operator needs:
+- [x] The two counters and the debug line naming the zone that needed a fallback.
+- [x] `manual/configuration.md` says what each mode costs, in the words an operator needs:
       `strict` loses names that other resolvers resolve.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 9156 moves off `planned`, and RFC 7816 keeps
+- [x] `docs/00-project/03-rfc-index.md`: RFC 9156 moves off `planned`, and RFC 7816 keeps
       its row as the document it replaced.
 
 ## Testing
