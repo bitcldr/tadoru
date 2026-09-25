@@ -450,13 +450,32 @@ authoritative server to recurse is a question it cannot answer, and some refuse 
 A referral is exactly that reply, so the walk needs the message rather than a verdict.
 
 So this file extracts an `Exchange`: one question to one address, with the flags the caller
-chose. It answers with the message that arrived and with the number of queries it sent.
-That count matters, because one exchange can send three: the first, a second without EDNS
-for a server that refused the first, and a third over TCP after a truncated reply. A walk that charged itself one for each exchange sends
-three times the queries its own bound allows. Three things stay where they are. The socket pool. The
-fallback to TCP on a truncated reply. And the retry for a server that dislikes an OPT
-record. None of them is different for a name server. The forwarding path keeps its
-own behavior on top of the same exchange.
+chose. It answers with the message that arrived and with the number of queries it charges.
+That count matters, because one exchange can send four. An attempt is a datagram, and then a
+stream where the reply was truncated. A server that refuses the OPT record earns a second
+attempt with no OPT record in it. A walk that charged itself one for each exchange sends four
+times the queries its own bound allows.
+
+The count charges an attempt rather than a packet. An attempt that failed before its bytes
+left the machine still charges one. A socket budget refusal and a bind failure are work as
+well. A walk bounded by the packets that reached the network is not bounded at all. The count
+comes back with a failure too, for the same reason.
+
+Three things stay where they are. The socket pool. The fallback to TCP on a truncated reply.
+And the retry for a server that dislikes an OPT record. None of them is different for a name
+server. The forwarding path keeps its own behavior on top of the same exchange. It reads a
+referral as a failure, and it counts the metrics an operator reads per upstream.
+
+The exchange takes a protocol and one address rather than an `Upstream`. A list of addresses
+and the one being asked can disagree, and the protocol, the destination and the metric label
+then describe different servers. A walk has no `Upstream` to pass either, because a name
+server is an address and a transport. Review found the mismatch.
+
+Two types carry the caller's choice. `Recursion` names the bit, because `true` at a call site
+says nothing about which kind of server is being asked. `Sending` holds the three values that
+belong to this server rather than to the client. Those are the payload size, whether an OPT
+record travels, and the recursion choice. `Request` keeps the client's own two flags, so the
+coalescing key of `02-forwarder-and-cache/04-request-coalescing.md` does not change.
 
 ### Why a referral's data is not in the answer cache
 
@@ -488,7 +507,7 @@ Every number is per resolution, and a nested address lookup spends from the same
 
 | Bound            | Value | Why                                                              |
 | ---------------- | ----- | ---------------------------------------------------------------- |
-| Queries sent     | 64    | The hard bound RFC 9520 section 3 asks for, and the one that fires. Every send counts: a retry, a TCP attempt after a truncated reply, an EDNS retry, and every query of a nested address lookup |
+| Queries charged  | 64    | The hard bound RFC 9520 section 3 asks for, and the one that fires. Every attempt counts: a retry, a TCP attempt after a truncated reply, an EDNS retry, and every query of a nested address lookup. An attempt that failed before its bytes left the machine counts as well |
 | Alias restarts   | 12    | CNAME and DNAME together. A chain of four is common behind a content network, and twelve is past any real one |
 | Address lookups  | 8     | Each one is a resolution of its own. Eight name servers with no usable address is a zone nobody can resolve |
 | Replies refused  | 16    | A server answering with what the rules refuse is spending our budget. After sixteen the walk stops asking rather than reading more of them |
@@ -503,8 +522,15 @@ The alias bound is not the zone reader's `zone::MAX_CHAIN`, which is 8. That num
 checked while one operator's own file compiles, and this one crosses zones nobody here
 controls. Two numbers, because they answer two questions.
 
+The walk reserves what an exchange can spend before it asks. One exchange charges up to four,
+so a walk that tested the bound after the fact finishes three past it. The test is
+therefore `spent + 4 <= 64`, and the walk stops with a query or two of its budget unspent.
+Review found the overshoot.
+
 The per-address transmission count in `resolution.rs` already bounds what one server
-receives from one resolution, and it applies here unchanged.
+receives from one resolution, and it applies here unchanged. It reads the exchange's own count
+now, rather than reading the final reply and missing the stream that followed a truncated
+datagram. Review found that under-count.
 
 The store carries bounds of its own, because a hostile namespace writes into it. A byte
 budget for the whole store, a count of name servers per delegation, and a count of address
@@ -581,10 +607,11 @@ apex, one for the NS set, and one per glue set that survives the rules.
 
 ## Tasks
 
-- [ ] `Exchange`: one question to one address, RD clear, answering with the message that
-      arrived rather than a verdict. It also answers with how many queries it sent, because
+- [x] `Exchange`: one question to one address, RD clear, answering with the message that
+      arrived rather than a verdict. It also answers with how many queries it charges, because
       an EDNS retry and a TCP retry happen inside it. The forwarding path keeps its
-      behavior on top of it.
+      behavior on top of it. `Recursion` and `Sending` carry the caller's choice, and the count
+      charges an attempt rather than a packet.
 - [ ] `step.rs` with `Step::read`, in the order the Spec section gives: alias, answer,
       denial, referral, useless. Every outcome carries what the caller needs. `Denied` holds
       the name, the kind, the zone that said it, and the SOA where there is one.

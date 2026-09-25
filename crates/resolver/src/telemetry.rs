@@ -8,7 +8,13 @@
 //! The names live here rather than at each call site so a typo cannot quietly
 //! create a second metric that looks like the first.
 
-/// Queries sent to an upstream. Labelled by protocol.
+/// Questions asked of an upstream, one per attempt. Labelled by protocol.
+///
+/// One attempt can put four datagrams on the wire: a stream after a truncated reply, and a retry
+/// with no OPT record for a server that refused the first. Those are the same question, so they
+/// count once here, and the ratio below stays a ratio of questions. `Exchange::queries` is the count
+/// of what went out, which the per-address transmission bound reads
+/// (`05-recursive-resolver/01-iterative-resolution.md`). Review asked which of the two this was.
 pub const UPSTREAM_QUERIES: &str = "dns_upstream_queries_total";
 
 /// Answers accepted from an upstream. Labelled by protocol.
