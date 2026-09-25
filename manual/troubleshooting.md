@@ -434,6 +434,27 @@ the three shapes. Ask the publisher of the name what their answer is for. To sen
 anyway, put `cname_blocking = false` in `blocking.toml`, which turns the second test off for every
 name. One group in `clients.toml` can carry that setting on its own.
 
+## A client that stops getting answers, with no error
+
+A client that sends too many queries in a minute gets no answer over UDP until its minute
+ends. Its lookups time out, and it sees no refusal to read. Over TCP it gets REFUSED, and the
+connection closes. The limit is `rate_queries_per_minute` in `server.toml`, 1000 queries a
+minute per address by default. The /24 or /56 around the address gets eight times that.
+
+The log names the client once a minute, not once per query.
+
+```
+a client reached its rate limit, and this server drops its queries until the minute ends
+```
+
+The line carries the address or the subnet as `key`, and `scope` says which of the two
+reached its limit. The counter `dns_rate_limited_total` counts every dropped query, with the
+same `scope` label and `limit="queries"`.
+
+If the client is a machine you trust, such as a monitoring box, add its address to
+`rate_bypass` in `node.toml`. If the machine has no reason to ask that much, look at what
+runs on it. A browser and a laptop together ask tens of queries a minute.
+
 ## A client this server does not resolve for
 
 A client outside `allow_recursion` gets REFUSED for every name this server does not hold

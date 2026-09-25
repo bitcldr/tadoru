@@ -68,6 +68,11 @@ pub const REFUSED_RECURSION: &str = "recursion";
 /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
 pub const REFUSED_REBINDING: &str = "rebinding";
 
+/// Queries a rate limit refused, by `limit` and by `scope`, which is `address` or `prefix`
+/// (`05-recursive-resolver/07-rate-limiting.md`). Over UDP such a query gets no answer, so this
+/// counter is the only place an operator sees it.
+pub const RATE_LIMITED: &str = "dns_rate_limited_total";
+
 /// TCP connections open right now.
 pub const TCP_CONNECTIONS: &str = "dns_tcp_connections_open";
 
