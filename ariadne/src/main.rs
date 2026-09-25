@@ -912,7 +912,12 @@ fn build_recursion(settings: &config::Server, walking: &Walking) -> Option<resol
         resolver::Limits::default(),
     )
     .with_hints(hints_of(settings))
-    .with_failure(Duration::from_secs(u64::from(settings.failure_ttl())));
+    .with_failure(Duration::from_secs(u64::from(settings.failure_ttl())))
+    .with_minimiser(resolver::Minimiser::new(match settings.minimization() {
+        config::Minimization::Relaxed => resolver::Mode::Relaxed,
+        config::Minimization::Strict => resolver::Mode::Strict,
+        config::Minimization::Off => resolver::Mode::Off,
+    }));
     Some(match &walking.previous {
         Some(previous) => walk.keeping(previous),
         None => walk,
