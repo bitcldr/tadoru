@@ -638,6 +638,25 @@ store merges by rank, so its copy can be better than the referral that arrived. 
 holds nothing for the child after the insert, the walk goes on with the referral itself. A DS
 question is the common case, because the store answers it from the parent.
 
+A zone whose every server stayed silent is remembered as failing, on its entry in the store, for
+as long as `Iteration::with_failure` says. The default is 60 seconds, the same as the pipeline's
+`failure_ttl`. The `resolution` setting task below passes that setting through. The next walk that
+reaches the zone fails at once and sends nothing, which is what RFC 9520 section 3.2 asks for.
+Without it, one zone whose servers are all down costs a timeout per name a client asks about.
+
+Only silence marks a zone, and only whole silence. Every server has to be asked, and every one has
+to stay quiet for the whole of its timeout. A server can fail one name and serve the rest, so a
+reply that says nothing useful is about its name alone. A server that answered a datagram and then
+went quiet on the stream after it replied as well. A wait that the resolution's own deadline cut
+short says nothing about the server. A server this resolution did not ask is a server nobody knows to
+be down. It had no address, or it was being resolved already. A walk whose deadline
+ran out answers `DeadlineSpent` rather than calling the zone unresolvable.
+
+The mark belongs to the NS set that was asked. A walk that started before a new referral arrived
+cannot mark the servers the new one names, and a new NS set clears the mark. The same set arriving
+again after its old copy died keeps it. When the NS set dies before the mark does, the walk still asks
+the parent once. Review found each of these.
+
 A restart at a name the chain already passed through is a loop across two zones. The walk ends
 it at once. The alias bound ends it as well, but only after twelve more rounds of queries.
 
@@ -891,7 +910,7 @@ apex, one for the NS set, and one per glue set that survives the rules.
 - [ ] A failure cached only where the network caused it, for `failure_ttl` seconds, through
       the failure cache this build already has. A spent budget, a deadline and a capacity
       refusal are this server's own and are not cached (RFC 9520 section 3).
-- [ ] A name inside a zone already known unresolvable answered from that failure rather
+- [x] A name inside a zone already known unresolvable answered from that failure rather
       than walked again, which is what stops one broken zone costing a query per name.
 - [ ] The `resolution` setting in `server.toml`, read into `Resolving` so the invalid state
       does not exist downstream. `forward` is the default. A file that writes `recurse`
