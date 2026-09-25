@@ -443,6 +443,33 @@ impl<'a> Name<'a> {
             .all(|(a, b)| a.eq_ignore_ascii_case(b))
     }
 
+    /// What a DNAME owned by `owner`, and pointing at `target`, makes of this name.
+    ///
+    /// RFC 6672 section 2.2 keeps the labels of this name below the owner and replaces the
+    /// owner's labels with the target's. It is built in the wire form, so no label is escaped and
+    /// read back on the way. The labels kept keep their case, which is what the answer carries.
+    ///
+    /// No IO and no record here: only the name arithmetic, which the pipeline's answer scrub and
+    /// the walk of `05-recursive-resolver/01-iterative-resolution.md` both need. The DNAME payload
+    /// stays opaque in this crate.
+    pub fn rewritten(&self, owner: &Name<'_>, target: &Name<'_>) -> Rewrite {
+        // A DNAME rewrites the names strictly below its owner and never the owner itself.
+        if self == owner || !self.is_subdomain_of(owner) {
+            return Rewrite::NotBelow;
+        }
+        let kept = self.wire_len() - owner.wire_len();
+        if kept + target.wire_len() > Self::MAX_WIRE {
+            return Rewrite::TooLong;
+        }
+        // The kept labels are whole labels of a valid name, and the target is a valid name, so the
+        // result is a valid name of at most 255 bytes.
+        let mut bytes = self.bytes[..kept].to_vec();
+        target.write(&mut bytes);
+        Rewrite::Into(Name {
+            bytes: Cow::Owned(bytes),
+        })
+    }
+
     /// Take ownership so the name can outlive the packet buffer, for example to
     /// go into a cache entry.
     pub fn into_owned(self) -> Name<'static> {
@@ -450,6 +477,18 @@ impl<'a> Name<'a> {
             bytes: Cow::Owned(self.bytes.into_owned()),
         }
     }
+}
+
+/// What a DNAME makes of one name. See [`Name::rewritten`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rewrite {
+    /// The name is the owner, or not below it, so the DNAME says nothing about it.
+    NotBelow,
+    /// The name the DNAME turns it into.
+    Into(Name<'static>),
+    /// The result passes 255 bytes. A server answers such a question with YXDOMAIN (RFC 6672
+    /// section 2.2) rather than a longer name.
+    TooLong,
 }
 
 /// Iterator over a name's labels.
@@ -530,6 +569,63 @@ mod tests {
 
     /// `example.com` with no compression, then a byte that must be left alone.
     const SIMPLE: &[u8] = b"\x07example\x03com\x00!";
+
+    /// The labels below the owner stay, with their case, and the owner's labels become the target's.
+    #[test]
+    fn a_dname_rewrites_the_names_below_its_owner() {
+        let name = Name::from_text("WWW.example.com").unwrap();
+        let owner = Name::from_text("example.com").unwrap();
+        let target = Name::from_text("example.net").unwrap();
+
+        let Rewrite::Into(rewritten) = name.rewritten(&owner, &target) else {
+            panic!("a name below the owner is rewritten");
+        };
+        assert_eq!(rewritten.to_string(), "WWW.example.net.");
+        assert_eq!(
+            owner.rewritten(&owner, &target),
+            Rewrite::NotBelow,
+            "never the owner"
+        );
+        let beside = Name::from_text("example.org").unwrap();
+        assert_eq!(beside.rewritten(&owner, &target), Rewrite::NotBelow);
+    }
+
+    /// The owner matches whatever its case, and a result of exactly 255 bytes is still a name.
+    #[test]
+    fn a_dname_rewrite_matches_any_case_and_reaches_255_bytes() {
+        let label = "a".repeat(63);
+        // 64 + 64 + 64 + 2 bytes kept below `X`, then a target of 58 + 2 + 1 bytes: 255 in all.
+        let name = Name::from_text(&format!("{label}.{label}.{label}.b.X")).unwrap();
+        let owner = Name::from_text("x").unwrap();
+        let target = Name::from_text(&format!("{}.c", "c".repeat(57))).unwrap();
+
+        let Rewrite::Into(rewritten) = name.rewritten(&owner, &target) else {
+            panic!("a result of 255 bytes is a name");
+        };
+        assert_eq!(rewritten.wire_len(), Name::MAX_WIRE);
+    }
+
+    /// A DNAME can point at the root, which leaves the labels below its owner as a name of their own.
+    #[test]
+    fn a_dname_to_the_root_keeps_the_labels_below_its_owner() {
+        let name = Name::from_text("www.example.com").unwrap();
+        let owner = Name::from_text("example.com").unwrap();
+
+        let rewritten = name.rewritten(&owner, &Name::root());
+
+        assert_eq!(rewritten, Rewrite::Into(Name::from_text("www").unwrap()));
+    }
+
+    /// A result past 255 bytes is not a name, and RFC 6672 section 2.2 makes it YXDOMAIN.
+    #[test]
+    fn a_dname_result_past_255_bytes_is_too_long() {
+        let label = "a".repeat(63);
+        let name = Name::from_text(&format!("{label}.{label}.{label}.x")).unwrap();
+        let owner = Name::from_text("x").unwrap();
+        let target = Name::from_text(&format!("{label}.b")).unwrap();
+
+        assert_eq!(name.rewritten(&owner, &target), Rewrite::TooLong);
+    }
 
     #[test]
     fn parses_an_uncompressed_name() {

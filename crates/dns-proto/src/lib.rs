@@ -30,7 +30,7 @@ pub use error::{ProtoError, Section};
 pub use flags::{Flags, MessageKind};
 pub use header::Header;
 pub use message::{MAX_MESSAGE_LEN, Message};
-pub use name::{Labels, Name};
+pub use name::{Labels, Name, Rewrite};
 pub use opcode::Opcode;
 pub use question::Question;
 pub use rcode::Rcode;
