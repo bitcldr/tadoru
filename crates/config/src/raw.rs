@@ -42,6 +42,9 @@ pub struct Node {
     /// from anywhere else is answered REFUSED. The default is loopback and the private ranges.
     /// An empty list resolves for nobody, which is a server that answers its own zones alone.
     pub allow_recursion: Option<Vec<String>>,
+    /// Clients no rate limit applies to, such as a monitoring box that asks every name every
+    /// minute. An address or a subnet per entry, up to 64, and empty by default.
+    pub rate_bypass: Option<Vec<String>>,
     /// Where Prometheus reads, as one address, or an empty string to turn it off. The
     /// default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address
     /// that cannot be bound is logged rather than refused: the revision still stands.
@@ -106,6 +109,10 @@ pub struct Server {
     /// RFC 4697 section 2.2.1 recommends. The server is left alone for that zone only. Where every
     /// server of a zone is marked, the zone is asked anyway.
     pub lame_interval_minutes: Option<u32>,
+    /// How many queries one client address can send in a minute before this server drops the
+    /// rest until the minute ends. 0 to 1000000, and 1000 by default. Zero turns the limit off.
+    /// The subnet around the address, a /24 or a /56, is allowed eight times as many.
+    pub rate_queries_per_minute: Option<u32>,
     /// Whether the recursive mode asks a second name server where the first takes three times
     /// its own average to reply. On by default. The first reply that is of use wins. Off, every
     /// zone gets one query at a time.

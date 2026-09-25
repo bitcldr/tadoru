@@ -29,6 +29,7 @@ because every setting in it is about this machine's own network.
 | `api_listen`     | `""`                 | One address | Refused today, whatever it says. The API keeps to its socket   |
 | `udp_workers`    | `0`                  | 0 to 256    | UDP workers, each with its own socket. Zero means one per core |
 | `exclude_ports`  | `[]`                 | Ports and ranges | Source ports no query goes out from, such as a port a VPN uses |
+| `rate_bypass`    | `[]`                 | Up to 64 entries | Clients no rate limit applies to, such as a monitoring box |
 
 An entry is an IP address, with a port after it or left out to default to 5300. Six
 kinds of entry are refused, each for its own reason. A name needs the resolver this file
@@ -95,6 +96,21 @@ in this file makes a server easier to abuse.
 This list is not a firewall rule. A client that sends its queries somewhere else ignores
 it, and the answer to that is a rule on the router.
 
+### How much one client can ask
+
+A client on the list can send `rate_queries_per_minute` queries in a minute, 1000 by default.
+The subnet around it, a /24 for IPv4 and a /56 for IPv6, can send eight times as many. Past
+either limit, the server drops that client's queries until its minute ends. Over UDP the
+client gets no answer at all. Over TCP it gets REFUSED, and the connection closes.
+
+Each client's minute starts at its first query. The count survives a change to the
+configuration. A client outside `allow_recursion` is not counted, because it gets REFUSED for
+every name this server does not hold anyway.
+
+`rate_bypass` in `node.toml` names the clients no limit applies to, such as a monitoring box
+that asks every name every minute. It takes addresses and subnets, up to 64, and refuses what
+`allow_recursion` refuses. Zero in `rate_queries_per_minute` turns the limit off for everybody.
+
 ## `server.toml`: how this server resolves
 
 This file is shared. In a cluster every node runs the same copy of it, because nothing in
@@ -108,6 +124,7 @@ it is about one machine.
 | `case_randomization`     | `true`     | On or off           | Whether each outgoing query writes its name in a random mixture of case    |
 | `lame_interval_minutes`  | `30`       | 30 to 1440 min      | How long a name server that answered for a zone it does not hold is left alone |
 | `hedge`                  | `true`     | On or off           | Whether a slow name server earns a second query to another server of its zone |
+| `rate_queries_per_minute` | `1000`    | 0 to 1000000        | Queries one client address can send in a minute. Zero turns the limit off |
 | `qname_minimization`     | `"relaxed"` | `relaxed`, `strict` or `off` | How much of a name the recursive mode tells each server on the way down |
 | `delegation_bytes`       | `8388608`  | 524288 or more      | How much memory the recursive mode's store of zone cuts accounts for      |
 | `resolution_deadline_ms` | `3000`     | 100 to 10000 ms     | How long one resolution takes at most, across every attempt                |

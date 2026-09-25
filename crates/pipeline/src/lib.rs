@@ -13,6 +13,7 @@
 //!
 //! See `docs/01-wire-format-and-transports/07-request-pipeline.md`.
 
+pub mod rate;
 pub mod telemetry;
 
 use std::net::SocketAddr;
@@ -85,6 +86,13 @@ pub enum Response {
     /// Silence is the only safe answer to a packet we cannot read, because a
     /// reply to a forged source address makes this server an amplifier.
     Drop,
+    /// Bytes were written. Send them, then close the connection they came on.
+    ///
+    /// For a client over a rate limit on a stream. Silence there protects nothing, because the
+    /// connection already cost this server its state, and a client that gets silence waits for
+    /// its own timeout (`05-recursive-resolver/07-rate-limiting.md`). A datagram transport never
+    /// gets this, because a limited datagram is dropped.
+    AnsweredThenClose,
 }
 
 /// The pipeline.
@@ -124,6 +132,11 @@ pub struct DnsService {
     /// forgets, not a generation, and `api` writes it directly without depending on this crate
     /// (`04-blocking-responses.md`).
     switch: Arc<ArcSwap<ariadne_core::Switch>>,
+    /// How much each client has asked this minute (`05-recursive-resolver/07-rate-limiting.md`).
+    ///
+    /// Shared by every clone and kept across a reload. A generation changes the limits, and a
+    /// client that was over them stays counted.
+    rates: Arc<rate::RateTable>,
 }
 
 /// The settings a generation gives the query path.
@@ -165,6 +178,9 @@ pub struct Settings {
     /// Not behind an `Arc`, unlike the three tables below. It is a handful of ranges, so a
     /// revision copies less than a pointer's worth of indirection saves.
     pub recursion: ariadne_core::Recursion,
+    /// How much one client inside that list can ask, and who is exempt
+    /// (`05-recursive-resolver/07-rate-limiting.md`).
+    pub rates: ariadne_core::RateLimits,
     /// The suffixes that go to a resolver the operator chose, rather than to the ordinary upstream
     /// list (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
     ///
@@ -402,6 +418,7 @@ impl Default for Settings {
             store_clients: true,
             blocking: Blocking::default(),
             recursion: ariadne_core::Recursion::default(),
+            rates: ariadne_core::RateLimits::default(),
             forwards: ariadne_core::Forwards::default(),
             rebinding: ariadne_core::Rebinding::default(),
             clients: Arc::default(),
@@ -947,7 +964,52 @@ impl DnsService {
             queries: None,
             sources: Arc::new(ArcSwap::from_pointee(blocklist::Sources::empty())),
             switch: Arc::new(ArcSwap::from_pointee(ariadne_core::Switch::On)),
+            rates: Arc::default(),
         }
+    }
+
+    /// The answer for a query a rate limit refuses, or `None` where it may go on.
+    ///
+    /// Over UDP the query is dropped: REFUSED is an answer, and an answer is what an attacker
+    /// using this server as a reflector wants. Over a stream it is a bare REFUSED and the
+    /// connection closes. The first refusal of a key's window logs a line, and every refusal
+    /// moves a counter, so a flood makes one line a minute rather than one per query.
+    fn limited(
+        &self,
+        query: &[u8],
+        ctx: &QueryContext,
+        policy: &Policy,
+        out: &mut Vec<u8>,
+    ) -> Option<Response> {
+        let client = ctx.client.ip();
+        if !policy.settings.recursion.allows(client) {
+            return None;
+        }
+        let over = self
+            .rates
+            .charge_query(client, &policy.settings.rates, Instant::now())
+            .err()?;
+        counter!(
+            telemetry::RATE_LIMITED,
+            "limit" => "queries",
+            "scope" => over.scope.label(),
+        )
+        .increment(1);
+        if over.first {
+            tracing::warn!(
+                key = %over.key,
+                scope = over.scope.label(),
+                limit = "queries",
+                "a client reached its rate limit, and this server drops its queries until the \
+                 minute ends"
+            );
+        }
+        if ctx.transport.is_datagram() {
+            return Some(Response::Drop);
+        }
+        out.clear();
+        out.extend_from_slice(&refused_header(query));
+        Some(Response::AnsweredThenClose)
     }
 
     /// Read the compiled blocklists from this pointer.
@@ -1157,6 +1219,21 @@ impl DnsService {
     pub async fn handle(&self, query: &[u8], ctx: QueryContext, out: &mut Vec<u8>) -> Response {
         let transport = ctx.transport.label();
 
+        // The rate limit, before the bytes are parsed, so a flood of malformed packets costs a
+        // client its budget exactly as a flood of queries does. The address comes from the
+        // socket, so nothing has to be read first. A client outside the access list is not
+        // counted: it gets REFUSED, which is a decision about each name rather than about the
+        // client (`05-recursive-resolver/07-rate-limiting.md`).
+        //
+        // The policy is read here, once, for the whole of this query. A second read could land on
+        // the other side of a generation change, and the answer would then be built from two
+        // configurations (`07-hot-reload.md`). The rate check reading one and the rest another was
+        // that bug. Found by review.
+        let policy = self.policy.load_full();
+        if let Some(response) = self.limited(query, &ctx, &policy, out) {
+            return response;
+        }
+
         // Decode. A packet we cannot read gets no reply at all.
         let Ok(request) = Message::parse(query) else {
             counter!(telemetry::MALFORMED, "transport" => transport).increment(1);
@@ -1178,11 +1255,6 @@ impl DnsService {
         .increment(1);
 
         let budget = self.budget(&request, &ctx);
-
-        // Read once, for the whole of this query. A second read could land on
-        // the other side of a generation change, and the answer would then be
-        // built from two configurations (`07-hot-reload.md`).
-        let policy = self.policy.load_full();
 
         // The compiled lists, read once for the whole of this query, for the same reason as the
         // policy above. Both blocking tests read them, and a read each would let a refresh land
@@ -2590,6 +2662,22 @@ impl Forwarder {
             }
         }
     }
+}
+
+/// A REFUSED with nothing in it but a header, built from the query's first bytes without
+/// parsing it: the identifier, the opcode and the RD bit copied, and every count zero. Twelve
+/// bytes, for a stream the rate limit is about to close. A query too short to carry an
+/// identifier gets zero.
+fn refused_header(query: &[u8]) -> [u8; 12] {
+    let mut header = [0u8; 12];
+    if let [high, low, flags, ..] = query {
+        header[0] = *high;
+        header[1] = *low;
+        // QR set, the opcode and RD as the query had them.
+        header[2] = 0x80 | (flags & 0x79);
+    }
+    header[3] = 0x05;
+    header
 }
 
 /// Whether the client set the DNSSEC OK bit.
@@ -4271,6 +4359,7 @@ mod tests {
                 let message = Message::parse(&out).expect("an answer must parse");
                 assert_eq!(message.rcode(), Rcode::FORMERR);
             }
+            Response::AnsweredThenClose => unreachable!("a datagram never ends a connection"),
         }
     }
 
@@ -13463,6 +13552,120 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         panic!("the query log never held {want} rows");
+    }
+
+    /// The query limit (`05-recursive-resolver/07-rate-limiting.md`).
+    mod rating {
+        use super::*;
+
+        /// The test zone, with every client allowed to recurse and held to `limit` queries a
+        /// minute.
+        fn limited(limit: u32) -> DnsService {
+            DnsService::new().built_with(Settings {
+                rates: ariadne_core::RateLimits::new(limit, Vec::new()),
+                ..zoned_settings()
+            })
+        }
+
+        fn nas() -> Vec<u8> {
+            query_for(b"\x03nas\x07example\x04test\x00", RecordType::A)
+        }
+
+        async fn ask(
+            service: &DnsService,
+            query: &[u8],
+            transport: Transport,
+        ) -> (Response, Vec<u8>) {
+            let mut out = Vec::new();
+            let response = service.handle(query, context(transport), &mut out).await;
+            (response, out)
+        }
+
+        /// A client under its limit is answered, and the next query past it gets silence over
+        /// UDP.
+        #[tokio::test]
+        async fn a_query_past_the_limit_gets_silence_over_udp() {
+            let service = limited(3);
+            for _ in 0..3 {
+                let (response, _) = ask(&service, &nas(), Transport::Udp).await;
+                assert_eq!(response, Response::Answered);
+            }
+            let (response, out) = ask(&service, &nas(), Transport::Udp).await;
+            assert_eq!(response, Response::Drop);
+            assert!(out.is_empty());
+        }
+
+        /// Over TCP the answer is a bare REFUSED, and the connection is to close after it.
+        #[tokio::test]
+        async fn a_query_past_the_limit_gets_refused_over_tcp() {
+            let service = limited(1);
+            ask(&service, &nas(), Transport::Tcp).await;
+            let (response, out) = ask(&service, &nas(), Transport::Tcp).await;
+            assert_eq!(response, Response::AnsweredThenClose);
+            let reply = Message::parse(&out).expect("a header parses");
+            assert_eq!(reply.rcode(), Rcode::REFUSED);
+            assert_eq!(reply.id, 0x1234, "the query's identifier");
+            assert!(reply.flags.recursion_desired(), "RD as the query had it");
+            assert!(reply.questions.is_empty());
+        }
+
+        /// A malformed datagram spends the budget before it is parsed, so a flood of rubbish costs
+        /// what a flood of queries costs.
+        #[tokio::test]
+        async fn a_malformed_datagram_spends_the_budget() {
+            let service = limited(3);
+            for _ in 0..3 {
+                let (response, _) = ask(&service, b"rubbish", Transport::Udp).await;
+                assert_eq!(response, Response::Drop);
+            }
+            let (response, _) = ask(&service, &nas(), Transport::Udp).await;
+            assert_eq!(response, Response::Drop, "the budget went on rubbish");
+        }
+
+        /// A client outside the access list gets REFUSED rather than silence, whatever its rate.
+        #[tokio::test]
+        async fn a_client_outside_the_list_is_refused_rather_than_dropped() {
+            let service = DnsService::new().built_with(Settings {
+                rates: ariadne_core::RateLimits::new(1, Vec::new()),
+                recursion: ariadne_core::Recursion::of(Vec::new()),
+                ..zoned_settings()
+            });
+            let away = query_for(b"\x03www\x07example\x03com\x00", RecordType::A);
+            for _ in 0..5 {
+                let (response, out) = ask(&service, &away, Transport::Udp).await;
+                assert_eq!(response, Response::Answered);
+                assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::REFUSED);
+            }
+        }
+
+        /// A bypassed client is never dropped, at ten times its limit.
+        #[tokio::test]
+        async fn a_bypassed_client_is_never_dropped() {
+            let service = DnsService::new().built_with(Settings {
+                rates: ariadne_core::RateLimits::new(
+                    2,
+                    vec![ariadne_core::IpNet::parse("192.0.2.0/24").expect("a range")],
+                ),
+                ..zoned_settings()
+            });
+            for _ in 0..20 {
+                let (response, _) = ask(&service, &nas(), Transport::Udp).await;
+                assert_eq!(response, Response::Answered);
+            }
+        }
+
+        /// A reload keeps the count. A client over its limit stays over under a new generation.
+        #[tokio::test]
+        async fn a_reload_keeps_the_count() {
+            let service = limited(2);
+            for _ in 0..2 {
+                ask(&service, &nas(), Transport::Udp).await;
+            }
+            let running = settings_of(&service);
+            service.reload(7, running);
+            let (response, _) = ask(&service, &nas(), Transport::Udp).await;
+            assert_eq!(response, Response::Drop);
+        }
     }
 
     mod recursing {

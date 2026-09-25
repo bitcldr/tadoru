@@ -1116,6 +1116,12 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // was (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). The pipeline builds one
         // client per entry, so the timeout and the retry policy of the list above apply to each.
         forwards: settings.forwards().clone(),
+        // The limits from `server.toml` and the clients exempt from them from `node.toml`
+        // (`05-recursive-resolver/07-rate-limiting.md`).
+        rates: ariadne_core::RateLimits::new(
+            settings.rate_queries_per_minute(),
+            snapshot.node.rate_bypass().to_vec(),
+        ),
     }
 }
 
