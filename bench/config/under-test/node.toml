@@ -12,6 +12,11 @@ listen = ["127.0.0.1:5300"]
 # enough for a generator on your own network.
 allow_recursion = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 
+# The generator is one address sending a hundred thousand queries a second, which every rate limit
+# drops. So it is exempt, and the run measures the answers rather than the drops. `run.sh
+# --generator` rewrites this line with the generator's address.
+rate_bypass = ["127.0.0.1"]
+
 # One worker per core, which is what the target counts. Set it to a number to measure a core count
 # smaller than the machine.
 udp_workers = 0

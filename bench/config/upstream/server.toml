@@ -5,3 +5,10 @@
 
 forwarders = []
 cache_bytes = 8388608
+
+# Every miss of the server under test reaches this one from one address, thousands a second, which
+# the rate limits drop. A fixture upstream serves one client, so its limits are off.
+rate_queries_per_minute = 0
+rate_resolutions_per_minute = 0
+rate_resolutions_in_flight = 0
+rate_connections = 0
