@@ -317,7 +317,9 @@ A zone has several servers, and the server asks the one that answered fastest mo
 A server that answered for a zone as though it did not hold it is called lame. The server then
 leaves it alone for that zone for `lame_interval_minutes`, and asks the others. Where every
 server of a zone is lame, the server asks them anyway. The counter `dns_lame_answers_total`
-counts lame answers, and `dns_all_lame_total` counts the times a zone was asked anyway.
+counts lame answers, and `dns_all_lame_total` counts the times a zone was asked anyway. A
+server that stays silent three times in a row is left alone for a minute and then asked once.
+The counter `dns_throttled_addresses_total` counts those rests.
 
 `failure_ttl` and `resolution_deadline_ms` apply in this mode as well. `upstream_timeout_ms`
 is how long the server waits for one name server before it asks the next. A `[[forward]]`

@@ -379,29 +379,32 @@ Priming records nothing yet, and neither does the exchange after a case mismatch
 servers get their samples from the walk, which asks the root like any other zone.
 
 A dead server of a zone with a live one leads the ten explore turns in a hundred, and each costs
-a timeout. That is the explore share working as designed. The cooldown task below is what stops
-it: three resolutions of nothing but timeouts, and the address is skipped for a minute.
+a timeout. That is the explore share working as designed, and the rest below is what stops it.
 
-The lame table is a second map inside `ServerHealth`, keyed by the zone and the address. It
-holds 4096 marks at most. A full table drops every mark that ended, and where none did, the half
-closest to its end. `Useless::is_lame` says which replies are lame. Three are: an answer or a denial
-without AA, a reply with nothing in it, and a referral to the zone asked or above it. A failure code is
-not lame. RFC 9520 reads it as a failed resolution, and the server can recover from it in a
-minute. A lame delegation waits for a person.
+The rest counts silent exchanges rather than resolutions. The walk asks one address one question
+once per resolution, so the two are the same count for one question. A silent exchange is a wait
+that ran to the timeout, with no reply before it. The third one in a row makes the address down,
+rests it for a minute, and `dns_throttled_addresses_total` counts it.
 
-`order` leaves out every address marked for the zone, and a server with no other address. Where
-no server with an address is left, the lame servers come back last. The servers with no address
-known go before them, because they are not known to be lame. `dns_all_lame_total` counts that.
-Where a server without an address existed, the first version dropped the lame servers, and a
-failed lookup then left the zone unreachable. Review found it. A lookup can also find an address
-marked for the zone, and the walk drops it. Where every server of the zone needed a lookup, the
-walk keeps it. Review found that gap as well.
+A reply of any kind clears the count, a useless one included, because the machine is up. So a
+lame server or one that answers SERVFAIL is never down. The slow sample sinks it, and the lame
+table skips it. A timeout after a truncated datagram or a refused OPT record follows a reply, so
+it is not silence either. A socket error, such as a refused connection, sinks the address and
+never counts toward a rest. It can be this machine's own, or a forged ICMP message. Review found
+the first version counting both as silence.
 
-The table keeps the time each mark was made, and the interval is read at each use. So a reload
-that shortens `lame_interval_minutes` shortens the marks held. The first version kept the end
-of each mark, and a reload did not move it. Found by review. `judge` marks a lame reply, and the first mark per server
-and zone in each interval logs an info line that names both. `dns_lame_answers_total` counts
-every lame reply.
+A down address is left out of the order, whether its rest ended or not. At the end of its minute
+it is due a probe. `order` puts the probe first, one per call, the address whose rest ended
+first, and claims it for another minute. So concurrent resolutions do not all send it, and a
+recovered server is noticed within a minute even beside a live one. A reply ends the claim, and
+a silence renews it. Where every address rested, review found the first version asking one at once.
+It also left a recovered one to wait for an explore turn.
+
+Where every address is down and none is due, the zone gets no query at all. The lame servers are
+up, so they are asked in that case, and a lookup that finds a down address drops it. An address
+rests on its own, so a server with an IPv4 and an IPv6 address costs up to three timeouts on
+each. The two are separate paths, and one can be down while the other answers. Priming does not
+use the table. It has its own cooldown, and its hints are the root servers of 12 operators.
 
 So RFC 4697 is `partial` in the index. The choice of section 2.11.1 and the lame table of section
 2.2.1 landed. The throttle that sections 2.4.1 and 2.5.1 ask for did not.
@@ -412,8 +415,8 @@ So RFC 4697 is `partial` in the index. The choice of section 2.11.1 and the lame
       row with their timestamp, and the two fields `04-case-randomization.md` needs, which are a
       strike count with a window and the mark with its expiry. One more field belongs to
       `08-ecs.md`: whether that address answered a query with an EDNS Client Subnet option, with
-      its own expiry of a day. The table, its bound and the smoothed time landed. The timeouts
-      in a row come with the cooldown task below. The case fields come with `CaseMarks`.
+      its own expiry of a day. The table, its bound, the smoothed time and the timeouts in a
+      row landed. The case fields come with `CaseMarks`, and the ECS field with `08-ecs.md`.
 - [x] The smoothing and the weighted choice taken from `UpstreamHealth`, with the same
       constants and the reasoning cited rather than repeated. The counter that decides the share
       lives on the delegation, so one busy zone cannot spend a quiet zone's explore turns.
@@ -437,7 +440,7 @@ So RFC 4697 is `partial` in the index. The choice of section 2.11.1 and the lame
       RFC 9520 section 3.3.
 - [ ] That entry's lifetime: at least a second, at most five minutes, longer on each repeat,
       with the minimum a value an operator can raise, and the table bounded.
-- [ ] Three resolutions of nothing but timeouts putting an address in a cooldown for a minute,
+- [x] Three resolutions of nothing but timeouts putting an address in a cooldown for a minute,
       skipped rather than sunk, with one probe at the end of it and a reply clearing everything.
       Where every address of a delegation is in a cooldown, one is probed rather than all.
 - [ ] The hedge: a second address asked where the wait passes three times the first address's
@@ -448,8 +451,8 @@ So RFC 4697 is `partial` in the index. The choice of section 2.11.1 and the lame
       first, and rows in `manual/configuration.md`. `lame_interval_minutes` landed, with a
       ceiling of a day. `hedge` comes with the hedge.
 - [ ] The three counters, and the lame answer in `manual/troubleshooting.md`. The lame
-      counters and the troubleshooting entry landed. The other two come with the throttle and
-      the hedge.
+      counters, the throttle counter and the troubleshooting entry landed. The hedge counter
+      comes with the hedge.
 - [x] `docs/00-project/03-rfc-index.md`: rows for RFC 4697 and RFC 4074. Both landed with this
       file, and the task stayed unticked. Found by review.
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 9520 credited for the part this file delivers. Its
