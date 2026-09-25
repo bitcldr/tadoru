@@ -965,7 +965,7 @@ apex, one for the NS set, and one per glue set that survives the rules.
       `assemble_reaching`, because no client meets the reach before that.
 - [x] The root delegation comes from the store rather than from a constant here, because
       `02-root-priming.md` owns the hints and the priming query. Tests seed it by hand, and a
-      store with no usable root answers `IterationError::NoRoot`.
+      store with no usable root primes, and a priming that fails answers `IterationError::Priming`.
 
 ## Testing
 
