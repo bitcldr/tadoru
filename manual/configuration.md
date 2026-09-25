@@ -321,7 +321,10 @@ counts lame answers, and `dns_all_lame_total` counts the times a zone was asked 
 server that stays silent three times in a row is left alone for a minute and then asked once.
 The counter `dns_throttled_addresses_total` counts those rests.
 
-`failure_ttl` and `resolution_deadline_ms` apply in this mode as well. `upstream_timeout_ms`
+`failure_ttl` and `resolution_deadline_ms` apply in this mode as well. A zone whose servers all
+stay silent is remembered for `failure_ttl`. The server then asks nobody about a name in it, not
+even the zone above it. Each time the zone fails again, it is remembered twice as long, up to
+five minutes. `upstream_timeout_ms`
 is how long the server waits for one name server before it asks the next. A `[[forward]]`
 still sends its suffix where it says, in either mode.
 

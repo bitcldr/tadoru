@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dns_proto::{Class, Name, RecordType};
 
@@ -71,6 +71,10 @@ impl Delegations {
     /// targets. The answer cache holds eight times as much, because its entries are what a client
     /// reads.
     pub const DEFAULT_BYTES: usize = 8 * 1024 * 1024;
+
+    /// The longest a failed zone is remembered, however often it failed. RFC 9520 section 3.2
+    /// sets five minutes as the most.
+    pub const MOST_FAILURE: Duration = Duration::from_secs(300);
 
     /// The smallest budget a shard is given.
     ///
@@ -204,7 +208,7 @@ impl Delegations {
         shard.put_address(&apex, address, now)
     }
 
-    /// Remember that every server of the zone at `apex` failed, until `until`.
+    /// Remember that every server of the zone at `apex` failed, from `now` on.
     ///
     /// RFC 9520 section 3.2 has a resolver remember a failure rather than repeat it. The answer
     /// cache remembers the failed question, and this remembers the zone, so a second name in a
@@ -212,17 +216,72 @@ impl Delegations {
     /// timeout per name a client asks about. A zone the store does not hold is not remembered,
     /// because the walk reaches such a zone only through a referral it could not store.
     ///
+    /// The mark lasts `least` the first time, and twice as long on each repeat, never past
+    /// [`Self::MOST_FAILURE`]. That is the backoff section 3.2 recommends. A useful reply from the
+    /// zone, which [`Self::answered`] records, starts the count again. Answers how long the mark
+    /// lasts, or `None` where nothing was marked.
+    ///
     /// `servers` is the NS set the walk asked. The mark is made only where the store still holds
     /// that set, so a walk that started before a new referral arrived cannot mark the servers the
     /// new one names. Found by review.
-    pub fn fail(&self, apex: &Name<'_>, servers: &RecordSet, until: Instant) {
-        let tick = self.tick(until).max(1);
+    pub fn fail(
+        &self,
+        apex: &Name<'_>,
+        servers: &RecordSet,
+        now: Instant,
+        least: Duration,
+    ) -> Option<Duration> {
+        let apex = apex.clone().into_owned();
+        let shard = self.read(&apex);
+        let held = shard.zones.get(&apex)?;
+        if !same_servers(held.delegation.servers().value(), servers) {
+            return None;
+        }
+        let repeats = held.repeats.fetch_add(1, Ordering::Relaxed).min(16);
+        let lasts = least.saturating_mul(1 << repeats).min(Self::MOST_FAILURE);
+        // The later end wins. Two resolutions that fail at once each count a repeat, and the one
+        // that stored last otherwise set the shorter mark. Found by review.
+        held.failed
+            .fetch_max(self.tick(now + lasts).max(1), Ordering::Relaxed);
+        Some(lasts)
+    }
+
+    /// Record that a server of the zone at `apex` gave a useful reply, so the next failure of the
+    /// zone is a first one again.
+    pub fn answered(&self, apex: &Name<'_>) {
         let apex = apex.clone().into_owned();
         if let Some(held) = self.read(&apex).zones.get(&apex)
-            && held.delegation.servers().value().rdata() == servers.rdata()
+            && held.repeats.load(Ordering::Relaxed) > 0
         {
-            held.failed.store(tick, Ordering::Relaxed);
+            held.repeats.store(0, Ordering::Relaxed);
         }
+    }
+
+    /// The deepest zone at or below `closest` that holds `name` and is failing at `now`.
+    ///
+    /// RFC 9520 section 3.3 has a resolver keep away from the parent of a zone whose servers are
+    /// all down, and from every other ancestor. The mark stays on the store's entry for the zone
+    /// after its delegation dies. Then the closest zone the store knows is the parent, and asking
+    /// it about a name in the failed zone is the flood the rule forbids. So a name inside a failed
+    /// zone fails at once, whatever zone the walk would start from. A zone above `closest` is not
+    /// read. The walk asks `closest` and nothing above it, so a failure above cannot be sent to.
+    pub fn failing_zone(
+        &self,
+        name: &Name<'_>,
+        closest: &Name<'_>,
+        now: Instant,
+    ) -> Option<Name<'static>> {
+        let mut at = Some(name.clone().into_owned());
+        while let Some(zone) = at {
+            if !zone.is_subdomain_of(closest) {
+                return None;
+            }
+            if self.failing(&zone, now) {
+                return Some(zone);
+            }
+            at = zone.parent().map(Name::into_owned);
+        }
+        None
     }
 
     /// Whether the store holds a zone cut at `name`, live or not.
@@ -398,6 +457,9 @@ struct Held {
     /// explore a slower server (`05-ns-selection.md`). One counter per zone rather than one for
     /// the store, so one busy zone cannot spend the explore turns of a quiet one.
     turns: AtomicU64,
+    /// How many times in a row the zone failed with no useful reply between, which lengthens
+    /// each mark (RFC 9520 section 3.2).
+    repeats: AtomicU32,
 }
 
 impl Shard {
@@ -469,8 +531,9 @@ impl Shard {
                 // has asked, so the mark goes. The same set arriving again, after the old copy
                 // died, keeps it: those are the servers that were silent a moment ago. Found by
                 // review.
-                if held.delegation.servers().value().rdata() != merged.servers().value().rdata() {
+                if !same_servers(held.delegation.servers().value(), merged.servers().value()) {
                     held.failed.store(0, Ordering::Relaxed);
+                    held.repeats.store(0, Ordering::Relaxed);
                 }
                 self.bytes = self.bytes - held.bytes + bytes;
                 held.delegation = merged;
@@ -491,6 +554,7 @@ impl Shard {
                         uses: AtomicU32::new(0),
                         failed: AtomicU64::new(0),
                         turns: AtomicU64::new(0),
+                        repeats: AtomicU32::new(0),
                     },
                 );
                 self.bytes += bytes;
@@ -587,8 +651,12 @@ impl Shard {
             let Some(held) = self.zones.get(key) else {
                 continue; // Cannot happen: the two are kept in step.
             };
+            // A dead delegation that carries a live failure mark counts as live. The mark is what
+            // keeps the walk from the zone's parent (RFC 9520 section 3.3), and evicting it first
+            // sent the next query there. Found by review. A flood cannot make many of these,
+            // because each one costs a timeout on every server of its zone.
             let value = (
-                held.delegation.live(now).is_some(),
+                held.delegation.live(now).is_some() || held.failed.load(Ordering::Relaxed) > tick,
                 held.uses.load(Ordering::Relaxed),
                 std::cmp::Reverse(key.label_count()),
                 held.used.load(Ordering::Relaxed),
@@ -639,6 +707,16 @@ impl Shard {
 /// What eviction compares, lowest first: usable, then used more often, then shallower, then more
 /// recently used.
 type Worth = (bool, u32, std::cmp::Reverse<usize>, u64);
+
+/// Whether two NS sets name the same servers, in any order. A set is a set, and a referral
+/// that lists the same servers in another order is the same delegation. Comparing the lists in
+/// order cleared a failure mark on a reordered copy. Found by review.
+fn same_servers(one: &RecordSet, other: &RecordSet) -> bool {
+    let (one, other) = (one.rdata(), other.rdata());
+    one.len() == other.len()
+        && one.iter().all(|rdata| other.contains(rdata))
+        && other.iter().all(|rdata| one.contains(rdata))
+}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -1508,13 +1586,145 @@ mod tests {
         put(&store, inside("example.net", now), now);
 
         let asked = inside("example.com", now).servers().value().clone();
-        store.fail(&name("example.com"), &asked, now + Duration::from_secs(60));
+        store.fail(&name("example.com"), &asked, now, Duration::from_secs(60));
 
         assert!(store.failing(&name("example.com"), now));
         assert!(!store.failing(&name("example.com"), now + Duration::from_secs(61)));
         assert!(!store.failing(&name("example.net"), now));
-        store.fail(&name("example.org"), &asked, now + Duration::from_secs(60));
+        store.fail(&name("example.org"), &asked, now, Duration::from_secs(60));
         assert!(!store.failing(&name("example.org"), now), "a zone not held");
+    }
+
+    /// Each repeat doubles the mark, up to five minutes, and a useful reply starts again from the
+    /// least (RFC 9520 section 3.2).
+    #[test]
+    fn a_failure_that_repeats_is_remembered_longer() {
+        let now = Instant::now();
+        let store = store();
+        put(&store, inside("example.com", now), now);
+        let asked = inside("example.com", now).servers().value().clone();
+        let fail = || store.fail(&name("example.com"), &asked, now, Duration::from_secs(60));
+        assert_eq!(fail(), Some(Duration::from_secs(60)));
+        assert_eq!(fail(), Some(Duration::from_secs(120)));
+        assert_eq!(fail(), Some(Duration::from_secs(240)));
+        assert_eq!(fail(), Some(Delegations::MOST_FAILURE));
+        for _ in 0..40 {
+            assert_eq!(fail(), Some(Delegations::MOST_FAILURE));
+        }
+        store.answered(&name("example.com"));
+        assert_eq!(fail(), Some(Duration::from_secs(60)));
+        let least = Duration::from_secs(1);
+        assert_eq!(
+            store.fail(&name("example.org"), &asked, now, least),
+            None,
+            "a zone not held"
+        );
+        store.answered(&name("example.com"));
+        assert_eq!(
+            store.fail(&name("example.com"), &asked, now, HOUR),
+            Some(Delegations::MOST_FAILURE),
+            "never past five minutes, whatever the caller asks. Found by review."
+        );
+    }
+
+    /// Two failures at once each count a repeat, and the shorter one stored last does not
+    /// shorten the mark. Found by review.
+    #[test]
+    fn a_later_failure_never_shortens_the_mark() {
+        let now = Instant::now();
+        let store = store();
+        put(&store, inside("example.com", now), now);
+        let asked = inside("example.com", now).servers().value().clone();
+        store.fail(&name("example.com"), &asked, now, Duration::from_secs(60));
+        store.fail(&name("example.com"), &asked, now, Duration::from_secs(60));
+        store.answered(&name("example.com"));
+        store.fail(&name("example.com"), &asked, now, Duration::from_secs(60));
+        assert!(store.failing(&name("example.com"), now + Duration::from_secs(100)));
+    }
+
+    /// The same servers in another order are the same NS set, so the mark stays. Found by review.
+    #[test]
+    fn a_reordered_ns_set_keeps_the_mark() {
+        let now = Instant::now();
+        let store = store();
+        let names = ["ns1.example.com", "ns2.example.com"];
+        let both = |order: [&str; 2]| {
+            Delegation::new(
+                name("example.com"),
+                servers("example.com", &order, Source::Parent, now, HOUR),
+                vec![
+                    addresses(order[0], 1, Source::Additional, now, HOUR),
+                    addresses(order[1], 1, Source::Additional, now, HOUR),
+                ],
+            )
+            .unwrap()
+        };
+        assert!(put(&store, both(names), now));
+        let asked = both(names).servers().value().clone();
+        store.fail(&name("example.com"), &asked, now, HOUR);
+        assert!(put(&store, both([names[1], names[0]]), now));
+        assert!(store.failing(&name("example.com"), now));
+        let reversed = both([names[1], names[0]]).servers().value().clone();
+        assert!(
+            store
+                .fail(&name("example.com"), &reversed, now, HOUR)
+                .is_some()
+        );
+    }
+
+    /// A failed zone whose delegation died is still found for a name inside it, so the walk does
+    /// not ask its parent (RFC 9520 section 3.3). A sibling and a zone above the closest are not.
+    #[test]
+    fn a_failed_zone_is_found_below_the_closest() {
+        let now = Instant::now();
+        let store = store();
+        let short = Duration::from_secs(1);
+        let child = Delegation::new(
+            name("example.com"),
+            servers(
+                "example.com",
+                &["ns1.example.com"],
+                Source::Parent,
+                now,
+                short,
+            ),
+            vec![addresses(
+                "ns1.example.com",
+                1,
+                Source::Additional,
+                now,
+                short,
+            )],
+        )
+        .unwrap();
+        assert!(put(&store, child, now));
+        assert!(put(&store, inside("com", now), now));
+        let asked = store
+            .closest(&name("www.example.com"), RecordType::A, now)
+            .unwrap()
+            .servers()
+            .value()
+            .clone();
+        store.fail(&name("example.com"), &asked, now, Duration::from_secs(60));
+
+        let later = now + Duration::from_secs(2);
+        let closest = store
+            .closest(&name("www.example.com"), RecordType::A, later)
+            .unwrap();
+        assert_eq!(closest.apex(), &name("com"), "the child's delegation died");
+        assert_eq!(
+            store.failing_zone(&name("www.example.com"), &name("com"), later),
+            Some(name("example.com"))
+        );
+        assert_eq!(
+            store.failing_zone(&name("www.other.com"), &name("com"), later),
+            None
+        );
+        assert_eq!(
+            store.failing_zone(&name("www.example.com"), &name("www.example.com"), later),
+            None,
+            "a failure above the closest zone is not read"
+        );
     }
 
     /// The mark belongs to the servers that failed. A walk that asked an older NS set does not
@@ -1545,13 +1755,13 @@ mod tests {
         .unwrap();
         let newer = other.servers().value().clone();
 
-        store.fail(&name("example.com"), &newer, now + HOUR);
+        store.fail(&name("example.com"), &newer, now, HOUR);
         assert!(
             !store.failing(&name("example.com"), now),
             "another set was asked"
         );
 
-        store.fail(&name("example.com"), &old, now + HOUR);
+        store.fail(&name("example.com"), &old, now, HOUR);
         assert!(store.failing(&name("example.com"), now));
         put(&store, other, now);
         assert!(
