@@ -38,7 +38,7 @@ pub const DEFAULT_ALPHA_PERCENT: u64 = 20;
 /// whatever it last was, however stale. The remaining share is the only thing
 /// that lets a recovery be noticed, which makes it load-bearing rather than a
 /// refinement.
-const FASTEST_PERCENT: u32 = 90;
+pub(crate) const FASTEST_PERCENT: u32 = 90;
 
 /// What we know about how each upstream has been behaving.
 ///
@@ -270,7 +270,7 @@ impl UpstreamHealth {
 /// geometrically rather than falling off the end of a window, which is the
 /// behaviour wanted anyway, and it costs one word of state instead of a ring
 /// buffer and a walk over it.
-fn blend(average: u32, sample: u32, alpha: u64) -> u32 {
+pub(crate) fn blend(average: u32, sample: u32, alpha: u64) -> u32 {
     if average == 0 {
         return sample;
     }

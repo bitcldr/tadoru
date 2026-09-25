@@ -34,7 +34,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [4592](https://datatracker.ietf.org/doc/html/rfc4592)                                              | Wildcards in the DNS                                   | 09         | planned |
 | [4635](https://datatracker.ietf.org/doc/html/rfc4635)                                              | HMAC SHA TSIG Algorithm Identifiers                    | 10         | planned |
 | [4074](https://datatracker.ietf.org/doc/html/rfc4074)                                              | Common Misbehavior Against DNS Queries for IPv6 Addresses | 05         | planned |
-| [4697](https://datatracker.ietf.org/doc/html/rfc4697)                                              | Observed DNS Resolution Misbehavior                    | 05         | planned |
+| [4697](https://datatracker.ietf.org/doc/html/rfc4697)                                              | Observed DNS Resolution Misbehavior                    | 05         | partial |
 | [5155](https://datatracker.ietf.org/doc/html/rfc5155)                                              | NSEC3 Hashed Authenticated Denial of Existence         | 07, 11     | planned |
 | [5358](https://datatracker.ietf.org/doc/html/rfc5358)                                              | Preventing Use of Recursive Nameservers in Attacks     | 04, 05     | partial |
 | [5452](https://datatracker.ietf.org/doc/html/rfc5452)                                              | Resilience against Forged Answers                      | 02, 05     | partial |
