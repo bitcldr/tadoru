@@ -17,6 +17,11 @@ metrics.workspace = true
 rand.workspace = true
 thiserror.workspace = true
 
+# Lets a test elsewhere send the walk's queries to a server on loopback. Only a dev-dependency
+# turns it on, so no build of the server carries the hook.
+[features]
+test-routes = []
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 

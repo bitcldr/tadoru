@@ -838,6 +838,33 @@ needs.
 
 ### Where the pipeline hooks in
 
+What was built carries the walk as a `Forwarder` whose destination is an `Iteration` rather than
+an upstream list. Everything after the answer arrives is the same for both modes. That is the
+rebinding test, the scrub of what nobody asked about, the answer cache and the failure cache. So a walked
+answer passes every rule a forwarded one does. The walk gets the deadline of
+`resolution_deadline_ms`, and each name server gets `upstream_timeout_ms`. A walked answer is
+logged with the source `recursed`.
+
+The binary holds one delegation store for the whole run, and each revision's `Iteration` shares
+it, so a reload keeps what the walk learned. A change of `delegation_bytes` starts an empty
+store, because the store sizes its shards once, as it is built. So does a change of `root_hints`,
+because other hints are another root, and the old root otherwise stays for the six days it
+lives. A reload that changes neither also keeps the priming state, through
+`Iteration::keeping`, so a reload during an outage does not forget the cooldown. The cache
+generation's key holds the mode, the hints and the store. So an entry stored under one of them is
+never read under another.
+
+The reach of a denial is read only for a name the walk answers. A name under a `[[forward]]`
+goes to that forward in either mode. A denial the walk cached for its parent says nothing about
+what the router there holds. Review found the first version reading the reach for every
+route of the recursive mode.
+
+A query with the DO bit gets no signatures in this mode, because the reader keeps none. A client
+that checks DNSSEC signatures itself can refuse such an answer, and `manual/configuration.md`
+says so. Phase 07 carries the signatures and checks them.
+The pipeline's tests serve a root on loopback through `Iteration::with_route`. Only the
+`test-routes` feature of `resolver` builds it, and only a dev-dependency turns that on.
+
 `Route::Upstream` in `pipeline` is the arm for every name no zone and no `[[forward]]`
 covers. It gains a second destination, and a setting decides which:
 
@@ -899,11 +926,10 @@ apex, one for the NS set, and one per glue set that survives the rules.
 - [x] A missing in-domain address left as one unusable name server rather than a failure.
       A name server whose own name is an alias is dropped (RFC 2181 section 10.3), where the
       reply itself shows the alias. The address lookup below carries the rest of the rule.
-- [ ] The reach of a denial: AA required, and a stop at the next known cut or DNAME.
+- [x] The reach of a denial: AA required, and a stop at the next known cut or DNAME.
       RFC 8020 then denies no name a child zone answers. The reader holds the AA half, and
-      `assemble_reaching` holds the stop, reading the store for cuts. Nothing calls it until
-      the `resolution` setting below wires the recursive mode into the pipeline. That task
-      waits on the root hints of `02-root-priming.md`.
+      `assemble_reaching` holds the stop, reading the store for cuts. The pipeline reads the
+      cache through it in the recursive mode.
 - [x] `delegation.rs` with `Delegation`, `Source` and `Signer`. `Signer::Unknown` is the only value this phase produces, and the type holds room for the other two (ADR-009).
 - [x] `delegations.rs` with the bounded store, its byte budget and its per-entry counts.
       `closest` takes the question type, so a DS question starts at the parent.
@@ -936,15 +962,14 @@ apex, one for the NS set, and one per glue set that survives the rules.
       replaces a higher one. It holds for an NS set and for a name server's addresses. The
       two authority-section ranks are apart, so a referral cannot overwrite the copy a zone
       gave about itself.
-- [ ] A failure cached only where the network caused it, for `failure_ttl` seconds, through
+- [x] A failure cached only where the network caused it, for `failure_ttl` seconds, through
       the failure cache this build already has. A spent budget, a deadline and a capacity
       refusal are this server's own and are not cached (RFC 9520 section 3).
-      `IterationError::is_network` draws the line. The pipeline reads it with the
-      `resolution` setting below, which waits on the root hints of `02-root-priming.md`.
+      `IterationError::is_network` draws the line. Where it holds, the pipeline marks the
+      answer failed.
 - [x] A name inside a zone already known unresolvable answered from that failure rather
       than walked again, which is what stops one broken zone costing a query per name.
-- [ ] (Needs the built-in root hints of `02-root-priming.md`. A recursive mode with no root
-      answers nothing, so it lands after them.) The `resolution` setting in `server.toml`.
+- [x] The `resolution` setting in `server.toml`.
       It is read into `Resolving` so the invalid state
       does not exist downstream. `forward` is the default. A file that writes `recurse`
       beside a non-empty `forwarders` is refused. Its row goes in
@@ -953,16 +978,16 @@ apex, one for the NS set, and one per glue set that survives the rules.
       today. The recursive mode reads the cache through `assemble_reaching`. It passes `failure_ttl`
       to `Iteration::with_failure`. And it puts the mode in the cache generation's key, so a
       forwarded NXDOMAIN is never reached through.
-- [ ] `forwards_anything` renamed, and the RA bit set in the recursive mode through it. It
-      lands with the `resolution` setting.
+- [x] `forwards_anything` renamed to `offers_recursion`, and the RA bit set in the recursive
+      mode through it.
 - [x] The crate description in `crates/resolver/Cargo.toml` rewritten, because the crate
       stops being only a forwarder.
 - [x] A fuzz target for `Step::read`, since it reads a message from a server nobody here
       controls. It is `step_read` in `crates/resolver/fuzz`, a cargo workspace of its own, and
       its seeds come from `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p resolver seeds`.
 - [x] `docs/00-project/03-rfc-index.md` rows for every document this file implements, with
-      the status the code earns. RFC 8020 stays `planned` until the pipeline reads
-      `assemble_reaching`, because no client meets the reach before that.
+      the status the code earns. RFC 8020 is `partial`: the reach stops at a cut the store
+      knows, and a cut it evicted no longer stops it.
 - [x] The root delegation comes from the store rather than from a constant here, because
       `02-root-priming.md` owns the hints and the priming query. Tests seed it by hand, and a
       store with no usable root primes, and a priming that fails answers `IterationError::Priming`.

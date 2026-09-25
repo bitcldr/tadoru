@@ -43,7 +43,7 @@ pub struct Iteration {
     pub(crate) priming: Arc<Priming>,
     /// Where a query to one address goes. Every name server listens on port 53, and a test sends
     /// the query to a server of its own instead.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-routes"))]
     routes: Vec<(IpAddr, SocketAddr)>,
 }
 
@@ -182,7 +182,7 @@ impl Iteration {
             limits,
             failure: Self::DEFAULT_FAILURE,
             priming: Arc::new(Priming::new(ROOT_HINTS.to_vec())),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-routes"))]
             routes: Vec::new(),
         }
     }
@@ -204,12 +204,46 @@ impl Iteration {
         self
     }
 
+    /// The same, sending a query for `address` to `socket` instead of to port 53 there.
+    ///
+    /// For a test that serves a namespace on loopback, which the walk never asks, so it names its
+    /// servers by documentation addresses and routes them here. Built only for this crate's own
+    /// tests and under the `test-routes` feature, which only a dev-dependency turns on.
+    #[cfg(any(test, feature = "test-routes"))]
+    #[must_use]
+    pub fn with_route(mut self, address: IpAddr, socket: SocketAddr) -> Self {
+        self.routes.push((address, socket));
+        self
+    }
+
     /// The same, holding a failed priming off the next one for `floor`.
     pub fn with_retry_floor(mut self, floor: Duration) -> Self {
         let mut priming = Priming::new(self.priming.hints.clone());
         priming.retry_floor = floor;
         self.priming = Arc::new(priming);
         self
+    }
+
+    /// The same, carrying the priming state of `previous` where it primes from the same hints into
+    /// the same store: the single-flight, and the cooldown after a failure.
+    ///
+    /// A reload builds a new `Iteration`, and a new priming state forgets a failure a moment ago,
+    /// so every reload during an outage cost a round of timeouts. It also let a priming start
+    /// beside one already running. Found by review.
+    #[must_use]
+    pub fn keeping(mut self, previous: &Self) -> Self {
+        let same = previous.priming.hints == self.priming.hints
+            && previous.priming.retry_floor == self.priming.retry_floor
+            && Arc::ptr_eq(&previous.delegations, &self.delegations);
+        if same {
+            self.priming = Arc::clone(&previous.priming);
+        }
+        self
+    }
+
+    /// The addresses priming asks.
+    pub fn hints(&self) -> &[IpAddr] {
+        &self.priming.hints
     }
 
     pub fn delegations(&self) -> &Arc<Delegations> {
@@ -589,7 +623,7 @@ impl Iteration {
 
     /// Where a query to `address` goes.
     pub(crate) fn socket(&self, address: IpAddr) -> SocketAddr {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-routes"))]
         if let Some((_, route)) = self.routes.iter().find(|(from, _)| *from == address) {
             return *route;
         }

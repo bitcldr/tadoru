@@ -558,12 +558,27 @@ The counter is the same: `dns_refused_total` with `reason="rebinding"`.
 ## Nothing resolves
 
 Forwarding is off by default, so every name the server does not hold itself answers
-NXDOMAIN. Name some upstreams in `forwarders`, which
-[configuration.md](configuration.md) shows.
+NXDOMAIN. Name some upstreams in `forwarders`, or set `resolution = "recurse"` to walk from
+the root. [configuration.md](configuration.md) shows both.
 
 To tell a resolution problem from a listener problem, ask for a name one of your zones holds.
 A zone answers with no upstream at all, so an answer there means the listener is fine.
 [zones.md](zones.md) has the two files a zone needs.
+
+## SERVFAIL for every name, and the log says no root server answered
+
+The log says `no root server answered the priming query`, and it names the addresses it tried.
+This happens in the recursive mode only. The server learns the root's servers by asking one
+of them, and none of them answered.
+
+After such a failure the server waits 5 seconds before it asks the roots again. Every query in
+that time gets SERVFAIL at once, so a network with no route out does not cost a round of
+timeouts per query.
+
+Make sure that this machine reaches the internet on port 53, over UDP and TCP. A firewall rule
+that allows only a forwarder's address blocks the walk. If you run a root of your own, make sure
+that `root_hints` names its addresses. The counter `dns_priming_failures_total` counts these
+failures.
 
 ## A listener that cannot read or accept
 

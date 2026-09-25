@@ -104,6 +104,24 @@ pub fn no_forward_points_here(
             ),
         ));
     }
+    // A root hint of the operator's own is asked on port 53, and one that is this server's own
+    // listener is the same loop: priming asks this server for the root, and this server asks
+    // itself. The built-in list names the root's operator's servers, and no node of this build is
+    // one of them. Found by review.
+    for (at, hint) in server.root_hints().unwrap_or_default().iter().enumerate() {
+        let asked = std::net::SocketAddr::new(*hint, 53);
+        if !mine.contains(&endpoint(asked)) {
+            continue;
+        }
+        return Err(ConfigError::invalid(
+            &root.join(crate::server::FILE),
+            &format!("root_hints[{at}]"),
+            format!(
+                "names {hint}, and this server listens on {asked}. Priming would ask this server \
+                 for the root, and this server would ask itself. Name the root's own servers"
+            ),
+        ));
+    }
     for (at, forward) in server.forwards().iter().enumerate() {
         let Some(mine) = forward
             .to()
@@ -434,6 +452,22 @@ mod tests {
 
     /// `forwarders` is the same loop with every unanswerable name in it, and the check read
     /// `[[forward]]` alone. Found by review.
+    /// A root hint that is this node's own listener on port 53 is the same loop as a forwarder
+    /// that is. Found by review.
+    #[test]
+    fn a_root_hint_pointing_at_this_node_is_refused() {
+        let node = node_from("listen = [\"192.168.1.5:53\"]\n");
+
+        let mine =
+            server("resolution = \"recurse\"\nroot_hints = [\"192.0.2.1\", \"192.168.1.5\"]\n");
+        let error =
+            no_forward_points_here(root(), &mine, &node).expect_err("that hint is this server");
+        assert_eq!(error.setting.as_deref(), Some("root_hints[1]"));
+
+        let other = server("resolution = \"recurse\"\nroot_hints = [\"192.0.2.1\"]\n");
+        assert!(no_forward_points_here(root(), &other, &node).is_ok());
+    }
+
     #[test]
     fn a_forwarder_pointing_at_this_node_is_refused() {
         let node = node_from("listen = [\"127.0.0.1:5300\", \"192.168.1.5:53\"]\n");

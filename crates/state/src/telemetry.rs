@@ -221,6 +221,8 @@ pub enum Source {
     Cache,
     /// Asked upstream.
     Forwarded,
+    /// Walked from the root, in the recursive mode.
+    Recursed,
     /// Answered from this server's own data.
     Local,
     /// Refused by policy, which phase 04 fills in.
@@ -232,6 +234,7 @@ impl Source {
         match self {
             Self::Cache => "cache",
             Self::Forwarded => "forwarded",
+            Self::Recursed => "recursed",
             Self::Local => "local",
             Self::Blocked => "blocked",
         }
@@ -241,6 +244,7 @@ impl Source {
         match label {
             "cache" => Some(Self::Cache),
             "forwarded" => Some(Self::Forwarded),
+            "recursed" => Some(Self::Recursed),
             "local" => Some(Self::Local),
             "blocked" => Some(Self::Blocked),
             _ => None,

@@ -44,7 +44,7 @@ pub use node::{Node, Workers};
 pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
 // The state root's owner, re-exported so a caller that claims it does not need
 // `state` for one type (`06-config-cli.md`).
-pub use server::Server;
+pub use server::{Resolving, Server};
 pub use state::Owner;
 
 /// The mode a config file is created with.
@@ -317,6 +317,13 @@ pub fn setting_of(name: &str, text: &str, key: &str) -> Result<String, ConfigErr
         }
     };
 
+    // The one setting whose default has no spelling in the file. Left out, `root_hints` is the
+    // list built into the server, and the checked value writes nothing for it. A comment is TOML
+    // that sets nothing, so a reader who types it back changes nothing. Review found `show`
+    // calling it no such setting.
+    if name == server::FILE && key == "root_hints" && !table.contains_key(key) {
+        return Ok(String::from("# not set: the list built into the server"));
+    }
     let value = table.get(key).ok_or_else(|| {
         ConfigError::invalid(
             path,
@@ -502,6 +509,22 @@ mod tests {
             state: decided("state"),
             runtime: decided("run"),
         }
+    }
+
+    /// `root_hints` has no spelling for its default, so `show` says what an unset one means rather
+    /// than calling it no such setting. Found by review.
+    #[test]
+    fn show_says_what_unset_root_hints_mean() {
+        let unset = setting_of(server::FILE, "", "root_hints").unwrap();
+        assert!(unset.contains("built into the server"), "{unset}");
+        let set = setting_of(
+            server::FILE,
+            "root_hints = [\"192.0.2.53\"]\n",
+            "root_hints",
+        )
+        .unwrap();
+        assert!(set.contains("192.0.2.53"), "{set}");
+        assert!(setting_of(server::FILE, "", "root_hint").is_err());
     }
 
     #[test]

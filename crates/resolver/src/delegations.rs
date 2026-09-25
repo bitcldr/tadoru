@@ -40,6 +40,8 @@ pub struct Delegations {
     /// Seeded once, per store, and randomly. The choice of shard is otherwise a function anybody
     /// can compute, and a namespace built to land on one shard turns the store back into one lock.
     hasher: RandomState,
+    /// The budget it was built with, which is what the caller compares a new setting against.
+    bytes: usize,
 }
 
 impl Delegations {
@@ -106,7 +108,13 @@ impl Delegations {
                 .collect(),
             origin: Instant::now(),
             hasher: RandomState::new(),
+            bytes,
         }
+    }
+
+    /// The budget this store was built with.
+    pub fn budget(&self) -> usize {
+        self.bytes
     }
 
     /// Store what a reply from a server of `told_by` taught about one zone, merged with what is

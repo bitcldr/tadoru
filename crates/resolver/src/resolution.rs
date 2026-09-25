@@ -113,6 +113,12 @@ impl Resolution {
         self.client.timeout()
     }
 
+    /// The whole resolution, across every attempt. The recursive mode gives a walk the same
+    /// deadline, so `resolution_deadline_ms` bounds both modes alike.
+    pub const fn deadline(&self) -> Duration {
+        self.policy.deadline
+    }
+
     /// What is left of the deadline, or `None` when it is spent.
     ///
     /// One place, called twice: once before waiting out a backoff and once

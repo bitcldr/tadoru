@@ -134,6 +134,14 @@ pub struct DnsService {
 pub struct Settings {
     /// How long one query gets before the server gives up and answers SERVFAIL.
     pub deadline: Duration,
+    /// The walk from the root, where the server recurses rather than forwards.
+    ///
+    /// `Some` means every name no zone and no `[[forward]]` covers is walked to, and
+    /// `forwarding.upstreams` is then empty: the configuration reader refuses a file that asks for
+    /// both (`05-recursive-resolver/01-iterative-resolution.md`). The rest of `forwarding` still
+    /// applies, because its deadline bounds a walk as it bounds a forward, and the `[[forward]]`
+    /// entries use its timeout and retries.
+    pub recurse: Option<resolver::Iteration>,
     /// How long a resolution failure is remembered, so an upstream outage does
     /// not become a flood this server aims at itself.
     pub failure_ttl: Ttl,
@@ -387,6 +395,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             deadline: DnsService::DEFAULT_DEADLINE,
+            recurse: None,
             failure_ttl: DnsService::DEFAULT_FAILURE_TTL,
             forwarding: Forwarding::to(Vec::new()),
             store_names: true,
@@ -515,7 +524,20 @@ impl Policy {
             entries.sort();
             entries
         };
+        // The mode as well as the list. A forwarded NXDOMAIN carries no proof of which zone said
+        // it, and the recursive mode lets a denial answer the names below it, so an entry stored
+        // under one mode is not an answer under the other. The hints and the store of zone cuts
+        // are part of the walk's identity too. New hints are another root, whose names can answer
+        // differently, and a new store has forgotten the cuts that stop a denial's reach. Review
+        // found both, and a flush on a rare edit costs less than a rule about which edits matter.
+        let recursing = |settings: &Settings| {
+            settings
+                .recurse
+                .as_ref()
+                .map(|walk| (walk.hints().to_vec(), Arc::as_ptr(walk.delegations())))
+        };
         if running.settings.forwarding.upstreams == settings.forwarding.upstreams
+            && recursing(&running.settings) == recursing(settings)
             && map_of(&running.settings) == map_of(settings)
             && !protection_arrived
             && !inside_moved
@@ -628,13 +650,15 @@ impl Policy {
             .map(|(same, forwarder)| (same, forwarder))
     }
 
-    /// Whether this server forwards anything at all.
+    /// Whether this server resolves anything for a client, which is what the RA bit says.
     ///
-    /// The ordinary upstream list, or one `[[forward]]`. A server with a forward and no
-    /// `forwarders` does recursion for the names of that suffix, so it offers recursion and the RA
-    /// bit has to say so. Review found both answer paths reading the ordinary list alone
-    /// (`12-reverse-forwarding.md`).
-    fn forwards_anything(&self) -> bool {
+    /// The ordinary upstream list, the walk from the root, or one `[[forward]]`. A server with a
+    /// forward and no `forwarders` does recursion for the names of that suffix, so it offers
+    /// recursion and the RA bit has to say so. Review found both answer paths reading the ordinary
+    /// list alone (`12-reverse-forwarding.md`). Named for what it answers rather than for
+    /// forwarding, which stopped being the only way once the walk existed
+    /// (`05-recursive-resolver/01-iterative-resolution.md`).
+    fn offers_recursion(&self) -> bool {
         self.forwarder.is_some() || !self.by_suffix.is_empty()
     }
 
@@ -793,6 +817,21 @@ impl Forwarding {
     }
 }
 
+/// What answers a name nothing else covers: the walk from the root, the upstream list, or nothing.
+///
+/// The walk travels as a [`Forwarder`] because everything after the answer arrives is the same for
+/// both: the rebinding test, the scrub of what nobody asked about, the cache and the failure cache.
+/// So a walked answer passes every rule a forwarded one does, and one code path holds them.
+fn build_ordinary(settings: &Settings, keep: Option<&Forwarder>) -> Option<Arc<Forwarder>> {
+    match &settings.recurse {
+        Some(walk) => Some(Arc::new(Forwarder {
+            walk: Some(walk.clone()),
+            ..forwarder_of(&settings.forwarding, None)
+        })),
+        None => build_forwarder(&settings.forwarding, keep),
+    }
+}
+
 /// Build the forwarder a forwarding configuration asks for.
 ///
 /// `keep` is the forwarder in force when its latency history is still about the
@@ -821,6 +860,7 @@ fn forwarder_of(forwarding: &Forwarding, keep: Option<&Forwarder>) -> Forwarder 
     Forwarder {
         suffix: None,
         exempt: None,
+        walk: None,
         resolution: forwarding.resolution.clone(),
         upstreams: forwarding.upstreams.clone(),
         health,
@@ -848,6 +888,9 @@ struct Forwarder {
     /// forward covering a record's own name is this one, so a nested forward keeps its own names
     /// whatever its setting is.
     exempt: Option<Name<'static>>,
+    /// The walk from the root, where this server recurses. `Some` only for the ordinary route, and
+    /// then `upstreams` is empty and `resolution` gives the walk its deadline.
+    walk: Option<resolver::Iteration>,
     resolution: Resolution,
     upstreams: Vec<Upstream>,
     /// How fast each of them has been answering. Read on every query and
@@ -981,7 +1024,7 @@ impl DnsService {
         self.policy = Arc::new(ArcSwap::from_pointee(Policy {
             revision: running.revision,
             cache_generation: Policy::cache_generation_after(&running, &settings),
-            forwarder: build_forwarder(&settings.forwarding, None),
+            forwarder: build_ordinary(&settings, None),
             by_suffix: build_suffix_forwarders(&settings, None),
             asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
             settings,
@@ -1023,7 +1066,7 @@ impl DnsService {
                 && running.settings.forwarding.resolution.upstream_timeout()
                     == settings.forwarding.resolution.upstream_timeout()
         });
-        let forwarder = build_forwarder(&settings.forwarding, unchanged.map(Arc::as_ref));
+        let forwarder = build_ordinary(&settings, unchanged.map(Arc::as_ref));
         // The same rule per suffix, matched by suffix rather than by place in the file
         // (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
         let by_suffix = build_suffix_forwarders(&settings, Some(&running));
@@ -1214,7 +1257,7 @@ impl DnsService {
             // resolve for. Saying so is what tells a client it can ask us for names we do not
             // own, so a client outside the list reads a clear bit rather than an offer this
             // server refuses a moment later (`11-first-deploy-safety.md`).
-            .with_recursion_available(policy.forwards_anything() && recursion);
+            .with_recursion_available(policy.offers_recursion() && recursion);
 
         // Finalize. A message we cannot serialize is a bug on our side, so the
         // client gets SERVFAIL rather than silence.
@@ -2067,7 +2110,7 @@ impl DnsService {
         // these share the cache later.
         let bypass = request.checking_disabled || request.dnssec_ok;
 
-        if !bypass && let Some(answer) = self.cached(request, policy) {
+        if !bypass && let Some(answer) = self.cached(request, policy, forwarder) {
             return answer;
         }
 
@@ -2122,7 +2165,7 @@ impl DnsService {
                 // answer in the cache needs another thread to write between
                 // them. `resolver::inflight` has the test that shows why the
                 // window exists, which is that a late subscriber hears nothing.
-                if !bypass && let Some(answer) = self.cached(&request, policy) {
+                if !bypass && let Some(answer) = self.cached(&request, policy, forwarder) {
                     return answer;
                 }
                 match answer.recv().await {
@@ -2137,17 +2180,38 @@ impl DnsService {
     }
 
     /// The answer the cache already holds, if it holds one.
-    fn cached(&self, request: &Request<'_>, policy: &Policy) -> Option<Answer<'static>> {
+    fn cached(
+        &self,
+        request: &Request<'_>,
+        policy: &Policy,
+        forwarder: &Forwarder,
+    ) -> Option<Answer<'static>> {
         // One hit or one miss for one query, however many lookups the answer
         // took. An answer behind an alias is a chain of them, and an operator
         // reading a hit ratio means "how many queries did this save", not "how
         // many map lookups succeeded".
-        let Some(cached) = assemble(
-            &self.cache,
-            &request.question,
-            policy.cache_generation,
-            Instant::now(),
-        ) else {
+        // A name the walk answers reads a denial of a name above as well (RFC 8020), stopped at the
+        // cuts the walk knows. Only such a name, and not every name of the recursive mode: a name
+        // under a `[[forward]]` goes to that forward, and a denial the walk cached for its parent
+        // says nothing about what the router there holds. Review found the first version reading
+        // the reach for every route. A forwarded NXDOMAIN carries no proof of the zone that said
+        // it, so the forwarding mode reads the name alone.
+        let found = match &forwarder.walk {
+            Some(walk) => resolver::assemble_reaching(
+                &self.cache,
+                &request.question,
+                policy.cache_generation,
+                walk.delegations(),
+                Instant::now(),
+            ),
+            None => assemble(
+                &self.cache,
+                &request.question,
+                policy.cache_generation,
+                Instant::now(),
+            ),
+        };
+        let Some(cached) = found else {
             counter!(cache::telemetry::MISSES).increment(1);
             return None;
         };
@@ -2390,7 +2454,7 @@ impl DnsService {
         // recursion because one answer failed to serialize.
         response.flags = response
             .flags
-            .with_recursion_available(policy.forwards_anything());
+            .with_recursion_available(policy.offers_recursion());
         response
     }
 }
@@ -2404,6 +2468,9 @@ impl Forwarder {
     /// client. What crosses over is the data: the response code, the answer
     /// records, and the authority section a negative answer needs.
     async fn forward(&self, request: &Request<'_>) -> Answer<'static> {
+        if let Some(walk) = &self.walk {
+            return self.recurse(walk, request).await;
+        }
         match self
             .resolution
             .resolve(request, &self.upstreams, &self.health)
@@ -2454,6 +2521,45 @@ impl Forwarder {
                 counter!(telemetry::FORWARD_FAILURES, "reason" => error.label()).increment(1);
                 let mut answer = Answer::code(Rcode::SERVFAIL);
                 answer.failed = true;
+                answer
+            }
+        }
+    }
+}
+
+impl Forwarder {
+    /// Walk to the answer, and turn it into one for the client the way a forwarded one is.
+    ///
+    /// The walk answers with a reply as a name server sends one, so `cacheable` reads it by the
+    /// rules it reads any other reply by. A failure the network caused is marked failed, so the
+    /// failure cache remembers it. A failure this server caused is not: a spent budget, a deadline,
+    /// a full socket budget and a root that could not be primed say nothing about the name, and
+    /// caching one denies a name that works (RFC 9520 section 3,
+    /// `05-recursive-resolver/01-iterative-resolution.md`).
+    async fn recurse(&self, walk: &resolver::Iteration, request: &Request<'_>) -> Answer<'static> {
+        let deadline = tokio::time::Instant::now() + self.resolution.deadline();
+        match walk.resolve(request, deadline).await {
+            Ok(reply) => {
+                let kept = cacheable(&reply, &request.question);
+                Answer {
+                    rcode: reply.rcode(),
+                    source: Source::Recursed,
+                    upstream: None,
+                    cacheable: kept.sets,
+                    denial: kept.denial,
+                    failed: false,
+                    records: reply.answers,
+                    authorities: reply.authorities,
+                    // Never. This server walked to the answer and does not hold the zone.
+                    authoritative: false,
+                    blocked: None,
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, "recursion failed");
+                counter!(telemetry::RECURSION_FAILURES, "reason" => error.label()).increment(1);
+                let mut answer = Answer::code(Rcode::SERVFAIL);
+                answer.failed = error.is_network();
                 answer
             }
         }
@@ -13331,5 +13437,225 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         panic!("the query log never held {want} rows");
+    }
+
+    mod recursing {
+        use super::*;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        /// The documentation address the fake root is named by. The walk never asks loopback, so
+        /// the test routes this address to the socket the root listens on.
+        const ROOT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(192, 0, 2, 1);
+
+        fn name(text: &str) -> Name<'static> {
+            Name::from_text(text).expect("a name this test wrote")
+        }
+
+        /// A root on loopback that holds every name: it primes with one server at [`ROOT`], answers
+        /// an address for any A question, denies anything under `gone.test`, and fails anything
+        /// under `broken.test`. It counts the questions that are not the priming one.
+        async fn fake_root() -> (SocketAddr, Arc<AtomicUsize>) {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let local = socket.local_addr().unwrap();
+            let asked = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&asked);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let question = query.questions[0].clone().into_owned();
+                    let mut reply = Message::response_to(&query, 1232).into_owned();
+                    reply.flags = reply.flags.with_authoritative(true);
+                    let ttl = Ttl::new(300).unwrap();
+                    if question.name.is_root() && question.qtype == RecordType::NS {
+                        reply.answers.push(Record::new(
+                            Name::root(),
+                            Class::IN,
+                            ttl,
+                            RData::Ns(name("a.root-servers.net")),
+                        ));
+                        reply.additionals.push(Record::new(
+                            name("a.root-servers.net"),
+                            Class::IN,
+                            ttl,
+                            RData::A(ROOT),
+                        ));
+                    } else {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        if question.name.is_subdomain_of(&name("gone.test")) {
+                            reply.set_rcode(Rcode::NXDOMAIN);
+                            reply.authorities.push(Record::new(
+                                Name::root(),
+                                Class::IN,
+                                ttl,
+                                RData::Soa(dns_proto::Soa {
+                                    mname: name("a.root-servers.net"),
+                                    rname: name("nstld.example"),
+                                    serial: 1,
+                                    refresh: 1800,
+                                    retry: 900,
+                                    expire: 604_800,
+                                    minimum: 300,
+                                }),
+                            ));
+                        } else if question.name.is_subdomain_of(&name("broken.test")) {
+                            reply.set_rcode(Rcode::SERVFAIL);
+                        } else {
+                            reply.answers.push(Record::new(
+                                question.name.clone(),
+                                Class::IN,
+                                ttl,
+                                RData::A(std::net::Ipv4Addr::new(203, 0, 113, 7)),
+                            ));
+                        }
+                    }
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            (local, asked)
+        }
+
+        /// A service in the recursive mode, whose walk primes from the fake root.
+        fn recursing(root: SocketAddr) -> DnsService {
+            let walk = resolver::Iteration::new(
+                resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                Arc::new(resolver::Delegations::default()),
+                resolver::Limits::default(),
+            )
+            .with_hints(vec![std::net::IpAddr::V4(ROOT)])
+            .with_route(std::net::IpAddr::V4(ROOT), root);
+            let service = DnsService::new();
+            service.reload(
+                1,
+                Settings {
+                    recurse: Some(walk),
+                    ..settings()
+                },
+            );
+            service
+        }
+
+        fn query(text: &str) -> Vec<u8> {
+            let mut wire = Vec::new();
+            name(text).write(&mut wire);
+            query_for(&wire, RecordType::A)
+        }
+
+        /// The recursive mode walks to the answer, says it offers recursion, and records where
+        /// the answer came from.
+        #[tokio::test]
+        async fn the_recursive_mode_walks_to_the_answer() {
+            let (root, _) = fake_root().await;
+            let service = recursing(root);
+
+            let reply = answer_as(&service, &query("www.example.test"), "192.0.2.10").await;
+
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(
+                reply.answers[0].rdata,
+                RData::A(std::net::Ipv4Addr::new(203, 0, 113, 7))
+            );
+            assert!(
+                reply.flags.recursion_available(),
+                "RA says the server resolves"
+            );
+            assert!(
+                !reply.flags.authoritative(),
+                "this server does not hold the zone"
+            );
+        }
+
+        /// A failure the network caused is remembered, so the next query sends nothing.
+        #[tokio::test]
+        async fn a_failure_the_network_caused_is_cached() {
+            let (root, asked) = fake_root().await;
+            let service = recursing(root);
+
+            let first = answer_as(&service, &query("www.broken.test"), "192.0.2.10").await;
+            let before = asked.load(Ordering::SeqCst);
+            let second = answer_as(&service, &query("www.broken.test"), "192.0.2.10").await;
+
+            assert_eq!(first.rcode(), Rcode::SERVFAIL);
+            assert_eq!(second.rcode(), Rcode::SERVFAIL);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                before,
+                "the second came from the cache"
+            );
+        }
+
+        /// An NXDOMAIN answers the names below it from the cache (RFC 8020).
+        #[tokio::test]
+        async fn a_denial_answers_the_names_below_it() {
+            let (root, asked) = fake_root().await;
+            let service = recursing(root);
+
+            let denied = answer_as(&service, &query("gone.test"), "192.0.2.10").await;
+            let before = asked.load(Ordering::SeqCst);
+            let below = answer_as(&service, &query("a.b.gone.test"), "192.0.2.10").await;
+
+            assert_eq!(denied.rcode(), Rcode::NXDOMAIN);
+            assert_eq!(below.rcode(), Rcode::NXDOMAIN);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                before,
+                "the name below was not asked"
+            );
+        }
+
+        /// A name under a `[[forward]]` goes to that forward, whatever the walk cached for its
+        /// parent. The reach of a denial is the walk's, and the router below it never spoke for
+        /// the parent. Found by review.
+        #[tokio::test]
+        async fn a_denial_does_not_reach_into_a_forwarded_suffix() {
+            let (root, _) = fake_root().await;
+            let (router, _) = fake_router([198, 51, 100, 7]).await;
+            let service = recursing(root);
+            let running = settings_of(&service);
+            service.reload(
+                2,
+                Settings {
+                    forwards: ariadne_core::Forwards::of(vec![forward_to("x.gone.test", router)]),
+                    ..running
+                },
+            );
+
+            let denied = answer_as(&service, &query("gone.test"), "192.0.2.10").await;
+            let forwarded = answer_as(&service, &query("a.x.gone.test"), "192.0.2.10").await;
+
+            assert_eq!(denied.rcode(), Rcode::NXDOMAIN);
+            assert_eq!(forwarded.rcode(), Rcode::NOERROR, "the forward answered");
+            assert_eq!(
+                forwarded.answers[0].rdata,
+                RData::A(std::net::Ipv4Addr::new(198, 51, 100, 7))
+            );
+        }
+
+        /// A failure this server caused is not remembered. With no root reachable, the next query
+        /// is still refused by the priming cooldown rather than by a cached failure, and a cached
+        /// failure would outlast the cooldown.
+        #[tokio::test]
+        async fn a_failure_of_this_servers_own_is_not_cached() {
+            let silent = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let service = recursing(silent.local_addr().unwrap());
+
+            let reply = answer_as(&service, &query("www.example.test"), "192.0.2.10").await;
+            assert_eq!(reply.rcode(), Rcode::SERVFAIL);
+
+            let key = ariadne_core::CacheKey::new(
+                name("www.example.test"),
+                Class::IN,
+                service.cache_generation(),
+            );
+            assert!(
+                service
+                    .cache()
+                    .get(&key, RecordType::A, std::time::Instant::now())
+                    .is_none(),
+                "a failed priming was cached as the name's failure"
+            );
+        }
     }
 }
