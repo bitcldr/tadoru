@@ -4,6 +4,7 @@
 //! kept apart from the answer cache, because it is trusted differently and it is never served to
 //! a client. See `docs/05-recursive-resolver/01-iterative-resolution.md`.
 
+use std::net::IpAddr;
 use std::time::Instant;
 
 use ariadne_core::RecordSet;
@@ -127,10 +128,16 @@ impl Delegation {
         if incoming.apex != self.apex {
             return;
         }
-        if outranks(&incoming.servers, &self.servers, now) {
+        // A set that arrived dead replaces nothing. It is for the resolution that read it, and a
+        // dead set of the same rank would otherwise replace a live one. Found by review.
+        if incoming.servers.expires_at > now && outranks(&incoming.servers, &self.servers, now) {
             self.servers = incoming.servers;
         }
-        for address in incoming.addresses {
+        for address in incoming
+            .addresses
+            .into_iter()
+            .filter(|address| address.expires_at > now)
+        {
             let held = self.addresses.iter_mut().find(|held| {
                 held.value().name() == address.value().name()
                     && held.value().rtype() == address.value().rtype()
@@ -157,6 +164,10 @@ impl Delegation {
     /// and reaching the zone needs one. So the walk goes back to the parent, which answers with a
     /// fresh referral and fresh glue. A server named outside the zone is resolved by name, so a
     /// delegation that names one is still usable with no address at all.
+    ///
+    /// An address the walk never sends to does not count, which is [`sendable`]. The store and the
+    /// walk then agree on what is usable. Review found a delegation whose only glue was loopback
+    /// held as usable, with no server the walk would ask.
     pub(crate) fn live(&self, now: Instant) -> Option<Self> {
         if self.servers.expires_at <= now {
             return None;
@@ -170,7 +181,11 @@ impl Delegation {
         let reachable_by_name = self
             .server_names()
             .any(|server| !server.is_subdomain_of(&self.apex));
-        if addresses.is_empty() && !reachable_by_name {
+        let reachable_by_address = addresses
+            .iter()
+            .flat_map(|known| known.value.rdata())
+            .any(|rdata| address_of(rdata).is_some_and(sendable));
+        if !reachable_by_address && !reachable_by_name {
             return None;
         }
         Some(Self {
@@ -191,6 +206,48 @@ impl Delegation {
                 .iter()
                 .map(|known| known.value.heap_size())
                 .sum::<usize>()
+    }
+}
+
+/// The address an A or AAAA payload holds, in its canonical form: an IPv4 address that arrived in
+/// its IPv6 form is IPv4 again, so the walk sends it from an IPv4 socket.
+pub(crate) fn address_of(rdata: &RData<'_>) -> Option<IpAddr> {
+    match rdata {
+        RData::A(address) => Some(IpAddr::V4(*address)),
+        RData::Aaaa(address) => Some(IpAddr::V6(*address).to_canonical()),
+        _ => None,
+    }
+}
+
+/// Whether the walk sends a query to `address`.
+///
+/// Never to an address that is not a host somewhere on a network, in either family:
+///
+/// - unspecified, and the rest of 0.0.0.0/8, which is "this network" (RFC 6890 section 2.2.2);
+/// - loopback, which is this machine, and this server among it;
+/// - link-local, which needs an interface to mean anything and holds the metadata service of
+///   most clouds at 169.254.169.254;
+/// - multicast, and the IPv4 broadcast address.
+///
+/// Any zone can name any address for its server. A zone that names 127.0.0.1 turns the walk on
+/// this server itself, or on a service on this machine. Found by review. A private address is
+/// allowed, because a zone delegated to a server inside the network the operator runs is real.
+/// The rebinding check is about answers, and this rule is about the servers asked.
+pub(crate) fn sendable(address: IpAddr) -> bool {
+    match address.to_canonical() {
+        IpAddr::V4(four) => {
+            !(four.octets()[0] == 0
+                || four.is_loopback()
+                || four.is_link_local()
+                || four.is_multicast()
+                || four.is_broadcast())
+        }
+        IpAddr::V6(six) => {
+            !(six.is_unspecified()
+                || six.is_loopback()
+                || six.is_unicast_link_local()
+                || six.is_multicast())
+        }
     }
 }
 
@@ -359,6 +416,60 @@ mod tests {
         );
         let other_class = Delegation::new(apex, known(chaos, Source::Parent), Vec::new());
         assert!(other_class.is_none(), "an NS set of another class");
+    }
+
+    #[test]
+    fn the_walk_sends_to_no_address_that_is_not_a_host_on_a_network() {
+        let refused = [
+            "0.0.0.0",
+            "0.1.2.3",
+            "127.0.0.53",
+            "169.254.169.254",
+            "224.0.0.251",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "fe80::1",
+            "ff02::fb",
+            "::ffff:127.0.0.1",
+        ];
+        for address in refused {
+            assert!(!sendable(address.parse().unwrap()), "{address}");
+        }
+        for address in ["192.0.2.1", "10.0.0.53", "2001:db8::53", "::ffff:192.0.2.1"] {
+            assert!(sendable(address.parse().unwrap()), "{address}");
+        }
+    }
+
+    /// A set that arrived dead replaces nothing, whatever its rank. It is for the resolution that
+    /// read it.
+    #[test]
+    fn a_set_that_arrived_dead_replaces_nothing() {
+        let now = Instant::now();
+        let mut held = Delegation::new(
+            name("example.com"),
+            servers("example.com", "ns1.example.com"),
+            vec![address("ns1.example.com")],
+        )
+        .unwrap();
+        let live = Known::new(
+            held.addresses()[0].value().clone(),
+            now + std::time::Duration::from_secs(60),
+            Source::Additional,
+        );
+        held.addresses = vec![live.clone()];
+        held.servers.expires_at = now + std::time::Duration::from_secs(60);
+        let dead = Delegation::new(
+            name("example.com"),
+            Known::new(held.servers().value().clone(), now, Source::Answer),
+            vec![Known::new(live.value().clone(), now, Source::Answer)],
+        )
+        .unwrap();
+
+        held.absorb(dead, now);
+
+        assert_eq!(held.servers().source(), Source::Parent);
+        assert_eq!(held.addresses(), [live]);
     }
 
     /// The rank is the order RFC 2181 section 5.4.1 gives, so a comparison of two sources is the
