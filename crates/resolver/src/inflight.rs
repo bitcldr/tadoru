@@ -52,6 +52,9 @@ pub enum Joined<T> {
 pub struct InFlight<T> {
     asking: Mutex<HashMap<Request<'static>, broadcast::Sender<T>>>,
     limit: usize,
+    /// Whether this one feeds the coalescing metrics. The pipeline's does. Root priming has one of
+    /// its own with one slot, and its gauge of one or zero would overwrite the pipeline's.
+    counted: bool,
 }
 
 impl<T> InFlight<T> {
@@ -66,6 +69,15 @@ impl<T> InFlight<T> {
         Self {
             asking: Mutex::new(HashMap::new()),
             limit,
+            counted: true,
+        }
+    }
+
+    /// The same, feeding no metric. For a flight whose numbers would mix with the pipeline's.
+    pub(crate) fn quiet(limit: usize) -> Self {
+        Self {
+            counted: false,
+            ..Self::new(limit)
         }
     }
 
@@ -75,8 +87,10 @@ impl<T> InFlight<T> {
             Err(poisoned) => poisoned.into_inner(),
         };
         asking.remove(key);
-        #[allow(clippy::cast_precision_loss)]
-        gauge!(telemetry::INFLIGHT).set(asking.len() as f64);
+        if self.counted {
+            #[allow(clippy::cast_precision_loss)]
+            gauge!(telemetry::INFLIGHT).set(asking.len() as f64);
+        }
     }
 
     /// How many questions are in flight. For tests and for the gauge.
@@ -111,12 +125,16 @@ impl<T: Clone> InFlight<T> {
         // the bound counts questions rather than clients precisely so that a
         // client costs nothing that grows.
         if let Some(sender) = asking.get(request) {
-            counter!(telemetry::COALESCED).increment(1);
+            if self.counted {
+                counter!(telemetry::COALESCED).increment(1);
+            }
             return Joined::Waiter(sender.subscribe());
         }
 
         if asking.len() >= self.limit {
-            counter!(telemetry::INFLIGHT_REFUSED).increment(1);
+            if self.counted {
+                counter!(telemetry::INFLIGHT_REFUSED).increment(1);
+            }
             return Joined::Refused;
         }
 
@@ -125,8 +143,10 @@ impl<T: Clone> InFlight<T> {
         let key = request.clone();
         let (sender, _) = broadcast::channel(CHANNEL_DEPTH);
         asking.insert(key.clone(), sender.clone());
-        #[allow(clippy::cast_precision_loss)]
-        gauge!(telemetry::INFLIGHT).set(asking.len() as f64);
+        if self.counted {
+            #[allow(clippy::cast_precision_loss)]
+            gauge!(telemetry::INFLIGHT).set(asking.len() as f64);
+        }
 
         Joined::Leader(Leader {
             flight: Arc::clone(self),
@@ -166,7 +186,11 @@ impl<T: Clone> Leader<T> {
     /// send and the removal finds nothing on the channel, and the rule that
     /// saves it is that it looks in the cache again before waiting.
     pub fn finish(self, answer: T) {
-        match self.sender.send(answer) {
+        let sent = self.sender.send(answer);
+        if !self.flight.counted {
+            return;
+        }
+        match sent {
             // The number this feature exists to produce: how many clients one
             // upstream query answered.
             Ok(waiters) => counter!(telemetry::COALESCED_SENT).increment(waiters as u64),
