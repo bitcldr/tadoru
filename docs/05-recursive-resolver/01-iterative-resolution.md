@@ -201,7 +201,10 @@ about its own servers. Review found the two collapsed into one rank, where a lat
 overwrote the better copy.
 
 So an authoritative reply's own NS set is stored at the `Zone` rank rather than dropped. A
-zone's answer for one name therefore improves the delegation for every later name in it.
+zone's answer for one name therefore improves the delegation for every later name in it. A
+question for the zone's own NS records is answered in the answer section, and that set is stored
+at the `Answer` rank. Only the set owned by the zone asked is read, because the store checks
+each set against the zone whose server sent it.
 
 Each side keeps whole record sets with their own lifetimes rather than a flattened list of
 addresses. A referral's NS set and each glue set expire on their own clocks, and mixing
@@ -518,11 +521,14 @@ of 8 mebibytes over 32 shards then spends 8 rather than 16.
 ```rust
 /// What one question has spent, and what it is in the middle of. Shared with
 /// every nested address lookup, so no nesting multiplies the work.
-struct Walk {
+pub struct Walk {
+    limits: Limits,
     spent: Spent,
     /// Names whose addresses this resolution is already resolving, so a cycle
     /// between two zones ends.
     resolving: Vec<Name<'static>>,
+    /// What each address was sent, for the per-address bound.
+    sent: Vec<(SocketAddr, u32)>,
 }
 
 /// The records collected across alias restarts, for one question.
@@ -533,12 +539,16 @@ struct Walk {
 struct Collected(Vec<Record<'static>>);
 ```
 
+`Walk` holds its own copy of the limits, because `02-root-priming.md` and `05-ns-selection.md`
+borrow it and ask it for a permit. A permit is taken before each exchange, and the charge comes
+after it. `Walk` is public for those two files, and `Collected` stays inside the crate.
+
 `iterate.rs` holds the driver. `Iteration` owns the limits, the transport and a handle to
 the store. All of it is immutable, so one `Iteration` serves every query at once:
 
 ```rust
 pub struct Iteration {
-    exchange: Exchange,
+    client: UpstreamClient,
     delegations: Arc<Delegations>,
     limits: Limits,
 }
@@ -547,14 +557,62 @@ impl Iteration {
     pub async fn resolve(
         &self,
         request: &Request<'_>,
-        cache: &Cache,
         deadline: Instant,
     ) -> Result<Message<'static>, IterationError>;
 }
 ```
 
 `resolve` makes one `Walk` and lends it downwards, so a nested address lookup spends from
-the same budget as the walk that needed it.
+the same budget as the walk that needed it. It answers with a reply as a name server sends one.
+That reply holds the question, the response code, the answer section and, for a denial, the SOA.
+So the pipeline reads it the way it reads a forwarded reply, and the answer cache stores it by the
+same rules.
+
+The plan passed the answer cache to `resolve`, and what was built takes none. The walk writes
+nothing to the cache, and the pipeline stores the client's answer after its rebinding check. A
+nested lookup's answer is the case that decided it. Stored in the cache, a name server's address
+reaches a client with no rebinding check, and a hostile zone chooses that address. So the walk
+uses such an address and keeps it nowhere. A task below keeps it in the delegation store.
+
+`IterationError` says who caused a failure, and `is_network` answers it. A zone whose servers all
+failed, and an alias chain that comes back to a name it passed, are the network's. So are two of
+the bounds. A chain longer than the alias bound is what the servers sent. So are more refused
+replies than their bound, and the next query meets the same. Review found the first version calling
+every bound this server's, so fifteen refused replies were cached and sixteen were not. The query
+and lookup bounds, the deadline and a full socket budget are this server's, because a timeout
+spends them as well. A store with no usable root is this server's too, and `02-root-priming.md`
+is what fills it.
+
+Three rules sit between the reader and the store, because each is about what following a
+referral costs. The store has to take it on its counts. It has to name a server the walk can
+reach. And a DS question is never referred to the zone it names, because the parent holds those
+records (RFC 4035 section 3.1.4.1). Review found the walk asking the child.
+
+A referral whose sets are dead by the clock is used for the one resolution that read it.
+A time to live of zero means exactly that (RFC 1035 section 3.2.1). The first
+version refused the referral outright, which made a zone with such glue unresolvable. The store
+keeps none of it. `absorb` leaves a set that arrived dead out of the merge, so it replaces
+nothing, and the store refuses a merge that nobody can use. The test runs on the merge rather
+than on what arrived. A zone's own NS set usually carries no glue, and the glue the store holds
+is what makes it usable. Review found the first version refusing that upgrade.
+
+The walk sends to no address that is not a host somewhere on a network. Those are 0.0.0.0/8,
+loopback, link-local, multicast and the IPv4 broadcast address. The rule holds in both families,
+and for an IPv4 address in its IPv6 form. Any zone can name any address for its server. A zone that names
+127.0.0.1 turns the walk on this server itself, or on a service on this machine. Link-local
+holds the metadata service of most clouds. Review found each of them.
+A private address is allowed, because a delegation to a server inside the operator's network is
+real. The rebinding check is about answers, and this rule is about the servers asked.
+`delegation.rs` holds the rule as `sendable`, and the store reads it as well. So the store and
+the walk agree on which delegations are usable.
+
+A referral goes into the store, and the walk then asks the store for the closest zone again. The
+store merges by rank, so its copy can be better than the referral that arrived. Where the store
+holds nothing for the child after the insert, the walk goes on with the referral itself. A DS
+question is the common case, because the store answers it from the parent.
+
+A restart at a name the chain already passed through is a loop across two zones. The walk ends
+it at once. The alias bound ends it as well, but only after twelve more rounds of queries.
 
 ### The transport this needs
 
@@ -644,12 +702,24 @@ controls. Two numbers, because they answer two questions.
 The walk reserves what an exchange can spend before it asks. One exchange charges up to four,
 so a walk that tested the bound after the fact finishes three past it. The test is
 therefore `spent + 4 <= 64`, and the walk stops with a query or two of its budget unspent.
-Review found the overshoot.
+Review found the overshoot. `Exchange::MOST_QUERIES` holds the four, beside the code that
+spends them.
 
-The per-address transmission count in `resolution.rs` already bounds what one server
-receives from one resolution, and it applies here unchanged. It reads the exchange's own count
+A reply the rules refuse counts once, whatever the reason. The reply that reaches sixteen ends the
+resolution. A server that sends one is not asked again at its other addresses, because it holds
+the same zone at each of them.
+
+The per-address transmission count in `resolution.rs` bounds what one server receives from the
+forwarding path. It reads the exchange's own count
 now, rather than reading the final reply and missing the stream that followed a truncated
 datagram. Review found that under-count.
+
+The walk has a rule of its own: one exchange per address and question, which is what RFC 9520
+section 3.1 bounds. The exchange sends four at most, and each is another form of the question.
+Those are a stream after a truncated datagram, and the question without an OPT record after a
+server refused it. A count of queries tested before each exchange let a second exchange take an
+address from two to six. Keyed by the address alone, it made three unrelated questions to one
+root address refuse a fourth. Review found both.
 
 The store carries bounds of its own, because a hostile namespace writes into it. A byte
 budget for the whole store, a count of name servers per delegation, and a count of address
@@ -673,11 +743,23 @@ The second is the budget. An address lookup spends from the same query count as 
 that needed it, so a chain of them cannot multiply the work. The address lookup count
 bounds how many start at all.
 
+What was built asks the servers with an address first, in the order of the NS set. The servers
+named outside the zone come next, in the same order, because each of them costs a lookup before
+it costs a query. A server inside the zone with no address is left out, because only the zone
+can supply that address. A lookup whose answer holds an alias drops that server, which is the
+half of the RFC 2181 section 10.3 rule the reader cannot see. A lookup that fails because the
+network failed leaves that server unusable, and the next server gets the question. A bound
+spent inside a lookup ends the whole resolution, whoever spent it. Review found the first
+version going on to the next server after the refused-reply bound fired.
+
 Which family to ask for, and how many servers to try at once, belong to other files.
 `09-outbound-network.md` owns the family and the source address, and `05-ns-selection.md`
 owns the order and the concurrency. Until those land, this file needs a rule of its own, so
 it has the simplest one: walk the list in the order it was given, ask for A and AAAA
-records of a name server's name, and use whichever answers first.
+records of a name server's name, and use whichever answers first. What was built asks for A
+records first, and for AAAA records where there are none. An NXDOMAIN for the name ends it,
+because a name that does not exist has no address of either family. Glue is tried IPv4 first.
+Both rules are in `iterate.rs`, one function each.
 `09-outbound-network.md` now holds that rule as its `enabled` mode, with the bounds a race
 needs.
 
@@ -750,29 +832,33 @@ apex, one for the NS set, and one per glue set that survives the rules.
 - [x] `delegation.rs` with `Delegation`, `Source` and `Signer`. `Signer::Unknown` is the only value this phase produces, and the type holds room for the other two (ADR-009).
 - [x] `delegations.rs` with the bounded store, its byte budget and its per-entry counts.
       `closest` takes the question type, so a DS question starts at the parent.
-- [ ] `walk.rs` with the shared state: what is spent and the names being resolved. The
+- [x] `walk.rs` with the shared state: what is spent and the names being resolved. The
       records collected across restarts are per question and stay out of it, so a nested
       lookup's aliases cannot reach the client's answer.
-- [ ] An authoritative reply's own NS set stored at the `Zone` rank, which is where
+- [x] An authoritative reply's own NS set stored at the `Zone` rank, which is where
       the higher-ranked copy comes from.
 - [x] A delegation whose every address expired dropped rather than repaired, so the walk
       goes back to the parent for a fresh referral. `closest` passes it over, and a server named
       outside the zone keeps a delegation usable with no address.
-- [ ] `iterate.rs` with the loop: ask, read, act, repeat. `Iteration` holds immutable
+- [x] `iterate.rs` with the loop: ask, read, act, repeat. `Iteration` holds immutable
       limits, and `resolve` makes one `Walk` and lends it to every nested lookup.
-- [ ] The five bounds, with the table above beside them in the code. The store's own byte
+- [x] The five bounds, with the table above beside them in the code. The store's own byte
       and per-entry counts landed with `delegations.rs`.
-- [ ] The interim rule for which address to ask for, in one place, so
+- [x] The interim rule for which address to ask for, in one place, so
       `09-outbound-network.md` replaces it rather than hunting for it.
 - [ ] Alias restarts that keep the records already collected, for CNAME and DNAME together
-      on one count.
+      on one count. The CNAME half and the count landed with `iterate.rs`, and the DNAME half
+      lands with the task below.
 - [ ] DNAME rewriting: strictly below the owner, YXDOMAIN where the result passes 255
       octets, and the synthesized CNAME kept in the answer. It replaces
       `Useless::Rewritten` in the reader with a restart, and it keeps the DNAME record beside
       the synthesized CNAME, which the reader drops today.
-- [ ] Address lookups for a name server outside the child zone, with the cycle set and the
+- [x] Address lookups for a name server outside the child zone, with the cycle set and the
       shared query count. A lookup that meets an alias drops that server (RFC 2181 section
       10.3), which is the half of that rule the reader cannot see.
+- [ ] A name server address that a nested lookup found kept in the delegation store at the
+      `Answer` rank, checked against the zone that answered for it. Today the walk looks it up
+      again on every walk into that zone, because the answer cache is no place for it.
 - [x] The four ranks on every set in the store, and the rule that a lower rank never
       replaces a higher one. It holds for an NS set and for a name server's addresses. The
       two authority-section ranks are apart, so a referral cannot overwrite the copy a zone

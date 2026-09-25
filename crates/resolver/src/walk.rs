@@ -1,0 +1,374 @@
+//! What one resolution has spent, and what it is in the middle of.
+//!
+//! A walk from the root sends many queries, and a nested lookup for a name server's address sends
+//! more. RFC 9520 section 3 requires a bound on all of them together. So one [`Walk`] belongs to one
+//! question from a client, and every nested lookup borrows it rather than making its own. A chain of
+//! lookups then spends from one budget and cannot multiply the work.
+//!
+//! See `docs/05-recursive-resolver/01-iterative-resolution.md`.
+
+use std::net::SocketAddr;
+
+use dns_proto::{Name, Question, Record, RecordType};
+
+use crate::client::Exchange;
+
+/// The bounds of one resolution.
+///
+/// RFC 9520 section 3 asks for bounds and gives no numbers, so each number carries its reason. The
+/// fifth bound is the deadline, which the caller passes. One number an operator can reason about
+/// beats a count and a timeout that multiply into a number nobody predicted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Queries charged, which is the bound that fires. Every attempt counts: a retry, a stream after
+    /// a truncated datagram, a retry without an OPT record, and every query of a nested lookup.
+    pub queries: u32,
+    /// Alias restarts, CNAME and DNAME together. A chain of four is common behind a content
+    /// network, and twelve is past any real one.
+    pub aliases: u32,
+    /// Address lookups for name servers named outside their zone. Each one is a resolution of its
+    /// own, and eight servers with no usable address is a zone nobody can resolve.
+    pub lookups: u32,
+    /// Replies the rules refuse. A server that answers with what the reader refuses is spending
+    /// this server's budget, so the walk stops asking rather than reading more of them.
+    pub refused: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            queries: 64,
+            aliases: 12,
+            lookups: 8,
+            refused: 16,
+        }
+    }
+}
+
+/// Which bound a resolution hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bound {
+    Queries,
+    Aliases,
+    Lookups,
+    Refused,
+}
+
+impl Bound {
+    /// A stable label for metrics and logs.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Queries => "queries",
+            Self::Aliases => "aliases",
+            Self::Lookups => "lookups",
+            Self::Refused => "refused",
+        }
+    }
+}
+
+/// What a resolution spent against each bound.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Spent {
+    pub queries: u32,
+    pub aliases: u32,
+    pub lookups: u32,
+    pub refused: u32,
+}
+
+/// What one question has spent, and what it is in the middle of. Shared with every nested address
+/// lookup, so no nesting multiplies the work.
+///
+/// The records collected across alias restarts are not here, and that is the point. A nested
+/// lookup meets aliases of its own on the way to an address, and those records belong to nobody's
+/// answer. Sharing one collection leaks them into what the client reads.
+#[derive(Debug)]
+pub struct Walk {
+    limits: Limits,
+    spent: Spent,
+    /// Names whose addresses this resolution is already resolving, so a cycle between two zones
+    /// ends. A handful at most, because the lookup count bounds how many start, so a scan beats a
+    /// hash.
+    resolving: Vec<Name<'static>>,
+    /// Which address was asked which question, which bounds what one server receives for one
+    /// question (RFC 9520 section 3.1). Keyed by the question as well as the address, because a
+    /// walk asks one server many questions: its own, and the lookups of the servers it names. A
+    /// count by address alone made three unrelated questions to one root address refuse a fourth.
+    /// Found by review.
+    sent: Vec<Sent>,
+}
+
+impl Walk {
+    pub fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            spent: Spent::default(),
+            resolving: Vec::new(),
+            sent: Vec::new(),
+        }
+    }
+
+    pub const fn spent(&self) -> Spent {
+        self.spent
+    }
+
+    /// Permission to send one exchange, taken before it is sent.
+    ///
+    /// The whole of what an exchange can charge is reserved, rather than the bound tested after the
+    /// fact. One exchange charges up to [`Exchange::MOST_QUERIES`], so a walk that tested afterwards
+    /// finishes three past its bound. The walk stops with a query or two unspent instead. Review
+    /// found the overshoot.
+    pub fn permit(&self) -> Result<(), Bound> {
+        match self.spent.queries + Exchange::MOST_QUERIES <= self.limits.queries {
+            true => Ok(()),
+            false => Err(Bound::Queries),
+        }
+    }
+
+    /// Whether `address` was already asked `question` in this resolution.
+    ///
+    /// One exchange per address and question, which is what RFC 9520 section 3.1 bounds. The
+    /// exchange sends four at most, and each is another form of the question rather than the same
+    /// one again: a stream after a truncated datagram, and the question without an OPT record after
+    /// a server refused it. A count of queries tested before an exchange let a second exchange take
+    /// an address from two to six. Found by review.
+    ///
+    /// Not a bound on the resolution, because another address can still answer.
+    pub fn asked(&self, address: SocketAddr, question: &Question<'_>) -> bool {
+        self.sent.iter().any(|sent| sent.is(address, question))
+    }
+
+    /// Charge what one exchange with `address` for `question` cost.
+    pub fn charge(&mut self, address: SocketAddr, question: &Question<'_>, queries: u32) {
+        self.spent.queries = self.spent.queries.saturating_add(queries);
+        if !self.asked(address, question) {
+            self.sent.push(Sent {
+                address,
+                name: question.name.clone().into_owned(),
+                qtype: question.qtype,
+            });
+        }
+    }
+
+    /// Charge the aliases a reply led through. The reader follows a chain inside one reply, and
+    /// those aliases spend from the same count as a restart does.
+    pub fn follow(&mut self, aliases: usize) -> Result<(), Bound> {
+        let aliases = u32::try_from(aliases).unwrap_or(u32::MAX);
+        self.spent.aliases = self.spent.aliases.saturating_add(aliases);
+        match self.spent.aliases <= self.limits.aliases {
+            true => Ok(()),
+            false => Err(Bound::Aliases),
+        }
+    }
+
+    /// Charge one reply the rules refused. The reply that reaches the bound ends the resolution.
+    pub fn refuse(&mut self) -> Result<(), Bound> {
+        self.spent.refused = self.spent.refused.saturating_add(1);
+        match self.spent.refused < self.limits.refused {
+            true => Ok(()),
+            false => Err(Bound::Refused),
+        }
+    }
+
+    /// Start an address lookup for `server`.
+    ///
+    /// `Ok(false)` where this resolution is already resolving that name. The lookup is skipped
+    /// rather than followed, because following it is a cycle: `ns.example.org` answers for
+    /// `example.com`, and `ns.example.com` answers for `example.org`. The set is per resolution, so
+    /// depth cannot defeat it.
+    ///
+    /// Every `Ok(true)` is paired with one [`Walk::end_lookup`].
+    pub fn begin_lookup(&mut self, server: &Name<'_>) -> Result<bool, Bound> {
+        if self.resolving.iter().any(|name| name == server) {
+            return Ok(false);
+        }
+        if self.spent.lookups >= self.limits.lookups {
+            return Err(Bound::Lookups);
+        }
+        self.spent.lookups += 1;
+        self.resolving.push(server.clone().into_owned());
+        Ok(true)
+    }
+
+    pub fn end_lookup(&mut self, server: &Name<'_>) {
+        if let Some(index) = self.resolving.iter().rposition(|name| name == server) {
+            self.resolving.remove(index);
+        }
+    }
+}
+
+/// One question sent to one address.
+#[derive(Debug)]
+struct Sent {
+    address: SocketAddr,
+    name: Name<'static>,
+    qtype: RecordType,
+}
+
+impl Sent {
+    fn is(&self, address: SocketAddr, question: &Question<'_>) -> bool {
+        self.address == address && self.name == question.name && self.qtype == question.qtype
+    }
+}
+
+/// The records collected across alias restarts, for one question.
+///
+/// Not in [`Walk`]. A nested lookup has a collection of its own, so its aliases never reach the
+/// client's answer.
+#[derive(Debug, Default)]
+pub(crate) struct Collected(Vec<Record<'static>>);
+
+impl Collected {
+    pub(crate) fn extend(&mut self, records: Vec<Record<'static>>) {
+        self.0.extend(records);
+    }
+
+    /// Whether the chain collected so far already passed through `name`. A restart at such a name
+    /// is a loop across zones, which no bound needs to wait for.
+    pub(crate) fn passed(&self, name: &Name<'_>) -> bool {
+        self.0.iter().any(|record| record.name == *name)
+    }
+
+    pub(crate) fn into_records(self) -> Vec<Record<'static>> {
+        self.0
+    }
+}
+
+/// How many aliases the reader followed to reach `records`, which is what they charge against
+/// [`Limits::aliases`].
+///
+/// A question for a CNAME record, or for every type, is answered with the alias rather than led
+/// through it (RFC 1034 section 4.3.2 step 3a). So its CNAME records are the answer, and they
+/// charge nothing. Counting them spent the bound on a restart that never happened. Found by
+/// review.
+pub(crate) fn aliases_in(records: &[Record<'_>], qtype: RecordType) -> usize {
+    if qtype == RecordType::CNAME || qtype == RecordType::ANY {
+        return 0;
+    }
+    records
+        .iter()
+        .filter(|record| record.record_type() == RecordType::CNAME)
+        .count()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap()
+    }
+
+    fn address(last: u8) -> SocketAddr {
+        SocketAddr::from((Ipv4Addr::new(192, 0, 2, last), 53))
+    }
+
+    fn question(text: &str) -> Question<'static> {
+        Question {
+            name: name(text),
+            qtype: RecordType::A,
+            qclass: dns_proto::Class::IN,
+        }
+    }
+
+    /// The reserve is the most one exchange can charge, so the walk never passes its bound.
+    #[test]
+    fn a_permit_reserves_what_one_exchange_can_charge() {
+        let mut walk = Walk::new(Limits {
+            queries: 8,
+            ..Limits::default()
+        });
+        let asked = question("www.example.com");
+        assert_eq!(walk.permit(), Ok(()));
+        walk.charge(address(1), &asked, 4);
+        assert_eq!(walk.permit(), Ok(()), "4 spent, and 4 more fit in 8");
+        walk.charge(address(2), &asked, 1);
+        assert_eq!(
+            walk.permit(),
+            Err(Bound::Queries),
+            "5 spent, and 4 more pass 8"
+        );
+    }
+
+    /// One address is asked one question once, and another address is still asked. Another
+    /// question to the same address is not held to the first.
+    #[test]
+    fn an_address_is_asked_one_question_once() {
+        let mut walk = Walk::new(Limits::default());
+        let (asked, other) = (question("www.example.com"), question("ns.example.net"));
+        assert!(!walk.asked(address(1), &asked));
+        walk.charge(address(1), &asked, 4);
+        assert!(walk.asked(address(1), &asked));
+        assert!(!walk.asked(address(2), &asked));
+        assert!(!walk.asked(address(1), &other));
+        assert_eq!(
+            walk.spent().queries,
+            4,
+            "the charge is what the exchange sent"
+        );
+    }
+
+    /// A CNAME question is answered with the alias, so its answer charges nothing.
+    #[test]
+    fn an_alias_that_is_the_answer_charges_nothing() {
+        let alias = Record::new(
+            name("www.example.com"),
+            dns_proto::Class::IN,
+            dns_proto::Ttl::new(300).unwrap(),
+            dns_proto::RData::Cname(name("cdn.example.net")),
+        );
+        let records = [alias];
+        assert_eq!(aliases_in(&records, RecordType::A), 1);
+        assert_eq!(aliases_in(&records, RecordType::CNAME), 0);
+        assert_eq!(aliases_in(&records, RecordType::ANY), 0);
+    }
+
+    #[test]
+    fn the_alias_bound_counts_every_alias_followed() {
+        let mut walk = Walk::new(Limits::default());
+        assert_eq!(walk.follow(10), Ok(()));
+        assert_eq!(
+            walk.follow(2),
+            Ok(()),
+            "twelve is the bound, and it is allowed"
+        );
+        assert_eq!(walk.follow(1), Err(Bound::Aliases));
+    }
+
+    #[test]
+    fn the_refused_reply_that_reaches_the_bound_ends_the_walk() {
+        let mut walk = Walk::new(Limits {
+            refused: 2,
+            ..Limits::default()
+        });
+        assert_eq!(walk.refuse(), Ok(()));
+        assert_eq!(walk.refuse(), Err(Bound::Refused));
+    }
+
+    /// A name already being resolved is skipped rather than resolved again, and it is free to
+    /// resolve once its lookup ends.
+    #[test]
+    fn a_name_being_resolved_is_not_resolved_again() {
+        let mut walk = Walk::new(Limits::default());
+        assert_eq!(walk.begin_lookup(&name("ns.example.org")), Ok(true));
+        assert_eq!(walk.begin_lookup(&name("ns.example.org")), Ok(false));
+        walk.end_lookup(&name("ns.example.org"));
+        assert_eq!(walk.begin_lookup(&name("ns.example.org")), Ok(true));
+        assert_eq!(walk.spent().lookups, 2, "the skipped one cost nothing");
+    }
+
+    #[test]
+    fn the_lookup_bound_stops_the_ninth_lookup() {
+        let mut walk = Walk::new(Limits::default());
+        for index in 0..8 {
+            let server = name(&format!("ns{index}.example.org"));
+            assert_eq!(walk.begin_lookup(&server), Ok(true));
+            walk.end_lookup(&server);
+        }
+        assert_eq!(
+            walk.begin_lookup(&name("ns8.example.org")),
+            Err(Bound::Lookups)
+        );
+    }
+}

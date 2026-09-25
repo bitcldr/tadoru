@@ -119,7 +119,7 @@ impl Delegations {
     /// this boundary as well as in the reader.
     ///
     /// Answers whether the delegation is held afterwards. A delegation past one of the counts, or
-    /// past its share of a shard, is refused. One that was stored and then chosen by the eviction
+    /// past its share of a shard, is refused. So is one that nobody can use once it is merged. One that was stored and then chosen by the eviction
     /// it caused is not held either.
     pub fn insert(&self, delegation: Delegation, told_by: &Name<'_>, now: Instant) -> bool {
         if !within_counts(&delegation) || !told_by_its_zone(&delegation, told_by) {
@@ -156,6 +156,13 @@ impl Delegations {
             let up = at.parent()?.into_owned();
             at = up;
         }
+    }
+
+    /// Whether the store takes `delegation` on its counts, which the walk asks before it follows a
+    /// referral. A referral the store refuses is one the walk refuses as well, because following it
+    /// spends what the counts exist to bound.
+    pub(crate) fn admits(delegation: &Delegation) -> bool {
+        within_counts(delegation)
     }
 
     /// How many zones the store holds, live or not.
@@ -322,6 +329,15 @@ impl Shard {
                 merged
             }
             None => delegation,
+        };
+        // What nobody can use is not stored. A set that arrived dead by the clock is for the one
+        // resolution that read it, which is what a time to live of zero means (RFC 1035 section
+        // 3.2.1), and `absorb` leaves such a set out. Tested on the merge rather than on what
+        // arrived: a zone's own NS set usually carries no glue, and the glue the store already
+        // holds is what makes it usable. The first version tested what arrived and refused that
+        // upgrade. Found by review.
+        let Some(merged) = merged.live(now) else {
+            return false;
         };
         // Tested again after the merge. Two referrals inside the counts can merge into a delegation
         // past them, where the second names addresses the first did not.
@@ -1256,5 +1272,56 @@ mod tests {
             3,
             "eviction emptied the shard to pay for empty buckets"
         );
+    }
+
+    /// A zone's own NS set usually arrives with no glue. The glue the store holds is what makes it
+    /// usable, so the test runs on the merge and the upgrade is stored. Found by review.
+    #[test]
+    fn a_zones_own_set_with_no_glue_upgrades_what_the_store_holds() {
+        let now = Instant::now();
+        let store = store();
+        put(&store, inside("example.com", now), now);
+        let own = Delegation::new(
+            name("example.com"),
+            servers("example.com", &["ns1.example.com"], Source::Zone, now, HOUR),
+            Vec::new(),
+        )
+        .unwrap();
+
+        assert!(put(&store, own, now));
+
+        let held = store
+            .closest(&name("www.example.com"), RecordType::A, now)
+            .unwrap();
+        assert_eq!(held.servers().source(), Source::Zone);
+        assert_eq!(held.addresses().len(), 1, "the parent's glue stays");
+    }
+
+    /// A delegation that nobody can use once merged is not stored.
+    #[test]
+    fn a_delegation_nobody_can_use_is_not_stored() {
+        let now = Instant::now();
+        let store = store();
+        let dead = Delegation::new(
+            name("example.com"),
+            servers(
+                "example.com",
+                &["ns1.example.com"],
+                Source::Parent,
+                now,
+                Duration::ZERO,
+            ),
+            vec![addresses(
+                "ns1.example.com",
+                1,
+                Source::Additional,
+                now,
+                Duration::ZERO,
+            )],
+        )
+        .unwrap();
+
+        assert!(!put(&store, dead, now));
+        assert!(store.is_empty());
     }
 }
