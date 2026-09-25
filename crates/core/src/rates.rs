@@ -22,6 +22,9 @@ pub struct RateLimits {
     /// Resolutions running at once, per client address, which is the burst neither rate catches.
     /// Zero turns the limit off.
     resolutions_in_flight: u16,
+    /// TCP connections open at once, per client address. Five times as many can be accepted in
+    /// one minute. Zero turns both limits off.
+    connections: u16,
     /// The clients no limit applies to.
     bypass: Vec<IpNet>,
 }
@@ -39,6 +42,14 @@ impl RateLimits {
     /// than this server can hold.
     pub const DEFAULT_RESOLUTIONS_IN_FLIGHT: u16 = 10;
 
+    /// Connections open at once where nobody says otherwise. A TCP listener holds a thousand, so
+    /// fifty clients fill one rather than one client.
+    pub const DEFAULT_CONNECTIONS: u16 = 20;
+
+    /// How many times the cap on open connections can be accepted in a minute. Opening and closing
+    /// in a loop never reaches the open cap, and it costs an accept each time.
+    pub const ACCEPTED_FACTOR: u32 = 5;
+
     /// These query limits, with the default resolution limits, and `bypass` exempt from them.
     #[must_use]
     pub fn new(queries_per_minute: u32, bypass: Vec<IpNet>) -> Self {
@@ -46,6 +57,7 @@ impl RateLimits {
             queries_per_minute,
             resolutions_per_minute: Self::DEFAULT_RESOLUTIONS_PER_MINUTE,
             resolutions_in_flight: Self::DEFAULT_RESOLUTIONS_IN_FLIGHT,
+            connections: Self::DEFAULT_CONNECTIONS,
             bypass,
         }
     }
@@ -58,10 +70,19 @@ impl RateLimits {
         self
     }
 
+    /// The same, with this cap on open connections.
+    #[must_use]
+    pub fn with_connections(mut self, open: u16) -> Self {
+        self.connections = open;
+        self
+    }
+
     /// No limit for anybody, for a test that is not about limits.
     #[must_use]
     pub fn off() -> Self {
-        Self::new(0, Vec::new()).with_resolutions(0, 0)
+        Self::new(0, Vec::new())
+            .with_resolutions(0, 0)
+            .with_connections(0)
     }
 
     /// Queries of any kind in one minute, per client address, or `None` where the limit is off.
@@ -80,6 +101,20 @@ impl RateLimits {
     #[must_use]
     pub fn resolutions_in_flight(&self) -> Option<u16> {
         (self.resolutions_in_flight > 0).then_some(self.resolutions_in_flight)
+    }
+
+    /// TCP connections open at once, per client address, or `None` where the limit is off.
+    #[must_use]
+    pub fn connections_open(&self) -> Option<u16> {
+        (self.connections > 0).then_some(self.connections)
+    }
+
+    /// TCP connections accepted in one minute, per client address, or `None` where the limit is
+    /// off: five times the cap on open ones.
+    #[must_use]
+    pub fn connections_accepted(&self) -> Option<u32> {
+        self.connections_open()
+            .map(|open| u32::from(open).saturating_mul(Self::ACCEPTED_FACTOR))
     }
 
     /// Whether `client` is exempt from every limit.
@@ -112,10 +147,13 @@ mod tests {
         assert_eq!(off.queries_per_minute(), None);
         assert_eq!(off.resolutions_per_minute(), None);
         assert_eq!(off.resolutions_in_flight(), None);
+        assert_eq!(off.connections_open(), None);
         let on = RateLimits::default();
         assert_eq!(on.queries_per_minute(), Some(1000));
         assert_eq!(on.resolutions_per_minute(), Some(100));
         assert_eq!(on.resolutions_in_flight(), Some(10));
+        assert_eq!(on.connections_open(), Some(20));
+        assert_eq!(on.connections_accepted(), Some(100));
     }
 
     #[test]

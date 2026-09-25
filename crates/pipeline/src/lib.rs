@@ -997,6 +997,29 @@ impl DnsService {
         Some(limited_response(query, ctx, out))
     }
 
+    /// Admit one TCP connection from `client`, or refuse it, before anything on it is read
+    /// (`05-recursive-resolver/07-rate-limiting.md`).
+    ///
+    /// A client can spend this server's TCP slots rather than its queries: connections that send
+    /// nothing pass every query limit. So each address and each prefix has a cap on connections
+    /// open at once and on connections accepted in a minute. The transport holds the permit for
+    /// the life of the connection, and closes a connection this refuses. Every client is counted,
+    /// the ones outside the access list as well, because a connection holds a slot whatever its
+    /// queries are answered.
+    pub fn admit_connection(&self, client: std::net::IpAddr) -> Option<rate::Permit> {
+        let policy = self.policy.load();
+        match self
+            .rates
+            .open_connection(client, &policy.settings.rates, Instant::now())
+        {
+            Ok(permit) => Some(permit),
+            Err(over) => {
+                note_limited(over);
+                None
+            }
+        }
+    }
+
     /// Read the compiled blocklists from this pointer.
     ///
     /// The refresh task owns the other end of it. A server with no task, which is every test

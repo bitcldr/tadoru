@@ -72,6 +72,8 @@ pub enum Limit {
     Resolutions,
     /// Resolutions running at once.
     InFlight,
+    /// Connections open at once, or accepted in a minute.
+    Connections,
 }
 
 impl Limit {
@@ -81,6 +83,7 @@ impl Limit {
             Self::Queries => "queries",
             Self::Resolutions => "resolutions",
             Self::InFlight => "in_flight",
+            Self::Connections => "connections",
         }
     }
 
@@ -90,6 +93,7 @@ impl Limit {
             Self::Queries => 1,
             Self::Resolutions => 2,
             Self::InFlight => 4,
+            Self::Connections => 8,
         }
     }
 }
@@ -110,8 +114,10 @@ pub struct Over {
 enum Cost {
     /// A query, whatever answers it.
     Query,
-    /// A resolution: one query in the window, and one running until its guard drops.
+    /// A resolution: one in the window, and one running until its permit drops.
     Resolution,
+    /// A connection: one accepted in the window, and one open until its permit drops.
+    Connection,
 }
 
 /// The limits of one key, where `None` is a limit that is off.
@@ -120,6 +126,8 @@ struct Budget {
     queries: Option<u32>,
     resolutions: Option<u32>,
     in_flight: Option<u32>,
+    open: Option<u32>,
+    accepted: Option<u32>,
 }
 
 impl Budget {
@@ -129,6 +137,8 @@ impl Budget {
             queries: limits.queries_per_minute(),
             resolutions: limits.resolutions_per_minute(),
             in_flight: limits.resolutions_in_flight().map(u32::from),
+            open: limits.connections_open().map(u32::from),
+            accepted: limits.connections_accepted(),
         }
     }
 
@@ -142,6 +152,8 @@ impl Budget {
             queries: scale(self.queries),
             resolutions: scale(self.resolutions),
             in_flight: scale(self.in_flight),
+            open: scale(self.open),
+            accepted: scale(self.accepted),
         }
     }
 }
@@ -156,6 +168,10 @@ struct Spend {
     /// Resolutions running right now. Up and down rather than up alone, and a new window leaves
     /// it where it is.
     in_flight: u32,
+    /// Connections accepted in the window, so opening and closing in a loop costs the budget.
+    connections: u32,
+    /// Connections open right now, counted the way `in_flight` is.
+    open: u32,
     /// The start of the window.
     since: Instant,
     /// When the key last asked, which is what eviction reads.
@@ -172,6 +188,8 @@ impl Spend {
             queries: 0,
             resolutions: 0,
             in_flight: 0,
+            connections: 0,
+            open: 0,
             since: now,
             used: now,
             warned: 0,
@@ -184,6 +202,7 @@ impl Spend {
         if now.saturating_duration_since(self.since) >= WINDOW {
             self.queries = 0;
             self.resolutions = 0;
+            self.connections = 0;
             self.since = now;
             self.warned = 0;
         }
@@ -196,7 +215,7 @@ impl Spend {
         // A window starts at the first thing it counts. The shared bucket is made with the
         // table, and a first use in the table's 59th second otherwise got a whole second budget
         // one second later. Found by review.
-        if self.queries == 0 && self.resolutions == 0 && self.warned == 0 {
+        if self.queries == 0 && self.resolutions == 0 && self.connections == 0 && self.warned == 0 {
             self.since = now;
         }
         self.used = now;
@@ -207,6 +226,9 @@ impl Spend {
                 Some(Limit::Resolutions)
             }
             Cost::Resolution => over(self.in_flight, budget.in_flight).then_some(Limit::InFlight),
+            Cost::Connection => (over(self.open, budget.open)
+                || over(self.connections, budget.accepted))
+            .then_some(Limit::Connections),
         };
         if let Some(limit) = refused {
             let first = self.warned & limit.bit() == 0;
@@ -219,19 +241,31 @@ impl Spend {
                 self.resolutions = self.resolutions.saturating_add(1);
                 self.in_flight = self.in_flight.saturating_add(1);
             }
+            Cost::Connection => {
+                self.connections = self.connections.saturating_add(1);
+                self.open = self.open.saturating_add(1);
+            }
         }
         Ok(())
     }
 
-    /// One resolution of this key ended.
-    fn release(&mut self) {
-        self.in_flight = self.in_flight.saturating_sub(1);
+    /// One resolution or one connection of this key ended.
+    fn release(&mut self, cost: Cost) {
+        match cost {
+            Cost::Query => {}
+            Cost::Resolution => self.in_flight = self.in_flight.saturating_sub(1),
+            Cost::Connection => self.open = self.open.saturating_sub(1),
+        }
     }
 
-    /// One resolution of this key was charged and never started.
-    fn refund(&mut self) {
-        self.resolutions = self.resolutions.saturating_sub(1);
-        self.release();
+    /// One resolution or one connection of this key was charged and never started.
+    fn refund(&mut self, cost: Cost) {
+        match cost {
+            Cost::Query => {}
+            Cost::Resolution => self.resolutions = self.resolutions.saturating_sub(1),
+            Cost::Connection => self.connections = self.connections.saturating_sub(1),
+        }
+        self.release(cost);
     }
 
     /// Whether eviction may take this entry: nothing running, and its window ended or it is under
@@ -246,9 +280,11 @@ impl Spend {
             limit.is_none_or(|limit| count.saturating_mul(2) < limit)
         };
         self.in_flight == 0
+            && self.open == 0
             && (now.saturating_duration_since(self.since) >= WINDOW
                 || (under(self.queries, budget.queries)
-                    && under(self.resolutions, budget.resolutions)))
+                    && under(self.resolutions, budget.resolutions)
+                    && under(self.connections, budget.accepted)))
     }
 }
 
@@ -292,31 +328,35 @@ impl Default for RateTable {
     }
 }
 
-/// A resolution a client is running, which gives its place back when it drops.
+/// A resolution a client is running, or a connection it holds open, which gives its place back
+/// when it drops.
 ///
-/// Held by the task that resolves, so a leader whose client went away still counts until the
-/// resolution ends. That is the burst the in-flight limit bounds.
+/// Held by whoever does the work: the task that resolves, or the task that serves the
+/// connection. So a leader whose client went away still counts until the resolution ends, which
+/// is the burst the in-flight limit bounds.
 #[derive(Debug)]
-pub struct Resolving {
+pub struct Permit {
     table: Option<Arc<RateTable>>,
+    cost: Cost,
     held: Vec<(Key, Landed)>,
 }
 
-impl Resolving {
-    /// A resolution no limit counts.
-    fn free() -> Self {
+impl Permit {
+    /// A permit no limit counts.
+    fn free(cost: Cost) -> Self {
         Self {
             table: None,
+            cost,
             held: Vec::new(),
         }
     }
 }
 
-impl Drop for Resolving {
+impl Drop for Permit {
     fn drop(&mut self) {
         if let Some(table) = &self.table {
             for (key, landed) in &self.held {
-                table.release(*key, *landed);
+                table.release(*key, *landed, self.cost);
             }
         }
     }
@@ -366,22 +406,49 @@ impl RateTable {
 
     /// Start one resolution for `client`, or say which key and which limit refused it.
     ///
-    /// The count of the window goes up, and so does the count running, which the guard brings
-    /// back down when it drops. A prefix that refuses gives back what its address took of the
-    /// count running, so a refused query holds no slot.
+    /// The count of the window goes up, and so does the count running, which the permit brings
+    /// back down when it drops. A prefix that refuses takes back what its address was charged,
+    /// so a refused query holds nothing.
     pub fn start_resolution(
         self: &Arc<Self>,
         client: IpAddr,
         limits: &RateLimits,
         now: Instant,
-    ) -> Result<Resolving, Over> {
+    ) -> Result<Permit, Over> {
         let budget = Budget::of(limits);
-        if (budget.resolutions.is_none() && budget.in_flight.is_none()) || limits.bypasses(client) {
-            return Ok(Resolving::free());
+        let off = budget.resolutions.is_none() && budget.in_flight.is_none();
+        self.permit(client, limits, Cost::Resolution, off, now)
+    }
+
+    /// Admit one connection from `client`, or say which key refused it.
+    ///
+    /// The same shape as a resolution: the count of the window goes up, and so does the count
+    /// open, which the permit brings back down when the connection closes.
+    pub fn open_connection(
+        self: &Arc<Self>,
+        client: IpAddr,
+        limits: &RateLimits,
+        now: Instant,
+    ) -> Result<Permit, Over> {
+        let off = limits.connections_open().is_none();
+        self.permit(client, limits, Cost::Connection, off, now)
+    }
+
+    fn permit(
+        self: &Arc<Self>,
+        client: IpAddr,
+        limits: &RateLimits,
+        cost: Cost,
+        off: bool,
+        now: Instant,
+    ) -> Result<Permit, Over> {
+        if off || limits.bypasses(client) {
+            return Ok(Permit::free(cost));
         }
-        let held = self.charge_both(client, Cost::Resolution, budget, now)?;
-        Ok(Resolving {
+        let held = self.charge_both(client, cost, Budget::of(limits), now)?;
+        Ok(Permit {
             table: Some(Arc::clone(self)),
+            cost,
             held,
         })
     }
@@ -421,9 +488,7 @@ impl RateTable {
         match charged {
             Ok(landed) => held.push((prefix, landed)),
             Err((limit, first)) => {
-                if cost == Cost::Resolution {
-                    self.refund(address, landed);
-                }
+                self.refund(address, landed, cost);
                 return Err(Over {
                     limit,
                     scope: Scope::Prefix,
@@ -435,32 +500,32 @@ impl RateTable {
         Ok(held)
     }
 
-    /// Take back a resolution `key` was charged for and never started: the count of the window
-    /// and the count running both. A refused attempt otherwise spent the address's minute budget
-    /// for a resolution that never ran. Found by review.
-    fn refund(&self, key: Key, landed: Landed) {
+    /// Take back a resolution or a connection `key` was charged for and never started: the count
+    /// of the window and the count running both. A refused attempt otherwise spent the address's
+    /// minute budget for something that never ran. Found by review.
+    fn refund(&self, key: Key, landed: Landed, cost: Cost) {
         let mut keys = self.lock(key);
         match landed {
             Landed::Tracked => {
                 if let Some(spend) = keys.spends.get_mut(&key) {
-                    spend.refund();
+                    spend.refund(cost);
                 }
             }
-            Landed::Shared => keys.shared.refund(),
+            Landed::Shared => keys.shared.refund(cost),
             Landed::Skipped => {}
         }
     }
 
-    /// Give back one running resolution of `key`.
-    fn release(&self, key: Key, landed: Landed) {
+    /// Give back one running resolution or one open connection of `key`.
+    fn release(&self, key: Key, landed: Landed, cost: Cost) {
         let mut keys = self.lock(key);
         match landed {
             Landed::Tracked => {
                 if let Some(spend) = keys.spends.get_mut(&key) {
-                    spend.release();
+                    spend.release(cost);
                 }
             }
-            Landed::Shared => keys.shared.release(),
+            Landed::Shared => keys.shared.release(cost),
             Landed::Skipped => {}
         }
     }
@@ -712,6 +777,8 @@ mod tests {
             queries: Some(limit),
             resolutions: None,
             in_flight: None,
+            open: None,
+            accepted: None,
         }
     }
 
@@ -935,7 +1002,7 @@ mod tests {
         let now = Instant::now();
         let limits = resolving(100, 1);
         // Eight addresses fill the prefix's eight places.
-        let held: Vec<Resolving> = (1..=8)
+        let held: Vec<Permit> = (1..=8)
             .map(|host| {
                 table
                     .start_resolution(ip(&format!("192.0.2.{host}")), &limits, now)
@@ -964,7 +1031,7 @@ mod tests {
         let limits = resolving(1, 1);
         // Eight addresses fill the prefix's eight places. A new window then clears every rate,
         // and the places stay taken, so only the count running refuses the ninth.
-        let held: Vec<Resolving> = (1..=8)
+        let held: Vec<Permit> = (1..=8)
             .map(|host| {
                 table
                     .start_resolution(ip(&format!("192.0.2.{host}")), &limits, now)
@@ -1018,6 +1085,8 @@ mod tests {
             queries: None,
             resolutions: Some(100),
             in_flight: Some(10),
+            open: None,
+            accepted: None,
         };
         let mut spend = Spend::fresh(now, 0);
         spend.charge(Cost::Resolution, budget, now).unwrap();
@@ -1025,7 +1094,7 @@ mod tests {
             !spend.evictable(budget, now + WINDOW),
             "running, past its window"
         );
-        spend.release();
+        spend.release(Cost::Resolution);
         assert!(spend.evictable(budget, now + WINDOW));
     }
 
@@ -1088,6 +1157,49 @@ mod tests {
         held.hold(ip("198.51.100.1"), &asked, later);
         assert!(held.len() <= MOST_SUPPRESSED / 2 + 1, "half went at once");
         assert!(held.holds(busy, &asked, later), "the hold in use stayed");
+    }
+
+    fn connecting(open: u16) -> RateLimits {
+        RateLimits::off().with_connections(open)
+    }
+
+    /// A key past its cap of open connections has the next one refused, and a closed connection
+    /// gives its place back.
+    #[test]
+    fn open_connections_have_a_cap() {
+        let table = Arc::new(RateTable::default());
+        let now = Instant::now();
+        let limits = connecting(2);
+        let first = table
+            .open_connection(ip("192.0.2.1"), &limits, now)
+            .unwrap();
+        let _second = table
+            .open_connection(ip("192.0.2.1"), &limits, now)
+            .unwrap();
+        let over = table
+            .open_connection(ip("192.0.2.1"), &limits, now)
+            .unwrap_err();
+        assert_eq!(over.limit, Limit::Connections);
+        drop(first);
+        assert!(table.open_connection(ip("192.0.2.1"), &limits, now).is_ok());
+    }
+
+    /// Opening and closing in a loop spends the window's count of accepted connections, which is
+    /// five times the cap on open ones, so churn does not get round the cap.
+    #[test]
+    fn churn_spends_the_accepted_count() {
+        let table = Arc::new(RateTable::default());
+        let now = Instant::now();
+        let limits = connecting(2);
+        let accepted = (0..20)
+            .filter(|_| table.open_connection(ip("192.0.2.1"), &limits, now).is_ok())
+            .count();
+        assert_eq!(accepted, 10);
+        assert!(
+            table
+                .open_connection(ip("192.0.2.1"), &limits, now + WINDOW)
+                .is_ok()
+        );
     }
 
     /// An odd limit rounds half up, so one query of three leaves an entry evictable.

@@ -291,16 +291,15 @@ that says why.
 
 ### What was built
 
-The first slice was the table and the query limit, the second the two resolution limits, and
-the third the one-second suppression. The connection caps follow in their own slice, and their
-task stays open.
+Four slices built this file: the table and the query limit, the two resolution limits, the
+one-second suppression, and the connection caps. The measurement of the defaults is the last task.
 
 The table is `RateTable` in `pipeline/src/rate.rs`, and `DnsService` holds one, shared by every
 clone and kept across a reload. It is split into 16 shards by a hash seeded per table. Each shard holds
 its share of the bound and a shared bucket of its own. Every datagram takes a lock here, and one
 lock for the table let one client's flood queue every other client behind it. Review found it. The limits come from `ariadne_core::RateLimits`, which `config`
-builds from `server.toml` and the bypass list of `node.toml`. `Spend` holds the query count, the
-resolution count, the count running and the window. The connection counts come with their slice.
+builds from `server.toml` and the bypass list of `node.toml`. `Spend` holds the five counts and the
+window.
 
 The query count is charged at the top of `DnsService::handle`, before the bytes are parsed,
 rather than in each transport. That is the same point for every transport, and it keeps the
@@ -359,6 +358,16 @@ drops the least recently met half at once, rather than scanning for one entry pe
  `dns_rate_limited_total` counts a held-off query with
 `limit="suppressed"`.
 
+The connection caps charge `Cost::Connection` to the same two keys. `DnsService::admit_connection`
+answers a `Permit`, which the TCP accept loop takes before the listener's own budget and holds
+for the life of the connection. Before, so an accept a full listener refuses still counts against
+the client's minute, and `serve_stream` takes one as well. Review found both gaps. A refused
+connection is dropped before anything is read. The
+guard that gives a resolution back is the same `Permit`, so one type gives back either count.
+Unlike the query limits, the connection caps count clients outside the access list too. A
+connection costs a slot whatever its queries are answered, and a client outside the list can
+hold slots as easily as one inside it.
+
 The tests of the pipeline that are not about limits run with the limits off. They run with the
 access list open to every client for the same reason. The tests of the limits write the limits they mean.
 
@@ -367,9 +376,8 @@ Testing section names. A million took thirteen seconds in a debug build for the 
 
 ## Tasks
 
-- [ ] `Spend` with the five counts and the window, and the fixed one-minute window per key
-      starting at that key's first query. The query count, the resolution count, the count
-      running and the window landed. The two connection counts come with the connection cap.
+- [x] `Spend` with the five counts and the window, and the fixed one-minute window per key
+      starting at that key's first query. All five landed.
 - [x] Two keys per client: the address, and the prefix around it, which is a `/24` for IPv4 and
       a `/56` for IPv6. Both have to pass.
 - [x] The bounded table of 65536 entries. An entry over any limit is pinned until its window
@@ -393,21 +401,21 @@ Testing section names. A million took thirteen seconds in a debug build for the 
 - [x] The one-second suppression after a resolution that spent its budget, hit its deadline, or
       was refused for capacity. It is keyed by the client prefix, the name and the type, in a
       bounded table with the least recently used entry evicted.
-- [ ] A per-key cap of 20 connections open at once, with a connection past it closed rather than
-      read. A count of connections accepted in the window beside it, capped at five times that,
+- [x] A per-key cap of 20 connections open at once, eight times that for a prefix as every
+      limit is, with a connection past it closed rather than read. A count of connections accepted in the window beside it, capped at five times that,
       so churn costs the same budget. One setting sets both.
 - [x] `rate_bypass` in `node.toml`, 64 entries at most, parsed by `IpNet` like
       `allow_recursion`. It goes through `check::not_a_mapped_client` with every other list of
       client rules: an IPv4 entry written as an IPv6 one matches no client, so it reads like a
       rule and bypasses nobody. Review asked for this list by name.
-- [ ] `rate_queries_per_minute`, `rate_resolutions_per_minute`, `rate_resolutions_in_flight` and
+- [x] `rate_queries_per_minute`, `rate_resolutions_per_minute`, `rate_resolutions_in_flight` and
       `rate_connections` in `server.toml`, with zero turning one off, and rows in
       `manual/configuration.md`. `rate_queries_per_minute` landed, from 0 to 1000000, then
       `rate_resolutions_per_minute`, from 0 to 100000, and `rate_resolutions_in_flight`, from 0
-      to 1000. `rate_connections` comes with its limit.
-- [ ] Counters per limit, and one log line per key per window rather than one per query. The
+      to 1000. `rate_connections` last, from 0 to 1000.
+- [x] Counters per limit, and one log line per key per window rather than one per query. The
       query and resolution limits have both, with `limit` naming which one. The connection cap
-      adds its label to the same counter.
+      adds `limit="connections"` to the same counter.
 - [x] `manual/troubleshooting.md` gains the silent client, because there is no refusal to read
       over UDP.
 - [ ] Measure the four defaults with the load the `bench/` directory runs, which

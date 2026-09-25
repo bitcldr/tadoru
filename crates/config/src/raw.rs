@@ -120,6 +120,10 @@ pub struct Server {
     /// How many resolutions one client address can have running at once. 0 to 1000, and 10 by
     /// default. Zero turns the limit off.
     pub rate_resolutions_in_flight: Option<u32>,
+    /// How many TCP connections one client address can hold open at once. Five times as many
+    /// can be opened in a minute. A connection past either is closed before it is read. 0 to 1000,
+    /// and 20 by default. Zero turns both limits off.
+    pub rate_connections: Option<u32>,
     /// Whether the recursive mode asks a second name server where the first takes three times
     /// its own average to reply. On by default. The first reply that is of use wins. Off, every
     /// zone gets one query at a time.

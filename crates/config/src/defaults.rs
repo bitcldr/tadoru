@@ -271,6 +271,16 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # rate_resolutions_in_flight = 10
 
+#: How many TCP connections one client address can hold open at once. Five
+#: times as many can be opened in a minute, so opening and closing in a loop
+#: costs the same budget. A connection past either is closed before it is read.
+#: The subnet around the address is allowed eight times as many. Zero turns both
+#: limits off.
+#:
+#: Between 0 and 1000.
+
+# rate_connections = 20
+
 #: How much of a name the recursive mode tells each server on the way down.
 #: relaxed tells each server only the next label, and where a server denies a
 #: name in the middle of a chain, asks the whole name once at that zone. strict
@@ -1097,13 +1107,13 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 7);
-        // `root_hints` is not among the 26. Its default is the list built into the server, which
+        // `root_hints` is not among the 27. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            26
+            27
         );
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),
