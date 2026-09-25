@@ -631,7 +631,9 @@ than on what arrived. A zone's own NS set usually carries no glue, and the glue 
 is what makes it usable. Review found the first version refusing that upgrade.
 
 The walk sends to no address that is not a host somewhere on a network. Those are 0.0.0.0/8,
-loopback, link-local, multicast and the IPv4 broadcast address. The rule holds in both families,
+loopback, link-local, multicast and the IPv4 broadcast address. Each is in the registries of
+[RFC 6890](https://datatracker.ietf.org/doc/html/rfc6890). The rest of those registries is
+asked, and that includes the private and the documentation ranges. The rule holds in both families,
 and for an IPv4 address in its IPv6 form. Any zone can name any address for its server. A zone that names
 127.0.0.1 turns the walk on this server itself, or on a service on this machine. Link-local
 holds the metadata service of most clouds. Review found each of them.
@@ -900,7 +902,8 @@ apex, one for the NS set, and one per glue set that survives the rules.
 - [ ] The reach of a denial: AA required, and a stop at the next known cut or DNAME.
       RFC 8020 then denies no name a child zone answers. The reader holds the AA half, and
       `assemble_reaching` holds the stop, reading the store for cuts. Nothing calls it until
-      the `resolution` setting below wires the recursive mode into the pipeline.
+      the `resolution` setting below wires the recursive mode into the pipeline. That task
+      waits on the root hints of `02-root-priming.md`.
 - [x] `delegation.rs` with `Delegation`, `Source` and `Signer`. `Signer::Unknown` is the only value this phase produces, and the type holds room for the other two (ADR-009).
 - [x] `delegations.rs` with the bounded store, its byte budget and its per-entry counts.
       `closest` takes the question type, so a DS question starts at the parent.
@@ -927,7 +930,7 @@ apex, one for the NS set, and one per glue set that survives the rules.
       shared query count. A lookup that meets an alias drops that server (RFC 2181 section
       10.3), which is the half of that rule the reader cannot see.
 - [x] A name server address that a nested lookup found kept in the delegation store at the
-      `Answer` rank, checked against the zone that answered for it, so the next walk into that
+      `Answer` rank, checked against the zone that answered for it. The next walk into that
       zone asks the server without a lookup.
 - [x] The four ranks on every set in the store, and the rule that a lower rank never
       replaces a higher one. It holds for an NS set and for a name server's addresses. The
@@ -936,9 +939,13 @@ apex, one for the NS set, and one per glue set that survives the rules.
 - [ ] A failure cached only where the network caused it, for `failure_ttl` seconds, through
       the failure cache this build already has. A spent budget, a deadline and a capacity
       refusal are this server's own and are not cached (RFC 9520 section 3).
+      `IterationError::is_network` draws the line. The pipeline reads it with the
+      `resolution` setting below, which waits on the root hints of `02-root-priming.md`.
 - [x] A name inside a zone already known unresolvable answered from that failure rather
       than walked again, which is what stops one broken zone costing a query per name.
-- [ ] The `resolution` setting in `server.toml`, read into `Resolving` so the invalid state
+- [ ] (Needs the built-in root hints of `02-root-priming.md`. A recursive mode with no root
+      answers nothing, so it lands after them.) The `resolution` setting in `server.toml`.
+      It is read into `Resolving` so the invalid state
       does not exist downstream. `forward` is the default. A file that writes `recurse`
       beside a non-empty `forwarders` is refused. Its row goes in
       `manual/configuration.md`. The delegation store's byte budget becomes a setting in the
@@ -946,16 +953,19 @@ apex, one for the NS set, and one per glue set that survives the rules.
       today. The recursive mode reads the cache through `assemble_reaching`. It passes `failure_ttl`
       to `Iteration::with_failure`. And it puts the mode in the cache generation's key, so a
       forwarded NXDOMAIN is never reached through.
-- [ ] `forwards_anything` renamed, and the RA bit set in the recursive mode through it.
-- [ ] The crate description in `crates/resolver/Cargo.toml` rewritten, because the crate
+- [ ] `forwards_anything` renamed, and the RA bit set in the recursive mode through it. It
+      lands with the `resolution` setting.
+- [x] The crate description in `crates/resolver/Cargo.toml` rewritten, because the crate
       stops being only a forwarder.
 - [x] A fuzz target for `Step::read`, since it reads a message from a server nobody here
       controls. It is `step_read` in `crates/resolver/fuzz`, a cargo workspace of its own, and
       its seeds come from `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p resolver seeds`.
-- [ ] `docs/00-project/03-rfc-index.md` rows for every document this file implements, with
-      the status the code earns.
-- [ ] The root delegation comes from the store rather than from a constant here, because
-      `02-root-priming.md` owns the hints and the priming query. Tests seed it by hand.
+- [x] `docs/00-project/03-rfc-index.md` rows for every document this file implements, with
+      the status the code earns. RFC 8020 stays `planned` until the pipeline reads
+      `assemble_reaching`, because no client meets the reach before that.
+- [x] The root delegation comes from the store rather than from a constant here, because
+      `02-root-priming.md` owns the hints and the priming query. Tests seed it by hand, and a
+      store with no usable root answers `IterationError::NoRoot`.
 
 ## Testing
 
@@ -1078,6 +1088,8 @@ dig @127.0.0.1 -p 5300 example.com MX +noall +authority   # NODATA, with the SOA
   to carry.
 - [RFC 9520](https://datatracker.ietf.org/doc/html/rfc9520) section 3 - bounds, and
   remembering a failure.
+- [RFC 6890](https://datatracker.ietf.org/doc/html/rfc6890) - the special-purpose address
+  registries. The walk refuses the ranges in them that are not a host on a network.
 - [RFC 4035](https://datatracker.ietf.org/doc/html/rfc4035) section 3.1.4.1 - why a DS
   question goes to the parent.
 - `02-root-priming.md` - where the first server set comes from.

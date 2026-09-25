@@ -8,7 +8,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | RFC                                                                                                | Title                                                  | Phase      | Status  |
 | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ---------- | ------- |
 | [1034](https://datatracker.ietf.org/doc/html/rfc1034)                                              | Domain names - concepts and facilities                 | 01, 04, 05, 09 | partial |
-| [1035](https://datatracker.ietf.org/doc/html/rfc1035)                                              | Domain names - implementation and specification        | 01, 04     | partial |
+| [1035](https://datatracker.ietf.org/doc/html/rfc1035)                                              | Domain names - implementation and specification        | 01, 04, 05 | partial |
 | [1123](https://datatracker.ietf.org/doc/html/rfc1123)                                              | Requirements for Internet Hosts - Application          | 02         | planned |
 | [1183](https://datatracker.ietf.org/doc/html/rfc1183)                                              | New DNS RR Definitions                                 | 09         | planned |
 | [1886](https://datatracker.ietf.org/doc/html/rfc1886)                                              | DNS Extensions to support IPv6 (historic, see 3596)    | 01         | planned |
@@ -27,7 +27,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [3597](https://datatracker.ietf.org/doc/html/rfc3597)                                              | Handling of Unknown RR Types                           | 01, 04     | partial |
 | [4033](https://datatracker.ietf.org/doc/html/rfc4033)                                              | DNSSEC Introduction and Requirements                   | 07         | planned |
 | [4034](https://datatracker.ietf.org/doc/html/rfc4034)                                              | Resource Records for DNSSEC                            | 07         | planned |
-| [4035](https://datatracker.ietf.org/doc/html/rfc4035)                                              | Protocol Modifications for DNSSEC                      | 07         | planned |
+| [4035](https://datatracker.ietf.org/doc/html/rfc4035)                                              | Protocol Modifications for DNSSEC                      | 05, 07     | planned |
 | [4255](https://datatracker.ietf.org/doc/html/rfc4255)                                              | SSHFP record                                           | 09         | planned |
 | [4343](https://datatracker.ietf.org/doc/html/rfc4343)                                              | DNS Case Insensitivity Clarification                   | 01, 02     | partial |
 | [4509](https://datatracker.ietf.org/doc/html/rfc4509)                                              | SHA-256 in DS records                                  | 07         | planned |
@@ -118,5 +118,6 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | Spec                                                                          | Title                                               | Phase  | Status  |
 | ----------------------------------------------------------------------------- | --------------------------------------------------- | ------ | ------- |
 | [RFC 6724](https://datatracker.ietf.org/doc/html/rfc6724)                     | Default Address Selection for IPv6                  | 05     | planned |
+| [RFC 6890](https://datatracker.ietf.org/doc/html/rfc6890)                     | Special-Purpose IP Address Registries               | 05     | partial |
 | [PROXY protocol](https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt) | HAProxy PROXY protocol v1 and v2                    | 08     | planned |
 | [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)                     | ACME (Automatic Certificate Management Environment) | 08, 09 | planned |
