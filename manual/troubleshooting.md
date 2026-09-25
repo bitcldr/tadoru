@@ -455,7 +455,9 @@ the minute.
 
 The line carries the address or the subnet as `key`, and `scope` says which of the two
 reached its limit. `limit` says which limit it was: `queries`, `resolutions` or `in_flight`.
-The counter `dns_rate_limited_total` counts every dropped query, with the same two labels.
+The counter `dns_rate_limited_total` counts every dropped query, with the same two labels. It
+also counts, with `limit="suppressed"`, a SERVFAIL for a name whose lookup failed for this
+server's own reason less than a second before.
 
 If the client is a machine you trust, such as a monitoring box, add its address to
 `rate_bypass` in `node.toml`. If the machine has no reason to ask that much, look at what
