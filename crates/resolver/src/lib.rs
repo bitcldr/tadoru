@@ -21,6 +21,7 @@ pub mod walk;
 
 pub use assemble::{CachedAnswer, assemble, assemble_reaching};
 pub use cacheable::{Cacheable, cacheable};
+pub use case::CaseMarks;
 pub use client::{Exchange, UpstreamClient};
 pub use delegation::{Delegation, Known, Signer, Source};
 pub use delegations::Delegations;

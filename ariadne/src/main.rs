@@ -872,7 +872,11 @@ fn report_blocklists(
 }
 
 /// Turn the forwarder list and its policy into what the pipeline takes.
-fn build_forwarding(settings: &config::Server, node: &config::Node) -> Forwarding {
+fn build_forwarding(
+    settings: &config::Server,
+    node: &config::Node,
+    marks: &Arc<resolver::CaseMarks>,
+) -> Forwarding {
     // One upstream per address rather than one holding them all. They are
     // separate operators as far as this server knows.
     let upstreams: Vec<Upstream> = settings
@@ -889,10 +893,13 @@ fn build_forwarding(settings: &config::Server, node: &config::Node) -> Forwardin
     // The case of each query's name and the source ports it may use are both RFC 5452's
     // protection against a forged answer, and a forwarder copies the question back like any server
     // (`05-recursive-resolver/04-case-randomization.md`).
-    let client = UpstreamClient::new()
-        .with_timeout(settings.upstream_timeout())
-        .with_case_randomisation(settings.case_randomization())
-        .with_excluded_ports(node.exclude_ports());
+    let client = randomising(
+        UpstreamClient::new()
+            .with_timeout(settings.upstream_timeout())
+            .with_excluded_ports(node.exclude_ports()),
+        settings,
+        marks,
+    );
 
     Forwarding {
         upstreams,
@@ -915,10 +922,13 @@ fn build_recursion(
     if *settings.resolving() != config::Resolving::Recurse {
         return None;
     }
-    let client = UpstreamClient::new()
-        .with_timeout(settings.upstream_timeout())
-        .with_case_randomisation(settings.case_randomization())
-        .with_excluded_ports(node.exclude_ports());
+    let client = randomising(
+        UpstreamClient::new()
+            .with_timeout(settings.upstream_timeout())
+            .with_excluded_ports(node.exclude_ports()),
+        settings,
+        &walking.case_marks,
+    );
     let walk = resolver::Iteration::new(
         client,
         Arc::clone(&walking.delegations),
@@ -939,6 +949,19 @@ fn build_recursion(
     })
 }
 
+/// `client`, writing each name in a random case where `server.toml` says so, with the marks both
+/// modes share (`05-recursive-resolver/04-case-randomization.md`).
+fn randomising(
+    client: UpstreamClient,
+    settings: &config::Server,
+    marks: &Arc<resolver::CaseMarks>,
+) -> UpstreamClient {
+    match settings.case_randomization() {
+        true => client.with_case_marks(Arc::clone(marks)),
+        false => client,
+    }
+}
+
 /// The addresses priming asks: the file's, or the list built into the resolver.
 fn hints_of(settings: &config::Server) -> Vec<std::net::IpAddr> {
     settings.root_hints().map_or_else(
@@ -950,12 +973,15 @@ fn hints_of(settings: &config::Server) -> Vec<std::net::IpAddr> {
 /// What the recursive mode carries from one generation to the next.
 ///
 /// The store of zone cuts, for the hints and the budget it was built under, and the walk the last
-/// generation ran, whose priming state the next one keeps where nothing it depends on moved.
+/// generation ran, whose priming state the next one keeps where nothing it depends on moved. Also
+/// the servers known to rewrite the case, which the forwarding path reads as well. Each is about
+/// the network rather than about the configuration, so a reload keeps it.
 #[derive(Default)]
 struct Walking {
     delegations: Arc<resolver::Delegations>,
     hints: Vec<std::net::IpAddr>,
     previous: Option<resolver::Iteration>,
+    case_marks: Arc<resolver::CaseMarks>,
 }
 
 /// What each group blocks, from the two files of one generation.
@@ -1084,7 +1110,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // the whole query, so the second must outlast the first.
         deadline: settings.resolution_deadline() + ANSWER_ALLOWANCE,
         failure_ttl: Ttl::new(settings.failure_ttl()).unwrap_or(Ttl::ZERO),
-        forwarding: build_forwarding(settings, &snapshot.node),
+        forwarding: build_forwarding(settings, &snapshot.node, &walking.case_marks),
         recurse: build_recursion(settings, &snapshot.node, walking),
         // The suffixes that go somewhere of the operator's choosing, checked where the revision
         // was (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). The pipeline builds one
