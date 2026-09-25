@@ -17,6 +17,8 @@ use std::time::Instant;
 
 use dns_proto::{Name, RecordType};
 
+use ariadne_core::RecordSet;
+
 use crate::delegation::{Delegation, Source};
 
 /// How many entries an eviction looks at before choosing one. The answer cache uses the same
@@ -158,6 +160,37 @@ impl Delegations {
         }
     }
 
+    /// Remember that every server of the zone at `apex` failed, until `until`.
+    ///
+    /// RFC 9520 section 3.2 has a resolver remember a failure rather than repeat it. The answer
+    /// cache remembers the failed question, and this remembers the zone, so a second name in a
+    /// broken zone costs no query either. Without it, one zone whose servers are all down costs a
+    /// timeout per name a client asks about. A zone the store does not hold is not remembered,
+    /// because the walk reaches such a zone only through a referral it could not store.
+    ///
+    /// `servers` is the NS set the walk asked. The mark is made only where the store still holds
+    /// that set, so a walk that started before a new referral arrived cannot mark the servers the
+    /// new one names. Found by review.
+    pub fn fail(&self, apex: &Name<'_>, servers: &RecordSet, until: Instant) {
+        let tick = self.tick(until).max(1);
+        let apex = apex.clone().into_owned();
+        if let Some(held) = self.read(&apex).zones.get(&apex)
+            && held.delegation.servers().value().rdata() == servers.rdata()
+        {
+            held.failed.store(tick, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether every server of the zone at `apex` is known to fail at `now`.
+    pub fn failing(&self, apex: &Name<'_>, now: Instant) -> bool {
+        let tick = self.tick(now);
+        let apex = apex.clone().into_owned();
+        self.read(&apex)
+            .zones
+            .get(&apex)
+            .is_some_and(|held| held.failed.load(Ordering::Relaxed) > tick)
+    }
+
     /// Whether the store takes `delegation` on its counts, which the walk asks before it follows a
     /// referral. A referral the store refuses is one the walk refuses as well, because following it
     /// spends what the counts exist to bound.
@@ -287,6 +320,10 @@ struct Held {
     used: AtomicU64,
     /// How many times the walk used it, saturating. What eviction reads first.
     uses: AtomicU32,
+    /// Until when every server of the zone is known to fail, in the same milliseconds as `used`.
+    /// Zero where nothing failed. Atomic, because the walk records a failure without the write
+    /// lock.
+    failed: AtomicU64,
 }
 
 impl Shard {
@@ -354,6 +391,13 @@ impl Shard {
                 if held.delegation.live(now).is_none() {
                     held.uses.store(0, Ordering::Relaxed);
                 }
+                // A failure belongs to the servers that failed. A new NS set names servers nobody
+                // has asked, so the mark goes. The same set arriving again, after the old copy
+                // died, keeps it: those are the servers that were silent a moment ago. Found by
+                // review.
+                if held.delegation.servers().value().rdata() != merged.servers().value().rdata() {
+                    held.failed.store(0, Ordering::Relaxed);
+                }
                 self.bytes = self.bytes - held.bytes + bytes;
                 held.delegation = merged;
                 held.bytes = bytes;
@@ -371,6 +415,7 @@ impl Shard {
                         bytes,
                         used: AtomicU64::new(tick),
                         uses: AtomicU32::new(0),
+                        failed: AtomicU64::new(0),
                     },
                 );
                 self.bytes += bytes;
@@ -1323,5 +1368,66 @@ mod tests {
 
         assert!(!put(&store, dead, now));
         assert!(store.is_empty());
+    }
+
+    /// A failed zone stays failed until the moment given, and only the zone named.
+    #[test]
+    fn a_failed_zone_is_remembered_until_its_time() {
+        let now = Instant::now();
+        let store = store();
+        put(&store, inside("example.com", now), now);
+        put(&store, inside("example.net", now), now);
+
+        let asked = inside("example.com", now).servers().value().clone();
+        store.fail(&name("example.com"), &asked, now + Duration::from_secs(60));
+
+        assert!(store.failing(&name("example.com"), now));
+        assert!(!store.failing(&name("example.com"), now + Duration::from_secs(61)));
+        assert!(!store.failing(&name("example.net"), now));
+        store.fail(&name("example.org"), &asked, now + Duration::from_secs(60));
+        assert!(!store.failing(&name("example.org"), now), "a zone not held");
+    }
+
+    /// The mark belongs to the servers that failed. A walk that asked an older NS set does not
+    /// mark a newer one, and a new set clears the mark. Found by review.
+    #[test]
+    fn a_failure_belongs_to_the_servers_that_failed() {
+        let now = Instant::now();
+        let store = store();
+        put(&store, inside("example.com", now), now);
+        let old = inside("example.com", now).servers().value().clone();
+        let other = Delegation::new(
+            name("example.com"),
+            servers(
+                "example.com",
+                &["ns2.example.com"],
+                Source::Parent,
+                now,
+                HOUR,
+            ),
+            vec![addresses(
+                "ns2.example.com",
+                1,
+                Source::Additional,
+                now,
+                HOUR,
+            )],
+        )
+        .unwrap();
+        let newer = other.servers().value().clone();
+
+        store.fail(&name("example.com"), &newer, now + HOUR);
+        assert!(
+            !store.failing(&name("example.com"), now),
+            "another set was asked"
+        );
+
+        store.fail(&name("example.com"), &old, now + HOUR);
+        assert!(store.failing(&name("example.com"), now));
+        put(&store, other, now);
+        assert!(
+            !store.failing(&name("example.com"), now),
+            "new servers, no mark"
+        );
     }
 }
