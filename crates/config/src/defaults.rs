@@ -222,6 +222,15 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # case_randomization = true
 
+#: How long a name server is left alone after it answered for a zone as though
+#: it did not hold it, which is called a lame server. It is left alone for that
+#: zone only, and where every server of a zone is lame, the zone is asked
+#: anyway.
+#:
+#: Between 30 and 1440 minutes. RFC 4697 recommends at least 30.
+
+# lame_interval_minutes = 30
+
 #: How much of a name the recursive mode tells each server on the way down.
 #: relaxed tells each server only the next label, and where a server denies a
 #: name in the middle of a chain, asks the whole name once at that zone. strict
@@ -1048,13 +1057,13 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 6);
-        // `root_hints` is not among the 21. Its default is the list built into the server, which
+        // `root_hints` is not among the 22. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            21
+            22
         );
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),

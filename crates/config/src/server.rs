@@ -38,6 +38,7 @@ pub struct Server {
     root_hints: Option<Vec<IpAddr>>,
     minimization: Minimization,
     case_randomization: bool,
+    lame_interval: Duration,
     delegation_bytes: usize,
     resolution_deadline: Duration,
     upstream_timeout: Duration,
@@ -99,6 +100,12 @@ impl Server {
     /// Whether each outgoing query writes its name in a random case (draft-vixie-dnsext-dns0x20).
     pub fn case_randomization(&self) -> bool {
         self.case_randomization
+    }
+
+    /// How long the recursive mode leaves a lame name server alone for the zone it failed
+    /// (RFC 4697 section 2.2.1).
+    pub fn lame_interval(&self) -> Duration {
+        self.lame_interval
     }
 
     /// How much of a name the recursive mode tells each server.
@@ -233,6 +240,10 @@ impl Server {
     const MAXIMUM_TTL: (u32, u32) = (60, 604_800);
     /// RFC 9520 section 3.2 allows one second to five minutes.
     const FAILURE_TTL: (u32, u32) = (1, 300);
+    /// Minutes. RFC 4697 section 2.2.1 recommends at least thirty, so a value below it is refused
+    /// rather than raised. A day at the top, because a lame server that was fixed is otherwise
+    /// left alone long after it answers.
+    const LAME_INTERVAL: (u32, u32) = (30, 1440);
 
     /// How many names `rebind_allow` may hold.
     ///
@@ -350,6 +361,11 @@ impl Server {
             "failure_ttl",
             Self::FAILURE_TTL.0 as u64,
             Self::FAILURE_TTL.1 as u64,
+        ),
+        (
+            "lame_interval_minutes",
+            Self::LAME_INTERVAL.0 as u64,
+            Self::LAME_INTERVAL.1 as u64,
         ),
     ];
 
@@ -537,6 +553,20 @@ impl Server {
         let failure_ttl = match raw.failure_ttl {
             None => defaults.failure_ttl,
             Some(ttl) => check::in_range(file, "failure_ttl", ttl, Self::FAILURE_TTL, " seconds")?,
+        };
+
+        let lame_interval = match raw.lame_interval_minutes {
+            None => defaults.lame_interval,
+            Some(minutes) => {
+                let minutes = check::in_range(
+                    file,
+                    "lame_interval_minutes",
+                    minutes,
+                    Self::LAME_INTERVAL,
+                    " minutes",
+                )?;
+                Duration::from_secs(u64::from(minutes) * 60)
+            }
         };
 
         // A name rather than an address, because it is read against the name a client asked for.
@@ -785,6 +815,7 @@ impl Server {
             case_randomization: raw
                 .case_randomization
                 .unwrap_or(defaults.case_randomization),
+            lame_interval,
             delegation_bytes,
             resolution_deadline: Duration::from_millis(deadline_ms),
             upstream_timeout: Duration::from_millis(timeout_ms),
@@ -1127,6 +1158,7 @@ impl Default for Server {
             root_hints: None,
             minimization: Minimization::Relaxed,
             case_randomization: true,
+            lame_interval: Duration::from_secs(30 * 60),
             delegation_bytes: 8 * 1024 * 1024,
             resolution_deadline: Duration::from_millis(3000),
             upstream_timeout: Duration::from_millis(2000),
@@ -1229,6 +1261,9 @@ impl From<&Server> for raw::Server {
                 .as_ref()
                 .map(|hints| hints.iter().map(ToString::to_string).collect()),
             case_randomization: Some(server.case_randomization),
+            lame_interval_minutes: Some(
+                u32::try_from(server.lame_interval.as_secs() / 60).unwrap_or(u32::MAX),
+            ),
             qname_minimization: Some(String::from(server.minimization.as_str())),
             delegation_bytes: Some(server.delegation_bytes as u64),
             resolution_deadline_ms: Some(as_millis(server.resolution_deadline)),
@@ -1733,6 +1768,8 @@ mod tests {
             case("maximum_ttl", "604800", Some("604801"), ""),
             case("failure_ttl", "1", Some("0"), ""),
             case("failure_ttl", "300", Some("301"), ""),
+            case("lame_interval_minutes", "30", Some("29"), ""),
+            case("lame_interval_minutes", "1440", Some("1441"), ""),
             case("cache_bytes", "32768", Some("32767"), ""),
         ];
 
