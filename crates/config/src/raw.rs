@@ -101,6 +101,11 @@ pub struct Server {
     /// guess. On by default. A server that rewrites the case is found and asked in plain case
     /// for an hour. Turn it off to rule it out while debugging a middlebox.
     pub case_randomization: Option<bool>,
+    /// How long the recursive mode leaves a name server alone after it answered for a zone as
+    /// though it did not hold it, in minutes. 30 to 1440, and 30 by default, which is the least
+    /// RFC 4697 section 2.2.1 recommends. The server is left alone for that zone only. Where every
+    /// server of a zone is marked, the zone is asked anyway.
+    pub lame_interval_minutes: Option<u32>,
     /// How much of a name the recursive mode tells each server on the way down (RFC 9156).
     /// `relaxed` tells each one only the next label, and where a server denies a name in the
     /// middle of a chain, asks the whole name once at that zone. `strict` never sends the whole
