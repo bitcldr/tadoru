@@ -169,16 +169,18 @@ A reply in another case counts against the bound on refused replies, in the walk
 priming. Without that, a zone of servers that all rewrite the case spent the whole query budget.
 Review found it.
 
-The marks live on the client as `CaseMarks`, shared by every clone, so the walk and the
-forwarding path read one table. `05-ns-selection.md` owns the per-address table this belongs in.
-When that table lands, the marks move there. A mismatch over UDP earns a strike only where the
+The marks live in `CaseMarks`, one table for the server. The server builds it once, hands it to
+the forwarding client and to the walk's, and keeps it across a reload. The first version built a
+table per client and per revision, so the two modes had two tables and a reload forgot both.
+The plan was to move the marks into the per-address table of `05-ns-selection.md`. They stayed
+apart, because the client reads them in both modes and only the walk keeps that table. A
+mismatch over UDP earns a strike only where the
 TCP query that follows it fails. A clean reply over TCP says the datagram was somebody else's,
 so it earns nothing. The first version struck every UDP mismatch, and review found that this let
 an attacker mark a server with three injected datagrams. The strike is one per exchange with one
 address, and the walk asks one address one question once. A flood of mismatching datagrams
 inside one exchange earns one strike, because the first one ends it. The table holds 4096
-addresses at most, and each revision builds a new client, so a reload forgets the marks. That
-costs one extra query against a server that rewrites the case.
+addresses at most.
 
 `read_reply` in `case.rs` is the three-step read, for both transports. It parses the whole
 message before it reports a mismatch, so only a reply that parses counts as one. A datagram that
@@ -338,18 +340,19 @@ that sequence rather than for the resolution, so a fresh sequence asks it again.
 
 The mark says this server does not copy the case, and its queries go out unrandomised while
 it lasts. A mismatch over TCP marks it at once, because that mismatch is proof. A mismatch
-over UDP alone earns a strike, and three strikes inside an hour mark it as well, which covers
-a server that refuses TCP.
+over UDP earns a strike where the TCP query after it fails. Three strikes inside an hour mark it
+as well, which covers a server that refuses TCP. A clean reply over TCP earns nothing.
 
 A strike has an identity, or the count means nothing. It is one strike per resolution per
 name-server address, whatever the transport was and however many datagrams arrived. An
 attacker who floods one resolution with mismatching datagrams earns one strike rather than a
 hundred.
 
-The mark expires in an hour. It lives in the table of what this server learned about each
-address, which `05-ns-selection.md` defines and owns. Not on the delegation. A delegation holds address record
-sets that expire and get replaced whole, and that throws the mark away with them. In the forwarding mode the mark lives on that upstream's health record instead. That record
-is where this crate already keeps what it learned about an upstream.
+The mark expires in an hour. It lives in `CaseMarks`, one table keyed by address for both
+modes, and not on the delegation. A delegation holds address record sets that expire and get
+replaced whole, and that throws the mark away with them. The plan put the mark in the table of
+`05-ns-selection.md`, and in the forwarding mode on the upstream's health record. "What was
+built" says why it stayed apart.
 
 The strike count needs a window as well as a number, so the table holds both, and
 `05-ns-selection.md` gives the fields.
@@ -483,8 +486,9 @@ signed.
 - [x] The mark for a server that does not copy the case. A mismatch over TCP marks it at
       once, because that is proof. A mismatch over UDP earns one strike per resolution per
       address, and three strikes inside an hour mark it as well. The mark expires in an hour.
-      It lives in `CaseMarks` on the client, one table for both modes. Once the per-address
-      table of `05-ns-selection.md` exists, it takes the marks over.
+      It lives in `CaseMarks`, one table for both modes that a reload keeps. It stays apart
+      from the per-address table of `05-ns-selection.md`, because the client reads it in both
+      modes and only the walk keeps that table.
 - [x] `case_randomization` in `server.toml`, on by default, with its row in
       `manual/configuration.md`.
 - [x] `exclude_ports` in `node.toml`. Where the list is not empty, the port is picked at

@@ -7,10 +7,9 @@ milliseconds and another in 300. One is on a network that drops our packets. One
 delegated for the zone and answers as though it never heard of it. This file decides which
 one the walk asks, in what order, and how many at once.
 
-It also owns the record of what the walk learned about each server. Feature 04 started that
-record with a mark for a server that rewrites the case, and this file gives it the rest: how
-fast each address answers, which ones failed, and which ones are delegated for a zone they do
-not serve.
+It also owns the record of what the walk learned about each server: how fast each address
+answers, which ones failed, and which ones are delegated for a zone they do not serve. The mark
+for a server that rewrites the case, which feature 04 made, stays in a table of its own.
 
 The rules come from [RFC 4697](https://datatracker.ietf.org/doc/html/rfc4697), which is a
 list of the ways resolvers behave badly and what to do instead.
@@ -152,13 +151,6 @@ struct Reached {
     /// Timeouts in a row, and when the last one was. A reply of any kind clears
     /// the count.
     quiet: (u16, Instant),
-    /// How many resolutions saw this address rewrite the case of a query, and
-    /// when the window started. `04-case-randomization.md` needs a count and a
-    /// window rather than one instant.
-    case_strikes: (u8, Instant),
-    /// Set where a mismatch over TCP proved the rewrite. Until this passes, the
-    /// queries to this address go out unrandomised.
-    rewrites_case_until: Option<Instant>,
 }
 
 /// A server that answered for a zone as though it did not hold it.
@@ -342,7 +334,9 @@ the person who can fix it.
 
 ### What was built
 
-The table is `ServerHealth` in `selection.rs`, and `Iteration` holds it. It keeps the smoothed
+The table is `ServerHealth` in `selection.rs`, and `Iteration` holds it. The marks of
+`04-case-randomization.md` stayed in `CaseMarks`, because the client reads them in both modes.
+The server shares one `CaseMarks` between the two modes and keeps it across a reload. It keeps the smoothed
 time of each address, by the arithmetic of `UpstreamHealth`: the same `blend`, and the same 90
 in a hundred. It holds 16384 addresses at most. A full table drops every address with no sample
 for an hour, and where none is that old, the older half. Review found the first version taking
@@ -466,12 +460,13 @@ So RFC 4697 is `partial` in the index. The choice of section 2.11.1 and the lame
 
 ## Tasks
 
-- [ ] The health table: keyed by address, bounded, holding the smoothed time, the timeouts in a
-      row with their timestamp, and the two fields `04-case-randomization.md` needs, which are a
-      strike count with a window and the mark with its expiry. One more field belongs to
-      `08-ecs.md`: whether that address answered a query with an EDNS Client Subnet option, with
-      its own expiry of a day. The table, its bound, the smoothed time and the timeouts in a
-      row landed. The case fields come with `CaseMarks`, and the ECS field with `08-ecs.md`.
+- [x] The health table: keyed by address, bounded, holding the smoothed time and the timeouts
+      in a row with their timestamp. The two fields `04-case-randomization.md` needs stay in
+      `CaseMarks`, a table of their own. The client reads them in both modes, and only the walk
+      keeps this table. So the server builds one `CaseMarks`, shares it between the forwarding
+      client and the walk's, and keeps it across a reload.
+- [ ] The field `08-ecs.md` adds to the health table: whether that address answered a query with
+      an EDNS Client Subnet option, with its own expiry of a day (needs `08-ecs.md`).
 - [x] The smoothing and the weighted choice taken from `UpstreamHealth`, with the same
       constants and the reasoning cited rather than repeated. The counter that decides the share
       lives on the delegation, so one busy zone cannot spend a quiet zone's explore turns.
@@ -587,7 +582,7 @@ So RFC 4697 is `partial` in the index. The choice of section 2.11.1 and the lame
 - `01-iterative-resolution.md` - the walk, the budget, the reader's `Useless` reason, and the
   delegation store this file writes into.
 - `02-root-priming.md` - the root's delegation, which outlives every other one.
-- `04-case-randomization.md` - the first field of the per-server record, and the mark this
-  file now owns.
+- `04-case-randomization.md` - the mark for a server that rewrites the case, which stayed in a
+  table of its own.
 - `02-forwarder-and-cache/05-latency-based-selection.md` - the smoothing and the 90 in a
   hundred, with the reasoning this file reuses rather than repeats.
