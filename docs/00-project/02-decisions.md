@@ -1188,3 +1188,97 @@ Decided 2026-09-23, from a reading of the whole repository against its own decis
     is the rule this entry exists to restate rather than to weaken.
   - The two crates keep the comment in `Cargo.toml` that says what each is for, because a reader
     meets the manifest before the decisions.
+
+## ADR-038: Serve-stale is on by default, and a failure entry is its recheck timer
+
+Decided 2026-09-26, with the design of `06-advanced-cache/01-serve-stale.md`.
+
+- **Context:** RFC 8767 lets a resolver answer from an expired entry where every upstream fails.
+  It is the standards-track update to what a time to live means, and the reference server ships it on. The
+  cache already holds an expired entry until it is pushed out, so the data is there. The setting
+  `minimum_ttl` defaults to zero, because holding an answer longer than its owner asked is the
+  resolver overruling the zone. Serve-stale overrules the zone only where the zone cannot answer,
+  so it is not that kind of deviation. RFC 8767 section 5 also asks for a failure recheck timer. That is a
+  time after a failed refresh in which stale data answers at once, with no new attempt.
+- **Decision:**
+  1. Serve-stale is on by default, with a stale window of three days. `stale_ttl = 0` turns it off.
+  2. A failed refresh with stale data behind it writes a failure entry that lives
+     `stale_reset_ttl`, 30 seconds by default. That entry is the recheck timer. It is shared by
+     every client that asks the name.
+    3. A costly failure, the kind phase 05 does not cache, is one of two kinds. `Cost::Question` is
+     a walk that spent a budget or its deadline on this question. `Cost::Machine` is this server's
+     own limit: a socket budget spent, or a forward whose deadline passed before any attempt. With
+     stale data behind it, only the question kind writes the shared entry. The machine kind stays
+     scoped to the client's prefix. An ordinary network failure keeps its own rule. So does a query
+     refused before any resolution starts, such as one past a rate limit or the cap.
+- **Consequences:**
+  - A walk failure that phase 05 did not cache becomes a shared entry of 30 seconds where stale
+    data is behind it. A name that recovers answers fresh up to 30 seconds late.
+  - A failure of this server's own never makes every client wait out a timer.
+  - A failure entry stops overwriting the expired answer under the same type, which destroyed the
+    stale data before. It moves to a list of its own on the name.
+
+## ADR-039: Background resolution spends at most the first half of any budget
+
+Decided 2026-09-26, with the design of `06-advanced-cache/02-prefetch.md`.
+
+- **Context:** A prefetch refreshes an entry before it expires, and nobody waits on its answer.
+  Phase 05 bounds resolutions three ways: the per-client limits of `07-rate-limiting.md`, and the
+  global cap `max_concurrent_resolutions` of `09-outbound-network.md`. A refresh that takes the
+  last place under any of them refuses a query that a client waits on. It does that to save a query
+  that no client has sent yet.
+- **Decision:** background work starts only where the budget it charges is under half of its size.
+  The rule covers three budgets. A hit prefetch charges the per-client resolution limits of the client
+  whose hit found the entry. Auto-prefetch has a budget of its own. And every prefetch counts
+  against `max_concurrent_resolutions`. Past
+  the half, a prefetch is skipped rather than queued, and the entry expires as it did before prefetch.
+- **Consequences:**
+  - A refresh that nobody waits on never refuses a query that somebody waits on.
+  - Under load, prefetch stops first. A client then sees the latency of an ordinary miss, which is
+    the behavior before prefetch existed.
+  - A later kind of background resolution follows the same rule, or needs an ADR of its own.
+
+## ADR-040: A cache snapshot is keyed by the configuration that decides an answer (extends ADR-004)
+
+Decided 2026-09-26, with the design of `06-advanced-cache/03-persistent-cache.md`.
+
+- **Context:** ADR-004 keys the cache by a generation number. The number moves where a setting that
+  decides an answer changes, and it starts again at one on every start. A snapshot written by one
+  process and read by the next cannot compare generation numbers, because two processes count
+  separately. Loading a snapshot under a configuration that answers differently serves answers the
+  running configuration does not give.
+- **Decision:** the snapshot carries `AnswerIdentity`: the canonical bytes of every setting that
+  `Policy::cache_generation_after` compares. A load compares them byte for byte, not as a hash, and
+  refuses the file where they differ. `AnswerIdentity::of` destructures `Settings` with no `..`, so
+  a new setting fails to compile until somebody decides whether it decides an answer.
+- **Consequences:**
+  - A change to a setting that moves the generation also makes the next start cold. That is the same
+    cost the change has on a running server.
+    - `cache_generation_after` is rewritten on top of the identity, so the two read the same settings.
+    The compile error is what keeps a new setting from slipping past both. One test per field of
+    `AnswerIdentity` holds that each one refuses a file, and every existing test of
+    `cache_generation_after` still passes.
+  - The load is stricter than the live rule in one place, on purpose. Turning the rebinding check
+    off moves no generation on a running server. But a server with the check on refuses a file
+    written with it off, and the reverse as well. The reverse costs one cold start after a rare
+    edit, which is cheaper than a rule about which direction is safe.
+
+## ADR-041: The kernel's word on the socket also proves an operator for the cache routes (extends ADR-025)
+
+Decided 2026-09-26, with the design of `06-advanced-cache/04-cache-api.md`.
+
+- **Context:** ADR-025 admits the kernel's peer credential on the socket for named routes only, and
+  ADR-031 and ADR-032 each extended it by name. `GET /api/cache` and `POST /api/cache/flush` are new
+  routes. An operator with a shell on the machine can already do what they do. They can stop the
+  server and delete the snapshot, which holds nothing of value. They can read `telemetry.sqlite`,
+  which holds the same names. A credential requirement there makes an operator create an account to flush a name.
+- **Decision:** the peer credential proves a caller for `GET /api/cache` and
+  `POST /api/cache/flush`, and for no other route this phase adds. A browse needs `viewer`, and a
+  flush needs `operator`. The rest of ADR-025 applies unchanged.
+- **Consequences:**
+  - A flush is not a configuration command (ADR-005). It changes no file an operator wrote, nothing
+    replays or replicates it, and it is safe to repeat. The handler writes nothing: it asks the query
+    path over a channel, as the refresh routes of ADR-031 do.
+  - A flush acts on one node. Phase 12 owns reaching the others.
+  - When a TCP listener arrives with TLS (ADR-018), this does not travel with it, for ADR-025's
+    reason.

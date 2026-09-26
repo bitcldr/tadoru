@@ -804,3 +804,5 @@ dig @127.0.0.1 -p 5300 example.com A        # a fresh TTL, and the upstream sees
 - `05-recursive-resolver/08-ecs.md`: the scoped store, and the open task this file closes.
 - `05-recursive-resolver/09-outbound-network.md`: the resolution cap a prefetch spends half of.
 - ADR-004 in `00-project/02-decisions.md`: why no prefetch setting moves the generation.
+- ADR-039 in `00-project/02-decisions.md`: background resolution spends at most the first half of
+  any budget.

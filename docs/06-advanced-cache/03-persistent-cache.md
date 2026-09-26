@@ -381,20 +381,25 @@ switch:
 - **No client network is written.** The ECS store stays in memory. A tailored answer names the
   network it was tailored for, and a network of one house is that house.
 - **No backup carries it.** The storage layout already excludes it.
-- **Its mode is the state root's**, a directory at 0750 and a file owned by the service account. The
-  query log (`telemetry.sqlite`) holds the same names with more beside them, and it is not marked
-  secret. Two files with one kind of content get one mode.
+- **Its mode is 0600**, owned by the service account, in a state root at 0750. The query log
+  (`telemetry.sqlite`) holds the same names with more beside them, so it gets 0600 as well. Two
+  files with one kind of content get one mode. Neither is marked secret in the storage layout,
+  because neither holds a credential. But a member of the service's group has no reason to read
+  which names the house asked. The maintainer decided this on 2026-09-26, and it tightens the
+  query log that phase 04 built.
 
 ### The setting
 
 ```toml
-# server.toml
+# node.toml
 # cache_snapshot_minutes = 15
 ```
 
 Zero to 1440, and 15 by default. Zero turns the feature off: no file is written, none is loaded,
-and the existing one is deleted. It is in `server.toml` beside `cache_bytes`, because it is cache
-policy.
+and the existing one is deleted. It is in `node.toml`, because what it trades is a property of one
+machine. A node on an SD card wants a longer interval than a node on a disk. A cluster keeps one
+`server.toml` for all of its nodes. The storage layout already calls the snapshot node state. The
+maintainer decided this on 2026-09-26. The first draft put it beside `cache_bytes` in `server.toml`.
 
 Fifteen minutes is a trade. A crash loses at most that much. The file is about the size of the
 cache, and a homelab cache holds a few mebibytes. So the default writes some hundreds of mebibytes a
@@ -488,7 +493,10 @@ ownership table gains a row: `cache/snapshot.bin`, written by the snapshot task 
 - [ ] The moment `store_names` last came on, and the encoder skipping what arrived before it.
 - [ ] The load after the first commit, on a blocking thread, with the size refused before the read.
 - [ ] `cache_snapshot_minutes` in `crates/config/src/raw.rs` and in the commented default
-      `server.toml`, 0 to 1440, 15 by default.
+      `node.toml`, 0 to 1440, 15 by default.
+- [ ] The snapshot file written at mode 0600.
+- [ ] `telemetry.sqlite` and its journal files created at mode 0600, and an existing file moved to
+      it at start. A change to the query log of phase 04, decided with this file.
 - [ ] The five metrics in `cache::telemetry`.
 - [ ] The stale rules of the restore (waits on `StaleLimits` from `01-serve-stale.md`).
 - [ ] The deletion after a flush, and the restore stopping on `ariadne_core::Flushes` (needs the
@@ -509,8 +517,8 @@ ownership table gains a row: `cache/snapshot.bin`, written by the snapshot task 
 - [ ] `manual/troubleshooting.md`: each refusal in "What a load refuses", with its log line, and the
       clock case.
 - [ ] `docs/00-project/05-storage-layout.md`: the new row and the write ownership row.
-- [ ] `docs/00-project/02-decisions.md`: the ADR for the configuration identity, once the
-      maintainer accepts it.
+- [x] `docs/00-project/02-decisions.md`: the ADR for the configuration identity, which is
+      ADR-040.
 - [ ] `docs/99-reference/glossary.md`: "cache snapshot", apart from the configuration snapshot that
       `arc_swap` publishes. The two share a word and nothing else.
 - [ ] The time to write a full cache of `Cache::DEFAULT_BYTES`, and the longest hold of one shard
@@ -635,3 +643,5 @@ the first check. The target holds the decoder to four things:
 - `01-wire-format-and-transports/08-fuzzing.md` - the fuzz targets, and how seeds of a binary
   format are made.
 - `05-recursive-resolver/08-ecs.md` - the ECS store this file leaves out.
+- ADR-040 in `00-project/02-decisions.md`: a snapshot keyed by the configuration that decides an
+  answer.
