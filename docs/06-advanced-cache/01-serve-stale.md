@@ -611,11 +611,14 @@ a line per query is an outage of the disk as well.
       phases 02 to 05, so they keep what they test.
 - [ ] `NameEntry::expire` keeping a record set or a denial until its window ends, and a failure
       until its lifetime ends. A failure has no window.
-- [ ] `failures` beside `types` in `NameEntry`, cleared by the writes that clear `Value::Failed`
+- [x] `failures` beside `types` in `NameEntry`, cleared by the writes that clear `Value::Failed`
       today and by no others. `NameEntry::get` reads data, then a failure, then a denial. The flood
       test and the size of `Held` measured before and after, because every name grows by the
-      inline size of the list.
-- [ ] `NameEntry::heap_size` counting the capacity of `failures` and each entry in it, and
+      inline size of the list. Measured on 2026-09-26: `Held` went from 152 to 176 bytes and
+      `NameEntry` from 136 to 160, the 24 bytes of an empty `Vec`. The flood tests pass unchanged.
+      The shard still sweeps an expired set before each write. So a failure still loses the
+      stale data there, until `NameEntry::expire` keeps it for the window, which is the task above.
+- [x] `NameEntry::heap_size` counting the capacity of `failures` and each entry in it, and
       `NameEntry::last_used` reading them as it reads `types`. Otherwise a failure's bytes escape
       the bound, and a name that holds only a failure looks older than it is.
 - [ ] `Freshness` on `Hit`, `Fresh` from `Cache::get` every time. `Cache::get_or_stale` returning
