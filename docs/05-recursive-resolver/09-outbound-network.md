@@ -215,12 +215,18 @@ answer is about the machine at one moment rather than about the file. So the rea
 written as an IPv6 one, and an address named twice.
 
 The family is `Family` in `selection.rs`. `order_in` drops every IPv6 address for `Disabled`, and
-a server whose addresses were all IPv6 leaves the order with them. For `Preferred` it puts an
-unmeasured IPv6 address before IPv4. Within one server, a family with a sample goes before a family
+a server whose addresses were all IPv6 leaves the order with them. A server outside the zone whose glue was IPv6 alone stays in the order with no address, so the
+walk looks up its IPv4 address. For `Preferred` it puts an unmeasured IPv6 address before
+IPv4. Within one server, a family with a sample goes before a family
 with none, in every mode. The unmeasured family is then asked where the measured one fails or is
 slow enough to hedge. The first version sorted every unmeasured address first, which review found.
-The priming query follows the mode as well, for a cold start and for a refresh, and `Preferred`
-tries the IPv6 hints first.
+The priming query follows the mode as well, for a cold start and for a refresh. Its two families
+take turns, IPv4 first and IPv6 first for `Preferred`, and each keeps its random order. A live
+run on a network with no IPv6 found the random order trying two IPv6 roots in a row. Two
+timeouts of 2 seconds spend the resolution deadline of 3, so about one priming in four failed.
+Taking turns means that no two tries in a row go to one family. A broken family still costs a
+timeout each time its turn comes, so a fast refusal from an IPv4 root lets several IPv6 timeouts
+through.
 
 The race of `enabled` is a branch of `hedge_for`. It applies where the lead address of the first server
 has no sample. Where that server also has an unmeasured address of the other family, both go out at once.
