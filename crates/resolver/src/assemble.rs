@@ -272,7 +272,11 @@ mod tests {
     }
 
     fn cache() -> Cache {
-        Cache::new(TtlLimits::default(), Cache::DEFAULT_BYTES)
+        Cache::new(
+            TtlLimits::default(),
+            cache::StaleLimits::OFF,
+            Cache::DEFAULT_BYTES,
+        )
     }
 
     fn store(cache: &Cache, record: Record<'static>, now: Instant) {

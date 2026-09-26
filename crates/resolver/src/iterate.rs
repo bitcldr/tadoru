@@ -3889,6 +3889,7 @@ mod tests {
         fn minimising(namespace: Namespace, mode: Mode) -> (Namespace, Arc<Cache>) {
             let cache = Arc::new(Cache::new(
                 cache::TtlLimits::default(),
+                cache::StaleLimits::OFF,
                 Cache::DEFAULT_BYTES,
             ));
             let iteration = namespace

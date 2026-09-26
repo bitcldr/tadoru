@@ -989,7 +989,11 @@ impl DnsService {
     pub fn new() -> Self {
         let settings = Settings::default();
         Self {
-            cache: Arc::new(Cache::new(TtlLimits::default(), Cache::DEFAULT_BYTES)),
+            cache: Arc::new(Cache::new(
+                TtlLimits::default(),
+                cache::StaleLimits::OFF,
+                Cache::DEFAULT_BYTES,
+            )),
             policy: Arc::new(ArcSwap::from_pointee(Policy {
                 revision: 0,
                 cache_generation: Policy::FIRST_CACHE_GENERATION,
@@ -10813,7 +10817,11 @@ mod tests {
     /// binary can report the size of the cache that is actually serving.
     #[test]
     fn the_cache_given_is_the_cache_used() {
-        let mine = Arc::new(Cache::new(TtlLimits::default(), 1 << 20));
+        let mine = Arc::new(Cache::new(
+            TtlLimits::default(),
+            cache::StaleLimits::OFF,
+            1 << 20,
+        ));
         let service = service().with_cache(mine.clone());
         assert!(
             Arc::ptr_eq(service.cache(), &mine),
@@ -15106,6 +15114,7 @@ mod tests {
                         minimum: Ttl::new(limits.0).unwrap(),
                         maximum: Ttl::new(limits.1).unwrap(),
                     },
+                    cache::StaleLimits::OFF,
                     Cache::DEFAULT_BYTES,
                 );
                 let first = answer_as(&service, &query("www.example.test"), "93.184.216.34").await;

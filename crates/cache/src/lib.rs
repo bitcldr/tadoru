@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use ariadne_core::{CacheKey, Denial, Generation, NegativeAnswer, RecordSet, Validation, Value};
 use dns_proto::{Class, Name, RecordType};
 
-use shard::{Denied, Failure, Incoming, Shard};
+use shard::{Denied, Failure, Incoming, Moment, Shard};
 
 /// `TtlLimits` holds two of these and they are public, so a caller that cannot
 /// name the type cannot build one. Re-exported rather than asking every caller
@@ -87,6 +87,71 @@ impl Default for TtlLimits {
             // asked for it.
             minimum: Ttl::ZERO,
             maximum: Ttl::new(Self::DAY).unwrap_or(Ttl::ZERO),
+        }
+    }
+}
+
+/// How long an answer outlives its time to live, and the time to live it is
+/// served with then (RFC 8767).
+///
+/// One word in one atomic, for the reason [`TtlLimits`] gives: a lookup reads
+/// both, a reload writes both, and two atomics let a lookup read a pair that
+/// never held together. The fields are private, unlike those of `TtlLimits`,
+/// because a window with an answer time to live of zero is a pair RFC 8767
+/// section 4 forbids, and ADR-011 asks for a type that cannot hold it
+/// (`06-advanced-cache/01-serve-stale.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StaleLimits {
+    /// How long past its time to live an answer is kept. Zero turns serve-stale
+    /// off.
+    window: Ttl,
+    /// The time to live a stale answer goes out with. Never zero where `window`
+    /// is not.
+    answer: Ttl,
+}
+
+impl StaleLimits {
+    /// A zero window, which is serve-stale off. The tests of phases 02 to 05
+    /// pass it, so they keep testing what they tested.
+    pub const OFF: Self = Self {
+        window: Ttl::ZERO,
+        answer: Ttl::ZERO,
+    };
+
+    /// The pair, or `None` for a window with an answer time to live of zero.
+    pub fn new(window: Ttl, answer: Ttl) -> Option<Self> {
+        match window != Ttl::ZERO && answer == Ttl::ZERO {
+            true => None,
+            false => Some(Self { window, answer }),
+        }
+    }
+
+    /// How long past its time to live an answer is kept.
+    pub fn window(self) -> Ttl {
+        self.window
+    }
+
+    /// The time to live a stale answer goes out with.
+    pub fn answer(self) -> Ttl {
+        self.answer
+    }
+
+    /// The window as a span of time, which is what the sweep adds to an expiry.
+    fn span(self) -> Duration {
+        Duration::from_secs(u64::from(self.window.seconds()))
+    }
+
+    const fn to_bits(self) -> u64 {
+        ((self.window.seconds() as u64) << 32) | self.answer.seconds() as u64
+    }
+
+    /// The pair back from [`StaleLimits::to_bits`]. Only `to_bits` writes the
+    /// word, so the pair it reads is one `new` accepted.
+    fn from_bits(bits: u64) -> Self {
+        let seconds = |value: u64| Ttl::new(value as u32).unwrap_or(Ttl::ZERO);
+        Self {
+            window: seconds(bits >> 32),
+            answer: seconds(bits & u64::from(u32::MAX)),
         }
     }
 }
@@ -362,10 +427,30 @@ impl NameEntry {
 
     /// Drop what has expired. Called on insert, which is the lazy sweep: an
     /// entry past its TTL is absent to a lookup and gone on the next write.
-    fn expire(&mut self, now: Instant) {
-        self.types.retain(|_, entry| entry.is_live(now));
-        self.denial.take_if(|entry| !entry.is_live(now));
+    ///
+    /// A record set and a denial are kept for `window` past their TTL, which is
+    /// the stale window of serve-stale (`06-advanced-cache/01-serve-stale.md`).
+    /// A lookup of fresh data still reads them as absent. A failure is not data
+    /// about the name, so it has no window and goes where its own lifetime ends.
+    fn expire(&mut self, now: Instant, window: Duration) {
+        // Checked, because the window is a number of seconds from a file. An
+        // end past what the clock can hold is no end, and the entry stays.
+        // Found by review.
+        let kept = |entry: &Cached| {
+            entry
+                .expires_at
+                .checked_add(window)
+                .is_none_or(|end| now < end)
+        };
+        self.types.retain(|_, entry| kept(entry));
+        self.denial.take_if(|entry| !kept(entry));
         self.failures.retain(|(_, entry)| entry.is_live(now));
+    }
+
+    /// Whether anything is stored under `rtype`, live or not. For the tests.
+    #[cfg(test)]
+    fn holds(&self, rtype: RecordType) -> bool {
+        self.types.contains_key(&rtype)
     }
 
     fn heap_size(&self) -> usize {
@@ -413,6 +498,10 @@ pub struct Cache {
     /// mean building a new cache: a new cache is an empty one, and emptying the
     /// cache is what hot reload exists to avoid (`07-hot-reload.md`).
     limits: AtomicU64,
+    /// The stale window and the stale answer time to live, as one word for the
+    /// same reason as `limits`. Read at each write, so a new window applies to
+    /// every name at its next write rather than to what arrives after it.
+    stale_limits: AtomicU64,
     /// Where the entries' timestamps count from. An `Instant` cannot be turned
     /// into a number on its own, and eviction needs one it can store in an
     /// atomic, so every entry records milliseconds since this moment.
@@ -468,17 +557,17 @@ impl Cache {
     /// serializes every lookup on a machine with ten cores, and the right
     /// number of shards is a property of the machine rather than a preference,
     /// so a wrong value is worse than no choice.
-    pub fn new(limits: TtlLimits, bytes: usize) -> Self {
+    pub fn new(limits: TtlLimits, stale: StaleLimits, bytes: usize) -> Self {
         let cores = std::thread::available_parallelism()
             .map_or(Self::FALLBACK_SHARDS, std::num::NonZeroUsize::get);
-        Self::with_shards(cores.next_power_of_two(), limits, bytes)
+        Self::with_shards(cores.next_power_of_two(), limits, stale, bytes)
     }
 
     /// The same, with the shard count named.
     ///
     /// Private, and it stays private. Tests inside this crate need a fixed
     /// number to reason about, and an operator does not.
-    fn with_shards(shards: usize, limits: TtlLimits, bytes: usize) -> Self {
+    fn with_shards(shards: usize, limits: TtlLimits, stale: StaleLimits, bytes: usize) -> Self {
         // Rounded up here rather than trusted from the caller. The index is a
         // mask, so a count of three would leave one shard unreachable and the
         // cache would still look like it worked.
@@ -492,6 +581,7 @@ impl Cache {
                 .map(|_| RwLock::new(Shard::new(budget)))
                 .collect(),
             limits: AtomicU64::new(limits.to_bits()),
+            stale_limits: AtomicU64::new(stale.to_bits()),
             origin: Instant::now(),
             hasher: RandomState::new(),
         }
@@ -500,6 +590,11 @@ impl Cache {
     /// The TTL bounds in force right now.
     pub fn limits(&self) -> TtlLimits {
         TtlLimits::from_bits(self.limits.load(Ordering::Relaxed))
+    }
+
+    /// The stale window and answer time to live in force right now.
+    pub fn stale_limits(&self) -> StaleLimits {
+        StaleLimits::from_bits(self.stale_limits.load(Ordering::Relaxed))
     }
 
     /// Put new bounds and a new size in force, keeping what is stored.
@@ -512,8 +607,13 @@ impl Cache {
     ///
     /// The size is enforced now rather than at the next insert. An operator who
     /// lowers it does it because the machine is short of memory.
-    pub fn reload(&self, limits: TtlLimits, bytes: usize) {
+    ///
+    /// A new stale window applies at once, because the sweep reads it at each
+    /// write. `stale_ttl = 0` then drops an expired set at the next write of
+    /// its name.
+    pub fn reload(&self, limits: TtlLimits, stale: StaleLimits, bytes: usize) {
         self.limits.store(limits.to_bits(), Ordering::Relaxed);
+        self.stale_limits.store(stale.to_bits(), Ordering::Relaxed);
 
         let budget = (bytes / self.shards.len()).max(Self::MIN_SHARD_BYTES);
         let tick = self.tick(Instant::now());
@@ -574,8 +674,11 @@ impl Cache {
                 ttl,
                 expires_at,
             },
-            now,
-            self.tick(now),
+            Moment {
+                now,
+                window: self.stale_limits().span(),
+                tick: self.tick(now),
+            },
         )
     }
 
@@ -643,8 +746,11 @@ impl Cache {
                 ttl,
                 expires_at,
             },
-            now,
-            self.tick(now),
+            Moment {
+                now,
+                window: self.stale_limits().span(),
+                tick: self.tick(now),
+            },
         )
     }
 
@@ -690,8 +796,11 @@ impl Cache {
                 ttl,
                 expires_at,
             },
-            now,
-            self.tick(now),
+            Moment {
+                now,
+                window: self.stale_limits().span(),
+                tick: self.tick(now),
+            },
         )
     }
 
@@ -855,7 +964,12 @@ mod tests {
     /// One shard, so every test reasons about one lock rather than about which
     /// name landed where.
     fn cache() -> Cache {
-        Cache::with_shards(1, TtlLimits::default(), Cache::DEFAULT_BYTES)
+        Cache::with_shards(
+            1,
+            TtlLimits::default(),
+            StaleLimits::OFF,
+            Cache::DEFAULT_BYTES,
+        )
     }
 
     /// New limits apply to what arrives after them, and what is already stored
@@ -878,6 +992,7 @@ mod tests {
                 minimum: Ttl::ZERO,
                 maximum: Ttl::new(60).unwrap(),
             },
+            StaleLimits::OFF,
             Cache::DEFAULT_BYTES,
         );
 
@@ -910,7 +1025,7 @@ mod tests {
     #[test]
     fn reloading_a_smaller_budget_evicts_at_once() {
         const ROOMY: usize = 256 * 1024;
-        let cache = Cache::with_shards(1, TtlLimits::default(), ROOMY);
+        let cache = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, ROOMY);
         let now = Instant::now();
 
         // Through the admission check, because a name is stored only after it
@@ -928,7 +1043,7 @@ mod tests {
         );
         let held = cache.len();
 
-        cache.reload(TtlLimits::default(), HALVED);
+        cache.reload(TtlLimits::default(), StaleLimits::OFF, HALVED);
 
         assert!(
             cache.accounted_bytes() <= HALVED,
@@ -951,14 +1066,18 @@ mod tests {
     /// refill into.
     #[test]
     fn a_budget_below_what_the_tables_cost_empties_the_shard() {
-        let cache = Cache::with_shards(1, TtlLimits::default(), 4 * 1024 * 1024);
+        let cache = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, 4 * 1024 * 1024);
         let now = Instant::now();
         for n in 0..20_000 {
             miss_then_insert(&cache, addresses(&host(n), 3600, 4), now);
         }
         assert!(cache.accounted_bytes() > Cache::MIN_SHARD_BYTES);
 
-        cache.reload(TtlLimits::default(), Cache::MIN_SHARD_BYTES);
+        cache.reload(
+            TtlLimits::default(),
+            StaleLimits::OFF,
+            Cache::MIN_SHARD_BYTES,
+        );
         assert!(
             cache.accounted_bytes() <= Cache::MIN_SHARD_BYTES,
             "{} bytes after a budget of {}",
@@ -1075,7 +1194,7 @@ mod tests {
     /// entries refuses everything while its own arithmetic looks correct.
     #[test]
     fn a_budget_below_what_a_shard_costs_is_raised_to_it() {
-        let tiny = Cache::with_shards(1, TtlLimits::default(), 1);
+        let tiny = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, 1);
         assert!(
             tiny.accounted_bytes() <= Cache::MIN_SHARD_BYTES,
             "an empty cache already holds {} bytes",
@@ -1093,7 +1212,7 @@ mod tests {
         assert!(tiny.get(&key(EXAMPLE), RecordType::A, now).is_some());
 
         // The floor is per shard, so more shards cost more.
-        let wide = Cache::with_shards(8, TtlLimits::default(), 1);
+        let wide = Cache::with_shards(8, TtlLimits::default(), StaleLimits::OFF, 1);
         assert!(wide.accounted_bytes() <= 8 * Cache::MIN_SHARD_BYTES);
     }
 
@@ -1103,7 +1222,7 @@ mod tests {
     #[test]
     fn the_accounted_bytes_stay_inside_the_budget() {
         const BUDGET: usize = 32 * 1024;
-        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let cache = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, BUDGET);
         let now = Instant::now();
 
         for n in 0..4_000 {
@@ -1123,6 +1242,57 @@ mod tests {
         );
     }
 
+    /// The bound holds with a stale window on, where expired sets stay in the
+    /// shard and count. And a name over its limit sheds what it keeps for the
+    /// window before it is forgotten whole. Both found by review.
+    #[test]
+    fn the_budget_holds_with_a_stale_window_on() {
+        const BUDGET: usize = 32 * 1024;
+        let on = StaleLimits::new(Ttl::new(86_400).unwrap(), Ttl::new(30).unwrap()).unwrap();
+        let cache = Cache::with_shards(1, TtlLimits::default(), on, BUDGET);
+        let now = Instant::now();
+        for n in 0..4_000 {
+            let wire = host(n);
+            miss_then_insert(&cache, addresses(&wire, 1, 4), now);
+            let later = now + Duration::from_secs(2);
+            fail(&cache, &wire, RecordType::MX, 30, later);
+            assert!(
+                cache.accounted_bytes() <= BUDGET,
+                "{} bytes at name {n}, over a budget of {BUDGET}",
+                cache.accounted_bytes()
+            );
+        }
+    }
+
+    /// A name over its limit sheds what it keeps for the stale window before it
+    /// is forgotten whole. The expired set and the fresh one together pass the
+    /// limit, so only the shedding lets the fresh one in. Found by review.
+    #[test]
+    fn a_name_sheds_its_stale_data_before_it_is_forgotten() {
+        const BUDGET: usize = Cache::MIN_SHARD_BYTES;
+        let on = StaleLimits::new(Ttl::new(86_400).unwrap(), Ttl::new(30).unwrap()).unwrap();
+        let now = Instant::now();
+        // A size where the set fits alone and the set with a second one, both
+        // fresh, does not. The sizes are found rather than guessed, as the test
+        // of a name that grows one type at a time finds its own.
+        let largest = (1..=200u8)
+            .find(|count| {
+                let probe = Cache::with_shards(1, TtlLimits::default(), on, BUDGET);
+                probe.insert(Generation::INITIAL, addresses(EXAMPLE, 300, *count), now)
+                    && !probe.insert(Generation::INITIAL, filler(EXAMPLE, RecordType::MX), now)
+            })
+            .expect("a size where the two together pass the limit");
+
+        let cache = Cache::with_shards(1, TtlLimits::default(), on, BUDGET);
+        assert!(cache.insert(Generation::INITIAL, addresses(EXAMPLE, 1, largest), now));
+        let later = now + Duration::from_secs(5);
+        assert!(
+            cache.insert(Generation::INITIAL, filler(EXAMPLE, RecordType::MX), later),
+            "the fresh set was refused with its expired sibling"
+        );
+        assert!(cache.get(&key(EXAMPLE), RecordType::MX, later).is_some());
+    }
+
     /// The same, with entries two orders of magnitude apart. A bound that holds
     /// only for small entries is not a bound, which is why the limit counts
     /// bytes rather than names.
@@ -1133,7 +1303,7 @@ mod tests {
     #[test]
     fn the_budget_holds_for_large_entries_too() {
         const BUDGET: usize = 256 * 1024;
-        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let cache = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, BUDGET);
         let now = Instant::now();
         let mut stored = 0;
 
@@ -1175,7 +1345,7 @@ mod tests {
         // A sixteenth of this is small enough that a set of many addresses
         // exceeds it, and large enough that an ordinary name does not.
         const BUDGET: usize = Cache::MIN_SHARD_BYTES;
-        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let cache = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, BUDGET);
         let now = Instant::now();
 
         assert!(
@@ -1209,7 +1379,7 @@ mod tests {
         // Large enough that one filler set is well inside the one-sixteenth
         // limit, so what refuses a later one is the total rather than the set.
         const BUDGET: usize = 64 * 1024;
-        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let cache = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, BUDGET);
         let now = Instant::now();
         let wire = host(2);
 
@@ -1251,7 +1421,7 @@ mod tests {
     #[test]
     fn refusing_a_name_over_and_over_leaks_nothing() {
         const BUDGET: usize = Cache::MIN_SHARD_BYTES;
-        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let cache = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, BUDGET);
         let now = Instant::now();
         let wire = host(3);
 
@@ -1291,7 +1461,7 @@ mod tests {
     #[test]
     fn a_name_in_use_outlives_a_flood() {
         const BUDGET: usize = 32 * 1024;
-        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let cache = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, BUDGET);
         let start = Instant::now();
         let popular = host(0);
         cache.insert(Generation::INITIAL, addresses(&popular, 3_600, 1), start);
@@ -1319,7 +1489,7 @@ mod tests {
     #[test]
     fn an_oversized_name_evicts_nobody() {
         const BUDGET: usize = Cache::MIN_SHARD_BYTES;
-        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let cache = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, BUDGET);
         let now = Instant::now();
 
         // Fill it with ordinary names.
@@ -1402,7 +1572,7 @@ mod tests {
     #[test]
     fn a_new_generation_can_take_the_place_of_the_old_one() {
         const BUDGET: usize = Cache::MIN_SHARD_BYTES;
-        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let cache = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, BUDGET);
         let now = Instant::now();
 
         // A full shard, every name asked for once.
@@ -1437,7 +1607,7 @@ mod tests {
     #[test]
     fn a_name_nobody_asked_for_cannot_enter_a_full_cache() {
         const BUDGET: usize = Cache::MIN_SHARD_BYTES;
-        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let cache = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, BUDGET);
         let now = Instant::now();
 
         // A full cache of names in constant use.
@@ -1488,7 +1658,7 @@ mod tests {
     fn a_flood_does_not_evict_the_working_set() {
         const BUDGET: usize = 128 * 1024;
         const REAL: usize = 20;
-        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let cache = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, BUDGET);
         let start = Instant::now();
 
         // Built once. Parsing a name is not what this test measures, and doing
@@ -1539,7 +1709,7 @@ mod tests {
     #[test]
     fn a_name_that_grows_too_large_with_denials_is_dropped() {
         const BUDGET: usize = Cache::MIN_SHARD_BYTES;
-        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let cache = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, BUDGET);
         let now = Instant::now();
         let wire = host(5);
 
@@ -1576,7 +1746,7 @@ mod tests {
     #[test]
     fn eviction_keeps_the_accounting_honest() {
         const BUDGET: usize = Cache::MIN_SHARD_BYTES;
-        let cache = Cache::with_shards(1, TtlLimits::default(), BUDGET);
+        let cache = Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, BUDGET);
         let now = Instant::now();
         for n in 0..1_000 {
             let wire = host(n);
@@ -1719,6 +1889,7 @@ mod tests {
                 minimum: Ttl::new(30).unwrap(),
                 ..TtlLimits::default()
             },
+            StaleLimits::OFF,
             Cache::DEFAULT_BYTES,
         );
         floored.insert(Generation::INITIAL, addresses(EXAMPLE, 1, 1), now);
@@ -1738,6 +1909,7 @@ mod tests {
                 minimum: Ttl::new(30).unwrap(),
                 ..TtlLimits::default()
             },
+            StaleLimits::OFF,
             Cache::DEFAULT_BYTES,
         );
         let now = Instant::now();
@@ -2103,9 +2275,9 @@ mod tests {
     /// expired answer that serve-stale reads survives it. Before, the failure took
     /// the slot of that answer (`06-advanced-cache/01-serve-stale.md`).
     ///
-    /// A test of `NameEntry` alone. Through the cache, the shard still sweeps an
-    /// expired set before each write, so the answer is lost there until
-    /// `NameEntry::expire` keeps it for the stale window. Found by review.
+    /// A test of `NameEntry` alone. Through the cache, the sweep before each
+    /// write keeps the answer only while a stale window is on, which
+    /// `a_failure_after_the_ttl_keeps_the_answer_for_the_window` tests.
     #[test]
     fn a_failure_keeps_the_data_of_its_type() {
         let now = Instant::now();
@@ -2236,6 +2408,102 @@ mod tests {
         assert_eq!(entry.last_used(), 9, "the read counted as a use");
     }
 
+    /// A window with a stale answer time to live of zero is the pair RFC 8767
+    /// section 4 forbids, so it cannot be built. Off can, and the pair survives
+    /// its trip through one word.
+    #[test]
+    fn stale_limits_refuse_a_zero_answer_ttl() {
+        let day = Ttl::new(86_400).unwrap();
+        assert_eq!(StaleLimits::new(day, Ttl::ZERO), None);
+        assert_eq!(
+            StaleLimits::new(Ttl::ZERO, Ttl::ZERO),
+            Some(StaleLimits::OFF)
+        );
+        let limits = StaleLimits::new(day, Ttl::new(30).unwrap()).unwrap();
+        assert_eq!(StaleLimits::from_bits(limits.to_bits()), limits);
+        assert_eq!(limits.window(), day);
+        assert_eq!(limits.answer().seconds(), 30);
+    }
+
+    /// The sweep keeps a record set and a denial for the window past their TTL,
+    /// and drops them after it. A failure has no window.
+    #[test]
+    fn the_sweep_keeps_data_for_the_window_and_a_failure_for_its_life() {
+        let now = Instant::now();
+        let ttl = Ttl::new(10).unwrap();
+        let ends = now + Duration::from_secs(10);
+        let window = Duration::from_secs(60);
+        let mut entry = NameEntry::default();
+        entry.insert(addresses(EXAMPLE, 10, 1), ttl, ends, 0);
+        entry.fail(RecordType::MX, ttl, ends, 0);
+
+        entry.expire(now + Duration::from_secs(30), window);
+        assert!(entry.holds(RecordType::A), "kept inside the window");
+        assert!(entry.failures.is_empty(), "a failure has no window");
+        assert!(
+            entry
+                .get(RecordType::A, now + Duration::from_secs(30), 1)
+                .is_none(),
+            "a fresh read still finds nothing"
+        );
+        entry.expire(now + Duration::from_secs(71), window);
+        assert!(!entry.holds(RecordType::A), "gone after the window");
+
+        let mut denied = NameEntry::default();
+        denied.deny(Denial::new(soa()), ttl, ends, 0);
+        let inside = now + Duration::from_secs(30);
+        denied.expire(inside, window);
+        assert!(denied.denial.is_some(), "a denial is kept too");
+        assert!(
+            denied.get(RecordType::A, inside, 1).is_none() && denied.denial(inside, 1).is_none(),
+            "a kept denial reaches no reader of fresh data. Found by review."
+        );
+    }
+
+    /// Through the cache: a failure written after the TTL of an answer leaves the
+    /// answer in place while the window lasts, which is the loss the last change
+    /// left open. With serve-stale off, the sweep drops it as it always did.
+    #[test]
+    fn a_failure_after_the_ttl_keeps_the_answer_for_the_window() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(20);
+        let on = StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap()).unwrap();
+        for (stale, kept) in [(on, true), (StaleLimits::OFF, false)] {
+            let cache = Cache::with_shards(1, TtlLimits::default(), stale, Cache::DEFAULT_BYTES);
+            assert!(miss_then_insert(&cache, addresses(EXAMPLE, 10, 1), now));
+            assert!(fail(&cache, EXAMPLE, RecordType::A, 30, later));
+            let held = cache.shards[0]
+                .read()
+                .unwrap()
+                .holds(&key(EXAMPLE), RecordType::A);
+            assert_eq!(held, kept, "{stale:?}");
+        }
+    }
+
+    /// A reload that turns the window off applies at the next write of a name,
+    /// rather than waiting out the window of what is held.
+    #[test]
+    fn a_reload_to_off_drops_kept_data_at_the_next_write() {
+        let now = Instant::now();
+        let on = StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap()).unwrap();
+        let cache = Cache::with_shards(1, TtlLimits::default(), on, Cache::DEFAULT_BYTES);
+        assert!(miss_then_insert(&cache, addresses(EXAMPLE, 10, 1), now));
+        cache.reload(TtlLimits::default(), StaleLimits::OFF, Cache::DEFAULT_BYTES);
+        assert_eq!(cache.stale_limits(), StaleLimits::OFF);
+        assert!(fail(
+            &cache,
+            EXAMPLE,
+            RecordType::A,
+            30,
+            now + Duration::from_secs(20)
+        ));
+        let held = cache.shards[0]
+            .read()
+            .unwrap()
+            .holds(&key(EXAMPLE), RecordType::A);
+        assert!(!held);
+    }
+
     /// A failure's bytes are counted, it counts as a use of the name, and the
     /// sweep drops it once it is dead.
     #[test]
@@ -2259,7 +2527,7 @@ mod tests {
             "a name holding a failure looked older than it is"
         );
 
-        entry.expire(now + Duration::from_secs(31));
+        entry.expire(now + Duration::from_secs(31), Duration::from_secs(3_600));
         assert!(entry.failures.is_empty());
     }
 
@@ -2277,6 +2545,7 @@ mod tests {
                 minimum: Ttl::new(3_600).unwrap(),
                 ..TtlLimits::default()
             },
+            StaleLimits::OFF,
             Cache::DEFAULT_BYTES,
         );
         assert!(fail(&floored, EXAMPLE, RecordType::A, 60, now));
@@ -2292,6 +2561,7 @@ mod tests {
                 maximum: Ttl::ZERO,
                 ..TtlLimits::default()
             },
+            StaleLimits::OFF,
             Cache::DEFAULT_BYTES,
         );
         assert!(fail(&capped, EXAMPLE, RecordType::A, 60, now));
@@ -2387,7 +2657,12 @@ mod tests {
     /// alone.
     #[test]
     fn names_are_spread_over_the_shards() {
-        let cache = Cache::with_shards(4, TtlLimits::default(), Cache::DEFAULT_BYTES);
+        let cache = Cache::with_shards(
+            4,
+            TtlLimits::default(),
+            StaleLimits::OFF,
+            Cache::DEFAULT_BYTES,
+        );
         let now = Instant::now();
         let mut used = std::collections::HashSet::new();
 
@@ -2410,21 +2685,36 @@ mod tests {
     #[test]
     fn the_shard_count_is_rounded_up_to_a_power_of_two() {
         assert_eq!(
-            Cache::with_shards(3, TtlLimits::default(), Cache::DEFAULT_BYTES)
-                .shards
-                .len(),
+            Cache::with_shards(
+                3,
+                TtlLimits::default(),
+                StaleLimits::OFF,
+                Cache::DEFAULT_BYTES
+            )
+            .shards
+            .len(),
             4
         );
         assert_eq!(
-            Cache::with_shards(0, TtlLimits::default(), Cache::DEFAULT_BYTES)
-                .shards
-                .len(),
+            Cache::with_shards(
+                0,
+                TtlLimits::default(),
+                StaleLimits::OFF,
+                Cache::DEFAULT_BYTES
+            )
+            .shards
+            .len(),
             1
         );
         assert_eq!(
-            Cache::with_shards(16, TtlLimits::default(), Cache::DEFAULT_BYTES)
-                .shards
-                .len(),
+            Cache::with_shards(
+                16,
+                TtlLimits::default(),
+                StaleLimits::OFF,
+                Cache::DEFAULT_BYTES
+            )
+            .shards
+            .len(),
             16
         );
     }
