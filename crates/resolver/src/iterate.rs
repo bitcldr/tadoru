@@ -25,7 +25,7 @@ use crate::client::{Exchange, OnMismatch, UpstreamClient};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
-use crate::minimise::{Minimiser, Mode};
+use crate::minimise::{Disbelieved, Minimiser, Mode};
 use crate::priming::{Priming, PrimingError, ROOT_HINTS};
 use crate::request::{Recursion, Request};
 use crate::selection::{Family, Server, ServerHealth, servers_of};
@@ -67,6 +67,9 @@ pub struct Iteration {
     pub(crate) family: Family,
     /// How much of the name each server on the way down is told (`03-qname-minimization.md`).
     minimiser: Minimiser,
+    /// The shortened names whose denial the `relaxed` mode disbelieved, so the next name under
+    /// one goes to its zone whole at once (`03-qname-minimization.md`). Shared by every clone.
+    disbelieved: Arc<Disbelieved>,
     /// The answer cache and the generation its keys are under, where the caller lends them.
     ///
     /// Read for a shortened name before it is asked about, and written with a denial a shortened
@@ -243,6 +246,7 @@ impl Iteration {
             subnet_exclusions: Vec::new(),
             family: Family::Enabled,
             minimiser: Minimiser::default(),
+            disbelieved: Arc::default(),
             cache: None,
             #[cfg(any(test, feature = "test-routes"))]
             routes: Vec::new(),
@@ -323,12 +327,20 @@ impl Iteration {
     ///
     /// The speed of each name server is carried always. It is a property of the machines, and no
     /// setting changes it.
+    ///
+    /// The shortened names the `relaxed` mode disbelieved are carried where the store of zone cuts
+    /// is the same one, because they are what the servers of those zones said. A new store is a
+    /// new root, and what its zones say is another question. Review found a reload forgetting them.
     #[must_use]
     pub fn keeping(mut self, previous: &Self) -> Self {
         self.health = Arc::clone(&previous.health);
+        let same_store = Arc::ptr_eq(&previous.delegations, &self.delegations);
+        if same_store {
+            self.disbelieved = Arc::clone(&previous.disbelieved);
+        }
         let same = previous.priming.hints == self.priming.hints
             && previous.priming.retry_floor == self.priming.retry_floor
-            && Arc::ptr_eq(&previous.delegations, &self.delegations);
+            && same_store;
         if same {
             self.priming = Arc::clone(&previous.priming);
         }
@@ -573,12 +585,6 @@ impl Iteration {
         {
             return Ok(known);
         }
-        counter!(MINIMISED).increment(1);
-        let asking = Request::new(Question {
-            name: child.clone(),
-            qtype: self.minimiser.qtype(),
-            qclass: Class::IN,
-        });
         let fall_back = |walk: &mut Walk| {
             let allowed = self.minimiser.mode() == Mode::Relaxed && walk.fall_back();
             if allowed {
@@ -591,6 +597,24 @@ impl Iteration {
             }
             allowed
         };
+        // A shortened name this zone denied a moment ago, and the mode disbelieved, is not asked
+        // again. The whole name goes at once, as the fallback would have sent it after one more
+        // denial. Where this resolution spent its one fallback, the shortened query goes out and
+        // its denial is believed, as it always was.
+        if self.minimiser.mode() == Mode::Relaxed
+            && self
+                .disbelieved
+                .holds(zone.apex(), child, std::time::Instant::now())
+            && fall_back(walk)
+        {
+            return Ok(Short::Whole);
+        }
+        counter!(MINIMISED).increment(1);
+        let asking = Request::new(Question {
+            name: child.clone(),
+            qtype: self.minimiser.qtype(),
+            qclass: Class::IN,
+        });
         let step = match self
             .ask(walk, zone, &asking, Query::Shortened, deadline)
             .await
@@ -624,6 +648,14 @@ impl Iteration {
             Step::TooLong { records } => Short::TooLong(records),
             Step::Denied { denial, .. } => {
                 if fall_back(walk) {
+                    // The zone chooses the lifetime, so it is capped. Three hours is the most RFC 2308
+                    // section 5 advises for a negative answer. Review found a zone able to ask for
+                    // a hundred years.
+                    if let Some(ttl) = negative_ttl(&denial) {
+                        let seconds = u64::from(ttl.seconds()).min(MOST_DISBELIEF.as_secs());
+                        let until = std::time::Instant::now() + Duration::from_secs(seconds);
+                        self.disbelieved.note(zone.apex(), child, until);
+                    }
                     return Ok(Short::Whole);
                 }
                 // Believed: in `strict` mode always, and in `relaxed` mode once the one fallback
@@ -667,23 +699,16 @@ impl Iteration {
     /// give it a lifetime (RFC 2308 section 5). `rtype` is the type it denies, or `None` for a
     /// name that does not exist.
     fn remember(&self, denial: &Denial, rtype: Option<RecordType>) {
-        let (Some((cache, generation)), Some(soa)) = (&self.cache, &denial.soa) else {
-            return;
-        };
-        let Some(record) = soa.to_records(soa.ttl()).into_iter().next() else {
-            return;
-        };
-        let RData::Soa(fields) = &record.rdata else {
-            return;
-        };
-        let Some(minimum) = Ttl::new(fields.minimum) else {
+        let (Some((cache, generation)), Some(ttl), Some(record)) =
+            (&self.cache, negative_ttl(denial), soa_of(denial))
+        else {
             return;
         };
         let answer = NegativeAnswer {
             name: denial.name.clone(),
             class: Class::IN,
             rtype,
-            ttl: record.ttl.min(minimum),
+            ttl,
             denial: ariadne_core::Denial::new(record),
         };
         cache.deny(*generation, &answer, std::time::Instant::now());
@@ -1621,6 +1646,25 @@ impl Iteration {
         }
         SocketAddr::new(address, DNS_PORT)
     }
+}
+
+/// The longest a disbelieved shortened name is remembered, whatever its denial says.
+const MOST_DISBELIEF: Duration = Duration::from_secs(3 * 3600);
+
+/// The SOA record of a denial, where it carried one.
+fn soa_of(denial: &Denial) -> Option<Record<'static>> {
+    let soa = denial.soa.as_ref()?;
+    soa.to_records(soa.ttl()).into_iter().next()
+}
+
+/// How long a denial lives: the lesser of the SOA's own lifetime and its MINIMUM field (RFC 2308
+/// section 5). `None` for a denial without an SOA, which nothing may keep.
+fn negative_ttl(denial: &Denial) -> Option<Ttl> {
+    let record = soa_of(denial)?;
+    let RData::Soa(fields) = &record.rdata else {
+        return None;
+    };
+    Some(record.ttl.min(Ttl::new(fields.minimum)?))
 }
 
 /// A second query the first exchange of a zone may send.
@@ -3917,6 +3961,61 @@ mod tests {
                 cache.denial(&key, std::time::Instant::now()).is_none(),
                 "a disbelieved denial was stored"
             );
+        }
+
+        /// A shortened name the mode disbelieved is not asked again. The next name under it goes
+        /// to the zone whole at once, which saves the query a packet capture showed going out for
+        /// every new name. Found in the exit check of phase 05.
+        #[tokio::test]
+        async fn relaxed_does_not_ask_a_disbelieved_name_again() {
+            let ([_root, _com, example], namespace) = three_zones(&["b.example.com"]).await;
+            let (namespace, _) = minimising(namespace, Mode::Relaxed);
+
+            let first = namespace
+                .resolve("a.b.example.com", RecordType::A)
+                .await
+                .unwrap();
+            assert_eq!(first.rcode(), Rcode::NOERROR);
+            // The zone holds `a.b.example.com` alone, so this one is denied, by the whole name.
+            let second = namespace
+                .resolve("c.b.example.com", RecordType::A)
+                .await
+                .unwrap();
+            assert_eq!(second.rcode(), Rcode::NXDOMAIN);
+
+            assert_eq!(
+                names_in(&example.1),
+                ["b.example.com", "a.b.example.com", "c.b.example.com"]
+            );
+        }
+
+        /// A reload keeps the disbelieved names where the store of zone cuts is the same, and a
+        /// new store starts without them. Found by review.
+        #[test]
+        fn a_reload_keeps_the_disbelieved_names_of_the_same_store() {
+            let store = Arc::new(Delegations::default());
+            let walk = |delegations: &Arc<Delegations>| {
+                Iteration::new(
+                    UpstreamClient::new(),
+                    Arc::clone(delegations),
+                    Limits::default(),
+                )
+            };
+            let before = walk(&store);
+            let until = std::time::Instant::now() + Duration::from_secs(60);
+            before
+                .disbelieved
+                .note(&name("example.com"), &name("b.example.com"), until);
+            let holds = |iteration: &Iteration| {
+                iteration.disbelieved.holds(
+                    &name("example.com"),
+                    &name("b.example.com"),
+                    std::time::Instant::now(),
+                )
+            };
+            assert!(holds(&walk(&store).keeping(&before)), "the same store");
+            let other = Arc::new(Delegations::default());
+            assert!(!holds(&walk(&other).keeping(&before)), "a new store");
         }
 
         /// The same zone fails in `strict` mode, which is the trade the mode names. The denial is
