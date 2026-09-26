@@ -2378,7 +2378,7 @@ impl DnsService {
         let answer = self
             .resolve_new(forwarder, request, policy, client, asker, bypass)
             .await;
-        if suppressible && answer.costly {
+        if suppressible && answer.costly.is_some() {
             self.suppressed
                 .hold(client, &request.question, Instant::now());
         }
@@ -2490,7 +2490,7 @@ impl DnsService {
                     // cache is written before it. A query from that prefix arriving between the
                     // two otherwise walked again. Found by review. Each waiter holds its own
                     // prefix when its answer comes back.
-                    if suppressible && fetched.costly {
+                    if suppressible && fetched.costly.is_some() {
                         service
                             .suppressed
                             .hold(client, &request.question, Instant::now());
@@ -2599,7 +2599,7 @@ impl DnsService {
             authoritative: false,
             blocked: None,
             limited: false,
-            costly: false,
+            costly: None,
             scope: 0,
         })
     }
@@ -2642,7 +2642,11 @@ impl DnsService {
             // A query with DNSSEC OK or checking disabled skips the failure cache, so a failure it
             // met is held off for its prefix instead. Each one otherwise spent a whole deadline
             // again. Found by review.
-            answer.costly |= answer.failed;
+            // The kind is never read here: such a query neither reads nor writes the cache, so no
+            // stale data stands behind it.
+            if answer.failed {
+                answer.costly = answer.costly.or(Some(Cost::Question));
+            }
             return answer;
         }
 
@@ -2920,7 +2924,7 @@ impl Forwarder {
                     authoritative: false,
                     blocked: None,
                     limited: false,
-                    costly: false,
+                    costly: None,
                     scope: 0,
                 }
             }
@@ -2944,7 +2948,7 @@ impl Forwarder {
                         | resolver::UpstreamError::DeadlineSpent { .. }
                 );
                 answer.failed = !own;
-                answer.costly = own;
+                answer.costly = own.then_some(Cost::Machine);
                 answer
             }
         }
@@ -2987,7 +2991,7 @@ impl Forwarder {
                     authoritative: false,
                     blocked: None,
                     limited: false,
-                    costly: false,
+                    costly: None,
                 }
             }
             Err(error) => {
@@ -2996,18 +3000,36 @@ impl Forwarder {
                 let mut answer = Answer::code(Rcode::SERVFAIL);
                 answer.failed = error.is_network();
                 // Spent its budget, reached its deadline, or found this server at capacity. Each
-                // one cost a walk, and none says anything about the name, so none is cached.
-                answer.costly = matches!(
-                    error,
+                // one cost a walk, and none says anything about the name, so none is cached. A
+                // budget or a deadline spent on this question is the question's. No socket left is
+                // the machine's.
+                answer.costly = match error {
                     resolver::IterationError::Spent(
-                        resolver::Bound::Queries | resolver::Bound::Lookups
-                    ) | resolver::IterationError::DeadlineSpent
-                        | resolver::IterationError::NoSocketsLeft { .. }
-                );
+                        resolver::Bound::Queries | resolver::Bound::Lookups,
+                    )
+                    | resolver::IterationError::DeadlineSpent => Some(Cost::Question),
+                    resolver::IterationError::NoSocketsLeft { .. } => Some(Cost::Machine),
+                    _ => None,
+                };
                 answer
             }
         }
     }
+}
+
+/// Which kind of costly failure an answer is (`06-advanced-cache/01-serve-stale.md`).
+///
+/// Both are held off the client's prefix for a second, and neither is cached for everybody. They
+/// differ where stale data stands behind the question: a failure of the question may then write the
+/// shared failure recheck entry, and a failure of the machine may not. One client that spends the
+/// socket budget otherwise stops the refresh of every name it touched, for everybody.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cost {
+    /// The question's own: a walk that spent a budget or its deadline on it.
+    Question,
+    /// This server's own: no socket left, a forward whose deadline passed before any attempt, the
+    /// cap on resolutions, or the table of questions in flight full.
+    Machine,
 }
 
 /// Why a leader was not admitted.
@@ -3083,14 +3105,14 @@ fn refused(refusal: Refusal) -> Answer<'static> {
         Refusal::Capacity => {
             counter!(telemetry::CAPACITY_REFUSED).increment(1);
             Answer {
-                costly: true,
+                costly: Some(Cost::Machine),
                 ..Answer::code(Rcode::SERVFAIL)
             }
         }
         // Too many distinct questions at once. Refusing is the answer: a queue here is memory a
         // client chooses the size of. It is this server at capacity, which is a costly failure.
         Refusal::Full => Answer {
-            costly: true,
+            costly: Some(Cost::Machine),
             ..Answer::code(Rcode::SERVFAIL)
         },
     }
@@ -3434,11 +3456,12 @@ struct Answer<'a> {
     /// over UDP and refused with the connection closed over a stream, as a query over the query
     /// limit is (`05-recursive-resolver/07-rate-limiting.md`).
     limited: bool,
-    /// Whether the resolution failed for this server's own reason and at a cost: it spent its
-    /// budget, reached its deadline, or found this server at capacity. Such a failure is not
-    /// cached, so the same client asking again walks again, and the one-second suppression is
-    /// what stops that (`05-recursive-resolver/07-rate-limiting.md`).
-    costly: bool,
+    /// Whether the resolution failed at a cost, and of which kind: it spent its budget, reached
+    /// its deadline, or found this server at capacity. Such a failure is not cached, so the same
+    /// client asking again walks again, and the one-second suppression is what stops that
+    /// (`05-recursive-resolver/07-rate-limiting.md`). The kind decides whether serve-stale may
+    /// share it (`06-advanced-cache/01-serve-stale.md`).
+    costly: Option<Cost>,
     /// The SCOPE this answer covers, which the answer to a client carries in its client subnet
     /// option: the length of the network a tailored answer is stored under, and 0 for an answer
     /// that covers every client (`05-recursive-resolver/08-ecs.md`).
@@ -4447,7 +4470,7 @@ impl<'a> Answer<'a> {
             authoritative: false,
             blocked: None,
             limited: false,
-            costly: false,
+            costly: None,
             scope: 0,
         }
     }
@@ -4563,7 +4586,7 @@ impl<'a> Answer<'a> {
             authoritative: false,
             blocked,
             limited: false,
-            costly: false,
+            costly: None,
             scope: 0,
         }
     }
@@ -4601,7 +4624,7 @@ impl<'a> Answer<'a> {
             authoritative: true,
             blocked: None,
             limited: false,
-            costly: false,
+            costly: None,
             scope: 0,
         }
     }
