@@ -4402,10 +4402,14 @@ mod tests {
             .await;
             let dead = FakeServer::serve(Box::new(|_| None)).await;
             let example = example_com().await;
-            let namespace = Namespace::new(
+            let mut namespace = Namespace::new(
                 &[(ip(1), &root), (ip(6), &dead), (ip(3), &example)],
                 Limits::default(),
             );
+            // No hedge. On a loaded machine the live server's reply comes later than three times
+            // its average, a hedge then asks the dead one, and the count this test holds goes past
+            // three for a reason that is not the rest.
+            namespace.iteration = namespace.iteration.clone().with_hedge(false);
 
             for _ in 0..100 {
                 namespace
@@ -4547,6 +4551,13 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(reply.rcode(), Rcode::NOERROR);
+            // The loser's query is on the wire when the answer comes back, and its fake server
+            // counts it in a task of its own. On a loaded machine that task runs after this line,
+            // so the count is awaited rather than read once.
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            while (four.queries(), six.queries()) != (1, 1) && std::time::Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             assert_eq!((four.queries(), six.queries()), (1, 1));
             // The sample itself rather than the next query's count. A loaded machine makes the
             // lead of the next query slow enough to hedge, and the count then says four.
