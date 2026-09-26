@@ -485,8 +485,9 @@ the old number of bits stays until it expires.
       Not now. The feature is off by default, the shipped list covers the common suffixes, and
       `ecs_exclude` covers the rest. The list is worth taking once phase 06 gives the cache a
       network dimension of its own.
-- [ ] A change to `ecs_send` moving the cache generation, so an entry stored under the old number
-      of bits is not read. Found while building this file.
+- [x] A change to `ecs_send` moving the cache generation, so an entry stored under the old number
+      of bits is not read. Found while building this file, and built with
+      `09-outbound-network.md`.
 
 ## Testing
 
