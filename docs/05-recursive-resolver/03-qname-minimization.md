@@ -424,6 +424,11 @@ That pair is what an operator reports to whoever runs that zone.
       `strict` loses names that other resolvers resolve.
 - [x] `docs/00-project/03-rfc-index.md`: RFC 9156 moves off `planned`, and RFC 7816 keeps
       its row as the document it replaced.
+- [ ] Remember a shortened name the `relaxed` mode already tested. A packet capture of a live
+      run showed each new name under a denied `mail.example.org` asking `mail.example.org`
+      again before the whole name. That is one query per new name. Real traffic rarely asks many
+      names under one denied name, so this waits behind phase 06. Found in the exit check of
+      phase 05.
 
 ## Testing
 
