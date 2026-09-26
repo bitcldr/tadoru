@@ -640,12 +640,13 @@ a line per query is an outage of the disk as well.
 - [x] `resolver::assemble_stale`, with `CachedAnswer::freshness`. It does not call
       `Cache::record`, does not climb to a denial above, and reads past a failure.
 - [ ] `DnsService::stale`, beside `tailored` and `cached`, reading the plain cache alone.
-- [ ] `refresh` split out of `resolve_new`, answering `Refresh` with the variant names of
+- [x] `refresh` split out of `resolve_new`, answering `Refresh` with the variant names of
       `Admitted`, and taking a `Trigger`. `Trigger::Query { client }` and
       `Trigger::Stale { client }`, with the client an `IpAddr` inside the variant.
       `Refusal::Full` for the table of questions in flight. `resolve_new` becomes `refresh` and a
-      wait with no bound, and every test of phases 02 and 05 still passes.
-- [ ] The permits taken by a match on the `Trigger`, inside the closure of `join_admitted`. `Query`
+      wait with no bound, and every test of phases 02 and 05 still passes. It takes the request by
+      reference and clones it for a leader alone, so a waiter pays for no copy.
+- [x] The permits taken by a match on the `Trigger`, inside the closure of `join_admitted`. `Query`
       and `Stale` take the whole cap and `RateTable::start_resolution`.
 - [ ] `refresh` reading `ariadne_core::Flushes` where it starts a resolution, and `fetch` dropping
       each write of that resolution where a flush moved it since (needs `ariadne_core::Flushes` from
