@@ -177,11 +177,6 @@ Code, identifiers, commands, file paths, and quoted errors stay exact. The rules
 change the prose around them, never the technical text itself. A comment that
 names a type or a function keeps that name as it is written in the code.
 
-When the maintainer asks to understand a concept, use the `understand` skill. It
-sets the shape and the length of the answer. Answer directly instead when the
-question needs the conversation history, such as why a decision was made or what
-a review concluded.
-
 ## Commands
 
 ```bash
