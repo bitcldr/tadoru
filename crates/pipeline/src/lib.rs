@@ -2664,16 +2664,33 @@ impl DnsService {
             scoped::stored_under(option.address(), option.source(), answer.scope, most)
         });
         if let Some((stored, matches)) = tailored {
-            self.scoped.insert(
-                &request.question.name,
-                request.question.qtype,
-                request.question.qclass,
-                policy.cache_generation,
-                stored,
-                matches,
-                answer.cacheable.clone(),
-                arrived,
-            );
+            // The bounds the plain cache puts on every answer, applied here because this store
+            // holds its answers apart from it. The first version stored them as they arrived, so
+            // a tailored answer with a lifetime of a week lived a week. Found while designing
+            // `06-advanced-cache/02-prefetch.md`. A set with a lifetime of zero keeps the whole
+            // answer out, which is RFC 2181 section 8, and a chain with a set left out is not an
+            // answer.
+            let limits = self.cache.limits();
+            let bounded: Option<Vec<RecordSet>> = answer
+                .cacheable
+                .iter()
+                .map(|set| match set.ttl() == Ttl::ZERO {
+                    true => None,
+                    false => RecordSet::new(set.to_records(limits.clamp(set.ttl()))),
+                })
+                .collect();
+            if let Some(sets) = bounded {
+                self.scoped.insert(
+                    &request.question.name,
+                    request.question.qtype,
+                    request.question.qclass,
+                    policy.cache_generation,
+                    stored,
+                    matches,
+                    sets,
+                    arrived,
+                );
+            }
             answer.scope = stored.prefix();
         } else {
             answer.scope = 0;
@@ -14870,6 +14887,12 @@ mod tests {
         /// A zone server on loopback that answers every A question under `example.test` with one
         /// address, echoing a client subnet option with SCOPE `scope`, and counts the questions.
         async fn tailoring_zone(scope: u8) -> (SocketAddr, Arc<AtomicUsize>) {
+            tailoring_zone_with(scope, false).await
+        }
+
+        /// The same, answering every name with an alias of 300 seconds to `target.example.test`
+        /// and that target's address at 0 seconds, where `chain` is set.
+        async fn tailoring_zone_with(scope: u8, chain: bool) -> (SocketAddr, Arc<AtomicUsize>) {
             let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
             let local = socket.local_addr().unwrap();
             let asked = Arc::new(AtomicUsize::new(0));
@@ -14881,10 +14904,23 @@ mod tests {
                     counted.fetch_add(1, Ordering::SeqCst);
                     let mut reply = Message::response_to(&query, 1232).into_owned();
                     reply.flags = reply.flags.with_authoritative(true);
+                    let asked_name = query.questions[0].name.clone().into_owned();
+                    let (owner, lifetime) = match chain {
+                        true => {
+                            reply.answers.push(Record::new(
+                                asked_name,
+                                Class::IN,
+                                Ttl::new(300).unwrap(),
+                                RData::Cname(name("target.example.test")),
+                            ));
+                            (name("target.example.test"), 0)
+                        }
+                        false => (asked_name, 300),
+                    };
                     reply.answers.push(Record::new(
-                        query.questions[0].name.clone().into_owned(),
+                        owner,
                         Class::IN,
-                        Ttl::new(300).unwrap(),
+                        Ttl::new(lifetime).unwrap(),
                         RData::A(std::net::Ipv4Addr::new(203, 0, 113, 9)),
                     ));
                     if let Some(Some(Ok(option))) = query.edns.as_ref().map(Edns::client_subnet) {
@@ -15004,8 +15040,17 @@ mod tests {
         /// The service of the tailoring tests: the referring root, a zone that echoes SCOPE
         /// `scope`, and the outbound direction on at 24 and 56 bits, with `trusted` honoured.
         async fn tailoring_service(scope: u8, trusted: &str) -> (DnsService, Arc<AtomicUsize>) {
+            tailoring_service_with(scope, trusted, false).await
+        }
+
+        /// The same, over the zone of [`tailoring_zone_with`].
+        async fn tailoring_service_with(
+            scope: u8,
+            trusted: &str,
+            chain: bool,
+        ) -> (DnsService, Arc<AtomicUsize>) {
             let root = referring_root().await;
-            let (zone, asked) = tailoring_zone(scope).await;
+            let (zone, asked) = tailoring_zone_with(scope, chain).await;
             let walk = resolver::Iteration::new(
                 resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
                 Arc::new(resolver::Delegations::default()),
@@ -15048,6 +15093,44 @@ mod tests {
 
         fn subnet(text: &str, bits: u8) -> ClientSubnet {
             ClientSubnet::new(text.parse().unwrap(), bits)
+        }
+
+        /// A tailored answer is held to `minimum_ttl` and `maximum_ttl`, as the plain cache holds
+        /// every answer. The zone says 300 seconds. Found while designing prefetch.
+        #[tokio::test]
+        async fn a_tailored_answer_is_held_to_the_ttl_limits() {
+            for (limits, expected) in [((0, 60), 60), ((600, 86_400), 600)] {
+                let (service, asked) = tailoring_service(16, "192.0.2.0/24").await;
+                service.cache.reload(
+                    TtlLimits {
+                        minimum: Ttl::new(limits.0).unwrap(),
+                        maximum: Ttl::new(limits.1).unwrap(),
+                    },
+                    Cache::DEFAULT_BYTES,
+                );
+                let first = answer_as(&service, &query("www.example.test"), "93.184.216.34").await;
+                assert_eq!(first.rcode(), Rcode::NOERROR);
+                let near = answer_as(&service, &query("www.example.test"), "93.184.1.1").await;
+                assert_eq!(
+                    asked.load(Ordering::SeqCst),
+                    1,
+                    "read from the tailored store"
+                );
+                assert_eq!(near.answers[0].ttl.seconds(), expected, "{limits:?}");
+            }
+        }
+
+        /// A tailored chain with one set of lifetime zero is not stored at all. An alias kept
+        /// without its target answers a client with half a chain. Found by review.
+        #[tokio::test]
+        async fn a_tailored_chain_with_a_zero_lifetime_is_not_stored() {
+            let (service, asked) = tailoring_service_with(16, "192.0.2.0/24", true).await;
+            let first = answer_as(&service, &query("www.example.test"), "93.184.216.34").await;
+            assert_eq!(first.rcode(), Rcode::NOERROR);
+            let again = answer_as(&service, &query("www.example.test"), "93.184.1.1").await;
+            assert_eq!(again.rcode(), Rcode::NOERROR);
+            assert_eq!(asked.load(Ordering::SeqCst), 2, "nothing tailored was read");
+            assert_eq!(again.answers.len(), 2, "the whole chain, from the walk");
         }
 
         /// An option this server does not trust never reads the network-aware store. It walks,
