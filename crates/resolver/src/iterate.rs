@@ -350,6 +350,11 @@ impl Iteration {
         &self.priming.hints
     }
 
+    /// The suffixes whose servers never hear part of a client's address.
+    pub fn subnet_exclusions(&self) -> &[Name<'static>] {
+        &self.subnet_exclusions
+    }
+
     pub fn delegations(&self) -> &Arc<Delegations> {
         &self.delegations
     }
