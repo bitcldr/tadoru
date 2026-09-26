@@ -265,6 +265,17 @@ A denial the walk is about to disbelieve is not stored. Storing it and then igno
 answers the next client from a denial this one refused to act on. Two clients then get
 different answers for one name, by the order they arrived in.
 
+What is kept is the fact of the disbelief. `Disbelieved`, in `minimise.rs`, holds the zone and
+the shortened name until the denial's own lifetime ends, 4096 names at most. The zone chooses
+that lifetime, so it is capped at three hours, the most RFC 2308 section 5 advises for a
+negative answer. A reload keeps the names where the store of zone cuts is the same one. The next name
+under that shortened name goes to the zone whole at once, which is what the fallback sends
+after one more denial. So it saves that query and changes no answer. It spends the one
+fallback of its resolution as the fallback does. Where that fallback is spent, the shortened
+query goes out and its denial is believed, as before. The first build kept nothing. A packet
+capture of the phase 05 exit check then showed the shortened name asked again for every new
+name under it.
+
 At most one fallback runs per resolution, and it spends from the same query budget. Without
 that bound a hostile ancestor answers NXDOMAIN at every step. Each one then turns into a
 whole name on the wire, which is the privacy this feature exists to keep.
@@ -424,11 +435,10 @@ That pair is what an operator reports to whoever runs that zone.
       `strict` loses names that other resolvers resolve.
 - [x] `docs/00-project/03-rfc-index.md`: RFC 9156 moves off `planned`, and RFC 7816 keeps
       its row as the document it replaced.
-- [ ] Remember a shortened name the `relaxed` mode already tested. A packet capture of a live
+- [x] Remember a shortened name the `relaxed` mode already tested. A packet capture of a live
       run showed each new name under a denied `mail.example.org` asking `mail.example.org`
-      again before the whole name. That is one query per new name. Real traffic rarely asks many
-      names under one denied name, so this waits behind phase 06. Found in the exit check of
-      phase 05.
+      again before the whole name. That is one query per new name. Found in the exit check of phase 05,
+      and built as `Disbelieved`.
 
 ## Testing
 
@@ -484,6 +494,8 @@ That pair is what an operator reports to whoever runs that zone.
   the whole name goes out once.
 - **The disbelieved denial is not stored.** The next query for the same name walks again
   rather than reading a denial this resolution refused.
+- **A disbelieved name is not asked again.** A second name under it goes to the zone whole at
+  once, and the zone hears the shortened name one time.
 - **An ancestor that denies every step costs one fallback, not one per step**, which is the
   bound that keeps the whole name off the wire.
 - **The same zone fails in `strict` mode**, which is the trade the mode names.
