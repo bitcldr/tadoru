@@ -72,7 +72,7 @@ Where each piece of it lives, one row per file.
 | File                           | Holds                                                | Same on every node |
 | ------------------------------ | ---------------------------------------------------- | ------------------ |
 | `bootstrap.toml`               | Paths and startup-only settings                      | No                 |
-| `node.toml`                    | Listen addresses, interfaces, which services run     | No                 |
+| `node.toml`                    | Listen addresses, interfaces, which services run, and what this machine writes to disk how often | No |
 | `server.toml`                  | Resolver, forwarders, cache policy                   | Yes                |
 | `blocking.toml`                | Blocklist source URLs, blocking defaults, rules      | Yes                |
 | `clients.toml`                 | Client identities, groups, selectors, group policies | Yes                |
@@ -198,6 +198,11 @@ Rules:
 | `CONFIG_ROOT/` and other config files | service account | 0640, directory 0750        |
 | `STATE_ROOT/`                         | service account | directory 0750              |
 | Anything the tables mark secret       | service account | 0600, directory 0700        |
+| `STATE_ROOT/telemetry.sqlite` and its journals | service account | 0600          |
+| The cache snapshot and its temporary file | service account | 0600                    |
+
+The last two rows are not secret, because neither holds a credential. Both hold the names the house
+asked, and no member of the service's group needs to read them.
 
 The service account needs write access to the config directory (API and CLI writes
 land there) but not to `bootstrap.toml`.
