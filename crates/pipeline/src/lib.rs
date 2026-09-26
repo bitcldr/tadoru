@@ -144,6 +144,8 @@ pub struct DnsService {
     /// Answers that are true for part of the internet only, which a client subnet option earned
     /// (`05-recursive-resolver/08-ecs.md`). Shared by every clone, beside the plain cache.
     scoped: Arc<scoped::Scoped>,
+    /// How many resolutions run at once, kept across a reload (`09-outbound-network.md`).
+    capacity: Arc<rate::Capacity>,
 }
 
 /// The settings a generation gives the query path.
@@ -191,6 +193,9 @@ pub struct Settings {
     /// What this server does with the EDNS Client Subnet option, in both directions
     /// (`05-recursive-resolver/08-ecs.md`). Off by default.
     pub subnets: ariadne_core::SubnetPolicy,
+    /// How many resolutions run at once across every client, forwarded or walked. A query past it
+    /// is answered SERVFAIL (`05-recursive-resolver/09-outbound-network.md`).
+    pub max_resolutions: usize,
     /// The suffixes that go to a resolver the operator chose, rather than to the ordinary upstream
     /// list (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
     ///
@@ -430,6 +435,7 @@ impl Default for Settings {
             recursion: ariadne_core::Recursion::default(),
             rates: ariadne_core::RateLimits::default(),
             subnets: ariadne_core::SubnetPolicy::default(),
+            max_resolutions: DnsService::DEFAULT_MAX_RESOLUTIONS,
             forwards: ariadne_core::Forwards::default(),
             rebinding: ariadne_core::Rebinding::default(),
             clients: Arc::default(),
@@ -975,6 +981,11 @@ impl DnsService {
     /// work past the deadline helps nobody and holds resources.
     pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(4);
 
+    /// How many resolutions run at once where nobody says otherwise. One client holds at most 1024
+    /// sockets for the forwarding path and the walk together, and a resolution holds two while it
+    /// hedges, so 256 reach 512 at their worst and leave half for everything else.
+    pub const DEFAULT_MAX_RESOLUTIONS: usize = 256;
+
     pub fn new() -> Self {
         let settings = Settings::default();
         Self {
@@ -993,6 +1004,7 @@ impl DnsService {
             rates: Arc::default(),
             suppressed: Arc::default(),
             scoped: Arc::default(),
+            capacity: Arc::default(),
         }
     }
 
@@ -2385,17 +2397,39 @@ impl DnsService {
         // leader the limit refuses opens no slot for others to wait on
         // (`05-recursive-resolver/07-rate-limiting.md`).
         let request = request.clone().into_owned();
+        //
+        // The server's own cap is asked first, so a client the cap refuses spends none of its own
+        // budget. Both permits come back together to the leader, and neither leaves a slot open
+        // where the other refused (`09-outbound-network.md`).
         let joined = policy.asking.join_admitted(&request, || {
-            self.rates
+            let running = self
+                .capacity
+                .start(policy.settings.max_resolutions)
+                .ok_or(Refusal::Capacity)?;
+            let permit = self
+                .rates
                 .start_resolution(client, &policy.settings.rates, Instant::now())
+                .map_err(Refusal::Limited)?;
+            Ok((running, permit))
         });
         let joined = match joined {
             Ok(joined) => joined,
-            Err(over) => {
+            Err(Refusal::Limited(over)) => {
                 note_limited(over);
                 return Answer {
                     limited: true,
                     ..Answer::code(Rcode::REFUSED)
+                };
+            }
+            // The server is full. SERVFAIL rather than silence, because this is the server's own
+            // condition rather than an attacker's traffic, and not a queue, because a queue here
+            // is memory an attacker chooses the size of. It is a capacity failure, so it is not
+            // cached, and the prefix that asked is held off for a second.
+            Err(Refusal::Capacity) => {
+                counter!(telemetry::CAPACITY_REFUSED).increment(1);
+                return Answer {
+                    costly: true,
+                    ..Answer::code(Rcode::SERVFAIL)
                 };
             }
         };
@@ -2958,6 +2992,14 @@ impl Forwarder {
             }
         }
     }
+}
+
+/// Why a leader was not admitted.
+enum Refusal {
+    /// The server runs as many resolutions as its cap allows.
+    Capacity,
+    /// The client is past one of its own limits.
+    Limited(rate::Over),
 }
 
 /// What a query's EDNS Client Subnet option means to this server.
@@ -14409,6 +14451,81 @@ mod tests {
             assert_eq!(other, Response::Answered);
             assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOERROR);
             assert_eq!(running.await.unwrap(), Response::Answered);
+        }
+
+        /// A service forwarding to `upstream` with this cap on resolutions at once, and no
+        /// per-client limit.
+        fn capped(upstream: Upstream, cap: usize) -> DnsService {
+            let service = service().with_upstreams(vec![upstream]);
+            let running = settings_of(&service);
+            service.built_with(Settings {
+                max_resolutions: cap,
+                ..running
+            })
+        }
+
+        /// The cap is exact. With one place, a second name at once is SERVFAIL, a cached answer
+        /// and a waiter are served past the cap, and the place comes back when the first ends.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_server_cap_is_exact_and_given_back() {
+            let (upstream, _) = slow_upstream(Duration::from_millis(300), [203, 0, 113, 5]).await;
+            let service = capped(upstream, 1);
+            let (warm, _) = ask(&service, &named("warm.example.com"), Transport::Udp).await;
+            assert_eq!(warm, Response::Answered);
+            assert_eq!(service.capacity.running(), 0);
+
+            let first = service.clone();
+            let running = tokio::spawn(async move {
+                ask(&first, &named("slow.example.com"), Transport::Udp).await
+            });
+            let waiter = service.clone();
+            let waiting = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                ask(&waiter, &named("slow.example.com"), Transport::Udp).await
+            });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(
+                service.capacity.running(),
+                1,
+                "the gauge's count while it runs"
+            );
+
+            let (_, out) = ask(&service, &named("other.example.com"), Transport::Udp).await;
+            assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
+            let (_, out) = ask(&service, &named("warm.example.com"), Transport::Udp).await;
+            assert_eq!(
+                Message::parse(&out).unwrap().rcode(),
+                Rcode::NOERROR,
+                "a cached answer starts no resolution"
+            );
+
+            let (_, out) = running.await.unwrap();
+            assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOERROR);
+            let (_, out) = waiting.await.unwrap();
+            assert_eq!(
+                Message::parse(&out).unwrap().rcode(),
+                Rcode::NOERROR,
+                "a waiter starts none either"
+            );
+            assert_eq!(service.capacity.running(), 0);
+            let (_, out) = ask(&service, &named("next.example.com"), Transport::Udp).await;
+            assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOERROR);
+        }
+
+        /// A client that goes away mid-resolution leaves the count where it was, because the
+        /// leader's task holds the place until the resolution ends.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_cancelled_query_gives_its_place_back() {
+            let (upstream, _) = slow_upstream(Duration::from_millis(200), [203, 0, 113, 5]).await;
+            let service = capped(upstream, 4);
+            let asking = service.clone();
+            let query = tokio::spawn(async move {
+                ask(&asking, &named("slow.example.com"), Transport::Udp).await
+            });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            query.abort();
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            assert_eq!(service.capacity.running(), 0);
         }
 
         /// A reload keeps the count. A client over its limit stays over under a new generation.

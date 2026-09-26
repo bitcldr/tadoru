@@ -73,6 +73,12 @@ pub const REFUSED_REBINDING: &str = "rebinding";
 /// counter is the only place an operator sees it.
 pub const RATE_LIMITED: &str = "dns_rate_limited_total";
 
+/// Resolutions running right now, across every client (`09-outbound-network.md`).
+pub const RESOLUTIONS_IN_FLIGHT: &str = "dns_resolutions_in_flight";
+
+/// Queries answered SERVFAIL because the server ran as many resolutions as its cap allows.
+pub const CAPACITY_REFUSED: &str = "dns_capacity_refused_total";
+
 /// Queries that carried a readable EDNS Client Subnet option (RFC 7871).
 pub const ECS_RECEIVED: &str = "dns_ecs_received_total";
 

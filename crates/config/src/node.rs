@@ -5,7 +5,7 @@
 //!
 //! See `docs/03-config-store-and-api/02-config-files.md`.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::Path;
 
@@ -76,12 +76,22 @@ pub struct Node {
     api_listen: Option<SocketAddr>,
     udp_workers: Workers,
     exclude_ports: Vec<std::ops::RangeInclusive<u16>>,
+    outbound_addresses: Vec<IpAddr>,
 }
 
 impl Node {
     /// The source ports no query goes out from. Empty leaves the operating system to pick.
     pub fn exclude_ports(&self) -> &[std::ops::RangeInclusive<u16>] {
         &self.exclude_ports
+    }
+
+    /// The addresses a query goes out from. Empty leaves the operating system to pick
+    /// (`05-recursive-resolver/09-outbound-network.md`).
+    ///
+    /// Read here as addresses alone. Whether this machine holds each one is a question about the
+    /// machine at the moment a generation becomes active, so the server asks it there.
+    pub fn outbound_addresses(&self) -> &[IpAddr] {
+        &self.outbound_addresses
     }
 
     /// Where to answer DNS. Both UDP and TCP are served on every one of them,
@@ -290,6 +300,10 @@ impl Node {
             None => Vec::new(),
             Some(entries) => excluded_ports(file, &entries)?,
         };
+        let outbound_addresses = match raw.outbound_addresses {
+            None => defaults.outbound_addresses,
+            Some(entries) => source_addresses(file, &entries)?,
+        };
 
         Ok(Self {
             listen,
@@ -300,6 +314,7 @@ impl Node {
             api_listen,
             udp_workers,
             exclude_ports,
+            outbound_addresses,
         })
     }
 }
@@ -322,6 +337,9 @@ impl Default for Node {
             api_listen: None,
             udp_workers: Workers::PerCore,
             exclude_ports: Vec::new(),
+            // The kernel chooses, by the rules of RFC 6724, which is right on a machine with one
+            // address of each family.
+            outbound_addresses: Vec::new(),
         }
     }
 }
@@ -401,6 +419,64 @@ fn allowed_ports(excluded: &[std::ops::RangeInclusive<u16>]) -> u32 {
 /// One reader for every such list, so `allow_recursion` and `rate_bypass` refuse the same
 /// things. An IPv4 entry written as an IPv6 one matches no client, so in a bypass list it reads
 /// like a rule and exempts nobody.
+/// `outbound_addresses`, read and checked: at most [`MAX_ALLOW_RECURSION`] entries, each one
+/// address of this machine rather than a range.
+///
+/// The unspecified address is refused, because it is the kernel's choice, and an empty list
+/// already says that. A mapped IPv4 address is refused, because a socket of the IPv4 family binds
+/// the address it maps and an IPv6 destination cannot use it.
+fn source_addresses(file: &Path, entries: &[String]) -> Result<Vec<IpAddr>, ConfigError> {
+    let setting = "outbound_addresses";
+    if entries.len() > MAX_ALLOW_RECURSION {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "holds {} entries, and this file carries {MAX_ALLOW_RECURSION}",
+                entries.len()
+            ),
+        ));
+    }
+    let mut addresses: Vec<IpAddr> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let address: IpAddr = entry.parse().map_err(|_| {
+            ConfigError::invalid(
+                file,
+                setting,
+                format!("{entry} is not an address. Each entry is one address, with no prefix"),
+            )
+        })?;
+        if address.is_unspecified() {
+            return Err(ConfigError::invalid(
+                file,
+                setting,
+                format!(
+                    "{entry} is the unspecified address, which leaves the choice to the system. \
+                     Remove the setting for that"
+                ),
+            ));
+        }
+        if let IpAddr::V6(six) = address
+            && six.to_ipv4_mapped().is_some()
+        {
+            return Err(ConfigError::invalid(
+                file,
+                setting,
+                format!("{entry} writes an IPv4 address as an IPv6 one. Write it in the IPv4 form"),
+            ));
+        }
+        if addresses.contains(&address) {
+            return Err(ConfigError::invalid(
+                file,
+                setting,
+                format!("{address} is named twice"),
+            ));
+        }
+        addresses.push(address);
+    }
+    Ok(addresses)
+}
+
 fn client_ranges(
     file: &Path,
     setting: &str,
@@ -478,6 +554,12 @@ impl From<&Node> for raw::Node {
                             raw::PortEntry::Range(format!("{}-{}", range.start(), range.end()))
                         }
                     })
+                    .collect(),
+            ),
+            outbound_addresses: Some(
+                node.outbound_addresses
+                    .iter()
+                    .map(ToString::to_string)
                     .collect(),
             ),
         }
@@ -747,6 +829,39 @@ mod tests {
             assert_eq!(error.setting.as_deref(), Some("api_listen"), "{text}");
             assert!(error.problem.contains(expected), "{}", error.problem);
         }
+    }
+
+    #[test]
+    fn outbound_addresses_are_addresses_of_this_machine() {
+        let node = parse("outbound_addresses = [\"192.0.2.10\", \"2001:db8::10\"]").unwrap();
+        assert_eq!(
+            node.outbound_addresses(),
+            [
+                "192.0.2.10".parse::<IpAddr>().unwrap(),
+                "2001:db8::10".parse::<IpAddr>().unwrap()
+            ]
+        );
+        assert!(parse("").unwrap().outbound_addresses().is_empty());
+        for refused in [
+            "\"192.0.2.0/24\"",
+            "\"0.0.0.0\"",
+            "\"::\"",
+            "\"::ffff:192.0.2.10\"",
+            "\"192.0.2.10\", \"192.0.2.10\"",
+            "\"host.example\"",
+        ] {
+            let error = parse(&format!("outbound_addresses = [{refused}]")).unwrap_err();
+            assert_eq!(
+                error.setting.as_deref(),
+                Some("outbound_addresses"),
+                "{refused}"
+            );
+        }
+        let many: Vec<String> = (0..=MAX_ALLOW_RECURSION)
+            .map(|at| format!("\"192.0.2.{at}\""))
+            .collect();
+        let error = parse(&format!("outbound_addresses = [{}]", many.join(", "))).unwrap_err();
+        assert_eq!(error.setting.as_deref(), Some("outbound_addresses"));
     }
 
     #[test]

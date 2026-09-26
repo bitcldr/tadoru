@@ -835,7 +835,8 @@ records first, and for AAAA records where there are none. An NXDOMAIN for the na
 because a name that does not exist has no address of either family. Glue is tried IPv4 first.
 Both rules are in `iterate.rs`, one function each.
 `09-outbound-network.md` now holds that rule as its `enabled` mode, with the bounds a race
-needs.
+needs. What it built races the two families of an unmeasured server. The lookup of a name
+server's own address keeps the A-then-AAAA order of this file in the `enabled` mode.
 
 ### Where the pipeline hooks in
 

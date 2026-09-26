@@ -181,6 +181,15 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # exclude_ports = []
 
+#: The addresses of this machine that queries go out from. Each query uses one,
+#: chosen at random among those of the destination's family. A family with no
+#: entry is left to the operating system. Empty means the operating system
+#: picks, which is right on a machine with one address of each family. An
+#: address this machine does not hold is refused where the revision becomes
+#: active.
+
+# outbound_addresses = []
+
 #: }}}
 "#;
 
@@ -313,6 +322,23 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: Up to 64 names. Empty by default.
 
 # ecs_exclude = []
+
+#: How many resolutions this server runs at once, across every client. A query
+#: past it is answered SERVFAIL rather than queued. This server holds 1024 query
+#: sockets, and a resolution holds two at its worst, so the default leaves half
+#: of them for everything else. A cached answer starts no resolution.
+#:
+#: Between 1 and 1024.
+
+# max_concurrent_resolutions = 256
+
+#: Whether the recursive mode reaches a name server over IPv6. "enabled" uses
+#: whichever family answers faster, and asks both the first time. "disabled"
+#: never uses IPv6, for a network with an IPv6 route and no IPv6 connection,
+#: where every IPv6 address costs a timeout. "preferred" tries IPv6 first for a
+#: server it has not measured yet.
+
+# ipv6 = "enabled"
 
 #: How much of a name the recursive mode tells each server on the way down.
 #: relaxed tells each server only the next label, and where a server denies a
@@ -1139,14 +1165,14 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 8);
-        // `root_hints` is not among the 30. Its default is the list built into the server, which
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 9);
+        // `root_hints` is not among the 32. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            30
+            32
         );
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),

@@ -68,6 +68,12 @@ pub struct Node {
     /// 4096 of the ports from 1024 up is refused, because a resolver with few source ports has
     /// given up the protection they give against a forged answer.
     pub exclude_ports: Option<Vec<PortEntry>>,
+    /// The addresses of this machine that queries go out from, chosen at random for each query
+    /// among those of the destination's family. One address per entry, up to 64. Empty by
+    /// default, and then the operating system picks. A family with no entry is left to the
+    /// operating system. An address this machine does not hold is refused where the revision
+    /// becomes active.
+    pub outbound_addresses: Option<Vec<String>>,
 }
 
 /// One entry of `exclude_ports`: a port, or a range written as `"low-high"`.
@@ -140,6 +146,15 @@ pub struct Server {
     /// top-level domain and the common public suffixes such as `co.uk`, which this server already
     /// leaves out. A name per entry, up to 64, and empty by default.
     pub ecs_exclude: Option<Vec<String>>,
+    /// How many resolutions this server runs at once, across every client. A query past it is
+    /// answered SERVFAIL. 1 to 1024, and 256 by default: this server holds 1024 query sockets,
+    /// and a resolution holds two at its worst, so 256 leave half of them for everything else.
+    pub max_concurrent_resolutions: Option<u32>,
+    /// Whether the recursive mode reaches a name server over IPv6: `"enabled"`, the default, uses
+    /// whichever family answers and races the two for a server it has not measured. `"disabled"`
+    /// never uses an IPv6 address, for a network with an IPv6 route and no IPv6 connectivity.
+    /// `"preferred"` tries IPv6 first for a server it has not measured.
+    pub ipv6: Option<String>,
     /// Whether the recursive mode asks a second name server where the first takes three times
     /// its own average to reply. On by default. The first reply that is of use wins. Off, every
     /// zone gets one query at a time.
