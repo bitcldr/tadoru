@@ -652,7 +652,7 @@ a line per query is an outage of the disk as well.
       each write of that resolution where a flush moved it since (needs `ariadne_core::Flushes` from
       `04-cache-api.md`).
 - [ ] `get_or_stale` and the stale refresh ignoring the prefetch claim of `02-prefetch.md`.
-- [ ] `Answer::costly` as an enum of `Cost::Question` and `Cost::Machine` rather than a flag, set
+- [x] `Answer::costly` as an enum of `Cost::Question` and `Cost::Machine` rather than a flag, set
       where `forward` and `recurse` set the flag today.
 - [ ] The order of `resolve`: a held failure served stale at once, a miss read for stale data, a
       suppressed prefix served stale, then the race.
