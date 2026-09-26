@@ -346,11 +346,14 @@ impl NameEntry {
     /// is in use. Taking the oldest instead would evict a name whose addresses
     /// are asked for constantly because its mail record is not.
     ///
-    /// The failures count as well, so a name that holds only a failure is as old
-    /// as that failure rather than older than anything.
+    /// The denial and the failures count as well, so a name that holds only one
+    /// of them is as old as its last use rather than older than anything. The
+    /// first version read `types` alone, so a denied name that clients kept
+    /// asking about was the first thing eviction took. Found by review.
     fn last_used(&self) -> u64 {
         self.types
             .values()
+            .chain(self.denial.as_ref())
             .chain(self.failures.iter().map(|(_, entry)| entry))
             .map(Cached::last_used)
             .max()
@@ -2214,6 +2217,23 @@ mod tests {
             2,
             "a second failure of one type replaces the first"
         );
+    }
+
+    /// A name that holds only a denial is as old as its last use. Before, it read
+    /// as never used, and eviction took it first while clients asked for it.
+    #[test]
+    fn a_denied_name_is_as_old_as_its_last_use() {
+        let now = Instant::now();
+        let mut entry = NameEntry::default();
+        entry.deny(
+            Denial::new(soa()),
+            Ttl::new(300).unwrap(),
+            now + Duration::from_secs(300),
+            3,
+        );
+        assert_eq!(entry.last_used(), 3);
+        entry.denial(now, 9).expect("a live denial");
+        assert_eq!(entry.last_used(), 9, "the read counted as a use");
     }
 
     /// A failure's bytes are counted, it counts as a use of the name, and the

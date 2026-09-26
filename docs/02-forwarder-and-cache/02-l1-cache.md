@@ -539,7 +539,10 @@ needs a reason from a measurement.
       `Instant` cannot be put in an atomic. A name is evicted whole, so its age
       is the **most** recent use of any type at it: taking the oldest would
       evict a name whose addresses are asked for constantly because nobody asks
-      for its mail record.
+      for its mail record. The age read the per-type entries alone until
+      2026-09-26. So a name that held only a denial looked never used, and it
+      went first while clients asked for it. It reads the denial and the failures
+      now. Found by review in phase 06.
 - [x] Count-min sketch per shard, incremented on every lookup, halved every ten
       widths of lookups. Eight-bit counters rather than four-bit, so a lookup
       can increment them under the read lock, and a width derived from the
