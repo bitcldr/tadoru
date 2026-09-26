@@ -284,7 +284,11 @@ a hash table and a binary search disagree about.
 - [ ] The first numbers, with the commit, for all three loads. It needs the hardware
       the targets name: two machines on one switch, eight cores, and `dnsperf`. Everything else in
       this feature is written and exercised. This one cannot come from a laptop. A number from one
-      machine is not the target, and a number from a shared runner is worse.
+      machine is not the target, and a number from a shared runner is worse. A single-machine pass
+      landed 2026-09-26 on commit `5e09f5c`, recorded in `docs/99-reference/benchmarks.md`. A
+      two-machine attempt the same day found a real bug: `metric()` let a failed curl kill the whole
+      script under `set -euo pipefail` once a second machine's metrics were unreachable. That bug is
+      fixed, but no two-machine numbers are recorded here yet.
 - [x] The `criterion` benchmark for the matcher, in `01-blocklist-engine.md`'s tasks rather than here,
       with the manifest change it needs. This file holds its method. It landed with feature 01, and
       its record is in `docs/99-reference/benchmarks.md`.
