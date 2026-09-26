@@ -381,7 +381,7 @@ impl Iteration {
     /// because a root server is not asked to recurse, and DO clear, because there is nothing to
     /// validate with until phase 07.
     async fn prime(&self, walk: &mut Walk, deadline: Deadline) -> Primed {
-        let hints = self.shuffled(self.priming.hints.clone());
+        let hints = self.ordered(self.priming.hints.clone());
         self.prime_from(hints, walk, deadline).await
     }
 
@@ -391,6 +391,28 @@ impl Iteration {
             addresses.shuffle(&mut rand::rng());
         }
         addresses
+    }
+
+    /// `addresses` in the order a priming asks them: at random, in the families of the mode, and
+    /// with the two families taking turns (`09-outbound-network.md`).
+    ///
+    /// Each caller orders its own list, because a refresh orders the stored addresses and the
+    /// hints apart, so that no hint goes before a stored address. Found by review. The first
+    /// version filtered the hints of a cold priming alone, and a refresh sent to IPv6 where it was
+    /// disabled. Found by review as well.
+    ///
+    /// The two families take turns, IPv4 first and IPv6 first for `Preferred`, and each keeps
+    /// its random order. In a random order two IPv6 hints in a row came up about one priming in
+    /// four, on a network with an IPv6 route and no IPv6 connectivity. Two timeouts spend the whole
+    /// resolution deadline. A live run found it.
+    fn ordered(&self, addresses: Vec<IpAddr>) -> Vec<IpAddr> {
+        alternated(
+            self.shuffled(addresses)
+                .into_iter()
+                .filter(|address| self.family.reaches(*address))
+                .collect(),
+            self.family == crate::selection::Family::Preferred,
+        )
     }
 
     /// Fetch the root again where its NS set is in the last tenth of its life, without making the
@@ -413,7 +435,7 @@ impl Iteration {
         let Joined::Leader(leader) = self.priming.inflight.join(&key) else {
             return;
         };
-        let mut targets = self.shuffled(
+        let mut targets = self.ordered(
             held.addresses()
                 .iter()
                 .flat_map(|known| known.value().rdata())
@@ -428,7 +450,7 @@ impl Iteration {
             seen.push(*address);
             first
         });
-        for hint in self.shuffled(self.priming.hints.clone()) {
+        for hint in self.ordered(self.priming.hints.clone()) {
             if !targets.contains(&hint) {
                 targets.push(hint);
             }
@@ -452,7 +474,8 @@ impl Iteration {
         });
     }
 
-    /// One priming against `targets`, in the order given.
+    /// One priming against `targets`, in the order given. Each caller orders them with
+    /// [`Self::ordered`].
     async fn prime_from(
         &self,
         targets: Vec<IpAddr>,
@@ -460,15 +483,7 @@ impl Iteration {
         deadline: Deadline,
     ) -> Primed {
         counter!(PRIMINGS).increment(1);
-        // The family of the mode, here rather than in each caller, so a refresh follows it as a
-        // cold priming does. The first version filtered the hints of a cold priming alone. IPv6
-        // goes first for `Preferred`, and the sort is stable, so the random order stays within
-        // each family. Both found by review (`09-outbound-network.md`).
-        let mut hints = targets;
-        hints.retain(|hint| self.family.reaches(*hint));
-        if self.family == crate::selection::Family::Preferred {
-            hints.sort_by_key(IpAddr::is_ipv4);
-        }
+        let hints = targets;
         let request = Request::new(Question {
             name: Name::root(),
             qtype: RecordType::NS,
@@ -698,11 +713,47 @@ fn direct(reply: &Message<'_>, question: &Question<'_>) -> Option<RecordSet> {
     )
 }
 
+/// `addresses` with the two families taking turns, IPv6 first where `six_first`, and each family
+/// in the order it arrived. A family that runs out leaves the rest to the other.
+fn alternated(addresses: Vec<IpAddr>, six_first: bool) -> Vec<IpAddr> {
+    let (six, four): (Vec<IpAddr>, Vec<IpAddr>) = addresses.into_iter().partition(IpAddr::is_ipv6);
+    let (first, second) = match six_first {
+        true => (six, four),
+        false => (four, six),
+    };
+    let mut first = first.into_iter();
+    let mut second = second.into_iter();
+    let mut turns = Vec::new();
+    loop {
+        match (first.next(), second.next()) {
+            (None, None) => return turns,
+            (one, other) => turns.extend(one.into_iter().chain(other)),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use dns_proto::{Opcode, Question, Ttl};
+
+    /// The families take turns, each in its own order, and the longer one finishes the list.
+    #[test]
+    fn the_families_take_turns() {
+        let four = |last: u8| IpAddr::from([192, 0, 2, last]);
+        let six = |last: u16| IpAddr::from([0x2001, 0xdb8, 0, 0, 0, 0, 0, last]);
+        let mixed = vec![six(1), six(2), four(1), six(3), four(2)];
+        assert_eq!(
+            alternated(mixed.clone(), false),
+            [four(1), six(1), four(2), six(2), six(3)]
+        );
+        assert_eq!(
+            alternated(mixed, true),
+            [six(1), four(1), six(2), four(2), six(3)]
+        );
+        assert_eq!(alternated(vec![four(1), four(2)], true), [four(1), four(2)]);
+    }
 
     fn name(text: &str) -> Name<'static> {
         Name::from_text(text).unwrap()

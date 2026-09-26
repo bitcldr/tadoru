@@ -152,15 +152,22 @@ it.
 
 **Glue is kept for the named servers alone.** An address record in a referral is kept under two
 conditions. Its owner is one of the NS targets of that same set. And that owner is at or
-below the child apex. The first condition refuses an address for a name nobody delegated
-to. The second is the bailiwick rule. An address for a name outside the child zone is
-another zone's data, so this zone does not get to assert it.
+below the zone of the server that sent the referral. The first condition refuses an address for
+a name nobody delegated to. The second is the bailiwick rule. A server of the parent can say
+what it likes about a name in the parent. Its word on an address there costs nothing new. An
+address for a name outside the parent is another zone's data, so the parent does not get to
+assert it.
 
-**A name server named outside the child zone is used by name.** Its address is resolved
-separately. That costs one resolution and refuses the classic
-poisoning trick. There a server answers with an address for a name it has no business
-answering for. A later
-release can make sibling glue a setting for an operator who wants the speed.
+So sibling glue is kept. That is an address for a server outside the child zone and inside the
+parent, which RFC 9471 section 2.2 names. The first build kept glue under the child apex alone,
+as this file first said. A live run then found `com` unreachable. The root's referral to `com`
+names `a.gtld-servers.net`, and the zone `gtld-servers.net` is served from `nstld.com`, which is
+back inside `com`. Only the root's glue breaks that circle. Unbound draws the same line with its
+`harden-glue` setting.
+
+**A name server named outside the parent zone is used by name.** Its address is resolved
+separately. That costs one resolution and refuses the classic poisoning trick. There a server
+answers with an address for a name it has no business answering for.
 
 [RFC 9471](https://datatracker.ietf.org/doc/html/rfc9471) section 3 requires a referral to
 carry glue for every name server whose name is inside the child zone. A referral that
@@ -498,9 +505,9 @@ the root.
 
 `insert` takes the zone whose server sent the reply, and it checks each set against that zone.
 A referral comes from a zone strictly above the apex. A zone's own NS set, at the `Zone` rank or
-from an answer, comes from that zone. Every address is at or below the apex, whatever its rank.
-An address for a server outside the zone is data about another zone's name, and the zone that
-sent the reply does not hold it. Review found the first version letting an
+from an answer, comes from that zone. Every address is at or below the zone that sent the reply, whatever its rank. For a referral
+that zone is the parent, so sibling glue passes. An address for a server outside that zone is data
+about another zone's name, and the zone that sent the reply does not hold it. Review found the first version letting an
 answer-ranked address through for any name. The reader holds the same rules, and review asked for them at the store as well. A caller that
 passes one zone's reply as another's is then refused rather than trusted.
 
@@ -803,7 +810,7 @@ the rule in the Spec section: the network's failures are, and this server's are 
 
 ### Finding a name server's address
 
-A name server named outside the child zone has no usable glue. Its address needs a
+A name server named outside the parent zone has no usable glue. Its address needs a
 resolution of its own, which is the same state machine one level down. That brings two
 problems.
 
@@ -924,7 +931,7 @@ apex, one for the NS set, and one per glue set that survives the rules.
 - [x] The referral rules in that reader. One NS set at one owner. Class IN on every record
       read, with the OPT record read as EDNS rather than as data. A strict subdomain of the
       zone asked. An ancestor of the effective name. Glue kept only for a named server at
-      or below the child apex.
+      or below the zone that sent the referral, which keeps sibling glue.
 - [x] A missing in-domain address left as one unusable name server rather than a failure.
       A name server whose own name is an alias is dropped (RFC 2181 section 10.3), where the
       reply itself shows the alias. The address lookup below carries the rest of the rule.
@@ -1033,8 +1040,10 @@ test wrote:
   delegations in one message.
 - **A record of another class is not read**, in the NS set, the SOA, the alias and the glue.
 - **Glue for a name nobody delegated to is dropped**, even inside the child zone.
-- **Glue outside the child zone is dropped.** A referral to `example.com` carrying an
-  address for `ns.example.net` keeps the name server and drops the address.
+- **Glue outside the parent zone is dropped.** A referral to `example.com` from `com` carrying an
+  address for `ns.provider.test` keeps the name server and drops the address.
+- **Sibling glue is kept.** The root's referral to `com` keeps the address of
+  `a.gtld-servers.net`, and a referral from `com` keeps one for `ns.provider.com`.
 - **A referral with no glue for an in-domain server** leaves that server unusable and the
   others usable.
 - **A name server whose name is a CNAME is dropped.**
