@@ -2396,60 +2396,93 @@ impl DnsService {
         asker: Option<scoped::Asker>,
         bypass: bool,
     ) -> Answer<'static> {
-        // The resolution limits are charged where a query becomes the leader, under the lock
-        // the single flight holds, so a cache hit and a waiter cost nothing against them, and a
-        // leader the limit refuses opens no slot for others to wait on
-        // (`05-recursive-resolver/07-rate-limiting.md`).
         let request = request.clone().into_owned();
-        //
-        // The server's own cap is asked first, so a client the cap refuses spends none of its own
-        // budget. Both permits come back together to the leader, and neither leaves a slot open
-        // where the other refused (`09-outbound-network.md`).
-        let joined = policy.asking.join_admitted(&request, || {
-            let running = self
-                .capacity
-                .start(policy.settings.max_resolutions)
-                .ok_or(Refusal::Capacity)?;
-            let permit = self
-                .rates
-                .start_resolution(client, &policy.settings.rates, Instant::now())
-                .map_err(Refusal::Limited)?;
-            Ok((running, permit))
+        match self.refresh(
+            forwarder,
+            &request,
+            policy,
+            bypass,
+            Trigger::Query { client },
+        ) {
+            Refresh::Leader(mut answer) => received(answer.recv().await),
+            Refresh::Waiter(mut answer) => {
+                // The cache again, after subscribing and before waiting. The
+                // leader writes the cache before it sends, so a waiter that
+                // subscribed after the send finds the answer here instead of
+                // waiting for a message that has already gone.
+                //
+                // No test forces that window. It is a real race rather than an
+                // ordering a test can arrange: the two lookups are separated
+                // only by the join, so reaching the second with a different
+                // answer in the cache needs another thread to write between
+                // them. `resolver::inflight` has the test that shows why the
+                // window exists, which is that a late subscriber hears nothing.
+                // The network-aware store as well, which the leader can have written instead of
+                // the plain cache. Found by review.
+                if !bypass && let Some(answer) = self.tailored(&request, policy, asker) {
+                    return answer;
+                }
+                if !bypass && let Some(answer) = self.cached(&request, policy, forwarder) {
+                    return answer;
+                }
+                received(answer.recv().await)
+            }
+            Refresh::Refused(refusal) => refused(refusal),
+        }
+    }
+
+    /// A resolution of one question, started or joined, with nobody obliged to wait for it
+    /// (`06-advanced-cache/01-serve-stale.md`).
+    ///
+    /// The one place a resolution starts. A query waits on what this answers with no bound, a stale
+    /// query waits on it for `stale_max_wait_ms`, and a prefetch does not wait at all. So the three
+    /// share one single flight, one task, one match that takes the permits, and one write to the
+    /// cache.
+    ///
+    /// The permits are taken under the lock the single flight holds, so a cache hit and a waiter
+    /// cost nothing against them, and a leader refused a permit opens no slot for others to wait on
+    /// (`05-recursive-resolver/07-rate-limiting.md`). The server's own cap is asked first, so a
+    /// client the cap refuses spends none of its own budget. Both permits come back together to the
+    /// leader, and neither leaves a slot open where the other refused (`09-outbound-network.md`).
+    fn refresh(
+        &self,
+        forwarder: &Arc<Forwarder>,
+        request: &Request<'static>,
+        policy: &Arc<Policy>,
+        bypass: bool,
+        trigger: Trigger,
+    ) -> Refresh {
+        let joined = policy.asking.join_admitted(request, || match trigger {
+            Trigger::Query { client } | Trigger::Stale { client } => {
+                let running = self
+                    .capacity
+                    .start(policy.settings.max_resolutions)
+                    .ok_or(Refusal::Capacity)?;
+                let permit = self
+                    .rates
+                    .start_resolution(client, &policy.settings.rates, Instant::now())
+                    .map_err(Refusal::Limited)?;
+                Ok((running, permit))
+            }
         });
-        let joined = match joined {
-            Ok(joined) => joined,
-            Err(Refusal::Limited(over)) => {
-                note_limited(over);
-                return Answer {
-                    limited: true,
-                    ..Answer::code(Rcode::REFUSED)
-                };
-            }
-            // The server is full. SERVFAIL rather than silence, because this is the server's own
-            // condition rather than an attacker's traffic, and not a queue, because a queue here
-            // is memory an attacker chooses the size of. It is a capacity failure, so it is not
-            // cached, and the prefix that asked is held off for a second.
-            Err(Refusal::Capacity) => {
-                counter!(telemetry::CAPACITY_REFUSED).increment(1);
-                return Answer {
-                    costly: true,
-                    ..Answer::code(Rcode::SERVFAIL)
-                };
-            }
-        };
         match joined {
-            Admitted::Leader(leader, resolving) => {
+            Err(refusal) => Refresh::Refused(refusal),
+            Ok(Admitted::Refused) => Refresh::Refused(Refusal::Full),
+            Ok(Admitted::Waiter(answer)) => Refresh::Waiter(answer),
+            Ok(Admitted::Leader(leader, resolving)) => {
                 // In a task of its own, so no client's disconnection ends a
-                // query that others are waiting for. The leader then waits on
-                // the same channel as everybody else.
-                let mut answer = leader.subscribe();
+                // query that others are waiting for. The caller then waits on
+                // the same channel as everybody else, or does not wait at all.
+                let answer = leader.subscribe();
                 let service = self.clone();
                 let forwarder = Arc::clone(forwarder);
+                let request = request.clone();
                 // The task outlives this call, so it owns the policy it was
                 // started under rather than borrowing it. That is also what
                 // makes the coalesced answer consistent: every waiter gets the
                 // answer the leader fetched under one generation.
                 let policy = Arc::clone(policy);
+                let client = trigger.client();
                 let suppressible = !policy.settings.rates.bypasses(client);
                 tokio::spawn(async move {
                     let fetched = service.fetch(&forwarder, &request, bypass, policy).await;
@@ -2471,46 +2504,8 @@ impl DnsService {
                     // resolution ends, whether or not that client is still waiting.
                     drop(resolving);
                 });
-                match answer.recv().await {
-                    Ok(answer) => (*answer).clone(),
-                    // The leader's task ended without sending, which a panic
-                    // inside it would do. SERVFAIL is what this server says
-                    // when it could not resolve.
-                    Err(_) => Answer::code(Rcode::SERVFAIL),
-                }
+                Refresh::Leader(answer)
             }
-            Admitted::Waiter(mut answer) => {
-                // The cache again, after subscribing and before waiting. The
-                // leader writes the cache before it sends, so a waiter that
-                // subscribed after the send finds the answer here instead of
-                // waiting for a message that has already gone.
-                //
-                // No test forces that window. It is a real race rather than an
-                // ordering a test can arrange: the two lookups are separated
-                // only by the join, so reaching the second with a different
-                // answer in the cache needs another thread to write between
-                // them. `resolver::inflight` has the test that shows why the
-                // window exists, which is that a late subscriber hears nothing.
-                // The network-aware store as well, which the leader can have written instead of
-                // the plain cache. Found by review.
-                if !bypass && let Some(answer) = self.tailored(&request, policy, asker) {
-                    return answer;
-                }
-                if !bypass && let Some(answer) = self.cached(&request, policy, forwarder) {
-                    return answer;
-                }
-                match answer.recv().await {
-                    Ok(answer) => (*answer).clone(),
-                    Err(_) => Answer::code(Rcode::SERVFAIL),
-                }
-            }
-            // Too many distinct questions at once. Refusing is the answer: a
-            // queue here is memory a client chooses the size of. It is this server at
-            // capacity, which is a costly failure.
-            Admitted::Refused => Answer {
-                costly: true,
-                ..Answer::code(Rcode::SERVFAIL)
-            },
         }
     }
 
@@ -3021,6 +3016,84 @@ enum Refusal {
     Capacity,
     /// The client is past one of its own limits.
     Limited(rate::Over),
+    /// Too many distinct questions are in flight, which is the bound of the single flight
+    /// (`02-forwarder-and-cache/04-request-coalescing.md`).
+    Full,
+}
+
+/// A resolution of one question, started or joined by [`DnsService::refresh`]. The variants carry
+/// the names of `resolver::Admitted`, which is what they come from.
+enum Refresh {
+    /// This call started it, in a task of its own. The receiver hears the answer.
+    Leader(tokio::sync::broadcast::Receiver<Arc<Answer<'static>>>),
+    /// One was running already, and this call joined it.
+    Waiter(tokio::sync::broadcast::Receiver<Arc<Answer<'static>>>),
+    /// None started, and the `Refusal` says why.
+    Refused(Refusal),
+}
+
+/// Why a resolution was wanted, and who pays for it (`06-advanced-cache/01-serve-stale.md`).
+///
+/// The client lives inside the variants that have one. A resolution no client asked for then has
+/// no client to invent, which is the auto prefetch of `02-prefetch.md`.
+#[derive(Debug, Clone, Copy)]
+enum Trigger {
+    /// A client asked, and waits with no bound.
+    Query { client: std::net::IpAddr },
+    /// A client asked, found stale data, and waits `stale_max_wait_ms` at most.
+    #[allow(dead_code)]
+    Stale { client: std::net::IpAddr },
+}
+
+impl Trigger {
+    /// The client whose query caused the work, and whose prefix a costly failure holds off.
+    fn client(self) -> std::net::IpAddr {
+        match self {
+            Self::Query { client } | Self::Stale { client } => client,
+        }
+    }
+}
+
+/// What a query waiting with no bound is told, from what its resolution sent.
+fn received(
+    answer: Result<Arc<Answer<'static>>, tokio::sync::broadcast::error::RecvError>,
+) -> Answer<'static> {
+    match answer {
+        Ok(answer) => (*answer).clone(),
+        // The leader's task ended without sending, which a panic inside it would do. SERVFAIL is
+        // what this server says when it could not resolve.
+        Err(_) => Answer::code(Rcode::SERVFAIL),
+    }
+}
+
+/// What a query whose resolution was refused is told.
+fn refused(refusal: Refusal) -> Answer<'static> {
+    match refusal {
+        Refusal::Limited(over) => {
+            note_limited(over);
+            Answer {
+                limited: true,
+                ..Answer::code(Rcode::REFUSED)
+            }
+        }
+        // The server is full. SERVFAIL rather than silence, because this is the server's own
+        // condition rather than an attacker's traffic, and not a queue, because a queue here is
+        // memory an attacker chooses the size of. It is a capacity failure, so it is not cached,
+        // and the prefix that asked is held off for a second.
+        Refusal::Capacity => {
+            counter!(telemetry::CAPACITY_REFUSED).increment(1);
+            Answer {
+                costly: true,
+                ..Answer::code(Rcode::SERVFAIL)
+            }
+        }
+        // Too many distinct questions at once. Refusing is the answer: a queue here is memory a
+        // client chooses the size of. It is this server at capacity, which is a costly failure.
+        Refusal::Full => Answer {
+            costly: true,
+            ..Answer::code(Rcode::SERVFAIL)
+        },
+    }
 }
 
 /// What a query's EDNS Client Subnet option means to this server.
