@@ -265,7 +265,11 @@ removes all of them, because it clears every type. So the behaviour of phase 02 
 serve-stale.
 
 `NameEntry::get` reads three places in order: live data of the type, then a live failure of the
-type, then a live denial. That is the order the one slot gave before. A failure at the question's
+type, then a live denial. That is the order the one slot gave before, with one difference. Live
+data and a live failure of one type can now stand together. Only a query that skips the cache can
+write a failure beside data that did not expire. The data answers. Before, that
+failure overwrote the data, so one failed query of that kind hid a good answer from every client.
+Found by review. A failure at the question's
 name still answers before an alias at that name is followed. So the failure cache still stops a
 query that reaches its target through a chain.
 
@@ -631,7 +635,7 @@ a line per query is an outage of the disk as well.
 - [x] `NameEntry::heap_size` counting the capacity of `failures` and each entry in it, and
       `NameEntry::last_used` reading them as it reads `types`. Otherwise a failure's bytes escape
       the bound, and a name that holds only a failure looks older than it is.
-- [ ] `Freshness` on `Hit`, `Fresh` from `Cache::get` every time. `Cache::get_or_stale` returning
+- [x] `Freshness` on `Hit`, `Fresh` from `Cache::get` every time. `Cache::get_or_stale` returning
       data or a denial inside its window, with the stale answer TTL, and never a failure.
 - [ ] `resolver::assemble_stale`, with `CachedAnswer::freshness`. It does not call
       `Cache::record`, does not climb to a denial above, and reads past a failure.

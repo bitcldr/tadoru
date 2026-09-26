@@ -310,6 +310,20 @@ impl Shard {
         self.names.get(key)?.entry.get(rtype, now, tick)
     }
 
+    pub(crate) fn get_or_stale(
+        &self,
+        key: &CacheKey,
+        rtype: RecordType,
+        now: Instant,
+        window: Duration,
+        tick: u64,
+    ) -> Option<(&Cached, crate::Freshness)> {
+        self.names
+            .get(key)?
+            .entry
+            .get_or_stale(rtype, now, window, tick)
+    }
+
     pub(crate) fn denial(&self, key: &CacheKey, now: Instant, tick: u64) -> Option<&Cached> {
         self.names.get(key)?.entry.denial(now, tick)
     }
