@@ -169,6 +169,13 @@ pub struct NameEntry {
     /// crafted question cannot collide with it and so the two are written
     /// together under one lock.
     denial: Option<Cached>,
+    /// Questions at this name that could not be answered (RFC 9520 section 3.2).
+    ///
+    /// Beside the data rather than in its place. A failure stored under its type in `types` threw
+    /// away the expired record set there, which is the stale answer serve-stale answers with
+    /// (`06-advanced-cache/01-serve-stale.md`). A `Vec`, because a name holds one or two at most
+    /// and an empty one allocates nothing.
+    failures: Vec<(RecordType, Cached)>,
 }
 
 impl NameEntry {
@@ -214,9 +221,16 @@ impl NameEntry {
         // client can order with one packet. And a stored NODATA for the CNAME
         // type agrees with every non-CNAME write, so those leave it in place.
         // Both found by review.
+        //
+        // A failure goes where the data it stood in for goes. The write under a type replaced the
+        // failure of that type when both lived in `types`, and a positive CNAME and a denial
+        // cleared every type. So the list is cleared by those writes and by no others, and a
+        // cache without serve-stale behaves as it did.
+        self.failures.retain(|(failed, _)| *failed != rtype);
         if rtype == RecordType::CNAME {
             if matches!(value, Value::Positive(_)) {
                 self.types.clear();
+                self.failures.clear();
             }
         } else if self
             .types
@@ -250,17 +264,25 @@ impl NameEntry {
     /// here. A failure says the asking did not work, not that the name changed:
     /// erasing a cached alias or a cached denial would throw away real
     /// knowledge to record the absence of some. Found by review.
+    ///
+    /// Nor does it touch the data stored under its own type. That data has expired, or the question
+    /// would not have been asked, and it is what a stale answer is read from.
     fn fail(&mut self, rtype: RecordType, ttl: Ttl, expires_at: Instant, tick: u64) {
-        self.types.insert(
-            rtype,
-            Cached {
-                value: Value::Failed,
-                expires_at,
-                ttl,
-                validation: Validation::default(),
-                last_used: AtomicU64::new(tick),
-            },
-        );
+        let failure = Cached {
+            value: Value::Failed,
+            expires_at,
+            ttl,
+            validation: Validation::default(),
+            last_used: AtomicU64::new(tick),
+        };
+        match self
+            .failures
+            .iter_mut()
+            .find(|(failed, _)| *failed == rtype)
+        {
+            Some((_, held)) => *held = failure,
+            None => self.failures.push((rtype, failure)),
+        }
     }
 
     /// Store the fact that this name does not exist, for any type.
@@ -270,6 +292,7 @@ impl NameEntry {
     /// not there.
     fn deny(&mut self, denial: Denial, ttl: Ttl, expires_at: Instant, tick: u64) {
         self.types.clear();
+        self.failures.clear();
         self.denial = Some(Cached {
             value: Value::NameDoesNotExist(Box::new(denial)),
             expires_at,
@@ -281,9 +304,12 @@ impl NameEntry {
 
     /// What this name says about one type.
     ///
-    /// The per-type entry first, because it is the more specific answer, and
-    /// the name-wide denial after it. A denial that is still live while a type
-    /// is also stored cannot happen: each write clears the other.
+    /// The per-type entry first, because it is the more specific answer, then a
+    /// failure of the type, and the name-wide denial after both. That is the
+    /// order the one slot in `types` gave when a failure lived there, so a
+    /// failure at a name still answers before an alias there is followed. A
+    /// denial that is still live while a type is also stored cannot happen:
+    /// each write clears the other.
     fn get(&self, rtype: RecordType, now: Instant, tick: u64) -> Option<&Cached> {
         // Each candidate is tested for life before the next is considered. The
         // obvious spelling picks one and then tests it, which lets an entry
@@ -292,6 +318,12 @@ impl NameEntry {
             .types
             .get(&rtype)
             .filter(|entry| entry.is_live(now))
+            .or_else(|| {
+                self.failures
+                    .iter()
+                    .find(|(failed, entry)| *failed == rtype && entry.is_live(now))
+                    .map(|(_, entry)| entry)
+            })
             .or_else(|| self.denial.as_ref().filter(|entry| entry.is_live(now)))?;
         entry.touch(tick);
         Some(entry)
@@ -313,9 +345,13 @@ impl NameEntry {
     /// A name is evicted whole, so what matters is whether **any** of its types
     /// is in use. Taking the oldest instead would evict a name whose addresses
     /// are asked for constantly because its mail record is not.
+    ///
+    /// The failures count as well, so a name that holds only a failure is as old
+    /// as that failure rather than older than anything.
     fn last_used(&self) -> u64 {
         self.types
             .values()
+            .chain(self.failures.iter().map(|(_, entry)| entry))
             .map(Cached::last_used)
             .max()
             .unwrap_or(0)
@@ -326,14 +362,17 @@ impl NameEntry {
     fn expire(&mut self, now: Instant) {
         self.types.retain(|_, entry| entry.is_live(now));
         self.denial.take_if(|entry| !entry.is_live(now));
+        self.failures.retain(|(_, entry)| entry.is_live(now));
     }
 
     fn heap_size(&self) -> usize {
         self.types.capacity() * (size_of::<RecordType>() + size_of::<Cached>())
+            + self.failures.capacity() * size_of::<(RecordType, Cached)>()
             + self
                 .types
                 .values()
                 .chain(self.denial.as_ref())
+                .chain(self.failures.iter().map(|(_, entry)| entry))
                 .map(Cached::heap_size)
                 .sum::<usize>()
     }
@@ -2055,6 +2094,153 @@ mod tests {
             matches!(hit.value, Value::NameDoesNotExist(_)),
             "a failure erased the denial that answered every other type"
         );
+    }
+
+    /// A failure sits beside the data of its type rather than in its place, so the
+    /// expired answer that serve-stale reads survives it. Before, the failure took
+    /// the slot of that answer (`06-advanced-cache/01-serve-stale.md`).
+    ///
+    /// A test of `NameEntry` alone. Through the cache, the shard still sweeps an
+    /// expired set before each write, so the answer is lost there until
+    /// `NameEntry::expire` keeps it for the stale window. Found by review.
+    #[test]
+    fn a_failure_keeps_the_data_of_its_type() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(20);
+        let mut entry = NameEntry::default();
+        entry.insert(
+            addresses(EXAMPLE, 10, 1),
+            Ttl::new(10).unwrap(),
+            now + Duration::from_secs(10),
+            0,
+        );
+        entry.fail(
+            RecordType::A,
+            Ttl::new(30).unwrap(),
+            later + Duration::from_secs(30),
+            1,
+        );
+
+        let held = entry
+            .types
+            .get(&RecordType::A)
+            .expect("the expired answer is still held");
+        assert!(matches!(held.value, Value::Positive(_)));
+        let hit = entry
+            .get(RecordType::A, later, 2)
+            .expect("the failure answers");
+        assert!(matches!(hit.value, Value::Failed));
+    }
+
+    /// What reads first: live data of the type, then a live failure of the type,
+    /// then a live denial. That is the order the one slot gave.
+    #[test]
+    fn data_answers_before_a_failure_and_a_failure_before_a_denial() {
+        let now = Instant::now();
+        let hour = now + Duration::from_secs(3_600);
+        let ttl = Ttl::new(3_600).unwrap();
+        let mut entry = NameEntry::default();
+        entry.deny(Denial::new(soa()), ttl, hour, 0);
+        entry.fail(RecordType::A, ttl, hour, 0);
+        let hit = entry.get(RecordType::A, now, 1).expect("a hit");
+        assert!(
+            matches!(hit.value, Value::Failed),
+            "the failure before the denial"
+        );
+        let other = entry.get(RecordType::MX, now, 1).expect("a hit");
+        assert!(matches!(other.value, Value::NameDoesNotExist(_)));
+
+        // Data first and the failure after it, because `fail` leaves the data
+        // and a write of data clears the failure. The other order never holds
+        // both. Found by review.
+        let mut entry = NameEntry::default();
+        entry.insert(addresses(EXAMPLE, 3_600, 1), ttl, hour, 0);
+        entry.fail(RecordType::A, ttl, hour, 0);
+        assert_eq!(entry.failures.len(), 1, "both are held");
+        let hit = entry.get(RecordType::A, now, 1).expect("a hit");
+        assert!(
+            matches!(hit.value, Value::Positive(_)),
+            "the data before the failure"
+        );
+    }
+
+    /// The writes that replaced a failure when it lived in `types` clear it now,
+    /// and no others do: data of its own type, a positive alias, and a denial.
+    #[test]
+    fn the_writes_that_replaced_a_failure_clear_it() {
+        let now = Instant::now();
+        let hour = now + Duration::from_secs(3_600);
+        let ttl = Ttl::new(3_600).unwrap();
+        let failed = |entry: &NameEntry, rtype| {
+            entry
+                .get(rtype, now, 1)
+                .is_some_and(|hit| matches!(hit.value, Value::Failed))
+        };
+        let with_failures = || {
+            let mut entry = NameEntry::default();
+            entry.fail(RecordType::A, ttl, hour, 0);
+            entry.fail(RecordType::MX, ttl, hour, 0);
+            entry
+        };
+
+        let mut entry = with_failures();
+        entry.insert(addresses(EXAMPLE, 3_600, 1), ttl, hour, 0);
+        assert!(!failed(&entry, RecordType::A), "data of its type clears it");
+        assert!(
+            failed(&entry, RecordType::MX),
+            "data of another type leaves it"
+        );
+
+        let mut entry = with_failures();
+        entry.insert(alias(EXAMPLE, 3_600), ttl, hour, 0);
+        assert!(
+            !failed(&entry, RecordType::MX),
+            "a positive alias clears every type"
+        );
+
+        let mut entry = with_failures();
+        entry.deny(Denial::new(soa()), ttl, hour, 0);
+        assert!(entry.failures.is_empty(), "a denial clears every type");
+
+        let mut entry = with_failures();
+        entry.fail(
+            RecordType::A,
+            Ttl::new(60).unwrap(),
+            now + Duration::from_secs(60),
+            0,
+        );
+        assert_eq!(
+            entry.failures.len(),
+            2,
+            "a second failure of one type replaces the first"
+        );
+    }
+
+    /// A failure's bytes are counted, it counts as a use of the name, and the
+    /// sweep drops it once it is dead.
+    #[test]
+    fn a_failure_is_counted_used_and_swept() {
+        let now = Instant::now();
+        let mut entry = NameEntry::default();
+        let empty = entry.heap_size();
+        entry.fail(
+            RecordType::A,
+            Ttl::new(30).unwrap(),
+            now + Duration::from_secs(30),
+            7,
+        );
+        assert!(
+            entry.heap_size() > empty,
+            "the failure's bytes escaped the bound"
+        );
+        assert_eq!(
+            entry.last_used(),
+            7,
+            "a name holding a failure looked older than it is"
+        );
+
+        entry.expire(now + Duration::from_secs(31));
+        assert!(entry.failures.is_empty());
     }
 
     /// RFC 9520 section 3.2 bounds a cached failure between one second and five
