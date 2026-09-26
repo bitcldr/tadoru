@@ -791,3 +791,5 @@ Every name answers for the window, each with a TTL of 30, and the query log says
 - `05-recursive-resolver/07-rate-limiting.md` - the limits and the one-second suppression.
 - `05-recursive-resolver/08-ecs.md` - the network-aware store, which keeps no stale window.
 - `02-prefetch.md` - the other caller of the refresh operation.
+- ADR-038 in `00-project/02-decisions.md`: serve-stale on by default, and the failure entry as its
+  recheck timer.

@@ -641,3 +641,5 @@ without a change of their own.
 - `03-config-store-and-api/12-privacy-levels.md` - the two switches a browse follows.
 - `01-serve-stale.md`, `02-prefetch.md`, `03-persistent-cache.md` - the three stores of state this
   file reads or has to agree with.
+- ADR-041 in `00-project/02-decisions.md`: the kernel's word on the socket for the two cache
+  routes.
