@@ -485,10 +485,11 @@ the old number of bits stays until it expires.
       Not now. The feature is off by default, the shipped list covers the common suffixes, and
       `ecs_exclude` covers the rest. The list is worth taking once phase 06 gives the cache a
       network dimension of its own.
-- [ ] A tailored answer held to `minimum_ttl` and `maximum_ttl`, as the plain cache holds every
+- [x] A tailored answer held to `minimum_ttl` and `maximum_ttl`, as the plain cache holds every
       answer. `DnsService` passes the answer's record sets to `Scoped::insert` as they arrived,
       and only `Cache::insert` applies the two limits. So a tailored answer with a time to live of
-      a week lives a week. Found while designing `06-advanced-cache/02-prefetch.md`.
+      a week lived a week. Found while designing `06-advanced-cache/02-prefetch.md`. Each set is
+      now clamped before the insert, and an answer with a set of lifetime zero is not stored.
 - [x] A change to `ecs_send` moving the cache generation, so an entry stored under the old number
       of bits is not read. Found while building this file, and built with
       `09-outbound-network.md`.

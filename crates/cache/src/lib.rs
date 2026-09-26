@@ -53,7 +53,10 @@ impl TtlLimits {
     const DAY: u32 = 86_400;
 
     /// Apply both bounds to a TTL as it arrived.
-    fn clamp(&self, ttl: Ttl) -> Ttl {
+    ///
+    /// Public for the store of tailored answers in `pipeline`, which holds its answers apart from
+    /// this cache and owes them the same bounds (`05-recursive-resolver/08-ecs.md`).
+    pub fn clamp(&self, ttl: Ttl) -> Ttl {
         ttl.max(self.minimum).min(self.maximum)
     }
 
@@ -453,7 +456,7 @@ impl Cache {
     }
 
     /// The TTL bounds in force right now.
-    fn limits(&self) -> TtlLimits {
+    pub fn limits(&self) -> TtlLimits {
         TtlLimits::from_bits(self.limits.load(Ordering::Relaxed))
     }
 
