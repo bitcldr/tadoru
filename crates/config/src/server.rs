@@ -47,6 +47,8 @@ pub struct Server {
     ecs_send: Option<ariadne_core::SendBits>,
     ecs_accept: bool,
     ecs_exclude: Vec<dns_proto::Name<'static>>,
+    max_concurrent_resolutions: u32,
+    ipv6: Ipv6,
     delegation_bytes: usize,
     resolution_deadline: Duration,
     upstream_timeout: Duration,
@@ -91,6 +93,29 @@ pub enum Minimization {
     Strict,
     /// Send the whole name.
     Off,
+}
+
+/// Which address family the recursive mode reaches a name server over
+/// (`05-recursive-resolver/09-outbound-network.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ipv6 {
+    /// Both families, and a race of the two for a server not yet measured.
+    Enabled,
+    /// IPv4 alone.
+    Disabled,
+    /// Both, with IPv6 first for a server not yet measured.
+    Preferred,
+}
+
+impl Ipv6 {
+    /// The spelling the file uses.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Enabled => "enabled",
+            Self::Disabled => "disabled",
+            Self::Preferred => "preferred",
+        }
+    }
 }
 
 impl Minimization {
@@ -152,6 +177,16 @@ impl Server {
     /// knows.
     pub fn ecs_exclude(&self) -> &[dns_proto::Name<'static>] {
         &self.ecs_exclude
+    }
+
+    /// How many resolutions this server runs at once (`05-recursive-resolver/09-outbound-network.md`).
+    pub fn max_concurrent_resolutions(&self) -> u32 {
+        self.max_concurrent_resolutions
+    }
+
+    /// Which address family the recursive mode reaches a name server over.
+    pub fn ipv6(&self) -> Ipv6 {
+        self.ipv6
     }
 
     /// Whether the recursive mode asks a second name server where the first is slow.
@@ -307,6 +342,9 @@ impl Server {
     /// Connections open at once. The TCP listener holds a thousand, which is the most one
     /// client can fill.
     const RATE_CONNECTIONS: (u32, u32) = (0, 1000);
+    /// Resolutions at once. At least one, or nothing resolves, and at most the 1024 query sockets
+    /// this server holds.
+    const MAX_RESOLUTIONS: (u32, u32) = (1, 1024);
 
     /// How many names `rebind_allow` may hold.
     ///
@@ -449,6 +487,11 @@ impl Server {
             "rate_connections",
             Self::RATE_CONNECTIONS.0 as u64,
             Self::RATE_CONNECTIONS.1 as u64,
+        ),
+        (
+            "max_concurrent_resolutions",
+            Self::MAX_RESOLUTIONS.0 as u64,
+            Self::MAX_RESOLUTIONS.1 as u64,
         ),
     ];
 
@@ -945,6 +988,31 @@ impl Server {
             ecs_send,
             ecs_accept,
             ecs_exclude,
+            ipv6: match raw.ipv6.as_deref() {
+                None => defaults.ipv6,
+                Some("enabled") => Ipv6::Enabled,
+                Some("disabled") => Ipv6::Disabled,
+                Some("preferred") => Ipv6::Preferred,
+                Some(other) => {
+                    return Err(ConfigError::invalid(
+                        file,
+                        "ipv6",
+                        format!(
+                            "is \"{other}\", and it takes \"enabled\", \"disabled\" or \"preferred\""
+                        ),
+                    ));
+                }
+            },
+            max_concurrent_resolutions: match raw.max_concurrent_resolutions {
+                None => defaults.max_concurrent_resolutions,
+                Some(count) => check::in_range(
+                    file,
+                    "max_concurrent_resolutions",
+                    count,
+                    Self::MAX_RESOLUTIONS,
+                    "",
+                )?,
+            },
             hedge: raw.hedge.unwrap_or(defaults.hedge),
             rate_queries_per_minute: match raw.rate_queries_per_minute {
                 None => defaults.rate_queries_per_minute,
@@ -1343,6 +1411,8 @@ impl Default for Server {
             ecs_send: None,
             ecs_accept: false,
             ecs_exclude: Vec::new(),
+            max_concurrent_resolutions: 256,
+            ipv6: Ipv6::Enabled,
             delegation_bytes: 8 * 1024 * 1024,
             resolution_deadline: Duration::from_millis(3000),
             upstream_timeout: Duration::from_millis(2000),
@@ -1484,6 +1554,8 @@ impl From<&Server> for raw::Server {
                 false => "off",
             })),
             ecs_exclude: Some(server.ecs_exclude.iter().map(ToString::to_string).collect()),
+            max_concurrent_resolutions: Some(server.max_concurrent_resolutions),
+            ipv6: Some(String::from(server.ipv6.as_str())),
             qname_minimization: Some(String::from(server.minimization.as_str())),
             delegation_bytes: Some(server.delegation_bytes as u64),
             resolution_deadline_ms: Some(as_millis(server.resolution_deadline)),
@@ -2018,6 +2090,8 @@ mod tests {
             case("rate_resolutions_per_minute", "100000", Some("100001"), ""),
             case("rate_resolutions_in_flight", "1000", Some("1001"), ""),
             case("rate_connections", "1000", Some("1001"), ""),
+            case("max_concurrent_resolutions", "1", Some("0"), ""),
+            case("max_concurrent_resolutions", "1024", Some("1025"), ""),
             case("cache_bytes", "32768", Some("32767"), ""),
         ];
 

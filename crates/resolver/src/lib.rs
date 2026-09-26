@@ -35,7 +35,7 @@ pub use ports::PortSet;
 pub use priming::{DEFAULT_RETRY_FLOOR, PrimingError, ROOT_HINTS, Refused, primed};
 pub use request::{Recursion, Request, Sending};
 pub use resolution::{Resolution, RetryPolicy, is_failure_code};
-pub use selection::ServerHealth;
+pub use selection::{Family, ServerHealth};
 pub use step::{Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, Useless};
 pub use upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
 pub use walk::{Bound, Limits, Spent, Walk};
