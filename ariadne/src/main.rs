@@ -465,6 +465,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // nothing serves until then.
     let cache = Arc::new(cache::Cache::new(
         TtlLimits::default(),
+        cache::StaleLimits::OFF,
         cache::Cache::DEFAULT_BYTES,
     ));
     // The compiled blocklists, written by the refresh task and read by every query. Empty
@@ -1311,7 +1312,9 @@ impl Reload {
         self.service
             .reload(snapshot.revision, self.settings_for(snapshot));
         let (limits, bytes) = cache_policy(settings);
-        self.cache.reload(limits, bytes);
+        // Serve-stale stays off until `stale_ttl` and its three companions reach the
+        // configuration, which is a task of `06-advanced-cache/01-serve-stale.md`.
+        self.cache.reload(limits, cache::StaleLimits::OFF, bytes);
 
         // The settings before the listeners, which also decides which way a reload can leak. A
         // revision that narrows `allow_recursion` takes effect before any new socket serves, so no
@@ -1968,7 +1971,11 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let cache = Arc::new(cache::Cache::new(TtlLimits::default(), 1 << 20));
+        let cache = Arc::new(cache::Cache::new(
+            TtlLimits::default(),
+            cache::StaleLimits::OFF,
+            1 << 20,
+        ));
         let (listeners, _stopping) =
             listeners::Listeners::new(MAX_UDP_PAYLOAD, runtime.handle().clone());
         let _dir = tempfile::tempdir().unwrap();

@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ariadne_core::{CacheKey, Denial, RecordSet};
 use dns_proto::{RecordType, Ttl};
@@ -52,6 +52,19 @@ pub(crate) struct Shard {
     /// How often each name has been asked for. Read to decide whether a
     /// newcomer deserves the place of the entry it would displace.
     asked: Sketch,
+}
+
+/// When a write happens, in the three forms the shard needs: the moment, for
+/// the sweep, the stale window in force, and the tick eviction counts in. One
+/// value, because the three always travel together and three arguments in a row
+/// are easy to pass in the wrong order.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Moment {
+    pub(crate) now: Instant,
+    /// How long past its time to live a record set or a denial is kept
+    /// (`06-advanced-cache/01-serve-stale.md`).
+    pub(crate) window: Duration,
+    pub(crate) tick: u64,
 }
 
 /// One name's worth of new data, and what the shard needs to file it.
@@ -128,7 +141,7 @@ impl Shard {
     /// Returns false when the name was refused for being too large or for not
     /// having been asked for. The answer is still served to the client; it is
     /// simply not remembered.
-    pub(crate) fn insert(&mut self, incoming: Incoming, now: Instant, tick: u64) -> bool {
+    pub(crate) fn insert(&mut self, incoming: Incoming, at: Moment) -> bool {
         let Incoming {
             key,
             set,
@@ -137,8 +150,8 @@ impl Shard {
             expires_at,
         } = incoming;
         let cost = Self::cost_of(set.heap_size(), key.heap_size());
-        self.store(key, hash, cost, now, tick, |entry| {
-            entry.insert(set, ttl, expires_at, tick);
+        self.store(key, hash, cost, at, |entry| {
+            entry.insert(set, ttl, expires_at, at.tick);
         })
     }
 
@@ -151,7 +164,7 @@ impl Shard {
     /// once already: the denial's copy left out the check that measures the
     /// whole entry after the write, so a name could grow past the limit one
     /// NODATA at a time.
-    pub(crate) fn deny(&mut self, denied: Denied, now: Instant, tick: u64) -> bool {
+    pub(crate) fn deny(&mut self, denied: Denied, at: Moment) -> bool {
         let Denied {
             key,
             hash,
@@ -161,15 +174,15 @@ impl Shard {
             expires_at,
         } = denied;
         let cost = Self::cost_of(denial.heap_size(), key.heap_size());
-        self.store(key, hash, cost, now, tick, |entry| match rtype {
+        self.store(key, hash, cost, at, |entry| match rtype {
             Some(rtype) => entry.put(
                 rtype,
                 ariadne_core::Value::NoRecordsOfThisType(Box::new(denial)),
                 ttl,
                 expires_at,
-                tick,
+                at.tick,
             ),
-            None => entry.deny(denial, ttl, expires_at, tick),
+            None => entry.deny(denial, ttl, expires_at, at.tick),
         })
     }
 
@@ -177,7 +190,7 @@ impl Shard {
     ///
     /// The same path as everything else, so a flood of names nobody can resolve
     /// is bounded exactly as a flood of names nobody wants is.
-    pub(crate) fn fail(&mut self, failure: Failure, now: Instant, tick: u64) -> bool {
+    pub(crate) fn fail(&mut self, failure: Failure, at: Moment) -> bool {
         let Failure {
             key,
             hash,
@@ -186,8 +199,8 @@ impl Shard {
             expires_at,
         } = failure;
         let cost = Self::cost_of(0, key.heap_size());
-        self.store(key, hash, cost, now, tick, |entry| {
-            entry.fail(rtype, ttl, expires_at, tick);
+        self.store(key, hash, cost, at, |entry| {
+            entry.fail(rtype, ttl, expires_at, at.tick);
         })
     }
 
@@ -198,10 +211,10 @@ impl Shard {
         key: CacheKey,
         hash: u64,
         cost: usize,
-        now: Instant,
-        tick: u64,
+        at: Moment,
         write: impl FnOnce(&mut NameEntry),
     ) -> bool {
+        let Moment { now, window, tick } = at;
         let key_bytes = key.heap_size();
         // The key is shared with the sample list, so a name already held keeps
         // the one copy of itself that exists.
@@ -235,6 +248,7 @@ impl Shard {
             self.names.get(&key).map_or(0, |held| held.slot)
         };
 
+        let largest = self.largest_entry();
         let held = self.names.entry(Arc::clone(&key)).or_insert_with(|| Held {
             entry: NameEntry::default(),
             slot,
@@ -246,9 +260,18 @@ impl Shard {
         // size of the shard under its write lock, so filling one would cost the
         // square of its size. What reclaims the dead entries of other names is
         // eviction, below.
-        held.entry.expire(now);
+        held.entry.expire(now, window);
         write(&mut held.entry);
-        let after = held.entry.heap_size();
+        let mut after = held.entry.heap_size();
+
+        // The data kept for the stale window goes before the name does. It is
+        // the least worth keeping, and a name over the limit is forgotten
+        // whole, fresh data included. Without this, a small write to a name
+        // that held stale data dropped everything it held. Found by review.
+        if after + key_bytes > largest {
+            held.entry.expire(now, Duration::ZERO);
+            after = held.entry.heap_size();
+        }
 
         // The **whole** name entry is measured, not what was just added. A name
         // already in the cache can grow past the limit one type at a time, and
@@ -304,6 +327,15 @@ impl Shard {
     /// The tables are measured rather than tracked, because a rehash changes
     /// capacity without any entry changing size, and a `HashMap` does not
     /// report that it happened.
+    /// Whether the name holds anything under `rtype`, live or kept for the stale
+    /// window. For the tests of the sweep, which have no reader of stale data yet.
+    #[cfg(test)]
+    pub(crate) fn holds(&self, key: &CacheKey, rtype: RecordType) -> bool {
+        self.names
+            .get(key)
+            .is_some_and(|held| held.entry.holds(rtype))
+    }
+
     pub(crate) fn accounted_bytes(&self) -> usize {
         self.entry_bytes.saturating_add(self.table_bytes())
     }
