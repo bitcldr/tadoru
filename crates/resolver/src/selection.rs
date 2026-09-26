@@ -52,6 +52,27 @@ const UNFOUND: Duration = Duration::from_secs(30 * 60);
 /// Forgetting one costs a query to a server that answers uselessly.
 const MOST_LAME: usize = 4096;
 
+/// Which address family the walk reaches a name server over (`09-outbound-network.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Family {
+    /// Both. The order of this module sorts the measured addresses by speed, and the first query
+    /// to a server with no measurement races its two families.
+    #[default]
+    Enabled,
+    /// IPv4 alone, for a network with an IPv6 route and no IPv6 connectivity. Every IPv6 address
+    /// of a name server is left out of the order.
+    Disabled,
+    /// Both, with IPv6 first where an address has no measurement.
+    Preferred,
+}
+
+impl Family {
+    /// Whether a query in this mode can go to `address`.
+    pub(crate) fn reaches(self, address: IpAddr) -> bool {
+        self != Self::Disabled || address.is_ipv4()
+    }
+}
+
 /// One name server of a delegation, and the addresses to try it at, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Server<'d> {
@@ -262,7 +283,28 @@ impl ServerHealth {
         now: Instant,
         interval: Duration,
     ) -> Vec<Server<'d>> {
+        self.order_in(zone, turn, now, interval, Family::Enabled)
+    }
+
+    /// The same, reaching the servers over `family`. `Disabled` leaves out every IPv6 address, and
+    /// a server with no other address with it. `Preferred` puts an IPv6 address with no sample
+    /// before an IPv4 one with none, inside each name.
+    pub fn order_in<'d>(
+        &self,
+        zone: &'d Delegation,
+        turn: u64,
+        now: Instant,
+        interval: Duration,
+        family: Family,
+    ) -> Vec<Server<'d>> {
         let mut servers = servers_of(zone);
+        if family == Family::Disabled {
+            servers.retain_mut(|server| {
+                let had = !server.addresses.is_empty();
+                server.addresses.retain(IpAddr::is_ipv4);
+                !had || !server.addresses.is_empty()
+            });
+        }
         // The arrival order is the sender's choice, so the names are sorted before anything is
         // chosen. Two copies of one NS set in two orders then give the same answer.
         servers.sort_by_cached_key(|server| server.name.to_string().to_ascii_lowercase());
@@ -303,10 +345,32 @@ impl ServerHealth {
                 .collect()
         };
         let latency = |address: &IpAddr| latencies.get(address).copied();
-        // `None` sorts before `Some`, so an address with no sample goes first. The sort is stable,
-        // so two addresses with no sample keep the order `servers_of` gave, which is IPv4 first.
+        // Within one family, `None` sorts before `Some`, so an address with no sample goes first.
+        // Across families, a family with a sample goes before a family with none, because a number
+        // beats no number (`09-outbound-network.md`). The other family is then asked where the
+        // measured one fails or is slow enough to hedge. Found by review. The sort is stable, so
+        // two addresses that tie keep the order `servers_of` gave, which is IPv4 first, and
+        // `Preferred` puts IPv6 first among those.
         for server in &mut named {
-            server.addresses.sort_by_key(latency);
+            let sampled = |four: bool| {
+                server
+                    .addresses
+                    .iter()
+                    .any(|address| address.is_ipv4() == four && latency(address).is_some())
+            };
+            let (four, six) = (sampled(true), sampled(false));
+            let behind = move |address: &IpAddr| match address.is_ipv4() {
+                true => !four && six,
+                false => !six && four,
+            };
+            let preferred = family == Family::Preferred;
+            server.addresses.sort_by_key(|address| {
+                (
+                    behind(address),
+                    latency(address),
+                    preferred && address.is_ipv4(),
+                )
+            });
         }
         let best = |server: &Server<'_>| server.addresses.iter().filter_map(latency).min();
 
@@ -1243,6 +1307,112 @@ mod tests {
         health.mark_unfound(&name("a.example.net"), now);
         health.mark_found(&name("A.Example.Net"));
         assert_eq!(lead(&health, &zone, 95), "a.example.net.");
+    }
+
+    /// A delegation of `example.com` to one server with an IPv4 and an IPv6 address, and to one
+    /// with an IPv6 address alone.
+    fn dual() -> Delegation {
+        let now = Instant::now();
+        let ttl = Ttl::new(300).unwrap();
+        let ns = ["a.example.com", "b.example.com"]
+            .iter()
+            .map(|server| Record::new(name("example.com"), Class::IN, ttl, RData::Ns(name(server))))
+            .collect();
+        let record = |owner: &str, rdata| Record::new(name(owner), Class::IN, ttl, rdata);
+        let known = |records| {
+            Known::new(
+                RecordSet::new(records).unwrap(),
+                now + HOUR,
+                Source::Additional,
+            )
+        };
+        Delegation::new(
+            name("example.com"),
+            Known::new(RecordSet::new(ns).unwrap(), now + HOUR, Source::Parent),
+            vec![
+                known(vec![record(
+                    "a.example.com",
+                    RData::A(Ipv4Addr::new(192, 0, 2, 1)),
+                )]),
+                known(vec![record(
+                    "a.example.com",
+                    RData::Aaaa("2001:db8::1".parse().unwrap()),
+                )]),
+                known(vec![record(
+                    "b.example.com",
+                    RData::Aaaa("2001:db8::2".parse().unwrap()),
+                )]),
+            ],
+        )
+        .unwrap()
+    }
+
+    /// `Disabled` leaves out every IPv6 address, and a server that had nothing else.
+    #[test]
+    fn disabled_leaves_ipv6_out() {
+        let health = ServerHealth::default();
+        let zone = dual();
+        let order = health.order_in(&zone, 0, Instant::now(), HOUR, Family::Disabled);
+        assert_eq!(names(&order), ["a.example.com."]);
+        assert_eq!(order[0].addresses, vec![ip(1)]);
+    }
+
+    /// `Preferred` asks an unmeasured IPv6 address first, and a measured address keeps its place.
+    #[test]
+    fn preferred_asks_ipv6_first_where_nothing_is_measured() {
+        let health = ServerHealth::default();
+        let zone = dual();
+        let v6: IpAddr = "2001:db8::1".parse().unwrap();
+        let order = health.order_in(&zone, 0, Instant::now(), HOUR, Family::Preferred);
+        let a = order
+            .iter()
+            .find(|server| server.name.to_string() == "a.example.com.")
+            .unwrap();
+        assert_eq!(a.addresses, vec![v6, ip(1)]);
+        let enabled = health.order_in(&zone, 0, Instant::now(), HOUR, Family::Enabled);
+        let a = enabled
+            .iter()
+            .find(|server| server.name.to_string() == "a.example.com.")
+            .unwrap();
+        assert_eq!(
+            a.addresses,
+            vec![ip(1), v6],
+            "enabled keeps IPv4 first between equals"
+        );
+        health.record(ip(1), millis(5), Instant::now());
+        health.record(v6, millis(50), Instant::now());
+        let measured = health.order_in(&zone, 0, Instant::now(), HOUR, Family::Preferred);
+        let a = measured
+            .iter()
+            .find(|server| server.name.to_string() == "a.example.com.")
+            .unwrap();
+        assert_eq!(a.addresses, vec![ip(1), v6], "a number beats no number");
+    }
+
+    /// A server measured in one family and not the other asks the measured one first, in every
+    /// mode that asks both. Found by review.
+    #[test]
+    fn a_measured_family_goes_before_an_unmeasured_one() {
+        let zone = dual();
+        let v6: IpAddr = "2001:db8::1".parse().unwrap();
+        for family in [Family::Enabled, Family::Preferred] {
+            let health = ServerHealth::default();
+            health.record(ip(1), millis(50), Instant::now());
+            let order = health.order_in(&zone, 0, Instant::now(), HOUR, family);
+            let a = order
+                .iter()
+                .find(|server| server.name.to_string() == "a.example.com.")
+                .unwrap();
+            assert_eq!(a.addresses, vec![ip(1), v6], "{family:?}");
+            let health = ServerHealth::default();
+            health.record(v6, millis(50), Instant::now());
+            let order = health.order_in(&zone, 0, Instant::now(), HOUR, family);
+            let a = order
+                .iter()
+                .find(|server| server.name.to_string() == "a.example.com.")
+                .unwrap();
+            assert_eq!(a.addresses, vec![v6, ip(1)], "{family:?}");
+        }
     }
 
     #[test]

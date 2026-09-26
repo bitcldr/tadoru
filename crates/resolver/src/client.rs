@@ -7,7 +7,7 @@
 //!
 //! See `docs/02-forwarder-and-cache/01-upstream-client.md`.
 
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -144,6 +144,9 @@ pub struct UpstreamClient {
     /// The source ports a query socket may take, where an operator excluded some. `None` leaves
     /// the kernel to pick from its own range.
     ports: Option<std::sync::Arc<PortSet>>,
+    /// The addresses a query goes out from, or empty for the kernel's choice
+    /// (`05-recursive-resolver/09-outbound-network.md`).
+    sources: std::sync::Arc<[IpAddr]>,
 }
 
 /// What an exchange does when a server's reply comes back with the case of the question changed.
@@ -187,6 +190,7 @@ impl UpstreamClient {
             }),
             case: None,
             ports: None,
+            sources: std::sync::Arc::from([]),
         }
     }
 
@@ -195,6 +199,23 @@ impl UpstreamClient {
     pub fn with_excluded_ports(mut self, excluded: &[std::ops::RangeInclusive<u16>]) -> Self {
         self.ports = PortSet::excluding(excluded).map(std::sync::Arc::new);
         self
+    }
+
+    /// Send every query from one of `sources`, chosen at random among those of the destination's
+    /// family, which is what RFC 5452 section 9.2 recommends for a server with several. A family
+    /// with none is left to the kernel.
+    #[must_use]
+    pub fn with_sources(mut self, sources: &[IpAddr]) -> Self {
+        self.sources = std::sync::Arc::from(sources);
+        self
+    }
+
+    /// Where this client's sockets bind.
+    fn local(&self) -> Local<'_> {
+        Local {
+            ports: self.ports.as_deref(),
+            sources: &self.sources,
+        }
     }
 
     /// Write the name of every query in a random mixture of case, and refuse a reply whose
@@ -623,7 +644,7 @@ impl UpstreamClient {
         let _permit = self.sockets.acquire().ok_or(UpstreamError::NoSocketsLeft {
             limit: self.sockets.limit,
         })?;
-        let socket = bind_ephemeral(target, self.ports.as_deref()).await?;
+        let socket = bind_ephemeral(target, self.local()).await?;
 
         // Connecting a datagram socket makes the kernel drop anything that did
         // not come from this peer, before it reaches the matching below. That
@@ -719,7 +740,7 @@ impl UpstreamClient {
         // connect, at the prefix, or halfway through the body, and a deadline
         // per step would let a slow peer hold us for the sum of them.
         let exchange = async {
-            let mut stream = connect(target, self.ports.as_deref()).await?;
+            let mut stream = connect(target, self.local()).await?;
 
             // The prefix and the body in one write, so they land in one
             // segment (RFC 7766 section 8 recommends this).
@@ -789,51 +810,112 @@ impl UpstreamClient {
 /// port and RFC 5452 section 9.2 asks for queries to be spread over many. It
 /// also means a late reply to a finished query arrives at a closed port instead
 /// of at the matching logic.
-async fn bind_ephemeral(
-    target: SocketAddr,
-    ports: Option<&PortSet>,
-) -> Result<UdpSocket, UpstreamError> {
-    let Some(ports) = ports else {
-        return UdpSocket::bind(unspecified(target, 0))
-            .await
-            .map_err(|source| socket_error(target, source));
+/// Where an outbound socket binds: the ports it may use and the addresses it may send from.
+#[derive(Debug, Clone, Copy)]
+struct Local<'a> {
+    ports: Option<&'a PortSet>,
+    sources: &'a [IpAddr],
+}
+
+/// A datagram socket for `target`, on a port of `local` where an operator excluded some, and from
+/// one of its source addresses where it names one of the target's family.
+async fn bind_ephemeral(target: SocketAddr, local: Local<'_>) -> Result<UdpSocket, UpstreamError> {
+    let source = pick_source(target, local.sources);
+    let Some(ports) = local.ports else {
+        return match UdpSocket::bind(SocketAddr::new(source, 0)).await {
+            Ok(socket) => Ok(socket),
+            Err(error) if fallen_back(source, &error) => UdpSocket::bind(unspecified(target, 0))
+                .await
+                .map_err(|source| socket_error(target, source)),
+            Err(error) => Err(socket_error(target, error)),
+        };
     };
     // A port already in use answers with an error, and then another is picked, up to eight times.
+    // A source that went away spends no try, because it is not the port's fault, and it happens
+    // once: the unspecified address never falls back. Found by review.
     let mut last = std::io::Error::from(std::io::ErrorKind::AddrInUse);
-    for _ in 0..TRIES {
+    let mut source = source;
+    let mut tries = 0;
+    while tries < TRIES {
         let Some(port) = ports.pick(&mut rand::rng()) else {
             break;
         };
-        match UdpSocket::bind(unspecified(target, port)).await {
+        match UdpSocket::bind(SocketAddr::new(source, port)).await {
             Ok(socket) => return Ok(socket),
-            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => last = error,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                last = error;
+                tries += 1;
+            }
+            Err(error) if fallen_back(source, &error) => source = unspecified(target, 0).ip(),
             Err(error) => return Err(socket_error(target, error)),
         }
     }
     Err(socket_error(target, last))
 }
 
-/// A stream to `target`, from a port of `ports` where an operator excluded some.
-async fn connect(target: SocketAddr, ports: Option<&PortSet>) -> std::io::Result<TcpStream> {
-    let Some(ports) = ports else {
+/// A stream to `target`, bound the way [`bind_ephemeral`] binds a datagram socket.
+async fn connect(target: SocketAddr, local: Local<'_>) -> std::io::Result<TcpStream> {
+    let mut source = pick_source(target, local.sources);
+    if local.ports.is_none() && source.is_unspecified() {
         return TcpStream::connect(target).await;
-    };
+    }
+    // The tries are counted as `bind_ephemeral` counts them.
     let mut last = std::io::Error::from(std::io::ErrorKind::AddrInUse);
-    for _ in 0..TRIES {
-        let Some(port) = ports.pick(&mut rand::rng()) else {
-            break;
+    let mut tries = 0;
+    while tries < TRIES {
+        let port = match local.ports {
+            Some(ports) => match ports.pick(&mut rand::rng()) {
+                Some(port) => port,
+                None => break,
+            },
+            None => 0,
         };
         let socket = match target {
             SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
             SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
         };
-        match socket.bind(unspecified(target, port)) {
+        match socket.bind(SocketAddr::new(source, port)) {
             Ok(()) => return socket.connect(target).await,
-            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => last = error,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                last = error;
+                tries += 1;
+            }
+            Err(error) if fallen_back(source, &error) => source = unspecified(target, 0).ip(),
             Err(error) => return Err(error),
         }
     }
     Err(last)
+}
+
+/// One of `sources` of `target`'s family, at random, or the unspecified address where there is
+/// none, which leaves the choice to the kernel (RFC 5452 section 9.2, RFC 6724).
+fn pick_source(target: SocketAddr, sources: &[IpAddr]) -> IpAddr {
+    let family: Vec<IpAddr> = sources
+        .iter()
+        .copied()
+        .filter(|source| source.is_ipv4() == target.is_ipv4())
+        .collect();
+    match family.len() {
+        0 => unspecified(target, 0).ip(),
+        count => family[rand::Rng::random_range(&mut rand::rng(), 0..count)],
+    }
+}
+
+/// Whether a bind to `source` failed because this machine no longer holds it, which is an
+/// interface that went down while the server ran. The query then goes out from the kernel's
+/// choice, and a line says so. A server that answers from the wrong address beats one that
+/// answers nothing, and the line is what tells an operator which of the two they have.
+fn fallen_back(source: IpAddr, error: &std::io::Error) -> bool {
+    let gone = !source.is_unspecified() && error.kind() == std::io::ErrorKind::AddrNotAvailable;
+    if gone {
+        tracing::warn!(
+            %source,
+            %error,
+            "a query could not go out from its source address, so it went from the address the \
+             system chose"
+        );
+    }
+    gone
 }
 
 /// The unspecified address of `target`'s family, with `port`.
@@ -1938,9 +2020,174 @@ mod tests {
         let target: SocketAddr = "192.0.2.53:53".parse().unwrap();
         for _ in 0..20 {
             // `other` can be in use by something else on this machine, which is the error path.
-            if let Ok(socket) = bind_ephemeral(target, Some(&ports)).await {
+            if let Ok(socket) = bind_ephemeral(
+                target,
+                Local {
+                    ports: Some(&ports),
+                    sources: &[],
+                },
+            )
+            .await
+            {
                 assert_eq!(socket.local_addr().unwrap().port(), other);
             }
+        }
+    }
+
+    /// The source addresses of `09-outbound-network.md`.
+    mod sources {
+        use super::*;
+
+        /// A loopback address the kernel does not choose by itself where the machine holds one,
+        /// which Linux does for the whole of 127.0.0.0/8. Elsewhere 127.0.0.1, and the test then
+        /// proves less.
+        fn second_loopback() -> IpAddr {
+            let second = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+            match std::net::UdpSocket::bind((second, 0)) {
+                Ok(_) => second,
+                Err(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            }
+        }
+
+        /// A datagram server on `at` that answers every query and reports where each came from.
+        async fn recording(
+            at: IpAddr,
+        ) -> (SocketAddr, tokio::sync::mpsc::UnboundedReceiver<IpAddr>) {
+            let socket = UdpSocket::bind((at, 0)).await.unwrap();
+            let address = socket.local_addr().unwrap();
+            let (seen, heard) = tokio::sync::mpsc::unbounded_channel();
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; MAX_DATAGRAM];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let _ = seen.send(from.ip());
+                    let _ = socket
+                        .send_to(&encode(&answer_with(&query, REAL)), from)
+                        .await;
+                }
+            });
+            (address, heard)
+        }
+
+        async fn asked(client: &UpstreamClient, target: SocketAddr) -> Exchange {
+            client
+                .exchange(
+                    &Request::new(question()),
+                    UpstreamProtocol::Udp,
+                    &UpstreamAddress::plain(target),
+                    Instant::now() + Duration::from_secs(2),
+                    Recursion::Clear,
+                    OnMismatch::Escalate,
+                )
+                .await
+        }
+
+        #[tokio::test]
+        async fn a_named_address_is_used() {
+            let source = second_loopback();
+            let (target, mut heard) = recording(IpAddr::V4(Ipv4Addr::LOCALHOST)).await;
+            let client = UpstreamClient::new().with_sources(&[source]);
+            assert!(asked(&client, target).await.reply.is_ok());
+            assert_eq!(heard.recv().await, Some(source));
+        }
+
+        /// One address of each family: each destination is reached from the address of its own.
+        #[tokio::test]
+        async fn both_families_are_bound() {
+            let four = second_loopback();
+            let six = IpAddr::V6(Ipv6Addr::LOCALHOST);
+            let client = UpstreamClient::new().with_sources(&[four, six]);
+            let (target, mut heard) = recording(IpAddr::V4(Ipv4Addr::LOCALHOST)).await;
+            assert!(asked(&client, target).await.reply.is_ok());
+            assert_eq!(heard.recv().await, Some(four));
+            let (target, mut heard) = recording(six).await;
+            assert!(asked(&client, target).await.reply.is_ok());
+            assert_eq!(heard.recv().await, Some(six));
+        }
+
+        /// A list of IPv4 alone says nothing about IPv6, so an IPv6 server is still reached.
+        #[tokio::test]
+        async fn a_family_with_no_entry_is_left_to_the_kernel() {
+            let client = UpstreamClient::new().with_sources(&[second_loopback()]);
+            let (target, mut heard) = recording(IpAddr::V6(Ipv6Addr::LOCALHOST)).await;
+            assert!(asked(&client, target).await.reply.is_ok());
+            assert_eq!(heard.recv().await, Some(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        }
+
+        /// An address the machine does not hold, which is an interface gone down while the server
+        /// ran, falls back to the kernel's choice rather than failing the query. 192.0.2.1 is a
+        /// documentation address, which no machine holds.
+        #[tokio::test]
+        async fn a_bind_that_fails_at_send_time_falls_back() {
+            let gone = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+            let (target, mut heard) = recording(IpAddr::V4(Ipv4Addr::LOCALHOST)).await;
+            for client in [
+                UpstreamClient::new().with_sources(&[gone]),
+                UpstreamClient::new()
+                    .with_sources(&[gone])
+                    .with_excluded_ports(&[1..=1023]),
+            ] {
+                assert!(asked(&client, target).await.reply.is_ok());
+                assert_eq!(heard.recv().await, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+            }
+        }
+
+        /// A truncated reply sends the query again over TCP, and the connection binds the same
+        /// address.
+        #[tokio::test]
+        async fn tcp_binds_too() {
+            let source = second_loopback();
+            let datagram = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let shared = datagram.local_addr().unwrap();
+            let listener = tokio::net::TcpListener::bind(shared).await.unwrap();
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; MAX_DATAGRAM];
+                let (len, from) = datagram.recv_from(&mut buffer).await.unwrap();
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = answer_with(&query, POISON);
+                reply.flags = reply.flags.with_truncated(true);
+                datagram.send_to(&encode(&reply), from).await.unwrap();
+            });
+            let connected = tokio::spawn(async move {
+                let (mut stream, peer) = listener.accept().await.unwrap();
+                let mut prefix = [0u8; 2];
+                stream.read_exact(&mut prefix).await.unwrap();
+                let mut body = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+                stream.read_exact(&mut body).await.unwrap();
+                let query = Message::parse(&body).unwrap();
+                let reply = encode(&answer_with(&query, REAL));
+                let length = u16::try_from(reply.len()).unwrap();
+                stream.write_all(&length.to_be_bytes()).await.unwrap();
+                stream.write_all(&reply).await.unwrap();
+                peer.ip()
+            });
+            let client = UpstreamClient::new().with_sources(&[source]);
+            let exchange = asked(&client, shared).await;
+            assert_eq!(
+                exchange.reply.expect("the stream answers").answers[0].rdata,
+                RData::A(REAL.into())
+            );
+            assert_eq!(connected.await.unwrap(), source);
+        }
+
+        /// Two addresses over two hundred picks, each between a third and two thirds. That is a
+        /// spread rather than a proof of randomness, and it catches a picker that returns the
+        /// first.
+        #[test]
+        fn every_named_address_of_a_family_is_used() {
+            let one = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
+            let two = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 11));
+            let six = IpAddr::V6(Ipv6Addr::LOCALHOST);
+            let target = SocketAddr::from((Ipv4Addr::new(198, 51, 100, 1), 53));
+            let picks = (0..200)
+                .filter(|_| pick_source(target, &[one, six, two]) == one)
+                .count();
+            assert!((67..=133).contains(&picks), "{picks} of 200 from the first");
+            let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, 53));
+            assert_eq!(
+                pick_source(v6, &[one, two]),
+                IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+            );
         }
     }
 }

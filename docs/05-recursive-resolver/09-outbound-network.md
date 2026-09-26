@@ -90,8 +90,8 @@ fails at send time then falls back to the kernel's choice and writes one line, r
 the query. A server that answers from the wrong address beats one that answers nothing. The line is what
 tells an operator which of the two they have.
 
-Both transports bind. A query over TCP binds the same address a datagram
-binds. That covers both reasons to use it: a truncated reply, and the rule of
+Both transports bind. A query over TCP binds an address of the list by the
+same rule a datagram follows. That covers both reasons to use it: a truncated reply, and the rule of
 `04-case-randomization.md`.
 
 ### The family
@@ -194,27 +194,95 @@ server is to the cap right now.
 failing on a multi-homed machine, which is the source address. And every name slow on a network
 with broken IPv6, which is the family.
 
+### What was built
+
+The three are `outbound_addresses` in `node.toml`, and `ipv6` and
+`max_concurrent_resolutions` in `server.toml`.
+
+The source addresses live in `UpstreamClient::with_sources`. `pick_source` chooses one address of
+the destination's family at random, and the unspecified address where the list has none. Both
+`bind_ephemeral` and `connect` bind it, with the port rules of `04-case-randomization.md` on top.
+A bind that fails with `AddrNotAvailable` goes to the kernel's choice and writes one warning. That
+fallback spends none of the eight port tries. Any other bind error still fails the query, because
+it says nothing about a missing address. The stream after a truncated datagram picks its own
+address from the list. Review asked for the datagram's address, but any address of the list is one
+the operator allows, and passing one through the exchange buys nothing.
+
+The check that the machine holds each address is a trial bind in `node_refusals`. The preflight
+calls it where a generation becomes active, and the command line calls it where it activates a
+revision with the server stopped. The reader of the files cannot answer that question, because the
+answer is about the machine at one moment rather than about the file. So the reader checks the form of each entry alone. It refuses a prefix, the unspecified address, an IPv4 address
+written as an IPv6 one, and an address named twice.
+
+The family is `Family` in `selection.rs`. `order_in` drops every IPv6 address for `Disabled`, and
+a server whose addresses were all IPv6 leaves the order with them. For `Preferred` it puts an
+unmeasured IPv6 address before IPv4. Within one server, a family with a sample goes before a family
+with none, in every mode. The unmeasured family is then asked where the measured one fails or is
+slow enough to hedge. The first version sorted every unmeasured address first, which review found.
+The priming query follows the mode as well, for a cold start and for a refresh, and `Preferred`
+tries the IPv6 hints first.
+
+The race of `enabled` is a branch of `hedge_for`. It applies where the lead address of the first server
+has no sample. Where that server also has an unmeasured address of the other family, both go out at once.
+The four rules of a hedge hold, because the race is a `Hedge` with no delay. Four things differ
+from the plan:
+
+- The race lives inside the hedge, so `hedge = false` turns it off as well. Then `enabled` asks
+  the addresses in the order `05-ns-selection.md` gives.
+- The loser of a race is given three times the winner's time, and 10 milliseconds at least,
+  before it is dropped. Its sample is then the time it waited, which is a lower bound. Without
+  the wait the loser was dropped before it sent, and it never got a sample.
+- The lookup of a name server's own address does not race. In `enabled` it asks for A records
+  first and then AAAA records where there are none, which is the interim rule of
+  `01-iterative-resolution.md`. In `disabled` it asks A alone. In `preferred` it asks AAAA and
+  then A, and keeps both, because a server found by AAAA alone has nothing to fall back to. The race is for the query to
+  the server. A lookup that raced doubles the queries of every missing glue record.
+- `max_concurrent_resolutions` counts forwarded resolutions as well as walks. The socket budget
+  it comes from is shared by both paths, so a cap on one of them leaves the other unbounded.
+
+The cap is `rate::Capacity`, which the pipeline holds outside the policy snapshot. A resolution
+takes a `Running` guard inside the single-flight closure, before the per-client permit. So a
+refused query creates no slot, and a waiter or a cached answer never takes a place. The guard
+gives the place back on drop, which covers a cancelled client as well. A refusal answers SERVFAIL
+and counts `dns_capacity_refused_total`, and `dns_resolutions_in_flight` is the gauge. The refresh
+of the root's servers runs outside the cap. It is one task at most, because it is a single-flight,
+and the cap lives in `pipeline`, which `resolver` does not depend on.
+
+RFC 6724 stays the kernel's rule, which is why the index marks it partial. This server replaces
+its source choice only where `outbound_addresses` names an address of the family. The order of
+`05-ns-selection.md` replaces its destination order, because the health table measures each
+address rather than reading a table of precedences.
+
+Two tests prove less than the plan asked. The distribution test calls `pick_source` two hundred
+times rather than sending two hundred queries. A test cannot count on a machine with two local
+addresses of one family. The fallback test proves that the query goes out, but not that the line
+was written. `resolver` has no way to read its own log in a test. On
+Linux the loopback tests bind 127.0.0.2, which the kernel never picks by itself. On a machine
+that holds 127.0.0.1 alone they bind that, and then they prove less.
+
 ## Tasks
 
-- [ ] `outbound_addresses` in `node.toml`, empty by default, at most 64 entries, each read as an
-      `IpAddr` rather than as the `IpNet` of `allow_recursion`, and refused at read time where the
-      machine does not hold an address it names.
-- [ ] A socket binding one of those addresses, chosen at random per query from the entries of the
+- [x] `outbound_addresses` in `node.toml`, empty by default, at most 64 entries, each read as an
+      `IpAddr` rather than as the `IpNet` of `allow_recursion`, and refused at activation for
+      an address the machine does not hold.
+- [x] A socket binding one of those addresses, chosen at random per query from the entries of the
       destination's family, which is what RFC 5452 section 9.2 recommends.
-- [ ] A destination family with no address in the list left to the kernel rather than failing.
-- [ ] `ipv6` in `server.toml` with `enabled`, `disabled` and `preferred`, and its row in
+- [x] A destination family with no address in the list left to the kernel rather than failing.
+- [x] A bind that fails at send time falling back to the kernel's choice, with one line.
+- [x] `ipv6` in `server.toml` with `enabled`, `disabled` and `preferred`, and its row in
       `manual/configuration.md`.
-- [ ] `enabled` asking both families of an unmeasured server and taking whichever answers first,
+- [x] `enabled` asking both families of an unmeasured server and taking whichever answers first,
       which replaces the interim rule of `01-iterative-resolution.md`.
-- [ ] `disabled` dropping every IPv6 address from the order that file produces.
-- [ ] `preferred` sending the first query of an unmeasured server over IPv6 alone.
-- [ ] `max_concurrent_resolutions` in `server.toml`, 256 by default, with a row in
+- [x] `disabled` dropping every IPv6 address from the order that file produces.
+- [x] `preferred` sending the first query of an unmeasured server over IPv6 alone.
+- [x] `max_concurrent_resolutions` in `server.toml`, 256 by default, with a row in
       `manual/configuration.md` naming the socket budget it comes from.
-- [ ] A query past the cap answered SERVFAIL rather than dropped or queued, and that failure not
+- [x] A query past the cap answered SERVFAIL rather than dropped or queued, and that failure not
       cached, which is the rule `07-rate-limiting.md` states.
-- [ ] The counter and the gauge.
-- [ ] `manual/troubleshooting.md` gains the multi-homed failure and the broken IPv6 slowness.
-- [ ] `docs/00-project/03-rfc-index.md`: a row for RFC 6724, and RFC 5452 credited for the part
+- [x] The counter and the gauge.
+- [x] `manual/troubleshooting.md` gains the multi-homed failure and the broken IPv6 slowness. It
+      also gains the SERVFAIL past the cap, which is a new refusal.
+- [x] `docs/00-project/03-rfc-index.md`: a row for RFC 6724, and RFC 5452 credited for the part
       this file delivers.
 
 ## Testing

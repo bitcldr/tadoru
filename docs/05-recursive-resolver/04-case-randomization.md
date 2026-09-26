@@ -134,7 +134,7 @@ function. That is a property of the socket per query rather than a rule anybody 
 Two measures are not this file's. Section 6's rule about accepting only data the sender is
 authoritative for is the bailiwick rule of `01-iterative-resolution.md`, which the walk's reader
 now holds. Section 9.2's recommendation to use several source addresses unpredictably is
-`09-outbound-network.md`, which is not built. Review found this file claiming one gap where
+`09-outbound-network.md`, which built it as `outbound_addresses`. Review found this file claiming one gap where
 there are three.
 
 ### What was built

@@ -31,6 +31,7 @@ because every setting in it is about this machine's own network.
 | `exclude_ports`  | `[]`                 | Ports and ranges | Source ports no query goes out from, such as a port a VPN uses |
 | `rate_bypass`    | `[]`                 | Up to 64 entries | Clients no rate limit applies to, such as a monitoring box |
 | `ecs_trust`      | `[]`                 | Up to 64 entries | Senders whose client subnet option this server honours |
+| `outbound_addresses` | `[]`             | Up to 64 addresses | Addresses of this machine that queries go out from |
 
 An entry is an IP address, with a port after it or left out to default to 5300. Six
 kinds of entry are refused, each for its own reason. A name needs the resolver this file
@@ -40,6 +41,30 @@ client discards that reply. An IPv4 address written as an IPv6 address is refuse
 `allow_recursion` holds none of them. Port zero gives every worker a different port, and a client
 none of them. The same address twice can be bound once, and the second failure names the
 wrong listener. An empty list is a server that answers nothing.
+
+### Which address a query goes out from
+
+Leave `outbound_addresses` empty on a machine with one address of each family. Then the operating
+system picks the source address of each query by the route to the name server. That choice is
+right almost always.
+
+Set it on a machine with several addresses where the choice of the operating system is wrong. An
+example is a firewall that passes DNS from one address only. Each query then goes out from one
+address of the list, chosen at random among those of the destination's family. A random choice
+makes a forged answer harder to aim, the same as a random source port.
+
+```toml
+outbound_addresses = ["192.0.2.10", "2001:db8:1234::10"]
+```
+
+A family with no entry in the list is left to the operating system. A list of IPv4 addresses
+alone says nothing about IPv6. Each entry is one address, and a prefix is refused. The unspecified
+address and an IPv4 address written as an IPv6 one are refused as well.
+
+The server refuses a revision that names an address this machine does not hold, and the message
+names the address. An address can go away while the server runs, because an interface went down.
+Then each query goes out from the address the system picks instead. The log then carries one
+line per query that fell back.
 
 ### Who gets recursion
 
@@ -169,6 +194,8 @@ it is about one machine.
 | `ecs_send`               | `"off"`    | `"off"` or two lengths such as `"24/56"` | Whether queries this server sends carry part of the client's address |
 | `ecs_accept`             | `"off"`    | `"off"` or `"trusted"` | Whether a client subnet option from a sender in `ecs_trust` is honoured |
 | `ecs_exclude`            | `[]`       | Up to 64 names      | Zones whose servers never hear part of a client's address |
+| `max_concurrent_resolutions` | `256`  | 1 to 1024           | Resolutions this server runs at once, across every client. It holds 1024 query sockets, and a resolution holds two at its worst |
+| `ipv6`                   | `"enabled"` | `enabled`, `disabled` or `preferred` | Whether the recursive mode reaches a name server over IPv6 |
 | `qname_minimization`     | `"relaxed"` | `relaxed`, `strict` or `off` | How much of a name the recursive mode tells each server on the way down |
 | `delegation_bytes`       | `8388608`  | 524288 or more      | How much memory the recursive mode's store of zone cuts accounts for      |
 | `resolution_deadline_ms` | `3000`     | 100 to 10000 ms     | How long one resolution takes at most, across every attempt                |
@@ -395,6 +422,11 @@ The counter `dns_throttled_addresses_total` counts those rests. Where the chosen
 three times its own average to reply, the server also asks the next one. The first reply of use
 wins. The counter `dns_hedged_queries_total` counts those second queries, and `hedge = false`
 turns them off.
+
+`ipv6` decides the family the walk reaches a name server over. `enabled` asks a new server over
+both families at once and then uses the faster. `disabled` never uses IPv6. Use it while a network
+has an IPv6 route and no IPv6 connection, where every IPv6 address costs a timeout. `preferred`
+tries IPv6 first for a server the walk has not measured yet.
 
 `failure_ttl` and `resolution_deadline_ms` apply in this mode as well. A zone whose servers all
 stay silent is remembered for `failure_ttl`. The server then asks nobody about a name in it, not

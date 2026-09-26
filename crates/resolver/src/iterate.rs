@@ -28,7 +28,7 @@ use crate::error::UpstreamError;
 use crate::minimise::{Minimiser, Mode};
 use crate::priming::{Priming, PrimingError, ROOT_HINTS};
 use crate::request::{Recursion, Request};
-use crate::selection::{Server, ServerHealth, servers_of};
+use crate::selection::{Family, Server, ServerHealth, servers_of};
 use crate::step::{
     Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, dname_target, own_servers,
 };
@@ -63,6 +63,8 @@ pub struct Iteration {
     /// Suffixes whose servers never hear part of a client's address, beside the ones this build
     /// knows (`08-ecs.md`).
     subnet_exclusions: Vec<Name<'static>>,
+    /// Which family the walk reaches a name server over (`09-outbound-network.md`).
+    pub(crate) family: Family,
     /// How much of the name each server on the way down is told (`03-qname-minimization.md`).
     minimiser: Minimiser,
     /// The answer cache and the generation its keys are under, where the caller lends them.
@@ -239,6 +241,7 @@ impl Iteration {
             lame_interval: Self::DEFAULT_LAME_INTERVAL,
             hedge: true,
             subnet_exclusions: Vec::new(),
+            family: Family::Enabled,
             minimiser: Minimiser::default(),
             cache: None,
             #[cfg(any(test, feature = "test-routes"))]
@@ -264,6 +267,13 @@ impl Iteration {
     #[must_use]
     pub fn with_subnet_exclusions(mut self, suffixes: Vec<Name<'static>>) -> Self {
         self.subnet_exclusions = suffixes;
+        self
+    }
+
+    /// The same, reaching name servers over `family`.
+    #[must_use]
+    pub fn with_family(mut self, family: Family) -> Self {
+        self.family = family;
         self
     }
 
@@ -733,11 +743,12 @@ impl Iteration {
         // Whether every server was asked, and every one stayed silent for the whole of its timeout.
         // That is the one outcome that says the zone is down rather than this name.
         let mut silence = Silence::new();
-        let servers = self.health.order(
+        let servers = self.health.order_in(
             zone,
             self.delegations.turn(zone.apex()),
             std::time::Instant::now(),
             self.lame_interval,
+            self.family,
         );
         // Where every server needs a lookup, a looked-up address is the only way in, lame or not.
         let only_lookups = servers.iter().all(|server| server.addresses.is_empty());
@@ -1168,6 +1179,26 @@ impl Iteration {
         if !self.hedge || walk.permits(2).is_err() || asking.client_subnet.is_some() {
             return None;
         }
+        // The first query to a server with no measurement races its two families at once, in the
+        // `enabled` mode. It is the one hedge without a sample: the order has no number to choose
+        // a family by, and one query of each learns it (`09-outbound-network.md`).
+        if self.family == Family::Enabled
+            && let Some(first) = servers.iter().find(|server| !server.addresses.is_empty())
+            && let Some(lead) = first.addresses.first().copied()
+            && self.health.latency(lead).is_none()
+            && let Some(other) = first.addresses.iter().copied().find(|address| {
+                address.is_ipv4() != lead.is_ipv4()
+                    && self.health.latency(*address).is_none()
+                    && (query == Query::Shortened
+                        || !walk.asked(self.socket(*address), &asking.question))
+            })
+        {
+            return Some(Hedge {
+                lead,
+                second: other,
+                after: Duration::ZERO,
+            });
+        }
         let mut addresses = servers
             .iter()
             .flat_map(|server| server.addresses.iter().copied());
@@ -1224,9 +1255,13 @@ impl Iteration {
             took: started.elapsed(),
             lost: None,
         };
-        tokio::select! {
-            exchange = &mut first => return Ok(alone(exchange)),
-            () = &mut wait => {}
+        // The race of two families starts both at once. A timer of zero fires on the next tick of
+        // the clock, and a reply that came sooner ended the race before the second query left.
+        if !plan.after.is_zero() {
+            tokio::select! {
+                exchange = &mut first => return Ok(alone(exchange)),
+                () = &mut wait => {}
+            }
         }
         if Instant::now() >= until {
             let exchange = first.await;
@@ -1266,7 +1301,19 @@ impl Iteration {
             // The lead is read where it is useful, and where both finished and neither is.
             let lead_read = lead_useful || (second_done.is_some() && !second_useful);
             if lead_read && let Some((exchange, took)) = lead_done {
-                let lost = self.lose(walk, sent, plan.second, second_socket, second_done, None);
+                // The race of two families measures its loser, which is the point of it: the next
+                // query needs a number for each family. So the loser gets three times the winner's
+                // time to answer, and where it does not, that wait is its sample, which sinks a
+                // family that does not work (`09-outbound-network.md`).
+                let mut waited = None;
+                if plan.after.is_zero() && second_done.is_none() {
+                    let grace = took.saturating_mul(3).max(Duration::from_millis(10));
+                    match tokio::time::timeout(grace, &mut second).await {
+                        Ok(exchange) => second_done = Some((exchange, second_started.elapsed())),
+                        Err(_) => waited = Some(second_started.elapsed()),
+                    }
+                }
+                let lost = self.lose(walk, sent, plan.second, second_socket, second_done, waited);
                 // A loser that could not get a socket is this server's own limit, and the lead
                 // said nothing useful either. Reading it as the zone's failure caches a failure
                 // the network did not cause. Found by review.
@@ -1505,7 +1552,18 @@ impl Iteration {
         server: &Name<'static>,
         deadline: Instant,
     ) -> Result<Vec<IpAddr>, IterationError> {
-        for rtype in [RecordType::A, RecordType::AAAA] {
+        // The families a lookup asks for, in the order of the mode: IPv4 alone where IPv6 is
+        // off, and IPv6 first where it is preferred (`09-outbound-network.md`). `Preferred` asks
+        // for both, because it falls back to IPv4 where IPv6 fails, and a server found by its
+        // AAAA records alone has no IPv4 address to fall back to. Found by review. `Enabled`
+        // stops at the first family that has an address, which is the rule it had before.
+        let (families, both): (&[RecordType], bool) = match self.family {
+            Family::Enabled => (&[RecordType::A, RecordType::AAAA], false),
+            Family::Disabled => (&[RecordType::A], false),
+            Family::Preferred => (&[RecordType::AAAA, RecordType::A], true),
+        };
+        let mut all = Vec::new();
+        for rtype in families.iter().copied() {
             let request = Request::new(Question {
                 name: server.clone(),
                 qtype: rtype,
@@ -1525,7 +1583,7 @@ impl Iteration {
                     .iter()
                     .any(|record| record.record_type() == RecordType::CNAME)
             {
-                return Ok(Vec::new());
+                return Ok(all);
             }
             let found: Vec<Record<'static>> = records
                 .into_iter()
@@ -1547,11 +1605,12 @@ impl Iteration {
                 self.delegations
                     .keep_address(apex, known, &answered_by, now);
             }
-            if !addresses.is_empty() {
-                return Ok(addresses);
+            all.extend(addresses);
+            if !all.is_empty() && !both {
+                return Ok(all);
             }
         }
-        Ok(Vec::new())
+        Ok(all)
     }
 
     /// Where a query to `address` goes.
@@ -3603,6 +3662,71 @@ mod tests {
                 "the next query refreshed again"
             );
         }
+
+        /// A refresh follows `disabled` as a cold priming does, so a stored IPv6 address of a root
+        /// server is not asked. Found by review.
+        #[tokio::test]
+        async fn a_refresh_leaves_ipv6_out_where_it_is_disabled() {
+            let dead = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                match qname.as_str() {
+                    "" => None,
+                    _ => Some(referral(
+                        query,
+                        "example.com",
+                        &[("ns1.example.com", Some(ip(3)))],
+                    )),
+                }
+            }))
+            .await;
+            let (six, six_asked) = root(ONE, nothing).await;
+            let (hinted, hinted_asked) = root(ONE, nothing).await;
+            let example = example_com().await;
+            let mut namespace = Namespace::cold_in_order(
+                &[(ip(1), &dead), (ip(9), &hinted), (ip(3), &example)],
+                &[ip(9)],
+                Duration::from_secs(5),
+            );
+            let v6: IpAddr = "2001:db8::53".parse().unwrap();
+            namespace.iteration.routes.push((v6, six.socket));
+            namespace.iteration = namespace.iteration.clone().with_family(Family::Disabled);
+            let now = std::time::Instant::now();
+            let servers = RecordSet::new(vec![Record::new(
+                Name::root(),
+                Class::IN,
+                ttl(100),
+                RData::Ns(name("a.root-servers.net")),
+            )])
+            .unwrap();
+            let four = RecordSet::new(vec![a("a.root-servers.net", ip(1))]).unwrap();
+            let sixes = RecordSet::new(vec![Record::new(
+                name("a.root-servers.net"),
+                Class::IN,
+                ttl(100),
+                RData::Aaaa("2001:db8::53".parse().unwrap()),
+            )])
+            .unwrap();
+            let held = |set| Known::new(set, now + Duration::from_secs(5), Source::Additional);
+            let root_zone = Delegation::new(
+                Name::root(),
+                Known::new(servers, now + Duration::from_secs(5), Source::Answer),
+                vec![held(four), held(sixes)],
+            )
+            .unwrap();
+            assert!(
+                namespace
+                    .iteration
+                    .delegations()
+                    .insert(root_zone, &Name::root(), now)
+            );
+
+            namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+            assert!(eventually(|| hinted_asked.priming.load(Ordering::SeqCst) == 1).await);
+            assert_eq!(six_asked.priming.load(Ordering::SeqCst), 0);
+        }
     }
 
     mod minimising {
@@ -4240,6 +4364,189 @@ mod tests {
                 Some(Duration::from_millis(300)),
                 "a useless reply is a sample at the timeout"
             );
+        }
+    }
+
+    /// The family of the outbound network (`05-recursive-resolver/09-outbound-network.md`).
+    mod family {
+        use super::*;
+
+        const V6: &str = "2001:db8::3";
+
+        /// A root that refers `example.com` to one server with an IPv4 and an IPv6 address.
+        async fn dual_root() -> FakeServer {
+            FakeServer::serve(Box::new(|query| {
+                let mut message =
+                    referral(query, "example.com", &[("ns1.example.com", Some(ip(3)))]);
+                message.additionals.push(Record::new(
+                    name("ns1.example.com"),
+                    Class::IN,
+                    ttl(3600),
+                    RData::Aaaa(V6.parse().unwrap()),
+                ));
+                Some(message)
+            }))
+            .await
+        }
+
+        async fn namespace(family: Family) -> (Namespace, [FakeServer; 3]) {
+            let root = dual_root().await;
+            let four = example_com().await;
+            let six = example_com().await;
+            let mut namespace =
+                Namespace::new(&[(ip(1), &root), (ip(3), &four)], Limits::default());
+            namespace
+                .iteration
+                .routes
+                .push((V6.parse().unwrap(), six.socket));
+            namespace.iteration = namespace.iteration.clone().with_family(family);
+            (namespace, [root, four, six])
+        }
+
+        /// `enabled` asks both families of a server with no measurement, and both get a sample.
+        #[tokio::test]
+        async fn enabled_races_the_two_families_of_a_new_server() {
+            let (namespace, [_root, four, six]) = namespace(Family::Enabled).await;
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!((four.queries(), six.queries()), (1, 1));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+
+            namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+            assert_eq!(
+                four.queries() + six.queries(),
+                3,
+                "once measured, one family is asked"
+            );
+        }
+
+        /// `disabled` never sends to an IPv6 address, although the server has one.
+        #[tokio::test]
+        async fn disabled_never_sends_to_ipv6() {
+            let (namespace, [_root, four, six]) = namespace(Family::Disabled).await;
+            for _ in 0..3 {
+                namespace
+                    .resolve("www.example.com", RecordType::A)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(six.queries(), 0);
+            assert_eq!(four.queries(), 3);
+        }
+
+        /// `preferred` sends the first query of a new server over IPv6.
+        #[tokio::test]
+        async fn preferred_asks_ipv6_first() {
+            let (namespace, [_root, four, six]) = namespace(Family::Preferred).await;
+            namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+            assert_eq!((four.queries(), six.queries()), (0, 1));
+        }
+
+        /// `preferred` falls back to IPv4 where the IPv6 address of a server is silent.
+        #[tokio::test]
+        async fn preferred_falls_back_to_ipv4() {
+            let root = dual_root().await;
+            let four = example_com().await;
+            let six = FakeServer::serve(Box::new(|_| None)).await;
+            let mut namespace =
+                Namespace::new(&[(ip(1), &root), (ip(3), &four)], Limits::default());
+            namespace
+                .iteration
+                .routes
+                .push((V6.parse().unwrap(), six.socket));
+            namespace.iteration = namespace.iteration.clone().with_family(Family::Preferred);
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert!(six.queries() >= 1, "IPv6 was asked first");
+            assert_eq!(four.queries(), 1);
+        }
+
+        /// `preferred` looks up both families of a name server with no glue, so a silent IPv6
+        /// address still leaves an IPv4 one to fall back to. Found by review.
+        #[tokio::test]
+        async fn preferred_looks_up_both_families() {
+            let root = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                Some(match qname.ends_with("provider.net") {
+                    true => referral(query, "provider.net", &[("ns.provider.net", Some(ip(5)))]),
+                    false => referral(query, "example.com", &[("ns.provider.net", None)]),
+                })
+            }))
+            .await;
+            let provider = FakeServer::serve(Box::new(|query| {
+                Some(match asked(query) {
+                    (qname, RecordType::A) if qname == "ns.provider.net" => {
+                        answer(query, vec![a("ns.provider.net", ip(3))])
+                    }
+                    (qname, RecordType::AAAA) if qname == "ns.provider.net" => answer(
+                        query,
+                        vec![Record::new(
+                            name("ns.provider.net"),
+                            Class::IN,
+                            ttl(3600),
+                            RData::Aaaa(V6.parse().unwrap()),
+                        )],
+                    ),
+                    _ => nxdomain(query, "provider.net"),
+                })
+            }))
+            .await;
+            let four = example_com().await;
+            let six = FakeServer::serve(Box::new(|_| None)).await;
+            let mut namespace = Namespace::new(
+                &[(ip(1), &root), (ip(5), &provider), (ip(3), &four)],
+                Limits::default(),
+            );
+            namespace
+                .iteration
+                .routes
+                .push((V6.parse().unwrap(), six.socket));
+            namespace.iteration = namespace.iteration.clone().with_family(Family::Preferred);
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert!(six.queries() >= 1, "IPv6 was asked first");
+            assert_eq!(four.queries(), 1);
+        }
+
+        /// A race is two sends, so a walk with room for one send left in its budget races
+        /// nothing. The root costs one query of 8, and a race reserves 8 more.
+        #[tokio::test]
+        async fn both_sends_of_a_race_are_charged() {
+            let root = dual_root().await;
+            let four = example_com().await;
+            let six = example_com().await;
+            let mut namespace = Namespace::new(
+                &[(ip(1), &root), (ip(3), &four)],
+                Limits {
+                    queries: 8,
+                    ..Limits::default()
+                },
+            );
+            namespace
+                .iteration
+                .routes
+                .push((V6.parse().unwrap(), six.socket));
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(four.queries() + six.queries(), 1, "one send, not a race");
         }
     }
 

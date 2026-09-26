@@ -635,6 +635,47 @@ that allows only a forwarder's address blocks the walk. If you run a root of you
 that `root_hints` names its addresses. The counter `dns_priming_failures_total` counts these
 failures.
 
+## Every name times out on a machine with several addresses
+
+Every name fails with a timeout, and a name that one of your zones holds still answers. The
+machine has several addresses, and the operating system sends each query from one that the far
+end cannot answer. A firewall that passes DNS from one address only is the usual cause.
+
+Name the address that works in `outbound_addresses` in `node.toml`:
+
+```toml
+outbound_addresses = ["192.0.2.10"]
+```
+
+Queries to IPv6 servers still go out from the address the system picks, because the list names no
+IPv6 address. [configuration.md](configuration.md) shows the rules for the list.
+
+If the server refuses the revision, the message names an address that this machine does not
+hold. Name one that `ip addr` or `ifconfig` shows. The log can say that a query went out from the address the
+system chose. Then an address in the list went away while the server ran.
+
+## Names are slow on a network with broken IPv6
+
+The first query to each name server is slow, and later ones are fast. The network has a route for
+IPv6 and no working IPv6 path. The server asks a new name server over both families at once, so
+one answer comes back fast. But every IPv6 query waits for its timeout. The lookup of a name
+server's own address can wait as well.
+
+Put `ipv6 = "disabled"` in `server.toml` while you fix the network. The server then never sends to
+an IPv6 address. A name server that has IPv6 addresses alone becomes unusable, and the server asks
+another server of the same zone. After IPv6 works again, remove the line.
+
+## SERVFAIL for new names when the server is busy
+
+A query that needs a resolution gets SERVFAIL, and a name in the cache still answers. The server
+runs at most `max_concurrent_resolutions` resolutions at once, 256 by default, and it refuses a new
+one past that number. It does not queue the query. The counter `dns_capacity_refused_total`
+counts these refusals, and the gauge `dns_resolutions_in_flight` shows how many run now.
+
+A gauge that stays at the cap means that the upstream servers are slow or that clients ask more
+than the machine resolves. Look at the per-client limits in `server.toml` first. Each resolution holds up to two sockets.
+If the machine has the file descriptors for more, raise the cap.
+
 ## A warning that a reply changed the case of the question
 
 The log says `a server's reply changed the case of the question`, and it names the server and
