@@ -130,6 +130,66 @@ fn first_label_is_protocol(name: &Name<'_>) -> bool {
         .is_some_and(|label| label.first() == Some(&b'_'))
 }
 
+/// The most shortened names [`Disbelieved`] holds. The same bound as the lame table of
+/// `05-ns-selection.md`: a homelab meets a few dozen, and a namespace built to fill it costs one
+/// query per name it pushed out.
+const MOST_DISBELIEVED: usize = 4096;
+
+/// The shortened names whose denial the `relaxed` mode disbelieved, per zone, until the denial's
+/// own lifetime ends.
+///
+/// The mode stores no such denial in the cache, because it does not believe it. Without this, the
+/// next name under the same shortened name asked it again before the whole name, which is one
+/// wasted query per name. A packet capture of the phase 05 exit check showed it. With a name
+/// held here, the walk sends the whole name at once.
+#[derive(Debug, Default)]
+pub(crate) struct Disbelieved {
+    held: std::sync::Mutex<
+        std::collections::HashMap<(Name<'static>, Name<'static>), std::time::Instant>,
+    >,
+}
+
+impl Disbelieved {
+    /// Hold `child`, which `zone` denied, until `until`.
+    pub(crate) fn note(&self, zone: &Name<'_>, child: &Name<'_>, until: std::time::Instant) {
+        let now = std::time::Instant::now();
+        let mut held = self.lock();
+        if held.len() >= MOST_DISBELIEVED {
+            held.retain(|_, ends| *ends > now);
+        }
+        if held.len() >= MOST_DISBELIEVED
+            && let Some(soonest) = held
+                .iter()
+                .min_by_key(|(_, ends)| **ends)
+                .map(|(key, _)| key.clone())
+        {
+            held.remove(&soonest);
+        }
+        held.insert(
+            (zone.clone().into_owned(), child.clone().into_owned()),
+            until,
+        );
+    }
+
+    /// Whether `zone` denied `child` and the denial still lives.
+    pub(crate) fn holds(&self, zone: &Name<'_>, child: &Name<'_>, now: std::time::Instant) -> bool {
+        let key = (zone.clone().into_owned(), child.clone().into_owned());
+        self.lock().get(&key).is_some_and(|until| *until > now)
+    }
+
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<
+        '_,
+        std::collections::HashMap<(Name<'static>, Name<'static>), std::time::Instant>,
+    > {
+        match self.held.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
