@@ -460,7 +460,15 @@ impl Iteration {
         deadline: Deadline,
     ) -> Primed {
         counter!(PRIMINGS).increment(1);
-        let hints = targets;
+        // The family of the mode, here rather than in each caller, so a refresh follows it as a
+        // cold priming does. The first version filtered the hints of a cold priming alone. IPv6
+        // goes first for `Preferred`, and the sort is stable, so the random order stays within
+        // each family. Both found by review (`09-outbound-network.md`).
+        let mut hints = targets;
+        hints.retain(|hint| self.family.reaches(*hint));
+        if self.family == crate::selection::Family::Preferred {
+            hints.sort_by_key(IpAddr::is_ipv4);
+        }
         let request = Request::new(Question {
             name: Name::root(),
             qtype: RecordType::NS,

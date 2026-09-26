@@ -896,7 +896,8 @@ fn build_forwarding(
     let client = randomising(
         UpstreamClient::new()
             .with_timeout(settings.upstream_timeout())
-            .with_excluded_ports(node.exclude_ports()),
+            .with_excluded_ports(node.exclude_ports())
+            .with_sources(node.outbound_addresses()),
         settings,
         marks,
     );
@@ -925,7 +926,8 @@ fn build_recursion(
     let client = randomising(
         UpstreamClient::new()
             .with_timeout(settings.upstream_timeout())
-            .with_excluded_ports(node.exclude_ports()),
+            .with_excluded_ports(node.exclude_ports())
+            .with_sources(node.outbound_addresses()),
         settings,
         &walking.case_marks,
     );
@@ -939,6 +941,11 @@ fn build_recursion(
     .with_lame_interval(settings.lame_interval())
     .with_hedge(settings.hedge())
     .with_subnet_exclusions(settings.ecs_exclude().to_vec())
+    .with_family(match settings.ipv6() {
+        config::Ipv6::Enabled => resolver::Family::Enabled,
+        config::Ipv6::Disabled => resolver::Family::Disabled,
+        config::Ipv6::Preferred => resolver::Family::Preferred,
+    })
     .with_minimiser(resolver::Minimiser::new(match settings.minimization() {
         config::Minimization::Relaxed => resolver::Mode::Relaxed,
         config::Minimization::Strict => resolver::Mode::Strict,
@@ -1131,6 +1138,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // Both directions of the client subnet option: the bits sent and whether a trusted
         // sender's option is honoured from `server.toml`, and who is trusted from `node.toml`
         // (`05-recursive-resolver/08-ecs.md`).
+        max_resolutions: usize::try_from(settings.max_concurrent_resolutions()).unwrap_or(256),
         subnets: ariadne_core::SubnetPolicy::new(
             settings.ecs_send(),
             settings.ecs_accept(),
@@ -1192,8 +1200,26 @@ pub(crate) fn node_refusals(
     if let Some(address) = node.api_listen() {
         return Err(api::refuse_tcp_without_authentication(address));
     }
+    not_held(node.outbound_addresses())?;
     config::cross_file::no_forward_points_here(config_root, server, node)
         .map_err(|refused| refused.to_string())
+}
+
+/// Refuse a source address this machine does not hold (`05-recursive-resolver/09-outbound-network.md`).
+///
+/// A trial bind on a port the system picks, which is the question every query would ask. A reader
+/// that took such an address would fail every query from it, and the outage would start at a
+/// server somebody runs rather than at a file somebody edits.
+fn not_held(addresses: &[std::net::IpAddr]) -> Result<(), String> {
+    for address in addresses {
+        if let Err(error) = std::net::UdpSocket::bind((*address, 0)) {
+            return Err(format!(
+                "node.toml: outbound_addresses names {address}, and this machine cannot send \
+                 from it: {error}. Name an address of this machine, or remove the entry"
+            ));
+        }
+    }
+    Ok(())
 }
 
 struct Reload {
@@ -1638,6 +1664,41 @@ mod tests {
         assert!(
             node_refusals(root, &server, &node).is_err(),
             "api_listen is refused whatever it says"
+        );
+    }
+
+    /// A source address this machine does not hold is refused where the generation activates, and
+    /// the message names it. 192.0.2.1 is a documentation address, which no machine holds.
+    #[test]
+    fn the_preflight_refuses_a_source_address_this_machine_does_not_hold() {
+        let root = std::path::Path::new("/etc/ariadne");
+        let server = config::Server::validate(
+            toml::from_str("# nothing\n").expect("valid TOML"),
+            std::path::Path::new("server.toml"),
+        )
+        .expect("valid server.toml");
+        let node = |text: &str| {
+            config::Node::validate(
+                toml::from_str(text).expect("valid TOML"),
+                std::path::Path::new("node.toml"),
+            )
+            .expect("valid node.toml")
+        };
+        let refused = node_refusals(
+            root,
+            &server,
+            &node("outbound_addresses = [\"127.0.0.1\", \"192.0.2.1\"]\n"),
+        )
+        .expect_err("no machine holds 192.0.2.1");
+        assert!(refused.contains("192.0.2.1"), "{refused}");
+        assert!(refused.contains("outbound_addresses"), "{refused}");
+        assert!(
+            node_refusals(
+                root,
+                &server,
+                &node("outbound_addresses = [\"127.0.0.1\"]\n")
+            )
+            .is_ok()
         );
     }
 

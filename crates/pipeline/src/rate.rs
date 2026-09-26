@@ -655,6 +655,53 @@ fn mix(draw: u64) -> u64 {
     state
 }
 
+/// How many resolutions run at once across every client, and a cap on it
+/// (`05-recursive-resolver/09-outbound-network.md`).
+///
+/// Outside the policy snapshot, because a reload replaces the snapshot, and a count inside it
+/// forgot every resolution in flight, so the cap was passed by as many as were running.
+#[derive(Debug, Default)]
+pub struct Capacity {
+    running: std::sync::atomic::AtomicUsize,
+}
+
+/// One resolution's place under the cap, given back when it drops.
+#[derive(Debug)]
+pub struct Running {
+    capacity: Arc<Capacity>,
+}
+
+impl Capacity {
+    /// A place for one more resolution where fewer than `cap` run, or `None` where the server is
+    /// full.
+    pub fn start(self: &Arc<Self>, cap: usize) -> Option<Running> {
+        use std::sync::atomic::Ordering;
+        self.running
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |running| {
+                (running < cap).then_some(running + 1)
+            })
+            .ok()?;
+        metrics::gauge!(crate::telemetry::RESOLUTIONS_IN_FLIGHT).increment(1.0);
+        Some(Running {
+            capacity: Arc::clone(self),
+        })
+    }
+
+    /// How many resolutions run right now.
+    pub fn running(&self) -> usize {
+        self.running.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.capacity
+            .running
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        metrics::gauge!(crate::telemetry::RESOLUTIONS_IN_FLIGHT).decrement(1.0);
+    }
+}
+
 /// How long a costly failure keeps its client's prefix from walking the same name again. One
 /// second is the floor RFC 9520 section 3.2 sets for a failure entry.
 pub const SUPPRESSION: Duration = Duration::from_secs(1);
@@ -1096,6 +1143,18 @@ mod tests {
         );
         spend.release(Cost::Resolution);
         assert!(spend.evictable(budget, now + WINDOW));
+    }
+
+    /// The cap is exact, and a finished resolution gives its place back.
+    #[test]
+    fn the_cap_is_exact() {
+        let capacity = Arc::new(Capacity::default());
+        let held: Vec<Running> = (0..3).map(|_| capacity.start(3).unwrap()).collect();
+        assert!(capacity.start(3).is_none());
+        assert_eq!(capacity.running(), 3);
+        drop(held);
+        assert_eq!(capacity.running(), 0);
+        assert!(capacity.start(3).is_some());
     }
 
     fn question(text: &str) -> Question<'static> {
