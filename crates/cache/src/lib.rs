@@ -186,6 +186,15 @@ impl Cached {
         now < self.expires_at
     }
 
+    /// Whether `now` is before the end of the stale window after this entry's
+    /// time to live. Checked, because the window is a number of seconds from a
+    /// file: an end past what the clock can hold is no end. Found by review.
+    fn within(&self, now: Instant, window: Duration) -> bool {
+        self.expires_at
+            .checked_add(window)
+            .is_none_or(|end| now < end)
+    }
+
     /// What is left, rounded down to whole seconds.
     ///
     /// This is the number a client is told, not the number that arrived
@@ -394,6 +403,37 @@ impl NameEntry {
         Some(entry)
     }
 
+    /// What this name says about one type, fresh or inside the stale window.
+    ///
+    /// Two places, in order: the data of the type, then the denial. Never a
+    /// failure, which [`NameEntry::get`] reads between them. A live entry is
+    /// fresh, and an entry past its time to live and before `now` passes
+    /// `window` is stale. Data and a denial cannot both stand, because each
+    /// write clears the other.
+    fn get_or_stale(
+        &self,
+        rtype: RecordType,
+        now: Instant,
+        window: Duration,
+        tick: u64,
+    ) -> Option<(&Cached, Freshness)> {
+        let judged = |entry: &Cached| match entry.is_live(now) {
+            true => Some(Freshness::Fresh),
+            false => entry.within(now, window).then_some(Freshness::Stale),
+        };
+        let (entry, freshness) = self
+            .types
+            .get(&rtype)
+            .and_then(|entry| Some((entry, judged(entry)?)))
+            .or_else(|| {
+                self.denial
+                    .as_ref()
+                    .and_then(|entry| Some((entry, judged(entry)?)))
+            })?;
+        entry.touch(tick);
+        Some((entry, freshness))
+    }
+
     /// The name-wide denial alone, where it is live.
     ///
     /// A failure of one type clears nothing, so a failure and a denial can stand together, and
@@ -433,15 +473,7 @@ impl NameEntry {
     /// A lookup of fresh data still reads them as absent. A failure is not data
     /// about the name, so it has no window and goes where its own lifetime ends.
     fn expire(&mut self, now: Instant, window: Duration) {
-        // Checked, because the window is a number of seconds from a file. An
-        // end past what the clock can hold is no end, and the entry stays.
-        // Found by review.
-        let kept = |entry: &Cached| {
-            entry
-                .expires_at
-                .checked_add(window)
-                .is_none_or(|end| now < end)
-        };
+        let kept = |entry: &Cached| entry.within(now, window);
         self.types.retain(|_, entry| kept(entry));
         self.denial.take_if(|entry| !kept(entry));
         self.failures.retain(|(_, entry)| entry.is_live(now));
@@ -466,13 +498,28 @@ impl NameEntry {
     }
 }
 
+/// Whether a hit was inside its time to live (`06-advanced-cache/01-serve-stale.md`).
+///
+/// An enum rather than a flag, because `stale: false` at a call site says
+/// nothing, and ADR-011 asks for the type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freshness {
+    Fresh,
+    /// Past its time to live and inside the stale window. [`Hit::ttl`] is then
+    /// the stale answer time to live rather than what is left, which is zero.
+    Stale,
+}
+
 /// What a lookup found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
     pub value: Value,
-    /// What is left, which is what the client must be told.
+    /// What is left, which is what the client must be told. The stale answer
+    /// time to live where the hit is stale.
     pub ttl: Ttl,
     pub validation: Validation,
+    /// `Fresh` from every reader but [`Cache::get_or_stale`].
+    pub freshness: Freshness,
 }
 
 impl Hit {
@@ -818,7 +865,37 @@ impl Cache {
             value: entry.value.clone(),
             ttl: entry.remaining(now),
             validation: entry.validation,
+            freshness: Freshness::Fresh,
         })
+    }
+
+    /// The records of one type at one name, fresh or stale.
+    ///
+    /// The one way stale data leaves the cache. Every other reader answers only
+    /// what is inside its time to live, and keeps the meaning it had before
+    /// serve-stale (`06-advanced-cache/01-serve-stale.md`). A stale hit carries
+    /// the stale answer time to live, which RFC 8767 section 4 asks for. It is
+    /// never a failure: a failure is not data, and a stale answer stands in for
+    /// the data a failure hides. A stale read counts as a use of the name, so a
+    /// name clients ask for during an outage is a name eviction keeps.
+    pub fn get_or_stale(&self, key: &CacheKey, rtype: RecordType, now: Instant) -> Option<Hit> {
+        let stale = self.stale_limits();
+        let shard = match self.shard_for(key).read() {
+            Ok(shard) => shard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+
+        shard
+            .get_or_stale(key, rtype, now, stale.span(), self.tick(now))
+            .map(|(entry, freshness)| Hit {
+                value: entry.value.clone(),
+                ttl: match freshness {
+                    Freshness::Fresh => entry.remaining(now),
+                    Freshness::Stale => stale.answer(),
+                },
+                validation: entry.validation,
+                freshness,
+            })
     }
 
     /// The denial of the whole name, where the cache holds one that is live.
@@ -836,6 +913,7 @@ impl Cache {
             value: entry.value.clone(),
             ttl: entry.remaining(now),
             validation: entry.validation,
+            freshness: Freshness::Fresh,
         })
     }
 
@@ -2502,6 +2580,144 @@ mod tests {
             .unwrap()
             .holds(&key(EXAMPLE), RecordType::A);
         assert!(!held);
+    }
+
+    fn stale_cache() -> Cache {
+        let on = StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap()).unwrap();
+        Cache::with_shards(1, TtlLimits::default(), on, Cache::DEFAULT_BYTES)
+    }
+
+    /// Inside its time to live a hit is fresh with what is left. Past it and
+    /// inside the window it is stale with the stale answer time to live, and
+    /// after the window it is gone. `Cache::get` never sees the stale one.
+    #[test]
+    fn get_or_stale_answers_fresh_then_stale_then_nothing() {
+        let cache = stale_cache();
+        let now = Instant::now();
+        assert!(miss_then_insert(&cache, addresses(EXAMPLE, 10, 1), now));
+
+        let fresh = cache
+            .get_or_stale(&key(EXAMPLE), RecordType::A, now + Duration::from_secs(4))
+            .expect("a fresh hit");
+        assert_eq!(fresh.freshness, Freshness::Fresh);
+        assert_eq!(fresh.ttl.seconds(), 6);
+
+        let later = now + Duration::from_secs(40);
+        let stale = cache
+            .get_or_stale(&key(EXAMPLE), RecordType::A, later)
+            .expect("a stale hit");
+        assert_eq!(stale.freshness, Freshness::Stale);
+        assert_eq!(stale.ttl.seconds(), 30, "the stale answer time to live");
+        assert!(stale.set().is_some());
+        assert!(cache.get(&key(EXAMPLE), RecordType::A, later).is_none());
+
+        let gone = now + Duration::from_secs(71);
+        assert!(
+            cache
+                .get_or_stale(&key(EXAMPLE), RecordType::A, gone)
+                .is_none()
+        );
+    }
+
+    /// With serve-stale off, the reader answers what `get` answers.
+    #[test]
+    fn get_or_stale_with_serve_stale_off_is_get() {
+        let cache = cache();
+        let now = Instant::now();
+        assert!(miss_then_insert(&cache, addresses(EXAMPLE, 10, 1), now));
+        let later = now + Duration::from_secs(11);
+        assert!(
+            cache
+                .get_or_stale(&key(EXAMPLE), RecordType::A, later)
+                .is_none()
+        );
+        let hit = cache
+            .get_or_stale(&key(EXAMPLE), RecordType::A, now)
+            .expect("a fresh hit");
+        assert_eq!(hit.freshness, Freshness::Fresh);
+
+        // A denial and a failure, fresh and past their time to live. Each answers
+        // as `get` does, except that a failure is never a hit here. Found by
+        // review.
+        let denied = host(3);
+        assert!(deny_name(&cache, &denied, 10, now));
+        let read = |wire: &[u8], at| {
+            (
+                cache
+                    .get(&key(wire), RecordType::A, at)
+                    .map(|hit| hit.value),
+                cache
+                    .get_or_stale(&key(wire), RecordType::A, at)
+                    .map(|hit| hit.value),
+            )
+        };
+        let (plain, either) = read(&denied, now);
+        assert_eq!(plain, either);
+        assert!(matches!(either, Some(Value::NameDoesNotExist(_))));
+        assert_eq!(read(&denied, later), (None, None));
+        let failed = host(4);
+        assert!(fail(&cache, &failed, RecordType::A, 10, now));
+        let (plain, either) = read(&failed, now);
+        assert!(matches!(plain, Some(Value::Failed)));
+        assert_eq!(either, None, "a failure is never a hit of the stale reader");
+    }
+
+    /// A failure stands in front of the data for `get`, and the stale reader
+    /// reads past it to the data the failure hides.
+    #[test]
+    fn get_or_stale_reads_past_a_failure() {
+        let cache = stale_cache();
+        let now = Instant::now();
+        assert!(miss_then_insert(&cache, addresses(EXAMPLE, 10, 1), now));
+        let later = now + Duration::from_secs(20);
+        assert!(fail(&cache, EXAMPLE, RecordType::A, 30, later));
+
+        let hit = cache
+            .get(&key(EXAMPLE), RecordType::A, later)
+            .expect("the failure");
+        assert!(matches!(hit.value, Value::Failed));
+        let stale = cache
+            .get_or_stale(&key(EXAMPLE), RecordType::A, later)
+            .expect("the stale answer");
+        assert!(stale.set().is_some(), "{:?}", stale.value);
+        assert_eq!(stale.freshness, Freshness::Stale);
+        assert!(
+            cache
+                .get_or_stale(&key(EXAMPLE), RecordType::MX, later)
+                .is_none(),
+            "a failure alone is never a stale hit"
+        );
+    }
+
+    /// A denial has a window too, and a stale one carries the stale answer time
+    /// to live, as its SOA record will.
+    #[test]
+    fn a_stale_denial_is_a_stale_hit() {
+        let cache = stale_cache();
+        let now = Instant::now();
+        assert!(deny_name(&cache, EXAMPLE, 10, now));
+        let later = now + Duration::from_secs(40);
+        let hit = cache
+            .get_or_stale(&key(EXAMPLE), RecordType::MX, later)
+            .expect("a stale denial");
+        assert!(matches!(hit.value, Value::NameDoesNotExist(_)));
+        assert_eq!(hit.freshness, Freshness::Stale);
+        assert_eq!(hit.ttl.seconds(), 30);
+    }
+
+    /// A NODATA has a window as well, as a record set and a name-wide denial do.
+    /// Found by review.
+    #[test]
+    fn a_stale_nodata_is_a_stale_hit() {
+        let cache = stale_cache();
+        let now = Instant::now();
+        assert!(deny_type(&cache, EXAMPLE, RecordType::MX, 10, now));
+        let hit = cache
+            .get_or_stale(&key(EXAMPLE), RecordType::MX, now + Duration::from_secs(40))
+            .expect("a stale NODATA");
+        assert!(matches!(hit.value, Value::NoRecordsOfThisType(_)));
+        assert_eq!(hit.freshness, Freshness::Stale);
+        assert_eq!(hit.ttl.seconds(), 30);
     }
 
     /// A failure's bytes are counted, it counts as a use of the name, and the
