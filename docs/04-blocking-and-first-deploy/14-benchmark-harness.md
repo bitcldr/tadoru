@@ -288,7 +288,13 @@ a hash table and a binary search disagree about.
       landed 2026-09-26 on commit `5e09f5c`, recorded in `docs/99-reference/benchmarks.md`. A
       two-machine attempt the same day found a real bug: `metric()` let a failed curl kill the whole
       script under `set -euo pipefail` once a second machine's metrics were unreachable. That bug is
-      fixed, but no two-machine numbers are recorded here yet.
+      fixed. A two-machine run then landed the same day: two Proxmox VMs, eight cores, three runs a
+      load. The network was the host's internal switch rather than a physical wired one. It clears
+      the 100,000 target by close to 20,000, recorded in `docs/99-reference/benchmarks.md`. A third
+      run the same day used a wired laptop as the generator, against the same eight-core VM, three
+      runs a load. It cleared 100,000 every time, with loss under 0.05 percent. That is the target
+      this task names, except the generator is the laptop this task's own wording rules out. Left open
+      because the network was virtual, not the wired one the target names.
 - [x] The `criterion` benchmark for the matcher, in `01-blocklist-engine.md`'s tasks rather than here,
       with the manifest change it needs. This file holds its method. It landed with feature 01, and
       its record is in `docs/99-reference/benchmarks.md`.

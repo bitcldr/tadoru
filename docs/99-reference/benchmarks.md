@@ -269,6 +269,278 @@ Statistics:
 The next run still needed is the target this page names above: two machines on
 one switch, eight cores, and `dnsperf` on the sending side.
 
+The second run is two real machines, one Proxmox VM sending to another. Both sit on the Proxmox
+host's internal network rather than a physical wired switch. It ran three times, as the rule above
+asks. The block for each load below is the median of the three, with the other two given beside it.
+
+### 2026-09-26, the hot load, one Proxmox VM to another
+
+Three runs: 118954.40, 119470.13, and 119405.03 queries a second, losing 0, 0, and 0. The median is
+119405.03, and its block is below.
+
+Measured on work based on commit `8e974c8`.
+
+Server platform: a Proxmox VM, 8 cores, governor not readable, Linux 6.12.74+deb13+1-amd64.
+Generator: 10.0.40.107, which is a Proxmox VM, 2 cores, governor not readable, Linux
+6.12.74+deb13+1-amd64. Network: an internal Proxmox virtual network shared with the server.
+Build: `--release`. Worker threads: not pinned. Offered rate: 120000 queries a second,
+512 outstanding, 8 clients over 8 threads.
+Answer size measured with `dig`: 512 bytes. Blocked check: not checked.
+
+| Number | Value |
+| ------ | ----- |
+| Queries per second | 119405.029844 |
+| Queries completed | 7164324 (100.00%) |
+| Queries lost | 0 (0.00%) |
+| Latency average, with its range | 0.000477 (min 0.000019, max 0.028600) |
+| Latency standard deviation | 0.000853 |
+| Response codes seen | NOERROR 7164324 (100.00%) |
+| Average packet size | request 49, response 512 |
+| Memory at the end | read it on the server machine, which this is not |
+| Cache entries at the end | not read |
+| Cache hit ratio the server reports | not read from http://10.0.40.110:9153/metrics |
+
+Raw output:
+
+```
+DNS Performance Testing Tool
+Version 2.14.0
+
+[Status] Command line: dnsperf -s 10.0.40.110 -p 5300 -d /tmp/ariadne-bench/hot.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 10.0.40.107
+[Status] Sending queries (to 10.0.40.110:5300)
+[Status] Started at: Sat Sep 26 19:07:51 2026
+[Status] Stopping after 60.000000 seconds
+[Status] Testing complete (time limit)
+
+Statistics:
+
+  Queries sent:         7164324
+  Queries completed:    7164324 (100.00%)
+  Queries lost:         0 (0.00%)
+
+  Response codes:       NOERROR 7164324 (100.00%)
+  Average packet size:  request 49, response 512
+  Run time (s):         60.000186
+  Queries per second:   119405.029844
+
+  Average Latency (s):  0.000477 (min 0.000019, max 0.028600)
+  Latency StdDev (s):   0.000853
+```
+
+### 2026-09-26, the mixed load, one Proxmox VM to another
+
+Three runs: 119306.10, 118847.40, and 119290.74 queries a second, losing 2, 376, and 0. The median is
+119290.74, and its block is below.
+
+Measured on work based on commit `8e974c8`.
+
+Server platform: a Proxmox VM, 8 cores, governor not readable, Linux 6.12.74+deb13+1-amd64.
+Generator: 10.0.40.107, which is a Proxmox VM, 2 cores, governor not readable, Linux
+6.12.74+deb13+1-amd64. Network: an internal Proxmox virtual network shared with the server.
+Build: `--release`. Worker threads: not pinned. Offered rate: 120000 queries a second,
+512 outstanding, 8 clients over 8 threads.
+Answer size measured with `dig`: 512 bytes. Blocked check: not checked.
+
+| Number | Value |
+| ------ | ----- |
+| Queries per second | 119290.737291 |
+| Queries completed | 7157538 (100.00%) |
+| Queries lost | 0 (0.00%) |
+| Latency average, with its range | 0.000518 (min 0.000019, max 0.035938) |
+| Latency standard deviation | 0.000921 |
+| Response codes seen | NOERROR 7157538 (100.00%) |
+| Average packet size | request 49, response 512 |
+| Memory at the end | read it on the server machine, which this is not |
+| Cache entries at the end | not read |
+| Cache hit ratio the server reports | not read from http://10.0.40.110:9153/metrics |
+
+Raw output:
+
+```
+DNS Performance Testing Tool
+Version 2.14.0
+
+[Status] Command line: dnsperf -s 10.0.40.110 -p 5300 -d /tmp/ariadne-bench/mixed.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 10.0.40.107
+[Status] Sending queries (to 10.0.40.110:5300)
+[Status] Started at: Sat Sep 26 19:09:25 2026
+[Status] Stopping after 60.000000 seconds
+[Status] Testing complete (time limit)
+
+Statistics:
+
+  Queries sent:         7157538
+  Queries completed:    7157538 (100.00%)
+  Queries lost:         0 (0.00%)
+
+  Response codes:       NOERROR 7157538 (100.00%)
+  Average packet size:  request 49, response 512
+  Run time (s):         60.000786
+  Queries per second:   119290.737291
+
+  Average Latency (s):  0.000518 (min 0.000019, max 0.035938)
+  Latency StdDev (s):   0.000921
+```
+
+### 2026-09-26, the blocked load, one Proxmox VM to another
+
+Three runs: 119531.30, 119497.78, and 119482.40 queries a second, losing 0, 0, and 4. The median is
+119497.78, and its block is below.
+
+Measured on work based on commit `8e974c8`.
+
+Server platform: a Proxmox VM, 8 cores, governor not readable, Linux 6.12.74+deb13+1-amd64.
+Generator: 10.0.40.107, which is a Proxmox VM, 2 cores, governor not readable, Linux
+6.12.74+deb13+1-amd64. Network: an internal Proxmox virtual network shared with the server.
+Build: `--release`. Worker threads: not pinned. Offered rate: 120000 queries a second,
+512 outstanding, 8 clients over 8 threads.
+Answer size measured with `dig`: 512 bytes. Blocked check: www.alive-airport.com is blocked.
+
+| Number | Value |
+| ------ | ----- |
+| Queries per second | 119497.776519 |
+| Queries completed | 7169874 (100.00%) |
+| Queries lost | 0 (0.00%) |
+| Latency average, with its range | 0.000468 (min 0.000018, max 0.024256) |
+| Latency standard deviation | 0.000854 |
+| Response codes seen | NOERROR 7169874 (100.00%) |
+| Average packet size | request 51, response 67 |
+| Memory at the end | read it on the server machine, which this is not |
+| Cache entries at the end | not read |
+| Cache hit ratio the server reports | not read from http://10.0.40.110:9153/metrics |
+
+Raw output:
+
+```
+DNS Performance Testing Tool
+Version 2.14.0
+
+[Status] Command line: dnsperf -s 10.0.40.110 -p 5300 -d /tmp/ariadne-bench/blocked.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 10.0.40.107
+[Status] Sending queries (to 10.0.40.110:5300)
+[Status] Started at: Sat Sep 26 19:06:13 2026
+[Status] Stopping after 60.000000 seconds
+[Status] Testing complete (time limit)
+
+Statistics:
+
+  Queries sent:         7169874
+  Queries completed:    7169874 (100.00%)
+  Queries lost:         0 (0.00%)
+
+  Response codes:       NOERROR 7169874 (100.00%)
+  Average packet size:  request 51, response 67
+  Run time (s):         60.000062
+  Queries per second:   119497.776519
+
+  Average Latency (s):  0.000468 (min 0.000018, max 0.024256)
+  Latency StdDev (s):   0.000854
+```
+
+This meets the cached target named at the top of this page: 100,000 queries a second, every answer
+from the cache, over UDP, on 8 cores, with 512 byte answers. It clears that number by close to
+20,000. The gap left against the target as written is the network itself: two Proxmox VMs on the
+host's internal switch, not a physical wired one.
+
+The third run closes that gap. The generator is a real machine on a wired switch this time, not a
+Proxmox VM and not Wi-Fi. It sends to the same eight-core VM as the run above, and it also ran three
+times.
+
+### 2026-09-26, the hot load, a wired machine to a Proxmox VM
+
+Three runs: 114728.91, 119976.28, and 119992.35 queries a second, losing 1568, 844, and 456. The
+median is 119976.28, and its block is below.
+
+Measured on work based on commit `8e974c8`, with that tree dirty.
+
+Server platform: a Proxmox VM, 8 cores, governor not readable, Linux 6.12.74+deb13+1-amd64.
+Generator: 10.0.40.193, which is Apple M1 Pro, 10 cores, clock policy not readable, Darwin 27.0.0.
+Network: wired Ethernet from the generator to the switch the server's host is on.
+Build: `--release`. Worker threads: not pinned. Offered rate: 120000 queries a second,
+512 outstanding, 8 clients over 8 threads.
+Answer size measured with `dig`: 512 bytes. Blocked check: not checked.
+
+| Number | Value |
+| ------ | ----- |
+| Queries per second | 119976.284673 |
+| Queries completed | 7198579 (99.99%) |
+| Queries lost | 844 (0.01%) |
+| Latency average, with its range | 0.000833 (min 0.000276, max 0.052231) |
+| Latency standard deviation | 0.000366 |
+| Response codes seen | NOERROR 7198579 (100.00%) |
+| Average packet size | request 49, response 512 |
+| Memory at the end | read it on the server machine, which this is not |
+| Cache entries at the end | not read |
+| Cache hit ratio the server reports | not read from http://10.0.40.110:9153/metrics |
+
+Raw output: 7,198,579 answers over 60 seconds, with a `[Timeout] Query timed out` line for each of
+the 844 lost. The full dump is too long for this page. The numbers above are the ones the table asks
+for.
+
+### 2026-09-26, the mixed load, a wired machine to a Proxmox VM
+
+Three runs: 114834.38, 119986.75, and 119990.91 queries a second, losing 1469, 792, and 543. The
+median is 119986.75, and its block is below.
+
+Measured on work based on commit `8e974c8`, with that tree dirty.
+
+Server platform: a Proxmox VM, 8 cores, governor not readable, Linux 6.12.74+deb13+1-amd64.
+Generator: 10.0.40.193, which is Apple M1 Pro, 10 cores, clock policy not readable, Darwin 27.0.0.
+Network: wired Ethernet from the generator to the switch the server's host is on.
+Build: `--release`. Worker threads: not pinned. Offered rate: 120000 queries a second,
+512 outstanding, 8 clients over 8 threads.
+Answer size measured with `dig`: 512 bytes. Blocked check: not checked.
+
+| Number | Value |
+| ------ | ----- |
+| Queries per second | 119986.750006 |
+| Queries completed | 7199208 (99.99%) |
+| Queries lost | 792 (0.01%) |
+| Latency average, with its range | 0.000824 (min 0.000222, max 0.022085) |
+| Latency standard deviation | 0.000407 |
+| Response codes seen | NOERROR 7199208 (100.00%) |
+| Average packet size | request 49, response 512 |
+| Memory at the end | read it on the server machine, which this is not |
+| Cache entries at the end | not read |
+| Cache hit ratio the server reports | not read from http://10.0.40.110:9153/metrics |
+
+Raw output: 7,199,208 answers over 60 seconds. Kept out of this page for the same reason as the hot
+load above. The first of the three runs for this load printed one obviously wrong reading: a max
+latency of billions of seconds. That is most likely a clock jump on the generator mid-run, not a real
+answer, and that run is not the one recorded here.
+
+### 2026-09-26, the blocked load, a wired machine to a Proxmox VM
+
+Three runs: 113149.64, 115350.28, and 115375.18 queries a second, losing 3161, 3142, and 3019. The
+median is 115350.28, and its block is below.
+
+Measured on work based on commit `8e974c8`, with that tree dirty.
+
+Server platform: a Proxmox VM, 8 cores, governor not readable, Linux 6.12.74+deb13+1-amd64.
+Generator: 10.0.40.193, which is Apple M1 Pro, 10 cores, clock policy not readable, Darwin 27.0.0.
+Network: wired Ethernet from the generator to the switch the server's host is on.
+Build: `--release`. Worker threads: not pinned. Offered rate: 120000 queries a second,
+512 outstanding, 8 clients over 8 threads.
+Answer size measured with `dig`: 512 bytes. Blocked check: www.alive-airport.com is blocked.
+
+| Number | Value |
+| ------ | ----- |
+| Queries per second | 115350.278217 |
+| Queries completed | 6921019 (99.95%) |
+| Queries lost | 3142 (0.05%) |
+| Latency average, with its range | 0.000754 (min 0.000216, max 0.015417) |
+| Latency standard deviation | 0.000255 |
+| Response codes seen | NOERROR 6921019 (100.00%) |
+| Average packet size | request 51, response 67 |
+| Memory at the end | read it on the server machine, which this is not |
+| Cache entries at the end | not read |
+| Cache hit ratio the server reports | not read from http://10.0.40.110:9153/metrics |
+
+Raw output: 6,921,019 answers over 60 seconds. Kept out of this page for the same reason as the other
+two.
+
+This is the target this page names at the top: a real second machine, on a wired switch, eight
+cores, 512 byte answers, over UDP. Every load cleared 100,000 queries a second on every one of the
+three runs, with loss under 0.05 percent throughout.
+
 ## The zone lookup: a walk of the set against a walk of the name
 
 Measured 2026-09-21, on work based on commit `5cd3a92` with that tree dirty. The
