@@ -467,14 +467,26 @@ platform() {
 # `metrics_listen` to loopback, which is right for one machine and needs changing for two: the
 # README says so.
 metric() {
-	local name="$1"
+	local name="$1" response
 	# `found` rather than a bare sum, because a missing metric and a metric of zero are different
 	# answers and a record that calls the first one zero is a record that invents a number.
-	curl -s --max-time 2 "$METRICS" 2>/dev/null |
-		awk -v want="$name" '
-			$1 == want || index($1, want "{") == 1 { sum += $NF; found = 1 }
-			END { if (found) print sum }
-		'
+	#
+	# The response is read in full before anything parses it. `curl --max-time 2` can print part of
+	# a response before the timeout cuts it off, and piping that straight into awk let a timeout
+	# look like a real reading. `-f` also turns an HTTP error into a failure curl reports, rather
+	# than a body awk might still find a number in.
+	#
+	# A failed fetch returns nothing rather than reaching awk, and the caller already reads an empty
+	# result as "not read from $METRICS". Without this, `set -o pipefail` carried a curl failure
+	# through a pipe into awk, and `set -e` killed the whole run the moment a second machine's
+	# metrics were unreachable.
+	if ! response=$(curl -fsS --max-time 2 "$METRICS" 2>/dev/null); then
+		return 0
+	fi
+	awk -v want="$name" '
+		$1 == want || index($1, want "{") == 1 { sum += $NF; found = 1 }
+		END { if (found) print sum }
+	' <<<"$response"
 }
 
 # The value after a label in a `dnsperf` summary, whatever is on the rest of the line.
@@ -520,6 +532,13 @@ record_block() {
 		if [ "$((hits + misses))" -gt 0 ]; then
 			ratio=$(awk -v h="$hits" -v m="$misses" 'BEGIN {printf "%.1f%%", 100 * h / (h + m)}')
 			ratio="$ratio over the window, $hits hits and $misses misses"
+		elif [ "$load" = "blocked" ] && [ "$hits" -eq 0 ] && [ "$misses" -eq 0 ]; then
+			# Every name in blocked.txt is drawn from the blocklist, and blocking runs before
+			# the cache lookup, so zero hits and zero misses is the correct outcome here rather
+			# than a sign the window counted nothing. The exact-zero check, rather than a sum
+			# no greater than zero, keeps a counter that moved backward, most likely a server
+			# restart, out of this branch: that is a broken reading, not an expected one.
+			ratio="not applicable, blocking answers every name in this load before the cache is asked"
 		else
 			ratio="no queries counted, which cannot be right for a run that measured one"
 		fi
