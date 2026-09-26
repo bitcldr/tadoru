@@ -11,7 +11,7 @@
 use std::time::Instant;
 
 use ariadne_core::{CacheKey, Generation, Value};
-use cache::Cache;
+use cache::{Cache, Freshness};
 use dns_proto::{Name, Question, RData, Rcode, Record, RecordType, Ttl};
 
 use crate::delegations::Delegations;
@@ -32,6 +32,9 @@ pub struct CachedAnswer {
     /// The SOA of a negative answer. RFC 2308 section 6 requires a cached
     /// negative reply to carry it, so a client can cache the denial too.
     pub authorities: Vec<Record<'static>>,
+    /// `Stale` where any link of the chain was past its time to live, which only
+    /// [`assemble_stale`] builds (`06-advanced-cache/01-serve-stale.md`).
+    pub freshness: Freshness,
 }
 
 impl CachedAnswer {
@@ -66,7 +69,13 @@ pub fn assemble(
     generation: Generation,
     now: Instant,
 ) -> Option<CachedAnswer> {
-    lookup(cache, question, generation, None, now)
+    lookup(
+        cache,
+        question,
+        generation,
+        Read::Fresh { reach: None },
+        now,
+    )
 }
 
 /// The same, and where the chain ends at a name the cache misses, a denial of a name above it that
@@ -82,18 +91,60 @@ pub fn assemble_reaching(
     delegations: &Delegations,
     now: Instant,
 ) -> Option<CachedAnswer> {
-    lookup(cache, question, generation, Some(delegations), now)
+    lookup(
+        cache,
+        question,
+        generation,
+        Read::Fresh {
+            reach: Some(delegations),
+        },
+        now,
+    )
+}
+
+/// The same, where a link of the chain can be stale: past its time to live and inside the stale
+/// window (`06-advanced-cache/01-serve-stale.md`).
+///
+/// It differs from [`assemble`] in three ways. It does not call `Cache::record`, because the fresh
+/// lookup of the same query already counted each name once, and a second count is the admission
+/// error `02-l1-cache.md` describes. It does not climb to a denial above the name: the reach of
+/// RFC 8020 reads a denial the walk proved while it lives, and a stale one covers a subtree nobody
+/// asked about. And it reads past a failure, because `Cache::get_or_stale` never answers one. Each
+/// link keeps its own time to live: a fresh alias what is left of it, a stale link the stale answer
+/// time to live.
+pub fn assemble_stale(
+    cache: &Cache,
+    question: &Question<'_>,
+    generation: Generation,
+    now: Instant,
+) -> Option<CachedAnswer> {
+    lookup(cache, question, generation, Read::Stale, now)
+}
+
+/// Which data a lookup reads.
+#[derive(Debug, Clone, Copy)]
+enum Read<'a> {
+    /// Live data alone, counting each name for admission. Where `reach` is set, a denial of a name
+    /// above answers a name the chain ends at, which is the recursive mode.
+    Fresh { reach: Option<&'a Delegations> },
+    /// Live or stale data, counting nothing.
+    Stale,
 }
 
 fn lookup(
     cache: &Cache,
     question: &Question<'_>,
     generation: Generation,
-    reach: Option<&Delegations>,
+    read: Read<'_>,
     now: Instant,
 ) -> Option<CachedAnswer> {
     let mut records: Vec<Record<'static>> = Vec::new();
     let mut wanted = question.name.clone().into_owned();
+    let mut freshness = Freshness::Fresh;
+    let get = |key: &CacheKey, rtype: RecordType| match read {
+        Read::Fresh { .. } => cache.get(key, rtype, now),
+        Read::Stale => cache.get_or_stale(key, rtype, now),
+    };
 
     // One more turn than there are hops, so a chain of the full length still
     // gets the lookup that answers it. Counting the terminal lookup as a hop
@@ -106,12 +157,17 @@ fn lookup(
         // many types are looked up at it. Counting per lookup would make an
         // uncached name score twice where a cached one scores once, and a
         // newcomer would then beat a resident it should have lost to.
-        cache.record(&key);
+        if let Read::Fresh { .. } = read {
+            cache.record(&key);
+        }
 
         // What the cache says about the type that was asked for, at the name
         // the chain has reached. A denial answers here as well as records do:
         // the entry for a name that does not exist stands in for every type.
-        if let Some(hit) = cache.get(&key, question.qtype, now) {
+        if let Some(hit) = get(&key, question.qtype) {
+            if hit.freshness == Freshness::Stale {
+                freshness = Freshness::Stale;
+            }
             return Some(match hit.value {
                 Value::Positive(set) => {
                     records.extend(set.to_records(hit.ttl));
@@ -119,6 +175,7 @@ fn lookup(
                         rcode: Rcode::NOERROR,
                         records,
                         authorities: Vec::new(),
+                        freshness,
                     }
                 }
                 // The chain that reached the denial travels with it, because a
@@ -130,11 +187,13 @@ fn lookup(
                     rcode: Rcode::NXDOMAIN,
                     records,
                     authorities: vec![with_ttl(denial.soa, hit.ttl)],
+                    freshness,
                 },
                 Value::NoRecordsOfThisType(denial) => CachedAnswer {
                     rcode: Rcode::NOERROR,
                     records,
                     authorities: vec![with_ttl(denial.soa, hit.ttl)],
+                    freshness,
                 },
                 // Nobody answered last time, and RFC 9520 section 3.2 says to
                 // suppress the query that would ask again. The chain that
@@ -144,6 +203,7 @@ fn lookup(
                     rcode: Rcode::SERVFAIL,
                     records: Vec::new(),
                     authorities: Vec::new(),
+                    freshness,
                 },
             });
         }
@@ -151,18 +211,28 @@ fn lookup(
         // Otherwise an alias may carry the question onward. A query **for** an
         // alias was answered above, so anything found here is a link rather
         // than the answer.
-        let Some(alias) = cache.get(&key, RecordType::CNAME, now) else {
+        let Some(alias) = get(&key, RecordType::CNAME) else {
             // Nothing at the end of the chain. In the recursive mode, a denial above it can still
             // answer, and the chain that led here goes with it. Found by review: the first version
-            // climbed from the name asked rather than from the end of the chain.
-            let delegations = reach?;
+            // climbed from the name asked rather than from the end of the chain. A stale read does
+            // not climb.
+            let Read::Fresh {
+                reach: Some(delegations),
+            } = read
+            else {
+                return None;
+            };
             let soa = denial_above(cache, &wanted, question, generation, delegations, now)?;
             return Some(CachedAnswer {
                 rcode: Rcode::NXDOMAIN,
                 records,
                 authorities: vec![soa],
+                freshness,
             });
         };
+        if alias.freshness == Freshness::Stale {
+            freshness = Freshness::Stale;
+        }
         // One alias or none. A name with two of them is a reply the DNS does
         // not allow, and following one of two would answer half a question.
         let links = alias
@@ -344,6 +414,74 @@ mod tests {
             },
             now,
         ));
+    }
+
+    fn stale_cache() -> Cache {
+        Cache::new(
+            TtlLimits::default(),
+            cache::StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap()).unwrap(),
+            Cache::DEFAULT_BYTES,
+        )
+    }
+
+    /// A chain with a fresh alias and a stale target is a stale answer, and each
+    /// link keeps its own time to live. The fresh reader misses it.
+    #[test]
+    fn a_chain_with_a_stale_link_is_a_stale_answer() {
+        let cache = stale_cache();
+        let now = Instant::now();
+        store(&cache, alias(WWW, CDN, 300), now);
+        store(&cache, address(CDN, 7, 10), now);
+        let later = now + Duration::from_secs(20);
+        let asked = question(WWW, RecordType::A);
+
+        assert!(assemble(&cache, &asked, Generation::INITIAL, later).is_none());
+        let answer =
+            assemble_stale(&cache, &asked, Generation::INITIAL, later).expect("a stale answer");
+        assert_eq!(answer.freshness, Freshness::Stale);
+        assert_eq!(answer.rcode, Rcode::NOERROR);
+        assert_eq!(answer.records.len(), 2);
+        assert_eq!(answer.records[0].ttl.seconds(), 280, "the fresh alias");
+        assert_eq!(answer.records[1].ttl.seconds(), 30, "the stale target");
+    }
+
+    /// Where every link is fresh, the stale reader answers what the fresh one
+    /// does, and says so.
+    #[test]
+    fn a_fresh_chain_is_a_fresh_answer_to_the_stale_reader() {
+        let cache = stale_cache();
+        let now = Instant::now();
+        store(&cache, alias(WWW, CDN, 300), now);
+        store(&cache, address(CDN, 7, 300), now);
+        let asked = question(WWW, RecordType::A);
+        let fresh = assemble(&cache, &asked, Generation::INITIAL, now).expect("an answer");
+        let either = assemble_stale(&cache, &asked, Generation::INITIAL, now).expect("an answer");
+        assert_eq!(fresh, either);
+        assert_eq!(either.freshness, Freshness::Fresh);
+    }
+
+    /// A failure at the end of the chain answers SERVFAIL to the fresh reader,
+    /// and the stale reader reads past it to the data it hides.
+    #[test]
+    fn the_stale_reader_reads_past_a_failure_at_the_end() {
+        let cache = stale_cache();
+        let now = Instant::now();
+        store(&cache, address(CDN, 7, 10), now);
+        let later = now + Duration::from_secs(20);
+        assert!(cache.fail(
+            Generation::INITIAL,
+            name(CDN),
+            Class::IN,
+            RecordType::A,
+            Ttl::new(30).unwrap(),
+            later,
+        ));
+        let asked = question(CDN, RecordType::A);
+        let fresh = assemble(&cache, &asked, Generation::INITIAL, later).expect("the failure");
+        assert_eq!(fresh.rcode, Rcode::SERVFAIL);
+        let stale = assemble_stale(&cache, &asked, Generation::INITIAL, later).expect("the data");
+        assert_eq!(stale.rcode, Rcode::NOERROR);
+        assert_eq!(stale.freshness, Freshness::Stale);
     }
 
     /// A denial reached through an alias is served with the alias, because a

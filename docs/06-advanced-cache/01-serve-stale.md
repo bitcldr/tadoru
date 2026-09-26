@@ -637,7 +637,7 @@ a line per query is an outage of the disk as well.
       the bound, and a name that holds only a failure looks older than it is.
 - [x] `Freshness` on `Hit`, `Fresh` from `Cache::get` every time. `Cache::get_or_stale` returning
       data or a denial inside its window, with the stale answer TTL, and never a failure.
-- [ ] `resolver::assemble_stale`, with `CachedAnswer::freshness`. It does not call
+- [x] `resolver::assemble_stale`, with `CachedAnswer::freshness`. It does not call
       `Cache::record`, does not climb to a denial above, and reads past a failure.
 - [ ] `DnsService::stale`, beside `tailored` and `cached`, reading the plain cache alone.
 - [ ] `refresh` split out of `resolve_new`, answering `Refresh` with the variant names of
