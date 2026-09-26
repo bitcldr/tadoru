@@ -2089,6 +2089,41 @@ mod tests {
         (root, com)
     }
 
+    /// The root's referral to `com` names a server under `net`, with its address beside it. That
+    /// address is sibling glue, and the walk uses it rather than looking the server up. Without it
+    /// the real `com` is reached through a circle of lookups that spends the bound. A live run
+    /// found it.
+    #[tokio::test]
+    async fn the_walk_reaches_com_through_sibling_glue() {
+        let root = FakeServer::serve(Box::new(|query| {
+            Some(referral(
+                query,
+                "com",
+                &[("a.gtld-servers.net", Some(ip(2)))],
+            ))
+        }))
+        .await;
+        let com = FakeServer::serve(Box::new(|query| {
+            Some(referral(
+                query,
+                "example.com",
+                &[("ns1.example.com", Some(ip(3)))],
+            ))
+        }))
+        .await;
+        let example = example_com().await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(2), &com), (ip(3), &example)],
+            Limits::default(),
+        );
+        let reply = namespace
+            .resolve("www.example.com", RecordType::A)
+            .await
+            .unwrap();
+        assert_eq!(reply.rcode(), Rcode::NOERROR);
+        assert_eq!(root.queries(), 1, "no lookup of a.gtld-servers.net");
+    }
+
     /// `example.com`, which holds `www` and denies everything else.
     async fn example_com() -> FakeServer {
         FakeServer::serve(Box::new(|query| {
@@ -4413,17 +4448,38 @@ mod tests {
                 .unwrap();
             assert_eq!(reply.rcode(), Rcode::NOERROR);
             assert_eq!((four.queries(), six.queries()), (1, 1));
-            tokio::time::sleep(Duration::from_millis(50)).await;
-
-            namespace
-                .resolve("www.example.com", RecordType::A)
-                .await
-                .unwrap();
-            assert_eq!(
-                four.queries() + six.queries(),
-                3,
-                "once measured, one family is asked"
+            // The sample itself rather than the next query's count. A loaded machine makes the
+            // lead of the next query slow enough to hedge, and the count then says four.
+            let health = &namespace.iteration.health;
+            assert!(
+                health.latency(IpAddr::V4(ip(3))).is_some(),
+                "the IPv4 address has a sample"
             );
+            assert!(
+                health.latency(V6.parse().unwrap()).is_some(),
+                "the IPv6 address has a sample"
+            );
+            // And the samples decide the next query: it is no longer a race of two families, but
+            // an ordinary hedge that waits on the lead. Asked of the plan rather than of the
+            // servers, because on a loaded machine that hedge fires too. Found by review.
+            let now = std::time::Instant::now();
+            let zone = namespace
+                .iteration
+                .delegations()
+                .closest(&name("www.example.com"), RecordType::A, now)
+                .unwrap();
+            let iteration = &namespace.iteration;
+            let servers = health.order_in(&zone, 0, now, iteration.lame_interval, Family::Enabled);
+            let asking = Request::new(Question {
+                name: name("www.example.com"),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            });
+            let walk = Walk::new(Limits::default());
+            let plan = iteration
+                .hedge_for(&servers, &walk, &asking, Query::Whole)
+                .expect("a measured lead is hedged");
+            assert!(plan.after > Duration::ZERO, "{plan:?} is still a race");
         }
 
         /// `disabled` never sends to an IPv6 address, although the server has one.

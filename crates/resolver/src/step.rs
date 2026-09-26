@@ -648,7 +648,7 @@ fn referral(reply: &Message<'_>, asked: Asked<'_>, now: Instant) -> Step {
         })
         .collect();
 
-    let addresses = glue(reply, apex, &targets)
+    let addresses = glue(reply, asked.zone, &targets)
         .into_iter()
         .map(|set| Known::new(set.clone(), expiry(now, &set), Source::Additional))
         .collect();
@@ -739,19 +739,27 @@ pub(crate) fn is_alias(reply: &Message<'_>, name: &Name<'_>) -> bool {
         })
 }
 
-/// The address records of a referral that the rules keep, one set per name and type.
+/// The address records of a reply that the rules keep, one set per name and type.
 ///
 /// Two conditions. The owner is one of the servers the NS set names, which refuses an address for
-/// a name nobody delegated to. And the owner is at or below the child apex, which is the bailiwick
-/// rule: an address for a name outside the child zone is another zone's data. A server named
-/// outside the child zone is then used by name, and its address is resolved on its own.
+/// a name nobody delegated to. And the owner is at or below `zone`, the zone of the server that
+/// sent the reply, which is the bailiwick rule. A server of that zone can say what it likes about a
+/// name in it, so its word on an address there costs nothing new. An address for a name outside
+/// that zone is another zone's data, and a server named there is used by name and resolved on its
+/// own.
+///
+/// So sibling glue is kept: an address for a server outside the child zone but inside the parent,
+/// which RFC 9471 section 2.2 names. The first version kept glue under the child apex alone, and a
+/// live run found `com` unreachable. The root's referral to `com` names `a.gtld-servers.net`, whose
+/// zone is served from `nstld.com`, which is back inside `com`. Only the parent's glue breaks that
+/// circle, and every other resolver reads it.
 ///
 /// A server inside the child zone with no address here is left in the NS set with none. RFC 9471
 /// section 3 says the referral is broken, but another server of the set can still answer, so the
 /// walk reads it as one server it cannot use rather than as a failure.
 pub(crate) fn glue(
     reply: &Message<'_>,
-    apex: &Name<'_>,
+    zone: &Name<'_>,
     targets: &[&Name<'static>],
 ) -> Vec<RecordSet> {
     let mut groups: Vec<Vec<Record<'static>>> = Vec::new();
@@ -759,7 +767,7 @@ pub(crate) fn glue(
         let rtype = record.record_type();
         record.class == Class::IN
             && (rtype == RecordType::A || rtype == RecordType::AAAA)
-            && record.name.is_subdomain_of(apex)
+            && record.name.is_subdomain_of(zone)
             && targets.iter().any(|target| **target == record.name)
     });
     for record in kept {
@@ -1991,10 +1999,11 @@ mod tests {
         assert_eq!(glue_names(&delegation), ["ns1.example.com. A"]);
     }
 
-    /// An address for a server outside the child zone is another zone's data, so the server is used
-    /// by name and its address is resolved on its own. That refuses the classic poisoning trick.
+    /// An address for a server outside the zone that sent the referral is another zone's data, so
+    /// the server is used by name and its address is resolved on its own. That refuses the classic
+    /// poisoning trick.
     #[test]
-    fn an_address_outside_the_child_zone_is_dropped() {
+    fn an_address_outside_the_senders_zone_is_dropped() {
         let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
         message
             .authorities
@@ -2017,6 +2026,29 @@ mod tests {
             2,
             "the out-of-zone server is still named"
         );
+    }
+
+    /// Sibling glue is kept: an address for a server outside the child zone and inside the zone that
+    /// sent the referral. The root's referral to `com` is the case that needs it.
+    #[test]
+    fn sibling_glue_is_kept() {
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        message.authorities.push(ns("com", "a.gtld-servers.net"));
+        message
+            .additionals
+            .push(a("a.gtld-servers.net", [192, 5, 6, 30]));
+        let delegation = referred(read(&message, "www.example.com", RecordType::A, "."));
+        assert_eq!(glue_names(&delegation), ["a.gtld-servers.net. A"]);
+
+        let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, false);
+        message
+            .authorities
+            .push(ns("example.com", "ns.provider.com"));
+        message
+            .additionals
+            .push(a("ns.provider.com", [192, 0, 2, 53]));
+        let delegation = referred(read(&message, "www.example.com", RecordType::A, "com"));
+        assert_eq!(glue_names(&delegation), ["ns.provider.com. A"]);
     }
 
     /// A server inside the child zone with no address is one server the walk cannot use, not a

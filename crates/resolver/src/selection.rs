@@ -287,7 +287,7 @@ impl ServerHealth {
     }
 
     /// The same, reaching the servers over `family`. `Disabled` leaves out every IPv6 address, and
-    /// a server with no other address with it. `Preferred` puts an IPv6 address with no sample
+    /// a server inside the zone with no other address with it. `Preferred` puts an IPv6 address with no sample
     /// before an IPv4 one with none, inside each name.
     pub fn order_in<'d>(
         &self,
@@ -298,11 +298,16 @@ impl ServerHealth {
         family: Family,
     ) -> Vec<Server<'d>> {
         let mut servers = servers_of(zone);
+        // A server outside the zone that had IPv6 glue alone stays, with no address, so the walk
+        // looks up its IPv4 one. Sibling glue made that case, and dropping the server lost an
+        // address a lookup finds. Found by review. A server inside the zone has nowhere else to
+        // get an address, so it goes.
         if family == Family::Disabled {
+            let apex = zone.apex();
             servers.retain_mut(|server| {
                 let had = !server.addresses.is_empty();
                 server.addresses.retain(IpAddr::is_ipv4);
-                !had || !server.addresses.is_empty()
+                !had || !server.addresses.is_empty() || !server.name.is_subdomain_of(apex)
             });
         }
         // The arrival order is the sender's choice, so the names are sorted before anything is
@@ -1355,6 +1360,39 @@ mod tests {
         let order = health.order_in(&zone, 0, Instant::now(), HOUR, Family::Disabled);
         assert_eq!(names(&order), ["a.example.com."]);
         assert_eq!(order[0].addresses, vec![ip(1)]);
+    }
+
+    /// `Disabled` keeps a server outside the zone whose glue was IPv6 alone, with no address, so the
+    /// walk looks up its IPv4 one. Found by review.
+    #[test]
+    fn disabled_keeps_an_outside_server_to_look_up() {
+        let now = Instant::now();
+        let ttl = Ttl::new(300).unwrap();
+        let ns = vec![Record::new(
+            name("example.com"),
+            Class::IN,
+            ttl,
+            RData::Ns(name("ns.provider.com")),
+        )];
+        let zone = Delegation::new(
+            name("example.com"),
+            Known::new(RecordSet::new(ns).unwrap(), now + HOUR, Source::Parent),
+            vec![Known::new(
+                RecordSet::new(vec![Record::new(
+                    name("ns.provider.com"),
+                    Class::IN,
+                    ttl,
+                    RData::Aaaa("2001:db8::53".parse().unwrap()),
+                )])
+                .unwrap(),
+                now + HOUR,
+                Source::Additional,
+            )],
+        )
+        .unwrap();
+        let order = ServerHealth::default().order_in(&zone, 0, now, HOUR, Family::Disabled);
+        assert_eq!(names(&order), ["ns.provider.com."]);
+        assert!(order[0].addresses.is_empty());
     }
 
     /// `Preferred` asks an unmeasured IPv6 address first, and a measured address keeps its place.

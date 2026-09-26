@@ -402,12 +402,14 @@ fn within_counts(delegation: &Delegation) -> bool {
 /// zone that sent it. The `Zone` and `Answer` ranks are the zone speaking about itself, so the
 /// apex is the zone that sent it. An NS set is never additional data.
 ///
-/// Every address is at or below the apex, whatever its rank. That is the bailiwick rule the reader
-/// holds for glue, and it holds for an answer as well: an address for a server outside the zone is
-/// data about another zone's name, and the zone that sent this reply does not hold it. Such an
-/// address is an answer from that other zone, so it belongs in the answer cache, where it is read
-/// as one. The first version let an answer-ranked address through for any name, which let
-/// `example.com` plant an address for a server of `provider.test`. Found by review.
+/// Every address is at or below the zone that sent it, whatever its rank. That is the bailiwick
+/// rule the reader holds for glue, and it holds for an answer as well: an address for a server
+/// outside that zone is data about another zone's name, and the zone that sent this reply does not
+/// hold it. Such an address is an answer from that other zone, so it belongs in the answer cache,
+/// where it is read as one. The first version let an answer-ranked address through for any name,
+/// which let `example.com` plant an address for a server of `provider.test`. Found by review. For
+/// a referral the sender is the parent, so sibling glue passes. The version after that held every
+/// address under the child apex, and a live run found `com` unreachable without it.
 fn told_by_its_zone(delegation: &Delegation, told_by: &Name<'_>) -> bool {
     let apex = delegation.apex();
     let servers = match delegation.servers().source() {
@@ -418,7 +420,7 @@ fn told_by_its_zone(delegation: &Delegation, told_by: &Name<'_>) -> bool {
     let addresses = delegation
         .addresses()
         .iter()
-        .all(|known| known.value().name().is_subdomain_of(apex));
+        .all(|known| known.value().name().is_subdomain_of(told_by));
     servers && addresses
 }
 
@@ -1374,6 +1376,34 @@ mod tests {
         .unwrap();
 
         assert!(!put(&store, delegation, now));
+    }
+
+    /// Sibling glue from the parent is kept: `ns.provider.com` is outside `example.com` and inside
+    /// `com`, which sent the referral.
+    #[test]
+    fn sibling_glue_from_the_parent_is_kept() {
+        let now = Instant::now();
+        let store = store();
+        let delegation = Delegation::new(
+            name("example.com"),
+            servers(
+                "example.com",
+                &["ns.provider.com"],
+                Source::Parent,
+                now,
+                HOUR,
+            ),
+            vec![addresses(
+                "ns.provider.com",
+                1,
+                Source::Additional,
+                now,
+                HOUR,
+            )],
+        )
+        .unwrap();
+
+        assert!(put(&store, delegation, now));
     }
 
     /// A flood at depth two ties with `example.com` on depth, so depth alone hands it over. The
