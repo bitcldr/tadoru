@@ -2,16 +2,19 @@
 
 ## The two targets
 
-Two numbers, measured separately, and each one written so it can be true or false. A target
-without a method is a wish, and two people measuring one server disagree by a factor of ten.
+Two numbers, measured separately, and each one written so it can be true or
+false. A target without a method is a wish, and two people measuring one server
+disagree by a factor of ten.
 
-> **The cached target.** 100,000 queries per second, every answer from the cache, over UDP, on 8
-> cores, with 512 byte responses. Measured from a second machine on the same 1 gigabit switch, over
-> 60 seconds after a 30 second warm-up, with no lost queries.
+> **The cached target.** 100,000 queries per second, every answer from the
+> cache, over UDP, on 8 cores, with 512 byte responses. Measured from a second
+> machine on the same 1 gigabit switch, over 60 seconds after a 30 second
+> warm-up, with no lost queries.
 
-> **The mixed target.** The rate this server sustains at a 95 percent hit ratio. The 5 percent of
-> misses go to one upstream on the same switch, answering from its own cache. This one is recorded
-> rather than promised: the number belongs as much to the upstream as to this server.
+> **The mixed target.** The rate this server sustains at a 95 percent hit ratio.
+> The 5 percent of misses go to one upstream on the same switch, answering from
+> its own cache. This one is recorded rather than promised: the number belongs
+> as much to the upstream as to this server.
 
 Every part of the first sentence changes the answer, so every part is in it:
 
@@ -25,28 +28,34 @@ Every part of the first sentence changes the answer, so every part is in it:
 | 60 seconds after 30 | A short run measures a cache filling rather than a server serving                          |
 | No lost queries     | A run that drops packets is not a faster run                                               |
 
-A third load is measured beside them and promises nothing: the block path, over 10,000 names from a
-real blocklist. It is here because phase 04 put a blocking test on the path of every request.
+A third load is measured beside them and promises nothing: the block path, over
+10,000 names from a real blocklist. It is here because phase 04 put a blocking
+test on the path of every request.
 
 ## What is not a benchmark
 
-A number from a run on the same machine as the server, unless it is labeled that way. A number from
-a run of ten seconds. A number with lost queries in it. And a number from a build without
-`--release`, which is the mistake that makes this server look 20 times slower than it is.
+A number from a run on the same machine as the server, unless it is labeled that
+way. A number from a run of ten seconds. A number with lost queries in it. And a
+number from a build without `--release`, which is the mistake that makes this
+server look 20 times slower than it is.
 
-Each of those is written here because each of them was somebody's benchmark once.
+Each of those is written here because each of them was somebody's benchmark
+once.
 
 ## Tooling
 
-- Load: [dnsperf](https://github.com/DNS-OARC/dnsperf), driven by `bench/run.sh`.
+- Load: [dnsperf](https://github.com/DNS-OARC/dnsperf), driven by
+  `bench/run.sh`.
 - The query files and the fixture zone: `bench/queries.py`, from a fixed seed.
-- Profiling: `bench/profile.sh`, which is `cargo flamegraph` with the load beside it.
+- Profiling: `bench/profile.sh`, which is `cargo flamegraph` with the load
+  beside it.
 - Comparison baselines on identical hardware: the reference server, Unbound.
 
-`bench/run.sh` has two sides, because a real run is two machines. `serve` assembles the two
-configuration roots and starts both instances. `load` prefills, warms up, measures, and prints one
-record block per load. `load --local` does both on one machine and marks every block it prints,
-because that number is not the target.
+`bench/run.sh` has two sides, because a real run is two machines. `serve`
+assembles the two configuration roots and starts both instances. `load`
+prefills, warms up, measures, and prints one record block per load.
+`load --local` does both on one machine and marks every block it prints, because
+that number is not the target.
 
 ## Methodology rules
 
@@ -54,17 +63,19 @@ because that number is not the target.
 2. Warm the cache before measuring cached workloads.
 3. Three runs minimum; report median; publish the raw output.
 4. Record the git commit hash with every result.
-5. Check the answers before the rate. A server that reaches the rate while answering the wrong
-   records has reached nothing, and a response code alone does not catch that.
+5. Check the answers before the rate. A server that reaches the rate while
+   answering the wrong records has reached nothing, and a response code alone
+   does not catch that.
 
 ## Results
 
-One block per run, in the shape `bench/run.sh` prints. Recording a run is a copy rather than a
-formatting job, and `ariadne/tests/bench.rs` holds the script and this shape to each other.
+One block per run, in the shape `bench/run.sh` prints. Recording a run is a copy
+rather than a formatting job, and `ariadne/tests/bench.rs` holds the script and
+this shape to each other.
 
-Each block opens with a heading naming the date and the load. Then the commit, and whether that
-tree was dirty. Then the platform, the generator, the network, the build and the offered rate. Then
-a table of these numbers, in this order:
+Each block opens with a heading naming the date and the load. Then the commit,
+and whether that tree was dirty. Then the platform, the generator, the network,
+the build and the offered rate. Then a table of these numbers, in this order:
 
 | Number                             | Why it is in the record                                        |
 | ---------------------------------- | -------------------------------------------------------------- |
@@ -81,47 +92,218 @@ a table of these numbers, in this order:
 
 Then the raw `dnsperf` output, in a fenced block.
 
-There is no 50th or 99th percentile in that list, and the reason is the tool. `dnsperf` reports an
-average with a minimum and a maximum, and a standard deviation. It reports no percentiles at all. An
-earlier version of this page asked for a 50th and a 99th, which nothing here produces, so the record
-would have carried two empty cells for ever. A tail number needs another tool, and the range plus
-the deviation is what this one gives.
+There is no 50th or 99th percentile in that list, and the reason is the tool.
+`dnsperf` reports an average with a minimum and a maximum, and a standard
+deviation. It reports no percentiles at all. An earlier version of this page
+asked for a 50th and a 99th, which nothing here produces, so the record would
+have carried two empty cells for ever. A tail number needs another tool, and the
+range plus the deviation is what this one gives.
 
-**No run is recorded yet.** The scripts are written, and the serving side is run: it starts both
-instances, answers a 512 byte query, reaches the upstream for a miss, and blocks a name from a real
-list. The loading side is unrun, because `dnsperf` was not installed on the machine that wrote it.
-So every `dnsperf` call and every line that reads its output waits for the first real run. That run
-needs two machines on one switch, eight cores, and that tool.
+The first `dnsperf` run landed on `./bench/run.sh load --local`, so it is not
+the target. One machine ran both sides. The generator and the server competed
+for the same cores instead of one side driving the other over a switch. It is
+also one pass, not the three runs and a median the rule above asks for. So it
+is a single data point, not a result. The three blocks below are that one
+pass, and the real one, on two machines and three times over, still needs
+doing.
+
+### 2026-09-26, the hot load
+
+Measured on work based on commit `5e09f5c`. **Not the target.** The generator
+and the server shared one machine, so loopback skipped the driver path and the
+two competed for cores.
+
+Server platform: Apple M1 Pro, 10 cores, clock policy not readable, Darwin
+27.0.0, which is also the generator's. Generator: 127.0.0.1, which is Apple M1
+Pro, 10 cores, clock policy not readable, Darwin 27.0.0. Network: loopback, one
+machine. Build: `--release`. Worker threads: not pinned. Offered rate: 120000
+queries a second, 512 outstanding, 8 clients over 8 threads. Answer size
+measured with `dig`: 512 bytes. Blocked check: not checked.
+
+| Number                             | Value                                             |
+| ---------------------------------- | ------------------------------------------------- |
+| Queries per second                 | 49994.665955                                      |
+| Queries completed                  | 3000217 (100.00%)                                 |
+| Queries lost                       | 0 (0.00%)                                         |
+| Latency average, with its range    | 0.010218 (min 0.000232, max 0.022752)             |
+| Latency standard deviation         | 0.000949                                          |
+| Response codes seen                | NOERROR 3000217 (100.00%)                         |
+| Average packet size                | request 49, response 512                          |
+| Memory at the end                  | 39 MB                                             |
+| Cache entries at the end           | 1000                                              |
+| Cache hit ratio the server reports | 100.0% over the window, 3000217 hits and 0 misses |
+
+Raw output:
+
+```
+DNS Performance Testing Tool
+Version 2.16.0
+
+[Status] Command line: dnsperf -s 127.0.0.1 -p 5300 -d /var/folders/k1/x2543lgd5td6n78ccqqd9www0000gn/T//ariadne-bench/hot.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 127.0.0.1
+[Status] Sending queries (to 127.0.0.1:5300)
+[Status] Started at: Fri Sep 25 23:05:26 2026
+[Status] Stopping after 60.000000 seconds
+[Status] Testing complete (time limit)
+
+Statistics:
+
+  Queries sent:         3000217
+  Queries completed:    3000217 (100.00%)
+  Queries lost:         0 (0.00%)
+
+  Response codes:       NOERROR 3000217 (100.00%)
+  Average packet size:  request 49, response 512
+  Run time (s):         60.010742
+  Queries per second:   49994.665955
+
+  Average Latency (s):  0.010218 (min 0.000232, max 0.022752)
+  Latency StdDev (s):   0.000949
+```
+
+### 2026-09-26, the mixed load
+
+Measured on work based on commit `5e09f5c`. **Not the target.** The generator
+and the server shared one machine, so loopback skipped the driver path and the
+two competed for cores.
+
+Server platform: Apple M1 Pro, 10 cores, clock policy not readable, Darwin
+27.0.0, which is also the generator's. Generator: 127.0.0.1, which is Apple M1
+Pro, 10 cores, clock policy not readable, Darwin 27.0.0. Network: loopback, one
+machine. Build: `--release`. Worker threads: not pinned. Offered rate: 120000
+queries a second, 512 outstanding, 8 clients over 8 threads. Answer size
+measured with `dig`: 512 bytes. Blocked check: not checked.
+
+| Number                             | Value                                                 |
+| ---------------------------------- | ----------------------------------------------------- |
+| Queries per second                 | 53959.202336                                          |
+| Queries completed                  | 3238047 (100.00%)                                     |
+| Queries lost                       | 0 (0.00%)                                             |
+| Latency average, with its range    | 0.009461 (min 0.000233, max 0.026748)                 |
+| Latency standard deviation         | 0.001550                                              |
+| Response codes seen                | NOERROR 3238047 (100.00%)                             |
+| Average packet size                | request 49, response 512                              |
+| Memory at the end                  | 42 MB                                                 |
+| Cache entries at the end           | 1000                                                  |
+| Cache hit ratio the server reports | 95.0% over the window, 3076138 hits and 161909 misses |
+
+Raw output:
+
+```
+DNS Performance Testing Tool
+Version 2.16.0
+
+[Status] Command line: dnsperf -s 127.0.0.1 -p 5300 -d /var/folders/k1/x2543lgd5td6n78ccqqd9www0000gn/T//ariadne-bench/mixed.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 127.0.0.1
+[Status] Sending queries (to 127.0.0.1:5300)
+[Status] Started at: Fri Sep 25 23:06:57 2026
+[Status] Stopping after 60.000000 seconds
+[Status] Testing complete (time limit)
+
+Statistics:
+
+  Queries sent:         3238047
+  Queries completed:    3238047 (100.00%)
+  Queries lost:         0 (0.00%)
+
+  Response codes:       NOERROR 3238047 (100.00%)
+  Average packet size:  request 49, response 512
+  Run time (s):         60.009171
+  Queries per second:   53959.202336
+
+  Average Latency (s):  0.009461 (min 0.000233, max 0.026748)
+  Latency StdDev (s):   0.001550
+```
+
+### 2026-09-26, the blocked load
+
+Measured on work based on commit `5e09f5c`. **Not the target.** The generator
+and the server shared one machine, so loopback skipped the driver path and the
+two competed for cores.
+
+Server platform: Apple M1 Pro, 10 cores, clock policy not readable, Darwin
+27.0.0, which is also the generator's. Generator: 127.0.0.1, which is Apple M1
+Pro, 10 cores, clock policy not readable, Darwin 27.0.0. Network: loopback, one
+machine. Build: `--release`. Worker threads: not pinned. Offered rate: 120000
+queries a second, 512 outstanding, 8 clients over 8 threads. Answer size
+measured with `dig`: 512 bytes. Blocked check: www.alive-airport.com is blocked.
+
+| Number                             | Value                                                                 |
+| ---------------------------------- | --------------------------------------------------------------------- |
+| Queries per second                 | 54541.415581                                                          |
+| Queries completed                  | 3273324 (100.00%)                                                     |
+| Queries lost                       | 0 (0.00%)                                                             |
+| Latency average, with its range    | 0.009364 (min 0.000191, max 0.019854)                                 |
+| Latency standard deviation         | 0.001122                                                              |
+| Response codes seen                | NOERROR 3273324 (100.00%)                                             |
+| Average packet size                | request 51, response 67                                               |
+| Memory at the end                  | 43 MB                                                                 |
+| Cache entries at the end           | 1000                                                                  |
+| Cache hit ratio the server reports | no queries counted, which cannot be right for a run that measured one |
+
+Raw output:
+
+```
+DNS Performance Testing Tool
+Version 2.16.0
+
+[Status] Command line: dnsperf -s 127.0.0.1 -p 5300 -d /var/folders/k1/x2543lgd5td6n78ccqqd9www0000gn/T//ariadne-bench/blocked.txt -c 8 -T 8 -Q 120000 -q 512 -l 60 -S 1 -e -a 127.0.0.1
+[Status] Sending queries (to 127.0.0.1:5300)
+[Status] Started at: Fri Sep 25 23:08:28 2026
+[Status] Stopping after 60.000000 seconds
+[Status] Testing complete (time limit)
+
+Statistics:
+
+  Queries sent:         3273324
+  Queries completed:    3273324 (100.00%)
+  Queries lost:         0 (0.00%)
+
+  Response codes:       NOERROR 3273324 (100.00%)
+  Average packet size:  request 51, response 67
+  Run time (s):         60.015384
+  Queries per second:   54541.415581
+
+  Average Latency (s):  0.009364 (min 0.000191, max 0.019854)
+  Latency StdDev (s):   0.001122
+```
+
+The next run still needed is the target this page names above: two machines on
+one switch, eight cores, and `dnsperf` on the sending side.
 
 ## The zone lookup: a walk of the set against a walk of the name
 
-Measured 2026-09-21, on work based on commit `5cd3a92` with that tree dirty. The numbers come from
-`cargo bench -p zone`, which is `crates/zone/benches/covering.rs`.
+Measured 2026-09-21, on work based on commit `5cd3a92` with that tree dirty. The
+numbers come from `cargo bench -p zone`, which is
+`crates/zone/benches/covering.rs`.
 
-`Zones::covering_in` filters the whole set and takes the longest match. The set is an operator's
-zones plus the ones this build serves itself: 103 with `local_zones` on, and six with it off. The
-alternative is a map from an apex to its zone, probed against the suffixes of the query name. That
-walks the name rather than the set, and a name has four or five labels where the set has a hundred.
-`04-blocking-and-first-deploy/11-first-deploy-safety.md` left the choice open and said it waits for a
-number.
+`Zones::covering_in` filters the whole set and takes the longest match. The set
+is an operator's zones plus the ones this build serves itself: 103 with
+`local_zones` on, and six with it off. The alternative is a map from an apex to
+its zone, probed against the suffixes of the query name. That walks the name
+rather than the set, and a name has four or five labels where the set has a
+hundred. `04-blocking-and-first-deploy/11-first-deploy-safety.md` left the
+choice open and said it waits for a number.
 
-Platform: Apple M5 Pro, 18 cores, macOS 26.6.2, `--release` through `cargo bench`. One process, one
-thread, no server running. Three runs, and the medians below.
+Platform: Apple M5 Pro, 18 cores, macOS 26.6.2, `--release` through
+`cargo bench`. One process, one thread, no server running. Three runs, and the
+medians below.
 
-Two things about the method, because a first version of this got both wrong and review found them.
-Each case cycles through 512 names rather than repeating one, so no single hash bucket or branch
-stays hot. And the map is keyed by the wire bytes of each apex and probed with a byte slice, so a
-lookup allocates nothing: the name goes into a buffer once, and every probe after that is an offset
-and a hash. The first version cloned a `Name` per label, which measured the allocator and made the
-map look three times slower than the walk.
+Two things about the method, because a first version of this got both wrong and
+review found them. Each case cycles through 512 names rather than repeating one,
+so no single hash bucket or branch stays hot. And the map is keyed by the wire
+bytes of each apex and probed with a byte slice, so a lookup allocates nothing:
+the name goes into a buffer once, and every probe after that is an offset and a
+hash. The first version cloned a `Name` per label, which measured the allocator
+and made the map look three times slower than the walk.
 
-The benchmark also asserts that the two answer the same, for every name it times and for the edges:
-the root, an apex asked for by itself, a name under a served zone, and a name nobody holds. A
-comparison that never checks the replacement agrees is a comparison of two different questions.
+The benchmark also asserts that the two answer the same, for every name it times
+and for the edges: the root, an apex asked for by itself, a name under a served
+zone, and a name nobody holds. A comparison that never checks the replacement
+agrees is a comparison of two different questions.
 
-`route-internet` is the row that matters. `Policy::route` asks the operator class and then the
-built-in class for a name neither holds, which is every query for the internet. It is measured as
-those two calls rather than worked out from the halves.
+`route-internet` is the row that matters. `Policy::route` asks the operator
+class and then the built-in class for a name neither holds, which is every query
+for the internet. It is measured as those two calls rather than worked out from
+the halves.
 
 | Question, 113 zones, `local_zones` on  | Walk     | Map     | Map is       |
 | -------------------------------------- | -------- | ------- | ------------ |
@@ -143,60 +325,71 @@ those two calls rather than worked out from the halves.
 | A built-in hit                        | 52.1 ns | 64.3 ns | slower      |
 | A built-in miss                       | 38.0 ns | 43.1 ns | slower      |
 
-The built-in class is where the cost is, and it is the half a first version of this benchmark never
-measured. It holds 103 zones against an operator's ten. A private reverse
-name is six labels where a forward name is three, so every one of those 103 comparisons is longer. The map does not care
-about either number.
+The built-in class is where the cost is, and it is the half a first version of
+this benchmark never measured. It holds 103 zones against an operator's ten. A
+private reverse name is six labels where a forward name is three, so every one
+of those 103 comparisons is longer. The map does not care about either number.
 
-The last table is the honest limit of the case. With `local_zones = false` the set is six zones, the
-walk is 93 ns, and the map is 83 ns. There the index buys nothing, and for a built-in name it loses.
+The last table is the honest limit of the case. With `local_zones = false` the
+set is six zones, the walk is 93 ns, and the map is 83 ns. There the index buys
+nothing, and for a built-in name it loses.
 
-**Index it.** A plain query for an internet name costs 616 ns of zone lookup in the configuration a
-new install runs. At the zone limit it costs 815 ns. The map is 83 ns either way.
+**Index it.** A plain query for an internet name costs 616 ns of zone lookup in
+the configuration a new install runs. At the zone limit it costs 815 ns. The map
+is 83 ns either way.
 
-At the phase-04 target of 100,000 queries a second that is 6.2 percent of one core today. At the
-limit it is 8.2 percent, against the map's 0.83 percent. The comparison that decides it is in this file: a whole
-`blocklist::decide` over three sources is 371 ns a query. In the default configuration the zone lookup costs 1.7 times the
-whole blocking test that this phase was built around. Nobody noticed, because nobody measured it.
+At the phase-04 target of 100,000 queries a second that is 6.2 percent of one
+core today. At the limit it is 8.2 percent, against the map's 0.83 percent. The
+comparison that decides it is in this file: a whole `blocklist::decide` over
+three sources is 371 ns a query. In the default configuration the zone lookup
+costs 1.7 times the whole blocking test that this phase was built around. Nobody
+noticed, because nobody measured it.
 
 Two things this does not say. A permitted client's plain query calls
-`Policy::route` once and not twice: the recursion gate calls it only for a client that is not allowed
-recursion, so the 616 ns is one route and not two. And the walk is linear in a set whose size is a
-default rather than a floor: `local_zones = false` takes it to six.
+`Policy::route` once and not twice: the recursion gate calls it only for a
+client that is not allowed recursion, so the 616 ns is one route and not two.
+And the walk is linear in a set whose size is a default rather than a floor:
+`local_zones = false` takes it to six.
 
-Whoever writes the code has one trap to avoid, and it is a bug this repository already fixed once. A
-suffix walk that returns the first apex it finds gives the longest match. The rule is not the longest
-match. An operator's zone at a shorter apex beats a served one at a longer apex
-(`11-first-deploy-safety.md`). `covering_in` asks one class, so for it the first hit of that class is
-right, and the benchmark asserts that. `Zones::covering` asks both in order, and a map version of
-that one walks the whole name and keeps the best. The overlap is reachable. An operator zone at `in-addr.arpa` sits
-above the built-in zone at `10.in-addr.arpa`. Leaving out a served zone whose apex an operator already
+Whoever writes the code has one trap to avoid, and it is a bug this repository
+already fixed once. A suffix walk that returns the first apex it finds gives the
+longest match. The rule is not the longest match. An operator's zone at a
+shorter apex beats a served one at a longer apex (`11-first-deploy-safety.md`).
+`covering_in` asks one class, so for it the first hit of that class is right,
+and the benchmark asserts that. `Zones::covering` asks both in order, and a map
+version of that one walks the whole name and keeps the best. The overlap is
+reachable. An operator zone at `in-addr.arpa` sits above the built-in zone at
+`10.in-addr.arpa`. Leaving out a served zone whose apex an operator already
 holds does not prevent that.
 
 ### After the index, 2026-09-21
 
-Built, on work based on commit `38bbc2b` with that tree dirty. Three runs and the medians, same
-platform and same method. `Zones::covering_in` now walks the suffixes of the query name and probes a
-map from an apex to its zone. Both readers share that one walk.
+Built, on work based on commit `38bbc2b` with that tree dirty. Three runs and
+the medians, same platform and same method. `Zones::covering_in` now walks the
+suffixes of the query name and probes a map from an apex to its zone. Both
+readers share that one walk.
 
-The benchmark keeps the implementation this replaced and times it beside the new one. So the two
-columns below come from one run rather than from two dates. It is also the oracle. `they_agree` asserts that the index answers
-what the walk answered, for every name it times and for the edges, before anything is timed. A first version of it walked the suffixes the same way the crate does. That made
-it a second guess at the same algorithm rather than a check on it, and review found it.
+The benchmark keeps the implementation this replaced and times it beside the new
+one. So the two columns below come from one run rather than from two dates. It
+is also the oracle. `they_agree` asserts that the index answers what the walk
+answered, for every name it times and for the edges, before anything is timed. A
+first version of it walked the suffixes the same way the crate does. That made
+it a second guess at the same algorithm rather than a check on it, and review
+found it.
 
-| Question, 113 zones, `local_zones` on | Indexed | Walked  | Change       |
-| ------------------------------------- | ------- | ------- | ------------ |
-| `route-internet`, both classes        | 84.7 ns | 639.0 ns | 7.5x faster |
-| An operator hit                       | 28.2 ns | 110.3 ns | 3.9x faster |
-| An operator miss                      | 43.2 ns | 83.9 ns  | 1.9x faster |
+| Question, 113 zones, `local_zones` on | Indexed | Walked   | Change       |
+| ------------------------------------- | ------- | -------- | ------------ |
+| `route-internet`, both classes        | 84.7 ns | 639.0 ns | 7.5x faster  |
+| An operator hit                       | 28.2 ns | 110.3 ns | 3.9x faster  |
+| An operator miss                      | 43.2 ns | 83.9 ns  | 1.9x faster  |
 | A built-in hit                        | 32.0 ns | 603.2 ns | 18.9x faster |
 | A built-in miss                       | 43.0 ns | 555.8 ns | 12.9x faster |
 
-| Question, 153 zones, at the zone limit | Indexed | Walked   | Change        |
-| -------------------------------------- | ------- | -------- | ------------- |
-| `route-internet`, both classes         | 90.5 ns | 857.1 ns | 9.5x faster   |
-| An operator hit                        | 27.8 ns | 345.7 ns | 12.4x faster  |
-| A built-in hit                         | 34.7 ns | 613.4 ns | 17.7x faster  |
+| Question, 153 zones, at the zone limit | Indexed | Walked   | Change       |
+| -------------------------------------- | ------- | -------- | ------------ |
+| `route-internet`, both classes         | 90.5 ns | 857.1 ns | 9.5x faster  |
+| An operator hit                        | 27.8 ns | 345.7 ns | 12.4x faster |
+| A built-in hit                         | 34.7 ns | 613.4 ns | 17.7x faster |
 
 | Question, 16 zones, `local_zones` off | Indexed | Walked  | Change      |
 | ------------------------------------- | ------- | ------- | ----------- |
@@ -205,49 +398,58 @@ it a second guess at the same algorithm rather than a check on it, and review fo
 | A built-in hit                        | 24.6 ns | 36.6 ns | 1.5x faster |
 | A built-in miss                       | 49.9 ns | 43.2 ns | slower      |
 
-A plain query costs 84.7 ns of zone lookup where it cost 639.0. That is 7.5 times less, and 9.5 times
-less at the zone limit. The cost no longer follows the set: 84.7 against 90.5 across 40 more zones,
-where the walk went from 639 to 857.
+A plain query costs 84.7 ns of zone lookup where it cost 639.0. That is 7.5
+times less, and 9.5 times less at the zone limit. The cost no longer follows the
+set: 84.7 against 90.5 across 40 more zones, where the walk went from 639
+to 857.
 
-At the phase-04 target of 100,000 queries a second that is 0.85 percent of one core rather than 6.4.
-At the limit it is 0.91 rather than 8.6. The blocking test at 371 ns a query is now four times the
-zone lookup. That is the right way round for the thing this phase was built around.
+At the phase-04 target of 100,000 queries a second that is 0.85 percent of one
+core rather than 6.4. At the limit it is 0.91 rather than 8.6. The blocking test
+at 371 ns a query is now four times the zone lookup. That is the right way round
+for the thing this phase was built around.
 
-One case is slower, and it is worth writing down. With `local_zones = false` the set is 16 zones: ten
-of an operator's own and the six special names, without the private reverse zones. A built-in miss
-there costs 49.9 ns against the walk's 43.2, because six zones is few enough that reading them all
-beats hashing a name. Nothing regresses per query, because the per-query number is still the better of
-the two at 86.6 against 93.2.
+One case is slower, and it is worth writing down. With `local_zones = false` the
+set is 16 zones: ten of an operator's own and the six special names, without the
+private reverse zones. A built-in miss there costs 49.9 ns against the walk's
+43.2, because six zones is few enough that reading them all beats hashing a
+name. Nothing regresses per query, because the per-query number is still the
+better of the two at 86.6 against 93.2.
 
-The empty-index bug is the other thing this run found. The index was built inside a `debug_assert!`,
-so a release build evaluated none of it and every lookup answered `None`. Every test passed, because a
-test build does evaluate it. What caught it was the oracle assertion, on the first release run.
-`ci.yml` now runs `cargo test -p zone --release` as well, which is the guard for that class.
+The empty-index bug is the other thing this run found. The index was built
+inside a `debug_assert!`, so a release build evaluated none of it and every
+lookup answered `None`. Every test passed, because a test build does evaluate
+it. What caught it was the oracle assertion, on the first release run. `ci.yml`
+now runs `cargo test -p zone --release` as well, which is the guard for that
+class.
 
-`Zones::covering` has one caller outside tests, and it is not on the query path: the alias-chain
-validation inside `Zones::new`, which runs once per generation. The query path calls `covering_in`
-twice instead, because a suffix forward sits between the two classes and only the two-call form can
-express that. So both are needed, and one index serves both.
+`Zones::covering` has one caller outside tests, and it is not on the query path:
+the alias-chain validation inside `Zones::new`, which runs once per generation.
+The query path calls `covering_in` twice instead, because a suffix forward sits
+between the two classes and only the two-call form can express that. So both are
+needed, and one index serves both.
 
 ## The matcher: a sorted buffer against a hash table
 
-Measured 2026-09-14, on work based on commit `91541fa` with that tree dirty. The numbers come
-from `cargo bench -p blocklist`, which is `crates/blocklist/benches/matcher.rs`.
+Measured 2026-09-14, on work based on commit `91541fa` with that tree dirty. The
+numbers come from `cargo bench -p blocklist`, which is
+`crates/blocklist/benches/matcher.rs`.
 
-The question is the one `04-blocking-and-first-deploy/01-blocklist-engine.md` left open. Both
-structures hold the same encoded names in one buffer. One searches the buffer, and the other
-keeps a hash set of the bytes that borrow from it. The set is keyed by the name's bytes and
-compares them, so it has no collision problem and allocates nothing per name.
+The question is the one `04-blocking-and-first-deploy/01-blocklist-engine.md`
+left open. Both structures hold the same encoded names in one buffer. One
+searches the buffer, and the other keeps a hash set of the bytes that borrow
+from it. The set is keyed by the name's bytes and compares them, so it has no
+collision problem and allocates nothing per name.
 
-Platform: Apple M5 Pro, 18 cores, macOS 26.6.2, `--release` through `cargo bench`. One
-process, one thread, no server running. Three runs, and the medians below. Each case cycles
-through 4,096 keys spread across the buffer, so no one search path stays hot, which is why a
-hit costs more here than a first, one-key draft of this benchmark reported.
+Platform: Apple M5 Pro, 18 cores, macOS 26.6.2, `--release` through
+`cargo bench`. One process, one thread, no server running. Three runs, and the
+medians below. Each case cycles through 4,096 keys spread across the buffer, so
+no one search path stays hot, which is why a hit costs more here than a first,
+one-key draft of this benchmark reported.
 
-List: Hagezi's `wildcard/pro-onlydomains.txt`, version 2026.0914.0815.27, fetched on the
-day. 223,233 lines, 223,220 rules, 13 ignored, 0 unsupported, 0 invalid. The rules are
-exactly the 223,220 the publisher's own header declares, and the lines are what `wc -l`
-counts.
+List: Hagezi's `wildcard/pro-onlydomains.txt`, version 2026.0914.0815.27,
+fetched on the day. 223,233 lines, 223,220 rules, 13 ignored, 0 unsupported, 0
+invalid. The rules are exactly the 223,220 the publisher's own header declares,
+and the lines are what `wc -l` counts.
 
 | Question          | Sorted buffer | Hash table | Table is    |
 | ----------------- | ------------- | ---------- | ----------- |
@@ -258,11 +460,12 @@ counts.
 | Bytes for the set | 5,159,786     | 9,059,178  | 76% more    |
 | Bytes per name    | 23.1          | 40.6       | +17.5       |
 
-The subtree walk is up to four searches, one per ancestor of `img.<name>`, stopping at the
-first ancestor found, which is what the matcher does. `A whole decide` is a real
-`blocklist::decide` over three sources, checking the exact and subtree sets of each, over a
-key mix that is mostly misses. That is the honest per-query number, rather than one set's
-search time multiplied by three, which an earlier draft of this record used.
+The subtree walk is up to four searches, one per ancestor of `img.<name>`,
+stopping at the first ancestor found, which is what the matcher does.
+`A whole decide` is a real `blocklist::decide` over three sources, checking the
+exact and subtree sets of each, over a key mix that is mostly misses. That is
+the honest per-query number, rather than one set's search time multiplied by
+three, which an earlier draft of this record used.
 
 The three runs, as `cargo bench` printed the middle of each estimate:
 
@@ -272,27 +475,30 @@ run 2  sorted/miss 31.1  table/miss 14.5  sorted/hit 94.5  table/hit 14.9  sorte
 run 3  sorted/miss 30.6  table/miss 14.4  sorted/hit 90.9  table/hit 15.0  sorted/subtree 210.6  table/subtree 37.8  decide 374.4
 ```
 
-**The sorted buffer stays.** The table wins every lookup, and the gap is real: a spread of
-hits costs the buffer 93 ns against the table's 15, because a hit walks a cold path down the
-buffer. The reason to keep the buffer is that the win does not reach the server and the
-memory it costs does.
+**The sorted buffer stays.** The table wins every lookup, and the gap is real: a
+spread of hits costs the buffer 93 ns against the table's 15, because a hit
+walks a cold path down the buffer. The reason to keep the buffer is that the win
+does not reach the server and the memory it costs does.
 
-A whole `decide` over three sources is 371 ns per query, measured. At the phase-04 target of
-100,000 queries per second that is 3.7 percent of one core, or 0.46 percent of an eight-core
-machine. A table `decide` was not built, so its number is not here, but the per-lookup ratios
-put it near a quarter of that. Either way the blocking test is a fraction of a core.
+A whole `decide` over three sources is 371 ns per query, measured. At the
+phase-04 target of 100,000 queries per second that is 3.7 percent of one core,
+or 0.46 percent of an eight-core machine. A table `decide` was not built, so its
+number is not here, but the per-lookup ratios put it near a quarter of that.
+Either way the blocking test is a fraction of a core.
 
-Against that, the table costs 76 percent more memory. The threat-intelligence feed of 2.4
-million names costs about 55 megabytes as a buffer and about 97 with a table beside it, and
-this server runs on a Raspberry Pi. The table's bytes count one control byte per slot beside
-the pointer and length, which is how hashbrown lays a table out.
+Against that, the table costs 76 percent more memory. The threat-intelligence
+feed of 2.4 million names costs about 55 megabytes as a buffer and about 97 with
+a table beside it, and this server runs on a Raspberry Pi. The table's bytes
+count one control byte per slot beside the pointer and length, which is how
+hashbrown lays a table out.
 
 Two more costs the table carries, and the buffer does not:
 
 - A table is built rather than loaded. The artifact is the buffer
-  (`02-atomic-list-compilation.md`), so a start with the table would hash every name again
-  before answering anything.
+  (`02-atomic-list-compilation.md`), so a start with the table would hash every
+  name again before answering anything.
 - A refresh pays that a second time, per source.
 
-So the hash table is not built. This record is what says the choice was measured, and a
-later feature that needs a faster lookup has the method and the numbers to argue with.
+So the hash table is not built. This record is what says the choice was
+measured, and a later feature that needs a faster lookup has the method and the
+numbers to argue with.
