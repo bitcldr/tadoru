@@ -565,6 +565,9 @@ stale name that clients ask for during an outage is warm, and a stale read count
 the names worth keeping for an outage are the names eviction keeps. A rule that evicts stale
 entries first throws away the outage answers at the moment the outage needs them.
 
+One name has a size limit, a sixteenth of its shard. Kept data counts toward it, so a name
+sheds what it keeps for the window before a write forgets it whole.
+
 A stale entry that nobody refreshes is also a poisoned entry that lives longer. An entry that
 passed every rule and was still wrong keeps answering for up to three days of outage. The ways out
 are `stale_ttl = 0` and a flush, which `04-cache-api.md` owns.
@@ -606,18 +609,25 @@ a line per query is an outage of the disk as well.
 
 ## Tasks
 
-- [ ] `StaleLimits` in `cache`, with `window` and `answer`, packed into one atomic beside the TTL
+- [x] `StaleLimits` in `cache`, with `window` and `answer`, packed into one atomic beside the TTL
       bounds. `Cache::new` and `Cache::reload` take it. `StaleLimits::OFF` passed by the tests of
-      phases 02 to 05, so they keep what they test.
-- [ ] `NameEntry::expire` keeping a record set or a denial until its window ends, and a failure
-      until its lifetime ends. A failure has no window.
+      phases 02 to 05, so they keep what they test. The server passes `OFF` as well until the
+      four settings reach `server.toml`, so nothing a client sees changes yet. The window
+      goes to the shard with each write, in `shard::Moment`. So the one word in the `Cache` is
+      the only copy.
+- [x] `NameEntry::expire` keeping a record set or a denial until its window ends, and a failure
+      until its lifetime ends. A failure has no window. With the window on, a failure written after
+      an answer's TTL now leaves that answer in place. That closes the loss the `failures` task
+      below left open. A name that a write pushes past its size limit sheds its kept data first.
+      It is forgotten whole only where it is still over. Review found a small write dropping
+      the fresh data of a name that held stale data.
 - [x] `failures` beside `types` in `NameEntry`, cleared by the writes that clear `Value::Failed`
       today and by no others. `NameEntry::get` reads data, then a failure, then a denial. The flood
       test and the size of `Held` measured before and after, because every name grows by the
       inline size of the list. Measured on 2026-09-26: `Held` went from 152 to 176 bytes and
       `NameEntry` from 136 to 160, the 24 bytes of an empty `Vec`. The flood tests pass unchanged.
-      The shard still sweeps an expired set before each write. So a failure still loses the
-      stale data there, until `NameEntry::expire` keeps it for the window, which is the task above.
+      The shard swept an expired set before each write. So a failure still lost the stale data
+      there, until `NameEntry::expire` kept it for the window in the task above.
 - [x] `NameEntry::heap_size` counting the capacity of `failures` and each entry in it, and
       `NameEntry::last_used` reading them as it reads `types`. Otherwise a failure's bytes escape
       the bound, and a name that holds only a failure looks older than it is.
