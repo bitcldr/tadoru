@@ -560,16 +560,31 @@ impl Policy {
         // found both, and a flush on a rare edit costs less than a rule about which edits matter.
         // The minimisation mode too, because `strict` stores a denial of a shortened name that
         // `relaxed` would have tested with the whole name first. Found by review.
+        // The suffixes that never hear a client's subnet as well, sorted so another order of the
+        // same list keeps the cache. A tailored answer stored for a name under a suffix that is
+        // now excluded is not an answer the new list allows. Found by review.
         let recursing = |settings: &Settings| {
             settings.recurse.as_ref().map(|walk| {
+                let mut excluded: Vec<String> = walk
+                    .subnet_exclusions()
+                    .iter()
+                    .map(|suffix| suffix.to_string().to_ascii_lowercase())
+                    .collect();
+                excluded.sort();
                 (
                     walk.hints().to_vec(),
                     Arc::as_ptr(walk.delegations()),
                     walk.minimiser(),
+                    excluded,
                 )
             })
         };
+        // The bits of a client's address that go out, because they decide which network a
+        // tailored answer is stored under and which answer is plain. An entry stored under /24 is
+        // not an answer for a server that now sends /16 or nothing
+        // (`05-recursive-resolver/08-ecs.md`).
         if running.settings.forwarding.upstreams == settings.forwarding.upstreams
+            && running.settings.subnets.send() == settings.subnets.send()
             && recursing(&running.settings) == recursing(settings)
             && map_of(&running.settings) == map_of(settings)
             && !protection_arrived
@@ -10257,6 +10272,71 @@ mod tests {
         // The same map again changes nothing, so an edit elsewhere keeps the cache.
         service.reload(3, settings);
         assert_eq!(service.cache_generation(), moved);
+    }
+
+    /// A change to the bits of a client's address that go out moves the cache generation, and a
+    /// change to whom this server trusts does not.
+    #[tokio::test]
+    async fn changing_ecs_send_moves_the_cache_generation() {
+        let service = DnsService::new().built_with(zoned_settings());
+        let before = service.cache_generation();
+        let sending = |bits: Option<ariadne_core::SendBits>, trust: &str| Settings {
+            subnets: ariadne_core::SubnetPolicy::new(
+                bits,
+                true,
+                vec![ariadne_core::IpNet::parse(trust).expect("a range")],
+            ),
+            ..settings_of(&service)
+        };
+        let bits = Some(ariadne_core::SendBits { v4: 24, v6: 56 });
+        service.reload(2, sending(bits, "192.0.2.0/24"));
+        let moved = service.cache_generation();
+        assert_ne!(moved, before, "a subnet now goes out");
+        service.reload(3, sending(bits, "198.51.100.0/24"));
+        assert_eq!(
+            service.cache_generation(),
+            moved,
+            "trust decides no stored answer"
+        );
+        service.reload(
+            4,
+            sending(
+                Some(ariadne_core::SendBits { v4: 16, v6: 56 }),
+                "192.0.2.0/24",
+            ),
+        );
+        assert_ne!(service.cache_generation(), moved, "another number of bits");
+    }
+
+    /// A change to `ecs_exclude` moves the cache generation, and the same list in another order
+    /// does not. Found by review.
+    #[tokio::test]
+    async fn changing_ecs_exclude_moves_the_cache_generation() {
+        let delegations = Arc::new(resolver::Delegations::default());
+        let walking = |excluded: &[&str]| {
+            resolver::Iteration::new(
+                resolver::UpstreamClient::new(),
+                Arc::clone(&delegations),
+                resolver::Limits::default(),
+            )
+            .with_subnet_exclusions(
+                excluded
+                    .iter()
+                    .map(|suffix| Name::from_text(suffix).expect("a name"))
+                    .collect(),
+            )
+        };
+        let service = DnsService::new().built_with(zoned_settings());
+        let recursing = |excluded: &[&str]| Settings {
+            recurse: Some(walking(excluded)),
+            ..settings_of(&service)
+        };
+        service.reload(2, recursing(&["a.example", "b.example"]));
+        let before = service.cache_generation();
+        service.reload(3, recursing(&["b.example", "a.example"]));
+        assert_eq!(service.cache_generation(), before, "the same list");
+        service.reload(4, recursing(&["a.example"]));
+        assert_ne!(service.cache_generation(), before, "a suffix left the list");
     }
 
     /// The DNSSEC policy and the note reach the policy the pipeline runs.
