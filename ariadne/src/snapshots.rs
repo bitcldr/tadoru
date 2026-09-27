@@ -1,0 +1,500 @@
+//! The cache snapshot on disk: the task that writes it, loads it, and deletes it
+//! (`06-advanced-cache/03-persistent-cache.md`).
+//!
+//! The format lives in `cache::snapshot` and the configuration identity in `pipeline`. This module
+//! owns the file and the clock, which is the split the blocklist artifact makes. One task does every
+//! job in turn, a write, a deletion or the load, so a write that started before a deletion cannot
+//! rename its file over it. The owner lock of the state root means one process runs it.
+
+use std::io::{Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use cache::telemetry as cache_telemetry;
+use metrics::{counter, gauge};
+use tokio::sync::{mpsc, oneshot};
+
+/// How long the final write at a stop may take to reach its rename. With the five seconds of the
+/// runtime's own stop, a stop stays inside the ten seconds `docker stop` waits before it kills the
+/// process.
+pub(crate) const SNAPSHOT_STOPPING: Duration = Duration::from_secs(3);
+
+/// Where the file lives under the state root.
+const DIRECTORY: &str = "cache";
+const FILE: &str = "snapshot.bin";
+const TEMPORARY: &str = "snapshot.bin.tmp";
+
+/// A job for the task, beside its timer and the revisions it watches.
+enum Job {
+    /// Write once more, before `deadline`, then end.
+    Stop {
+        deadline: Instant,
+        done: oneshot::Sender<()>,
+    },
+}
+
+/// The handle the binary keeps, to stop the task with a final write.
+pub(crate) struct Snapshots {
+    jobs: mpsc::UnboundedSender<Job>,
+}
+
+impl Snapshots {
+    /// Start the task: the load first, then a write on each tick of `cache_snapshot_minutes` and a
+    /// look at each new revision.
+    pub(crate) fn start(
+        runtime: &tokio::runtime::Handle,
+        service: pipeline::DnsService,
+        cache: Arc<cache::Cache>,
+        live: Arc<config::Live>,
+        state_root: &Path,
+    ) -> Self {
+        let (jobs, receiver) = mpsc::unbounded_channel();
+        let directory = state_root.join(DIRECTORY);
+        // Before the task starts, so a process killed at once still leaves no file behind.
+        if interval(&live).is_none() {
+            delete(&directory);
+        }
+        runtime.spawn(run(service, cache, live, directory, receiver));
+        Self { jobs }
+    }
+
+    /// Write once more, and wait at most `SNAPSHOT_STOPPING` for it. A write that is not ready to
+    /// rename by its deadline is abandoned, so the previous file stays.
+    pub(crate) fn stop(self, runtime: &tokio::runtime::Runtime) {
+        let (done, finished) = oneshot::channel();
+        let deadline = Instant::now() + SNAPSHOT_STOPPING;
+        if self.jobs.send(Job::Stop { deadline, done }).is_err() {
+            return;
+        }
+        let _ = runtime.block_on(tokio::time::timeout(SNAPSHOT_STOPPING, finished));
+    }
+}
+
+/// Whether the snapshot is on: an interval, and `store_names` on. A snapshot holds the names the
+/// house asked, so it follows the setting that says whether names may be kept.
+fn interval(live: &config::Live) -> Option<Duration> {
+    let snapshot = live.snapshot();
+    snapshot
+        .node
+        .cache_snapshot()
+        .filter(|_| snapshot.server.store_names())
+}
+
+async fn run(
+    service: pipeline::DnsService,
+    cache: Arc<cache::Cache>,
+    live: Arc<config::Live>,
+    directory: PathBuf,
+    mut jobs: mpsc::UnboundedReceiver<Job>,
+) {
+    let mut revisions = live.changed();
+    // A revision signal gives the latest revision alone, so it can merge an off and an on of
+    // `store_names`. The count in the pipeline does not merge them. Read before the load, so an off
+    // during the load still counts.
+    let mut turned_off = service.names_turned_off();
+    if interval(&live).is_some() {
+        let (service, cache, directory) = (service.clone(), Arc::clone(&cache), directory.clone());
+        let _ = tokio::task::spawn_blocking(move || load(&service, &cache, &directory)).await;
+    }
+
+    // A moment on the clock, rather than a sleep made again on each pass. A revision then does not
+    // put the next write off, however often revisions arrive.
+    let mut every = interval(&live);
+    let mut next = every.map(|every| tokio::time::Instant::now() + every);
+    loop {
+        let tick = async {
+            match next {
+                Some(next) => tokio::time::sleep_until(next).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            () = tick => {
+                write_now(&service, &directory, None).await;
+                // From the moment that was due, so the time a write takes does not add up. A write
+                // or a sleep of the machine that ran past the next moment writes once, not twice.
+                let due = next;
+                next = every.zip(due).map(|(every, due)| (due + every).max(tokio::time::Instant::now()));
+            }
+            changed = revisions.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                let now = interval(&live);
+                if now != every {
+                    // A shorter interval brings the write forward, and a longer one leaves it.
+                    let sooner = now.map(|now| tokio::time::Instant::now() + now);
+                    next = match (next, sooner) {
+                        (Some(next), Some(sooner)) => Some(next.min(sooner)),
+                        (_, sooner) => sooner,
+                    };
+                    every = now;
+                }
+                // A revision that turns the snapshot off deletes the file at once, rather than at
+                // the next tick. So does one where `store_names` went off and came on again, which
+                // the pipeline counted before the revision was signalled.
+                let off = service.names_turned_off();
+                if every.is_none() || off != turned_off {
+                    turned_off = off;
+                    let directory = directory.clone();
+                    let _ = tokio::task::spawn_blocking(move || delete(&directory)).await;
+                }
+            }
+            job = jobs.recv() => match job {
+                Some(Job::Stop { deadline, done }) => {
+                    if interval(&live).is_some() {
+                        write_now(&service, &directory, Some(deadline)).await;
+                    }
+                    // A revision that turned the snapshot off while the write ran leaves no file.
+                    if interval(&live).is_none() || service.names_turned_off() != turned_off {
+                        delete(&directory);
+                    }
+                    let _ = done.send(());
+                    return;
+                }
+                None => return,
+            },
+        }
+    }
+}
+
+/// Write a snapshot now, on a blocking thread, and count what happened.
+async fn write_now(service: &pipeline::DnsService, directory: &Path, deadline: Option<Instant>) {
+    let service = service.clone();
+    let directory = directory.to_path_buf();
+    let written = tokio::task::spawn_blocking(move || write(&service, &directory, deadline)).await;
+    match written {
+        // `store_names` is off in the policy that runs, and the revision that says so deletes.
+        Ok(Ok(None)) => {}
+        Ok(Ok(Some(bytes))) => {
+            counter!(cache_telemetry::SNAPSHOT_WRITES, "outcome" => "written").increment(1);
+            #[allow(clippy::cast_precision_loss)]
+            gauge!(cache_telemetry::SNAPSHOT_BYTES).set(bytes as f64);
+            #[allow(clippy::cast_precision_loss)]
+            gauge!(cache_telemetry::SNAPSHOT_LAST_WRITE).set(crate::unix_time() as f64);
+        }
+        Ok(Err(error)) => {
+            counter!(cache_telemetry::SNAPSHOT_WRITES, "outcome" => "failed").increment(1);
+            tracing::warn!(%error, "the cache snapshot could not be written");
+        }
+        Err(error) => {
+            counter!(cache_telemetry::SNAPSHOT_WRITES, "outcome" => "failed").increment(1);
+            tracing::warn!(%error, "the cache snapshot task failed");
+        }
+    }
+}
+
+/// The write the storage layout asks for: the bytes to a temporary file at mode 0600, `fsync`, a
+/// rename over the file, and an `fsync` of the directory. A crash at any step leaves the old file or
+/// the new one, never half of one. Past `deadline`, the write stops before the rename, so the
+/// previous file stays. `None` where `store_names` is off, or went off during the write, and then
+/// nothing is written.
+fn write(
+    service: &pipeline::DnsService,
+    directory: &Path,
+    deadline: Option<Instant>,
+) -> std::io::Result<Option<usize>> {
+    let turned_off = service.names_turned_off();
+    let Some(bytes) = service.cache_snapshot() else {
+        return Ok(None);
+    };
+    if !directory.is_dir() {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            // The mode of the state root, so the umask cannot leave it writable by the group.
+            builder.mode(0o750);
+        }
+        builder.create(directory)?;
+        // The new directory is an entry of its parent, and a crash can lose an entry nobody synced.
+        if let Some(parent) = directory.parent() {
+            sync_directory(parent)?;
+        }
+    }
+    let temporary = directory.join(TEMPORARY);
+    // A temporary file a crash left goes first, so the create below makes a new one and follows
+    // no link somebody put there.
+    match std::fs::remove_file(&temporary) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    {
+        let mut file = open_private(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
+    if service.names_turned_off() != turned_off {
+        let _ = std::fs::remove_file(&temporary);
+        return Ok(None);
+    }
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(std::io::Error::other(
+            "the stop's deadline passed before the rename",
+        ));
+    }
+    std::fs::rename(&temporary, directory.join(FILE))?;
+    sync_directory(directory)?;
+    Ok(Some(bytes.len()))
+}
+
+/// A file only its owner reads, because it holds the names the house asked. The query log holds
+/// the same names, and it has the same mode.
+fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+fn sync_directory(directory: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::File::open(directory)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// After the runtime stopped, and with it every writer of the configuration: delete the file where
+/// the revision in force turned the snapshot off after the task ended.
+pub(crate) fn settle(live: &config::Live, state_root: &Path) {
+    if interval(live).is_none() {
+        delete(&state_root.join(DIRECTORY));
+    }
+}
+
+/// Delete the file and any temporary one, while the snapshot is off.
+fn delete(directory: &Path) {
+    let mut removed = false;
+    for name in [FILE, TEMPORARY] {
+        match std::fs::remove_file(directory.join(name)) {
+            Ok(()) => removed = true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(%error, file = name, "the cache snapshot could not be deleted")
+            }
+        }
+    }
+    if removed && let Err(error) = sync_directory(directory) {
+        tracing::warn!(%error, "the cache snapshot's directory could not be synced");
+    }
+}
+
+/// Load the file into the cache, after the first commit and beside live queries. A refusal is a
+/// cold start and a log line, and never stops the start. The file stays, and the next write
+/// replaces it.
+fn load(service: &pipeline::DnsService, cache: &cache::Cache, directory: &Path) {
+    let bytes = match read_within(&directory.join(FILE), cache.snapshot_limit()) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return,
+        Err(Unread::TooLarge) => {
+            counter!(cache_telemetry::SNAPSHOT_REFUSED, "reason" => "too_large").increment(1);
+            tracing::warn!(
+                limit = cache.snapshot_limit(),
+                "the cache snapshot is larger than this cache can hold, so the cache starts cold"
+            );
+            return;
+        }
+        Err(Unread::Io(error)) => {
+            tracing::warn!(%error, "the cache snapshot could not be read, so the cache starts cold");
+            return;
+        }
+    };
+    match service.restore_cache(&bytes, || true) {
+        Ok(restored) => {
+            let counted = [
+                ("restored", restored.restored.filed),
+                ("expired", restored.restored.expired),
+                ("denial_dropped", restored.denials_dropped),
+                ("not_admitted", restored.restored.not_admitted),
+                ("flushed", restored.restored.flushed),
+            ];
+            for (result, n) in counted {
+                counter!(cache_telemetry::RESTORED, "result" => result).increment(n as u64);
+            }
+            tracing::info!(
+                names = restored.restored.filed,
+                expired = restored.restored.expired,
+                "the cache started from its snapshot"
+            );
+        }
+        // An edit made while the server was stopped, which is ordinary. Info, not a warning.
+        Err(pipeline::RestoreProblem::OtherConfiguration) => {
+            counter!(cache_telemetry::SNAPSHOT_REFUSED, "reason" => "identity").increment(1);
+            tracing::info!(
+                "the cache snapshot was written under another configuration, so the cache starts cold"
+            );
+        }
+        Err(pipeline::RestoreProblem::ClockBehind) => {
+            counter!(cache_telemetry::SNAPSHOT_REFUSED, "reason" => "clock_behind").increment(1);
+            tracing::warn!(
+                "the clock reads earlier than the cache snapshot was written, so the cache starts cold"
+            );
+        }
+        Err(pipeline::RestoreProblem::Unreadable(problem)) => {
+            counter!(cache_telemetry::SNAPSHOT_REFUSED, "reason" => problem.label()).increment(1);
+            tracing::warn!(%problem, "the cache snapshot was refused, so the cache starts cold");
+        }
+    }
+}
+
+/// Why `read_within` read nothing.
+enum Unread {
+    TooLarge,
+    Io(std::io::Error),
+}
+
+/// The file's bytes, or `None` where there is no file. One open serves the size and the read, and
+/// the read stops one byte past `limit`. A file that grows, or a pipe put where the file was, then
+/// costs no more than a file of the limit.
+fn read_within(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, Unread> {
+    // A look at the entry itself first, so a link is refused, and a pipe is never opened, which
+    // would wait for a writer for ever.
+    match std::fs::symlink_metadata(path) {
+        Ok(entry) if entry.is_file() => {}
+        Ok(_) => return Err(Unread::Io(std::io::Error::other("it is not a plain file"))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(Unread::Io(error)),
+    }
+    let file = std::fs::File::open(path).map_err(Unread::Io)?;
+    let metadata = file.metadata().map_err(Unread::Io)?;
+    if !metadata.is_file() {
+        return Err(Unread::Io(std::io::Error::other("it is not a plain file")));
+    }
+    if metadata.len() > limit {
+        return Err(Unread::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(Unread::Io)?;
+    if bytes.len() as u64 > limit {
+        return Err(Unread::TooLarge);
+    }
+    Ok(Some(bytes))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn scratch(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ariadne-snapshot-{label}-{}-{}",
+            std::process::id(),
+            crate::unix_time()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// A write lands at mode 0600, through a temporary file that does not stay, and reads back.
+    #[test]
+    fn a_write_is_private_and_whole() {
+        let directory = scratch("write");
+        let service = pipeline::DnsService::new();
+        let bytes = write(&service, &directory, None)
+            .expect("a write")
+            .expect("store_names is on");
+        let path = directory.join(FILE);
+        assert_eq!(std::fs::metadata(&path).unwrap().len() as usize, bytes);
+        assert!(
+            !directory.join(TEMPORARY).exists(),
+            "the temporary file stayed"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{mode:o}");
+        }
+        assert!(cache::snapshot::decode(&std::fs::read(&path).unwrap()).is_ok());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// A write past its deadline stops before the rename, so the previous file stays.
+    #[test]
+    fn a_write_past_its_deadline_keeps_the_previous_file() {
+        let directory = scratch("deadline");
+        let service = pipeline::DnsService::new();
+        write(&service, &directory, None).expect("a first write");
+        let before = std::fs::read(directory.join(FILE)).unwrap();
+        let passed = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+        assert!(write(&service, &directory, Some(passed)).is_err());
+        assert_eq!(std::fs::read(directory.join(FILE)).unwrap(), before);
+        assert!(!directory.join(TEMPORARY).exists());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// A link left where the temporary file goes is removed, not followed, so the file it points at
+    /// keeps its bytes.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_temporary_file_is_not_followed() {
+        let directory = scratch("link");
+        std::fs::create_dir_all(&directory).unwrap();
+        let elsewhere = directory.join("elsewhere");
+        std::fs::write(&elsewhere, b"keep").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, directory.join(TEMPORARY)).unwrap();
+        write(&pipeline::DnsService::new(), &directory, None).expect("a write");
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), b"keep");
+        assert!(!directory.join(TEMPORARY).exists());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// A deletion removes the file and a temporary one a crash left, and a missing file is fine.
+    #[test]
+    fn a_deletion_removes_both_files() {
+        let directory = scratch("delete");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join(FILE), b"old").unwrap();
+        std::fs::write(directory.join(TEMPORARY), b"half").unwrap();
+        delete(&directory);
+        assert!(!directory.join(FILE).exists() && !directory.join(TEMPORARY).exists());
+        delete(&directory);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// The read takes a plain file within the limit, refuses one past it and anything that is not
+    /// a plain file, and reads no file as none.
+    #[test]
+    fn the_read_takes_a_plain_file_within_the_limit_alone() {
+        let directory = scratch("read");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(FILE);
+        assert!(matches!(read_within(&path, 4), Ok(None)));
+        std::fs::write(&path, b"four").unwrap();
+        assert_eq!(read_within(&path, 4).ok().flatten().unwrap(), b"four");
+        assert!(matches!(read_within(&path, 3), Err(Unread::TooLarge)));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(matches!(read_within(&path, 4), Err(Unread::Io(_))));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// A file past the size limit is refused before it is read, and the cache starts cold.
+    #[test]
+    fn a_file_past_the_limit_is_not_read() {
+        let directory = scratch("large");
+        std::fs::create_dir_all(&directory).unwrap();
+        let cache = cache::Cache::new(
+            cache::TtlLimits::default(),
+            cache::StaleLimits::OFF,
+            cache::Cache::DEFAULT_BYTES,
+        );
+        let limit = usize::try_from(cache.snapshot_limit()).unwrap();
+        let file = std::fs::File::create(directory.join(FILE)).unwrap();
+        file.set_len(limit as u64 + 1).unwrap();
+        load(&pipeline::DnsService::new(), &cache, &directory);
+        assert!(cache.is_empty());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+}

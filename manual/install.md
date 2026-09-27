@@ -272,6 +272,11 @@ server reads it before anything else runs, it holds nothing but those two paths,
 revision carries it. It cannot name the config root, because it lives in the config root.
 Only a flag moves that root, because a flag is read before the file is looked for.
 
+The server writes the answer cache to `STATE/cache/snapshot.bin` every 15 minutes and at a stop,
+so a restart starts warm. `cache_snapshot_minutes` in `node.toml` sets how often, and 0 turns it
+off. The file is at mode 0600, because it holds the names the house asked. You can delete it
+while the server is stopped. That costs one start with an empty cache and nothing else.
+
 The API socket is `RUNTIME/api.sock` at mode 0660, owned by the user and the group the
 server runs as. That user and that group reach it, and nobody else does. Reaching it also
 needs a runtime root the group can enter, which is how the server makes that directory. A
@@ -282,8 +287,9 @@ a port, and a network address is refused until the encrypted transports arrive.
 
 Set `RUST_LOG` to change what is logged. The default is `info`.
 
-`SIGTERM` and `SIGINT` both stop the server through the same path, which flushes the query
-log. A stop waits up to five seconds for the queries in flight, and then abandons them. A
+`SIGTERM` and `SIGINT` both stop the server through the same path, which writes the cache
+snapshot once more and flushes the query log. The snapshot write has three seconds of its own,
+and one that is not ready by then keeps the previous file. A stop waits up to five seconds for the queries in flight, and then abandons them. A
 stop that never finishes is worse than one that loses the last answer.
 
 ## Metrics

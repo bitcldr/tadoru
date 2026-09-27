@@ -70,6 +70,11 @@ adopted, and then adopts it.
 The query log is left out unless `--include-telemetry` asks for it. It is the one an
 operator sometimes wants and never needs.
 
+The cache snapshot, `cache/snapshot.bin`, is never in the archive. It is a copy of answers the
+server fetches again at no cost. A restore does not touch the file. The next start loads it only
+where the part of the configuration that decides an answer did not change after the write. So a
+restore that changed that part starts with an empty cache.
+
 ## The passphrase
 
 A passphrase encrypts the secrets. Give one, and the signing keys, the node key and the

@@ -861,8 +861,9 @@ impl Cache {
                     let arrived = entry
                         .expires_at
                         .checked_sub(Duration::from_secs(u64::from(entry.ttl.seconds())));
+                    // At the moment itself is out too, so no answer can sit on the boundary.
                     if let (Some(since), Some(arrived)) = (since, arrived)
-                        && arrived < since
+                        && arrived <= since
                     {
                         return None;
                     }
@@ -3521,6 +3522,50 @@ mod tests {
             "{} bytes against a limit of {}",
             bytes.len(),
             cache.snapshot_limit()
+        );
+    }
+
+    /// How long a write of a full cache of the default size takes, and the longest one shard's
+    /// read lock is held, for `docs/99-reference/benchmarks.md`. Ignored, because it fills 64
+    /// mebibytes: `cargo test --release -p cache --lib -- --ignored --nocapture measure`.
+    #[test]
+    #[ignore]
+    fn measure_a_full_snapshot() {
+        let cache = Cache::new(TtlLimits::default(), StaleLimits::OFF, Cache::DEFAULT_BYTES);
+        let now = Instant::now();
+        let mut n = 0;
+        while cache.accounted_bytes() < Cache::DEFAULT_BYTES * 9 / 10 && n < 2_000_000 {
+            miss_then_insert(&cache, addresses(&host(n), 300, 2), now);
+            n += 1;
+        }
+        let started = Instant::now();
+        let bytes = cache.write_snapshot(Generation::INITIAL, Vec::new(), None);
+        let whole = started.elapsed();
+        let mut longest = Duration::ZERO;
+        for shard in &cache.shards {
+            let held = Instant::now();
+            let lock = shard.read().unwrap();
+            let mut blocks = Vec::new();
+            lock.blocks(
+                Generation::INITIAL,
+                &mut blocks,
+                |_, entry| {
+                    entry.value.heap_size();
+                    None
+                },
+                0,
+            );
+            drop(lock);
+            longest = longest.max(held.elapsed());
+        }
+        println!(
+            "MEASURE names={} accounted={} file={} write={:?} shards={} longest_walk={:?}",
+            cache.len(),
+            cache.accounted_bytes(),
+            bytes.len(),
+            whole,
+            cache.shards.len(),
+            longest
         );
     }
 

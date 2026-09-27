@@ -6,6 +6,7 @@
 mod accounts;
 mod cli;
 mod listeners;
+mod snapshots;
 mod socket;
 
 use std::net::SocketAddr;
@@ -682,6 +683,17 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // shard and the query path must not pay for reporting.
     report_cache_size(runtime.handle(), Arc::clone(&cache));
 
+    // The cache snapshot, loaded after the first commit and beside live queries, and written on its
+    // own clock (`06-advanced-cache/03-persistent-cache.md`). A load that held the listeners back
+    // would put the size of the file on the time to the first answer.
+    let snapshots = snapshots::Snapshots::start(
+        runtime.handle(),
+        service.clone(),
+        Arc::clone(&cache),
+        Arc::clone(&live),
+        &roots.state.path,
+    );
+
     // From here on an edit to a config file becomes a command, so the promise
     // that these are text files you edit is one the server keeps while it runs
     // rather than only when it starts.
@@ -750,6 +762,10 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // The order here is what makes a stop clean, and it is the reverse of the order
     // things were started in.
     //
+    // The cache snapshot before all of it, while the listeners still answer, with its own deadline
+    // (`06-advanced-cache/03-persistent-cache.md`). A write that misses it keeps the previous file.
+    snapshots.stop(&runtime);
+    //
     // The runtime first, because it owns the tasks that are still writing: a query
     // being answered puts a row on the query log's queue, and the writer's drain
     // cannot be the last word while a producer is still running. Then the watcher,
@@ -758,6 +774,9 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // the listeners were still answering.
     runtime.shutdown_timeout(STOPPING);
     drop(watcher);
+    // Nothing writes the configuration now, so the revision in force is the last one. A revision
+    // that turned the snapshot off after its task ended still deletes the file.
+    snapshots::settle(&live, &roots.state.path);
     drop(telemetry);
     outcome
 }
