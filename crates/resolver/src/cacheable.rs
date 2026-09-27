@@ -55,6 +55,15 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
         return Cacheable::default();
     }
 
+    // A question for the RRSIG type is the same case in a smaller form. It asks for the signatures
+    // over every type at a name, and an upstream can answer with some of them. Each signature is
+    // kept inside the set it covers (`signed` below), so a set of the RRSIG type would be a second
+    // copy of them that can disagree with the first
+    // (`07-dnssec-validation/01-chain-of-trust.md`).
+    if question.qtype == RecordType::RRSIG {
+        return Cacheable::default();
+    }
+
     // A truncated reply is part of an answer. The client asks again over a
     // stream rather than returning one, so this is a guard rather than a case
     // that happens.
@@ -96,10 +105,11 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
         // answer carried (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
         // Nothing from such a reply is kept. Review found it.
         //
-        // DNSSEC is the exception, and it arrives in phase 07 with the types that
-        // carry it: a signature and a denial record sit beside a CNAME legally
-        // (RFC 4035). Until then no type here can, and a question about one of
-        // those types leaves this reply uncached rather than cached wrong.
+        // DNSSEC is the exception: a signature and a denial record sit beside a
+        // CNAME legally (RFC 4035). A signature travels inside the set it covers
+        // (`signed` below), and a question for its type ends above, so it is
+        // never a type beside the alias here. A question for the NSEC type at an
+        // alias still leaves this reply uncached rather than cached wrong.
         // `cache::NameEntry::insert` holds the same position for the same reason.
         if question.qtype != RecordType::CNAME && direct.is_some() && !aliases.is_empty() {
             return Cacheable::default();
@@ -117,6 +127,9 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
                     return Cacheable { sets, denial: None };
                 }
             }
+            let Some(set) = signed(reply, set) else {
+                return Cacheable { sets, denial: None };
+            };
             sets.push(set);
             return Cacheable { sets, denial: None };
         }
@@ -156,6 +169,9 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
         // One record is always a set, but this code path reads network input
         // and the crate does not panic on network input, whatever it knows.
         let Some(link) = RecordSet::new(vec![alias.clone().into_owned()]) else {
+            return Cacheable { sets, denial: None };
+        };
+        let Some(link) = signed(reply, link) else {
             return Cacheable { sets, denial: None };
         };
         sets.push(link);
@@ -277,6 +293,32 @@ fn collect(
     RecordSet::new(records)
 }
 
+/// The set with the RRSIG records over it from the answer section: at its owner, in its class, and
+/// covering its type (`07-dnssec-validation/01-chain-of-trust.md`).
+///
+/// A signature over a set nobody kept is left behind, as `collect` leaves a record behind. What a
+/// signature proves is not asked here. The validator asks that.
+///
+/// `None` where `RecordSet::with_signatures` refuses what this chose. The filter below is the rule
+/// that method holds, so a refusal is a bug here, and the set is not kept rather than kept with
+/// its signatures silently gone.
+fn signed(reply: &Message<'_>, set: RecordSet) -> Option<RecordSet> {
+    let signatures: Vec<Record<'static>> = reply
+        .answers
+        .iter()
+        .filter(|record| {
+            record.name == *set.name()
+                && record.class == set.class()
+                && matches!(&record.rdata, RData::Rrsig(rrsig) if rrsig.type_covered() == set.rtype())
+        })
+        .map(|record| record.clone().into_owned())
+        .collect();
+    if signatures.is_empty() {
+        return Some(set);
+    }
+    set.with_signatures(signatures)
+}
+
 /// Whether any alias at `name` points back at `name`.
 ///
 /// The class is not checked, because a loop in any class is a loop and this
@@ -334,6 +376,26 @@ mod tests {
         )
     }
 
+    /// An RRSIG over `covered` at `owner`, with `tag` to tell two apart.
+    fn signature(owner: &[u8], covered: RecordType, tag: u16) -> Record<'static> {
+        Record::new(
+            name(owner),
+            Class::IN,
+            Ttl::new(200).unwrap(),
+            RData::Rrsig(dns_proto::Rrsig::new(
+                covered,
+                dns_proto::Algorithm::ECDSAP256SHA256,
+                3,
+                300,
+                2,
+                1,
+                tag,
+                name(b"\x07example\x03com\x00"),
+                vec![0x5A; 64],
+            )),
+        )
+    }
+
     const WWW: &[u8] = b"\x03www\x07example\x03com\x00";
     const CDN: &[u8] = b"\x03cdn\x05other\x03com\x00";
     const BANK: &[u8] = b"\x04bank\x07example\x03com\x00";
@@ -363,6 +425,57 @@ mod tests {
         assert_eq!(*kept.sets[0].name(), name(WWW));
         assert_eq!(kept.sets[1].rtype(), RecordType::A);
         assert_eq!(*kept.sets[1].name(), name(CDN));
+    }
+
+    /// Each set of a chain keeps the signatures over it and nothing else: the CNAME its RRSIG over
+    /// CNAME, the address its RRSIG over A. A signature over a type nobody kept, and one at a name
+    /// the chain never reached, are left behind.
+    #[test]
+    fn each_set_keeps_the_signatures_over_it() {
+        let question = question(WWW, RecordType::A);
+        let reply = reply(
+            &question,
+            vec![
+                alias(WWW, CDN),
+                signature(WWW, RecordType::CNAME, 1),
+                address(CDN, 1),
+                signature(CDN, RecordType::A, 2),
+                signature(CDN, RecordType::MX, 3),
+                signature(BANK, RecordType::A, 4),
+            ],
+        );
+
+        let kept = cacheable(&reply, &question);
+        assert_eq!(kept.sets.len(), 2);
+        let tags = |set: &RecordSet| -> Vec<u16> {
+            set.signatures()
+                .iter()
+                .map(dns_proto::Rrsig::key_tag)
+                .collect()
+        };
+        assert_eq!(tags(&kept.sets[0]), [1], "the alias");
+        assert_eq!(tags(&kept.sets[1]), [2], "the address");
+        assert_eq!(
+            kept.sets[1].ttl().seconds(),
+            200,
+            "the signature TTL is the smaller"
+        );
+    }
+
+    /// A question for the RRSIG type keeps nothing. Its answer can hold the signatures over some
+    /// types at the name and not others, and each set already holds its own.
+    #[test]
+    fn a_question_for_signatures_keeps_nothing() {
+        let question = question(WWW, RecordType::RRSIG);
+        let reply = reply(
+            &question,
+            vec![
+                signature(WWW, RecordType::A, 1),
+                signature(WWW, RecordType::AAAA, 2),
+            ],
+        );
+        let kept = cacheable(&reply, &question);
+        assert!(kept.sets.is_empty() && kept.denial.is_none(), "{kept:?}");
     }
 
     /// The poisoning attempt: an answer to one question that also offers a
