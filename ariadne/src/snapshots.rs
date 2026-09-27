@@ -32,6 +32,28 @@ enum Job {
         deadline: Instant,
         done: oneshot::Sender<()>,
     },
+    /// Delete the file after a flush, and say whether it is gone (`06-advanced-cache/04-cache-api.md`).
+    /// A job like the others, so a write that started before the flush cannot rename its file over
+    /// the deletion: the deletion runs after it.
+    Delete { done: oneshot::Sender<bool> },
+}
+
+/// What a flush uses to have the file deleted, and to learn that it is.
+#[derive(Debug, Clone)]
+pub(crate) struct Deleter {
+    jobs: mpsc::UnboundedSender<Job>,
+}
+
+impl Deleter {
+    /// Delete the file, after any write in progress, and answer whether it is gone. `false` where
+    /// the task ended or the deletion failed, so nothing confirms the file is gone.
+    pub(crate) async fn delete(&self) -> bool {
+        let (done, deleted) = oneshot::channel();
+        if self.jobs.send(Job::Delete { done }).is_err() {
+            return false;
+        }
+        deleted.await.unwrap_or(false)
+    }
 }
 
 /// The handle the binary keeps, to stop the task with a final write.
@@ -53,10 +75,17 @@ impl Snapshots {
         let directory = state_root.join(DIRECTORY);
         // Before the task starts, so a process killed at once still leaves no file behind.
         if interval(&live).is_none() {
-            delete(&directory);
+            let _ = delete(&directory);
         }
         runtime.spawn(run(service, cache, live, directory, receiver));
         Self { jobs }
+    }
+
+    /// The handle a flush deletes the file through.
+    pub(crate) fn deleter(&self) -> Deleter {
+        Deleter {
+            jobs: self.jobs.clone(),
+        }
     }
 
     /// Write once more, and wait at most `SNAPSHOT_STOPPING` for it. A write that is not ready to
@@ -148,10 +177,17 @@ async fn run(
                     }
                     // A revision that turned the snapshot off while the write ran leaves no file.
                     if interval(&live).is_none() || service.names_turned_off() != turned_off {
-                        delete(&directory);
+                        let _ = delete(&directory);
                     }
                     let _ = done.send(());
                     return;
+                }
+                Some(Job::Delete { done }) => {
+                    let directory = directory.clone();
+                    let gone = tokio::task::spawn_blocking(move || delete(&directory))
+                        .await
+                        .unwrap_or(false);
+                    let _ = done.send(gone);
                 }
                 None => return,
             },
@@ -266,25 +302,33 @@ fn sync_directory(directory: &Path) -> std::io::Result<()> {
 /// the revision in force turned the snapshot off after the task ended.
 pub(crate) fn settle(live: &config::Live, state_root: &Path) {
     if interval(live).is_none() {
-        delete(&state_root.join(DIRECTORY));
+        let _ = delete(&state_root.join(DIRECTORY));
     }
 }
 
-/// Delete the file and any temporary one, while the snapshot is off.
-fn delete(directory: &Path) {
-    let mut removed = false;
+/// Delete the file and any temporary one, and answer whether both are gone: removed now, or never
+/// there. The directory is synced each time it exists, whether or not this call removed anything.
+/// A retry after a sync that failed then finds no file, and its answer is still one a crash cannot
+/// undo. Found by review.
+fn delete(directory: &Path) -> bool {
+    let mut gone = true;
     for name in [FILE, TEMPORARY] {
         match std::fs::remove_file(directory.join(name)) {
-            Ok(()) => removed = true,
+            Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                tracing::warn!(%error, file = name, "the cache snapshot could not be deleted")
+                gone = false;
+                tracing::warn!(%error, file = name, "the cache snapshot could not be deleted");
             }
         }
     }
-    if removed && let Err(error) = sync_directory(directory) {
+    if directory.is_dir()
+        && let Err(error) = sync_directory(directory)
+    {
+        gone = false;
         tracing::warn!(%error, "the cache snapshot's directory could not be synced");
     }
+    gone
 }
 
 /// Load the file into the cache, after the first commit and beside live queries. A refusal is a
@@ -457,9 +501,9 @@ mod tests {
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join(FILE), b"old").unwrap();
         std::fs::write(directory.join(TEMPORARY), b"half").unwrap();
-        delete(&directory);
+        assert!(delete(&directory));
         assert!(!directory.join(FILE).exists() && !directory.join(TEMPORARY).exists());
-        delete(&directory);
+        assert!(delete(&directory), "a missing file is gone");
         let _ = std::fs::remove_dir_all(&directory);
     }
 

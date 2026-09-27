@@ -684,8 +684,46 @@ feature working. The usual cause is that every upstream stopped answering. A cli
 limit and a server at its cap get old answers too. A client gets the old answer after `stale_max_wait_ms` at most, and at once for
 the `stale_reset_ttl` after a failed attempt.
 
-If the old address is wrong, put `stale_ttl = 0` in `server.toml` to stop all old answers. The counter `dns_cache_stale_served_total` counts old answers by reason: `refused` is a limit or
+If one old address is wrong, flush that name, as "A name that answers its old address" below
+says. A flush during an outage also takes away the old answers clients live on. Those names then
+get SERVFAIL until an upstream answers. To stop all old answers, put `stale_ttl = 0` in
+`server.toml`. The counter `dns_cache_stale_served_total` counts old answers by reason: `refused` is a limit or
 the cap, and `waited`, `failed` and `held` are an upstream that did not answer.
+
+## A name that answers its old address
+
+A site changed its address, or a domain moved to a new DNS provider, and this server still answers
+with what it had. The cache keeps an answer for its time to live, and serve-stale keeps it longer.
+In the recursive mode the server also keeps the old name servers of the zone, and it asks them
+again. Flush the name. A flush also removes the zone cut above the name, so the next query learns
+the new name servers:
+
+```bash
+curl -s -X POST --unix-socket ./data/run/api.sock \
+  -H 'content-type: application/json' -d '{"name": "example.com", "below": true}' \
+  http://localhost/api/cache/flush
+```
+
+On the machine itself, as the user the server runs as, the command needs no token. `below`
+flushes every name under `example.com` too. Leave it out to flush the one name. A flush does not
+follow an alias: where `www.example.com` is a CNAME to a name at a content network, flush that
+target as well. `GET /api/cache?name=www.example.com` shows the alias and its target.
+
+## SERVFAIL that stays after the upstream is back
+
+The server remembers a failure for up to five minutes, so that clients who ask again do not each
+start a query upstream. After an outage ends, a name can answer SERVFAIL until its failure
+expires. Flush the name, as above, and the next query goes upstream. A flush costs one query, so
+it does not bring back the flood the rule stops.
+
+A flush answers 500 where the memory is flushed and the snapshot on disk is not:
+
+```
+WARN the cache snapshot on disk could still hold what a flush removed
+```
+
+The next start can then load the removed entries again. Flush again, or delete
+`cache/snapshot.bin` under the state root while the server is stopped.
 
 ## Old answers stop after a change of upstreams
 
