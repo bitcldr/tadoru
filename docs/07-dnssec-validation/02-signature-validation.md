@@ -980,7 +980,7 @@ measured choices. The blocking pool is the safe choice until there is a measurem
       `01-chain-of-trust.md`, and the NSEC type from `03-denial-of-existence.md`). RRSIG, DNSKEY
       and DS landed with the task above, because the writer matches every variant. NSEC and NSEC3
       wait on their types.
-- [ ] The fuzz target `canonical_write` in `crates/dns-proto/fuzz`, with seeds from each typed
+- [x] The fuzz target `canonical_write` in `crates/dns-proto/fuzz`, with seeds from each typed
       variant and each legacy type. It holds three properties. It never panics. The canonical form
       of a parsed canonical form is the same bytes. Two payloads that differ only in the case of a
       listed name write the same bytes.
