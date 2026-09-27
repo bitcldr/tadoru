@@ -200,6 +200,33 @@ impl<'a> Dnskey<'a> {
         &self.public_key
     }
 
+    /// The key tag of RFC 4034 appendix B: the number an RRSIG and a DS name the key by.
+    ///
+    /// A checksum of the whole payload, the flags, protocol and algorithm fields included. So the
+    /// same key with the Revoke flag set has another tag, which is what RFC 5011 section 2.1 needs.
+    /// The tag is a hint rather than a name. Two keys can share one, and a hostile zone can publish
+    /// many keys with one tag on purpose, so a caller tries every key with the tag it wants.
+    ///
+    /// Not correct for algorithm 1, RSA/MD5, which has a rule of its own in appendix B.1. This
+    /// server does not support that algorithm, so no check reads its tag.
+    pub fn key_tag(&self) -> u16 {
+        let mut sum: u32 = 0;
+        let fixed = [
+            self.flags.0.to_be_bytes()[0],
+            self.flags.0.to_be_bytes()[1],
+            self.protocol,
+            self.algorithm.0,
+        ];
+        for (at, byte) in fixed.iter().chain(self.public_key.iter()).enumerate() {
+            sum += match at % 2 {
+                0 => u32::from(*byte) << 8,
+                _ => u32::from(*byte),
+            };
+        }
+        sum += (sum >> 16) & 0xFFFF;
+        (sum & 0xFFFF) as u16
+    }
+
     /// Take ownership, so the record can outlive the packet it was read from.
     pub fn into_owned(self) -> Dnskey<'static> {
         Dnskey {
@@ -539,6 +566,100 @@ mod tests {
             }
         }
         out
+    }
+
+    fn key(flags: u16, algorithm: u8, base64_key: &str) -> Dnskey<'static> {
+        Dnskey::new(
+            DnskeyFlags::new(flags),
+            Dnskey::PROTOCOL,
+            Algorithm::new(algorithm),
+            base64(base64_key),
+        )
+    }
+
+    /// The root keys, as a root server answered on 2026-09-27, with the tags `dig` printed for
+    /// them. KSK-2017 is 20326 and KSK-2024 is 38696.
+    #[test]
+    fn the_root_keys_have_their_published_tags() {
+        let keys = [
+            (
+                257,
+                "AwEAAaz/tAm8yTn4Mfeh5eyI96WSVexTBAvkMgJzkKTOiW1vkIbzxeF3 +/4RgWOq7HrxRixHlFlExOLAJr5emLvN7SWXgnLh4+B5xQlNVz8Og8kv ArMtNROxVQuCaSnIDdD5LKyWbRd2n9WGe2R8PzgCmr3EgVLrjyBxWezF 0jLHwVN8efS3rCj/EWgvIWgb9tarpVUDK/b58Da+sqqls3eNbuv7pr+e oZG+SrDK6nWeL3c6H5Apxz7LjVc1uTIdsIXxuOLYA4/ilBmSVIzuDWfd RUfhHdY6+cn8HFRm+2hM8AnXGXws9555KrUB5qihylGa8subX2Nn6UwN R1AkUTV74bU=",
+                20326,
+            ),
+            (
+                257,
+                "AwEAAa96jeuknZlaeSrvyAJj6ZHv28hhOKkx3rLGXVaC6rXTsDc449/c idltpkyGwCJNnOAlFNKF2jBosZBU5eeHspaQWOmOElZsjICMQMC3aeHb GiShvZsx4wMYSjH8e7Vrhbu6irwCzVBApESjbUdpWWmEnhathWu1jo+s iFUiRAAxm9qyJNg/wOZqqzL/dL/q8PkcRU5oUKEpUge71M3ej2/7CPqp dVwuMoTvoB+ZOT4YeGyxMvHmbrxlFzGOHOijtzN+u1TQNatX2XBuzZNQ 1K+s2CXkPIZo7s6JgZyvaBevYtxPvYLw4z9mR7K2vaF18UYH9Z9GNUUe ayffKC73PYc=",
+                38696,
+            ),
+            (
+                256,
+                "AwEAAcorNxNc9t0ue1ZenPjVMRujlQ2YLBJ0pR/4XMjHby9vr03cRxFS KnWpxeg5PL384D9VeqdS1bjrGyTsHtoagzI3NiXFd8sjHMOnZxu5pp/+ UBIg7tasYgVMMdUiM1Yu/c+t30d1Qw/v6NYLNnOnywTu6HuUh7Y1sZRq /GZcrxLENXHQoyKpOrOr8R3+qd6wK69IKB80ZBZtkX9rdEqKJk+yYXjE ZzZ0zkAFthmNgCreAoU9PVlU66dyOsaLjf3wKUlUm9SNOKs+tK6LuSmR bK6+1T/tPaRaMBSEuv2G6vXfnJ1uyMbGvtpRn/YDcvTjrp6DzE6XyF44 QdwJ3oKx4ek=",
+                8763,
+            ),
+        ];
+        for (flags, text, tag) in keys {
+            assert_eq!(key(flags, 8, text).key_tag(), tag);
+        }
+    }
+
+    /// KSK-2010, the root key that KSK-2017 replaced.
+    #[test]
+    fn the_retired_root_key_has_its_tag() {
+        let ksk_2010 = "AwEAAagAIKlVZrpC6Ia7gEzahOR+9W29euxhJhVVLOyQbSEW0O8gcCjFFVQUTf6v58fLjwBd0YI0EzrAcQqBGCzh/RStIoO8g0NfnfL2MTJRkxoXbfDaUeVPQuYEhg37NZWAJQ9VnMVDxP/VHL496M/QZxkjf5/Efucp2gaDX6RS6CXpoY68LsvPVjR0ZSwzz1apAzvN9dlzEheX7ICJBBtuA6G3LQpzW5hOA2hzCTMjJPJ8LbqF6dsV6DoBQzgul0sGIcGOYl7OyQdXfZ57relSQageu+ipAdTTJ25AsRTAoub8ONGcLmqrAmRLKBP1dfwhYB4N7knNnulqQxA+Uk1ihz0=";
+        assert_eq!(key(257, 8, ksk_2010).key_tag(), 19036);
+    }
+
+    /// The examples of RFC 5702 section 6 and RFC 6605 section 6, with the tags they print.
+    #[test]
+    fn the_rfc_example_keys_have_their_tags() {
+        let rsa_sha256 = "AwEAAcFcGsaxxdgiuuGmCkVImy4h99CqT7jwY3pexPGcnUFtR2Fh36BponcwtkZ4cAgtvd4Qs8PkxUdp6p/DlUmObdk=";
+        assert_eq!(
+            key(256, 8, rsa_sha256).key_tag(),
+            9033,
+            "RFC 5702 section 6.1"
+        );
+        let rsa_sha512 = "AwEAAdHoNTOW+et86KuJOWRDp1pndvwb6Y83nSVXXyLA3DLroROUkN6X0O6pnWnjJQujX/AyhqFDxj13tOnD9u/1kTg7cV6rklMrZDtJCQ5PCl/D7QNPsgVsMu1J2Q8gpMpztNFLpPBz1bWXjDtaR7ZQBlZ3PFY12ZTSncorffcGmhOL";
+        assert_eq!(
+            key(256, 10, rsa_sha512).key_tag(),
+            3740,
+            "RFC 5702 section 6.2"
+        );
+        let p256 = "GojIhhXUN/u4v54ZQqGSnyhWJwaubCvTmeexv7bR6edbkrSqQpF64cYbcB7wNcP+e+MAnLr+Wi9xMWyQLc8NAA==";
+        assert_eq!(key(257, 13, p256).key_tag(), 55648, "RFC 6605 section 6.1");
+        let p384 = "xKYaNhWdGOfJ+nPrL8/arkwf2EY3MDJ+SErKivBVSum1w/egsXvSADtNJhyem5RCOpgQ6K8X1DRSEkrbYQ+OB+v8/uX45NBwY8rp65F6Glur8I/mlVNgF6W/qTI37m40";
+        assert_eq!(key(257, 14, p384).key_tag(), 10771, "RFC 6605 section 6.2");
+    }
+
+    /// The Revoke flag is part of the payload, so a revoked key has another tag (RFC 5011 section
+    /// 2.1). The tag of KSK-2017 revoked is 20326 plus the flag bit, 128.
+    #[test]
+    fn a_revoked_key_has_another_tag() {
+        let ksk = key(
+            257,
+            8,
+            "AwEAAaz/tAm8yTn4Mfeh5eyI96WSVexTBAvkMgJzkKTOiW1vkIbzxeF3+/4RgWOq7HrxRixHlFlExOLAJr5emLvN7SWXgnLh4+B5xQlNVz8Og8kvArMtNROxVQuCaSnIDdD5LKyWbRd2n9WGe2R8PzgCmr3EgVLrjyBxWezF0jLHwVN8efS3rCj/EWgvIWgb9tarpVUDK/b58Da+sqqls3eNbuv7pr+eoZG+SrDK6nWeL3c6H5Apxz7LjVc1uTIdsIXxuOLYA4/ilBmSVIzuDWfdRUfhHdY6+cn8HFRm+2hM8AnXGXws9555KrUB5qihylGa8subX2Nn6UwNR1AkUTV74bU=",
+        );
+        let revoked = Dnskey::new(
+            DnskeyFlags::new(257 | wire::REVOKE),
+            3,
+            Algorithm::RSASHA256,
+            ksk.public_key().to_vec(),
+        );
+        assert_eq!(revoked.key_tag(), 20326 + 128);
+    }
+
+    /// The carry is added back once, and a sum that the carry takes past 16 bits keeps its low 16.
+    /// Here the words add to 0x1FFFF, the carry makes 0x20000, and the tag is 0.
+    #[test]
+    fn the_carry_folds_once() {
+        let edge = Dnskey::new(
+            DnskeyFlags::new(0xFFFF),
+            3,
+            Algorithm::RSASHA256,
+            vec![0xFC, 0xF8],
+        );
+        assert_eq!(edge.key_tag(), 0);
     }
 
     fn parse(rtype: RecordType, payload: &[u8]) -> Result<RData<'_>, ProtoError> {

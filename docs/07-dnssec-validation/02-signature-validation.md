@@ -999,7 +999,7 @@ measured choices. The blocking pool is the safe choice until there is a measurem
       undefined distance.
 - [x] `Algorithm` and `DigestType` constants and their `Display` (needs the types from
       `01-chain-of-trust.md`). They landed with the typed records of that file.
-- [ ] `Dnskey::key_tag` by RFC 4034 appendix B, tested on the published root keys, 20326 and 19036,
+- [x] `Dnskey::key_tag` by RFC 4034 appendix B, tested on the published root keys, 20326 and 19036,
       and on the keys of RFC 5702 section 6 and RFC 6605 section 6 (needs the typed DNSKEY).
 - [ ] `crypto.rs`: `PublicKey::read` and `PublicKey::verify` for RSA, ECDSA and Ed25519, and
       `digest` for SHA-1, SHA-256 and SHA-384. The only file that names ring, and a test that greps
