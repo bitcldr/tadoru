@@ -10,7 +10,7 @@ use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
-use ariadne_core::{Generation, IpNet, RecordSet};
+use ariadne_core::{Generation, IpNet, Prefetch, RecordSet};
 use dns_proto::{Class, Name, RecordType, Ttl};
 
 /// The most networks one name holds. A content network tailors a name to a handful of regions,
@@ -55,6 +55,11 @@ struct Tailored {
     arrived: Instant,
     /// The shortest time to live among the sets, past which the whole answer is gone.
     expires: Instant,
+    /// That shortest time to live, which the prefetch rule reads as the stored one.
+    stored_ttl: Ttl,
+    /// Whether a prefetch was started for this answer, which allows one per life
+    /// (`06-advanced-cache/02-prefetch.md`). A plain `bool`, because the store is behind one mutex.
+    claimed: bool,
     bytes: usize,
 }
 
@@ -72,6 +77,9 @@ pub struct Asker {
 pub struct Found {
     pub records: Vec<dns_proto::Record<'static>>,
     pub scope: u8,
+    /// Whether this read claimed the one prefetch of the answer's life, so the caller refreshes the
+    /// question (`06-advanced-cache/02-prefetch.md`). Only a read given a rule claims.
+    pub claimed: bool,
 }
 
 #[derive(Debug, Default)]
@@ -127,6 +135,8 @@ impl Scoped {
             sets,
             arrived: now,
             expires: now + std::time::Duration::from_secs(u64::from(shortest)),
+            stored_ttl: Ttl::new(shortest).unwrap_or(Ttl::ZERO),
+            claimed: false,
             bytes,
         };
         let networks = held.entries.entry(key.clone()).or_default();
@@ -159,6 +169,10 @@ impl Scoped {
     ///
     /// The longest prefix that holds the client wins. An entry stored for an exact source answers
     /// only a client that asked with that source length. An answer past its time to live is gone.
+    ///
+    /// Where `prefetch` is given and the answer is due, the read claims the one prefetch of its life,
+    /// under the store's lock, and [`Found::claimed`] says so (`06-advanced-cache/02-prefetch.md`).
+    #[allow(clippy::too_many_arguments)]
     pub fn get(
         &self,
         name: &Name<'_>,
@@ -166,6 +180,7 @@ impl Scoped {
         qclass: Class,
         generation: Generation,
         asker: Asker,
+        prefetch: Option<Prefetch>,
         now: Instant,
     ) -> Option<Found> {
         let key = Key {
@@ -175,12 +190,12 @@ impl Scoped {
             generation,
             v6: asker.address.is_ipv6(),
         };
-        let held = lock(&self.held);
-        let networks = held.entries.get(&key)?;
+        let mut held = lock(&self.held);
+        let networks = held.entries.get_mut(&key)?;
         // A client whose option names a network is inside a stored one only where its whole
         // network is: a claimed /16 is not inside a stored /24, although its first address is.
         // Found by review.
-        let found = networks.iter().find(|held| {
+        let found = networks.iter_mut().find(|held| {
             held.expires > now
                 && held.stored.contains(asker.address)
                 && match held.matches {
@@ -190,6 +205,12 @@ impl Scoped {
                     Match::ExactSource(source) => asker.source == Some(source),
                 }
         })?;
+        let claimed = prefetch.is_some_and(|rule| {
+            rule.due(
+                found.stored_ttl,
+                found.expires.saturating_duration_since(now),
+            )
+        }) && !std::mem::replace(&mut found.claimed, true);
         let spent = u32::try_from(now.saturating_duration_since(found.arrived).as_secs())
             .unwrap_or(u32::MAX);
         let records = found
@@ -203,6 +224,7 @@ impl Scoped {
         Some(Found {
             records,
             scope: found.stored.prefix(),
+            claimed,
         })
     }
 
@@ -337,8 +359,38 @@ mod tests {
             Class::IN,
             Generation::INITIAL,
             asker,
+            None,
             now,
         )
+    }
+
+    /// A due read claims the one prefetch of the answer's life, and only once. A read passed no
+    /// rule never claims (`06-advanced-cache/02-prefetch.md`).
+    #[test]
+    fn a_due_read_claims_once() {
+        let store = Scoped::default();
+        let now = Instant::now();
+        put(&store, "93.184.216.0/24", Match::Inside, [1, 1, 1, 1], now);
+        let rule = Prefetch::new(10, Ttl::new(10).unwrap());
+        let read = |at, rule| {
+            store
+                .get(
+                    &name("www.example.com"),
+                    RecordType::A,
+                    Class::IN,
+                    Generation::INITIAL,
+                    ask("93.184.216.34", None),
+                    rule,
+                    at,
+                )
+                .unwrap()
+                .claimed
+        };
+        assert!(!read(now, rule), "not due yet");
+        let due = now + std::time::Duration::from_secs(280);
+        assert!(!read(due, None), "no rule, no claim");
+        assert!(read(due, rule));
+        assert!(!read(due, rule), "one claim per life");
     }
 
     #[test]
@@ -409,6 +461,7 @@ mod tests {
             Class::IN,
             Generation::new(9),
             ask("93.184.216.34", None),
+            None,
             now,
         );
         assert!(moved.is_none());
