@@ -10697,6 +10697,23 @@ mod tests {
         assert_ne!(service.cache_generation(), moved, "another number of bits");
     }
 
+    /// None of the serve-stale settings moves the cache generation, because none of them changes
+    /// what a stored answer is (`06-advanced-cache/01-serve-stale.md`).
+    #[tokio::test]
+    async fn the_stale_settings_do_not_move_the_cache_generation() {
+        let service = DnsService::new().built_with(zoned_settings());
+        let before = service.cache_generation();
+        service.reload(
+            2,
+            Settings {
+                stale_wait: Duration::ZERO,
+                stale_reset_ttl: Ttl::new(300).unwrap(),
+                ..settings_of(&service)
+            },
+        );
+        assert_eq!(service.cache_generation(), before);
+    }
+
     /// A change to `ecs_exclude` moves the cache generation, and the same list in another order
     /// does not. Found by review.
     #[tokio::test]
@@ -15861,6 +15878,48 @@ mod tests {
                 )
                 .await;
             assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
+        }
+
+        /// The longest wait with a short resolution deadline: the refresh ends at its own deadline
+        /// and fails, so the stale answer goes out before the query's own deadline, which is the
+        /// resolution deadline plus the allowance of `ariadne/src/main.rs`. The design leans on
+        /// that allowance, and this holds it. Found by review.
+        #[tokio::test]
+        async fn the_longest_wait_ends_at_the_resolution_deadline() {
+            let (upstream, mode, _) = switchable([192, 0, 2, 7]).await;
+            let resolution = Resolution::new(
+                resolver::UpstreamClient::new().with_timeout(Duration::from_millis(100)),
+                resolver::RetryPolicy {
+                    deadline: Duration::from_millis(100),
+                    ..resolver::RetryPolicy::default()
+                },
+            );
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding {
+                    resolution,
+                    ..Forwarding::to(vec![upstream])
+                },
+                // The resolution deadline plus 500 milliseconds, as the server builds it.
+                deadline: Duration::from_millis(600),
+                stale_wait: Duration::from_millis(1_800),
+                ..settings()
+            });
+            let on = cache::StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap()).unwrap();
+            service
+                .cache
+                .reload(TtlLimits::default(), on, Cache::DEFAULT_BYTES);
+            assert_eq!(ask(&service).await.rcode(), Rcode::NOERROR);
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            mode.store(SILENT, Ordering::SeqCst);
+
+            let started = Instant::now();
+            let reply = ask(&service).await;
+            assert_eq!(address_in(&reply), Some(([192, 0, 2, 7].into(), 30)));
+            assert!(
+                started.elapsed() < Duration::from_millis(600),
+                "{:?}",
+                started.elapsed()
+            );
         }
 
         /// With serve-stale off, an outage is SERVFAIL, as it was.
