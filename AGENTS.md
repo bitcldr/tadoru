@@ -198,7 +198,7 @@ publisher changed something, so it does not run on a push.
 
 Fuzzing needs nightly and runs from the crate that owns the target:
 `crates/dns-proto/` for the wire format, `crates/pipeline/` for the request
-pipeline, and likewise for `blocklist`, `zone` and `resolver`. Each has its own
+pipeline, and likewise for `blocklist`, `cache`, `zone` and `resolver`. Each has its own
 `fuzz/` cargo workspace.
 
 ```bash
@@ -218,13 +218,14 @@ parses.
 
 Targets in `dns-proto`: `name_parse`, `rdata_parse`, `header_parse`,
 `record_parse`, `message_parse`, `write_within`, `client_subnet_parse`. In `pipeline`: `pipeline`. In
-`blocklist`: `read_line` and `artifact_decode`. In `zone`: `zone_read`. In
-`resolver`: `step_read`. See
+`blocklist`: `read_line` and `artifact_decode`. In `cache`: `snapshot_decode`. In `zone`:
+`zone_read`. In `resolver`: `step_read`. See
 `docs/01-wire-format-and-transports/08-fuzzing.md`.
 
 `artifact_decode` reads a binary format, so its seeds are written by the encoder
 rather than by hand: `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p blocklist seeds`.
-The seeds of `step_read` come the same way, from `cargo test -p resolver seeds`.
+The seeds of `step_read` come the same way, from `cargo test -p resolver seeds`, and
+those of `snapshot_decode` from `cargo test -p cache seeds`.
 Refresh them in the same commit as a change to the format.
 
 ## Commit messages

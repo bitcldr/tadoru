@@ -1,0 +1,31 @@
+[package]
+name = "cache-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# Its own workspace root: the fuzz crate needs nightly and a different profile
+# from the rest of the tree, so it stays out of the main workspace.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+# The target seals half its inputs with a correct checksum, or nothing would get past the first
+# check and the fuzzer would never reach a count.
+blake3 = "1"
+
+[dependencies.cache]
+path = ".."
+
+[dependencies.dns-proto]
+path = "../../dns-proto"
+
+[[bin]]
+name = "snapshot_decode"
+path = "fuzz_targets/snapshot_decode.rs"
+test = false
+doc = false
+bench = false
