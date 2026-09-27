@@ -118,8 +118,9 @@ impl PublicKey {
         }
     }
 
-    /// The only length a signature of this key can have.
-    fn signature_len(&self) -> usize {
+    /// The only length a signature of this key can have. A caller tests it before it reserves a
+    /// crypto call, so a signature of the wrong length costs nothing.
+    pub(crate) fn signature_len(&self) -> usize {
         match self {
             Self::Rsa { modulus, .. } => modulus.len(),
             Self::EcdsaP256(_) => 64,
@@ -201,6 +202,53 @@ pub(crate) fn digest(digest_type: DigestType, data: &[u8]) -> Option<Digest> {
         _ => return None,
     };
     Some(Digest(hash::digest(algorithm, data)))
+}
+
+/// A signer for the tests of the other files, which must not name ring themselves.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+pub(crate) mod testing {
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    /// An Ed25519 key made for one test.
+    pub(crate) struct Signer(Ed25519KeyPair);
+
+    impl Signer {
+        pub(crate) fn new() -> Self {
+            let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+            Self(Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap())
+        }
+
+        /// The public key as a DNSKEY record holds it.
+        pub(crate) fn public_key(&self) -> Vec<u8> {
+            self.0.public_key().as_ref().to_vec()
+        }
+
+        pub(crate) fn sign(&self, data: &[u8]) -> Vec<u8> {
+            self.0.sign(data).as_ref().to_vec()
+        }
+    }
+    /// Base64 back to bytes, for the keys and signatures the RFC examples print that way.
+    pub(crate) fn base64(text: &str) -> Vec<u8> {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let digits: Vec<u32> = text
+            .bytes()
+            .filter(|byte| !byte.is_ascii_whitespace() && *byte != b'=')
+            .map(|byte| ALPHABET.iter().position(|a| *a == byte).unwrap() as u32)
+            .collect();
+        let mut out = Vec::new();
+        for chunk in digits.chunks(4) {
+            let word = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |word, (at, digit)| word | digit << (18 - 6 * at));
+            for at in 0..chunk.len() - 1 {
+                out.push((word >> (16 - 8 * at)) as u8);
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]

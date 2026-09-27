@@ -1,0 +1,1097 @@
+//! One check of one record set: its signatures against the keys of its zone, and the bounds on the
+//! crypto work that check can spend.
+//!
+//! No IO, no lock, and no clock: the time comes in as an argument. So every rule is a unit test with
+//! hand-written records. See `docs/07-dnssec-validation/02-signature-validation.md`.
+
+use ariadne_core::RecordSet;
+use dns_proto::{Algorithm, Name, ProtoError, Rrsig, Ttl};
+
+use crate::keys::ZoneKeys;
+use crate::serial_time::{SerialTime, Window};
+
+/// The bounds on the crypto work of one resolution (ADR-048).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CryptoLimits {
+    /// Crypto calls for one set. An algorithm rollover during a key rollover gives four valid
+    /// signatures, and eight is twice that.
+    pub per_set: u32,
+    /// Crypto calls for one resolution: twice the query bound of 64, because one reply can carry two
+    /// signed sets.
+    pub calls: u32,
+    /// Failed crypto calls for one resolution. A failed call is pure waste, and KeyTrap is failures.
+    pub failures: u32,
+    /// SHA-1 calls of NSEC3 hashing for one resolution. `03-denial-of-existence.md` sets the number.
+    pub hashes: u32,
+}
+
+impl Default for CryptoLimits {
+    fn default() -> Self {
+        Self {
+            per_set: 8,
+            calls: 128,
+            failures: 16,
+            hashes: 2400,
+        }
+    }
+}
+
+/// The bound a check reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    PerSet,
+    Calls,
+    Failures,
+    Hashes,
+}
+
+/// What one resolution spent on crypto calls. Shared by every set the resolution validates, the way
+/// `Walk` is shared by every nested lookup.
+///
+/// A call is reserved before it is made, so a bound is never passed by one. Once `calls`,
+/// `failures` or `hashes` is reached, the resolution stops its checks, and every later set is spent
+/// at no cost. `per_set` ends one set alone.
+#[derive(Debug)]
+pub struct CryptoBudget {
+    limits: CryptoLimits,
+    calls: u32,
+    failures: u32,
+    hashes: u32,
+    stopped: Option<Limit>,
+}
+
+impl CryptoBudget {
+    pub fn new(limits: CryptoLimits) -> Self {
+        Self {
+            limits,
+            calls: 0,
+            failures: 0,
+            hashes: 0,
+            stopped: None,
+        }
+    }
+
+    /// Reserve `count` SHA-1 calls for NSEC3 hashing. One hash of a name costs its iterations plus
+    /// one. `Err` where the reservation passes `hashes`, and then nothing is charged and the
+    /// resolution stops its checks. A hash never charges `calls`.
+    pub fn hash(&mut self, count: u32) -> Result<(), Limit> {
+        if let Some(limit) = self.stopped {
+            return Err(limit);
+        }
+        match self.hashes.checked_add(count) {
+            Some(total) if total <= self.limits.hashes => {
+                self.hashes = total;
+                if total == self.limits.hashes {
+                    self.stopped = Some(Limit::Hashes);
+                }
+                Ok(())
+            }
+            _ => Err(*self.stopped.insert(Limit::Hashes)),
+        }
+    }
+
+    /// Reserve one crypto call for a set that has made `made` already.
+    fn reserve(&mut self, made: u32) -> Result<(), Limit> {
+        if let Some(limit) = self.stopped {
+            return Err(limit);
+        }
+        if made >= self.limits.per_set {
+            return Err(Limit::PerSet);
+        }
+        self.calls += 1;
+        // The bound latches the moment it is reached, so a later set that would spend no call is
+        // spent too, rather than judged.
+        if self.calls >= self.limits.calls {
+            self.stopped = Some(Limit::Calls);
+        }
+        Ok(())
+    }
+
+    /// Record that a reserved call failed.
+    fn failed(&mut self) {
+        self.failures += 1;
+        if self.failures >= self.limits.failures {
+            self.stopped = Some(Limit::Failures);
+        }
+    }
+
+    /// The bound that stopped the resolution's checks, if one did.
+    pub fn stopped(&self) -> Option<Limit> {
+        self.stopped
+    }
+}
+
+impl Default for CryptoBudget {
+    fn default() -> Self {
+        Self::new(CryptoLimits::default())
+    }
+}
+
+/// A set whose signature verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verified {
+    /// The TTL the set and its signatures can be kept for (RFC 4035 section 5.3.3): the smallest of
+    /// the set's TTL, which holds the TTL of its signatures, the original TTL, and the seconds from
+    /// now to the expiration.
+    pub ttl: Ttl,
+    /// The expiration of the signature that verified, so a stale answer is never served as secure
+    /// past it (`06-advanced-cache/01-serve-stale.md`).
+    pub expiration: SerialTime,
+    /// Whether a wildcard made this set, which `03-denial-of-existence.md` proves.
+    pub expansion: Expansion,
+    pub key_tag: u16,
+    pub algorithm: Algorithm,
+}
+
+/// Whether the owner of a set is the name that was signed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expansion {
+    /// The owner name is the name that was signed.
+    None,
+    /// The set was made from `*.` under this name: the rightmost labels of the owner, as many as the
+    /// label count.
+    Wildcard { closest_encloser: Name<'static> },
+}
+
+/// Why no signature verified a set: the reason of the signature that got furthest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unverified {
+    /// No RRSIG covers the type of the set.
+    NoSignature,
+    /// The shape of the RRSIG or of the set is wrong, or a payload does not have a canonical form.
+    Malformed,
+    /// No RRSIG names a usable key of this zone.
+    NoKey,
+    NotYetValid,
+    Expired,
+    /// A signature reached the crypto call and failed.
+    Invalid,
+    /// A bound was reached before any signature verified.
+    Spent(Limit),
+}
+
+impl Unverified {
+    /// How far down the steps a signature got. A later step says more about the set.
+    fn reach(self) -> u8 {
+        match self {
+            Self::NoSignature => 0,
+            Self::Malformed => 1,
+            Self::NoKey => 2,
+            Self::NotYetValid | Self::Expired => 3,
+            Self::Invalid => 4,
+            Self::Spent(_) => 5,
+        }
+    }
+
+    /// The reason of the two that got further. Of two at one step, the first stays.
+    fn further(self, other: Self) -> Self {
+        match other.reach() > self.reach() {
+            true => other,
+            false => self,
+        }
+    }
+}
+
+impl ZoneKeys {
+    /// Whether a signature over `set` by a key of this zone verifies at `now`.
+    ///
+    /// The signatures are the ones `set` holds, which `RecordSet::with_signatures` held to the owner,
+    /// the class and the type of the set. Each goes through five steps, the cheap ones first, and
+    /// only the last spends a crypto call. The first signature that verifies ends the check (RFC 6840
+    /// section 5.4).
+    ///
+    /// 1. The type covered is the type of the set. Another type is skipped with no trace.
+    /// 2. The signer's name is the owner or above it, and the label count is not greater than the
+    ///    owner's, with a leading `*` not counted. Otherwise `Malformed`.
+    /// 3. The signer's name is this zone, and a usable key that is not revoked has the tag and the
+    ///    algorithm. Otherwise `NoKey`: a signature by a key the zone does not have is passed over
+    ///    (RFC 6840 section 5.12).
+    /// 4. The inception is at or before `now`, and `now` is at or before the expiration.
+    /// 5. The signed data, and one crypto call per key with the tag and the algorithm, until one
+    ///    answers true.
+    pub fn verify(
+        &self,
+        set: &RecordSet,
+        now: SerialTime,
+        budget: &mut CryptoBudget,
+    ) -> Result<Verified, Unverified> {
+        let keys = &self.0;
+        if let Some(limit) = budget.stopped() {
+            return Err(Unverified::Spent(limit));
+        }
+        if set.class() != keys.class() {
+            return Err(Unverified::NoKey);
+        }
+        let owner_labels = labels_without_wildcard(set.name());
+        let mut payloads: Option<Payloads> = None;
+        let mut data = Vec::new();
+        let mut made = 0;
+        let mut outcome = Unverified::NoSignature;
+        for rrsig in set.signatures() {
+            if rrsig.type_covered() != set.rtype() {
+                continue;
+            }
+            // The label count is at most the owner's, and at least the signer's: the name that was
+            // signed, a wildcard or not, is inside the signer's zone. Without the second test, a zone
+            // can sign a wildcard above itself, such as `*.com` from `example.com`.
+            let labels = usize::from(rrsig.labels());
+            if !set.name().is_subdomain_of(rrsig.signer_name())
+                || labels > owner_labels
+                || labels < rrsig.signer_name().label_count()
+            {
+                outcome = outcome.further(Unverified::Malformed);
+                continue;
+            }
+            let usable = keys.usable(rrsig.key_tag(), rrsig.algorithm());
+            if rrsig.signer_name() != keys.zone() || usable.is_empty() {
+                outcome = outcome.further(Unverified::NoKey);
+                continue;
+            }
+            let expiration = SerialTime::new(rrsig.signature_expiration());
+            let inception = SerialTime::new(rrsig.signature_inception());
+            let left = match now.window(inception, expiration) {
+                Window::Open { left } => left,
+                Window::NotYet => {
+                    outcome = outcome.further(Unverified::NotYetValid);
+                    continue;
+                }
+                Window::Ended => {
+                    outcome = outcome.further(Unverified::Expired);
+                    continue;
+                }
+            };
+
+            // The canonical payloads wait for the first signature that gets this far, so a set
+            // whose signatures all fail the cheap steps costs no canonical form.
+            if payloads.is_none() {
+                match Payloads::of(set) {
+                    Ok(built) => payloads = Some(built),
+                    Err(_) => return Err(Unverified::Malformed),
+                }
+            }
+            let Some(built) = &payloads else {
+                return Err(Unverified::Malformed);
+            };
+            data.clear();
+            signed_data(rrsig, set, built, &mut data);
+
+            for at in usable {
+                let Ok(public) = &keys.key(at).public else {
+                    continue;
+                };
+                // A signature of the wrong length fails before a reservation, so short signatures
+                // cannot spend the set's calls before a good one.
+                if public.signature_len() != rrsig.signature().len() {
+                    outcome = outcome.further(Unverified::Invalid);
+                    continue;
+                }
+                if let Err(limit) = budget.reserve(made) {
+                    return Err(Unverified::Spent(limit));
+                }
+                made += 1;
+                if public.verify(&data, rrsig.signature()) {
+                    return Ok(verified(set, rrsig, expiration, left));
+                }
+                budget.failed();
+                outcome = outcome.further(Unverified::Invalid);
+            }
+        }
+        Err(outcome)
+    }
+}
+
+/// The outcome of a signature that verified.
+fn verified(set: &RecordSet, rrsig: &Rrsig<'_>, expiration: SerialTime, left: u32) -> Verified {
+    // An original TTL with its high bit set is zero (RFC 2181 section 8). The raw value stays in the
+    // signed data, where the signer put it.
+    let original = match Ttl::new(rrsig.original_ttl()) {
+        Some(original) => original.seconds(),
+        None => 0,
+    };
+    let seconds = set.ttl().seconds().min(original).min(left).min(Ttl::MAX);
+    let expansion = match usize::from(rrsig.labels()) < labels_without_wildcard(set.name()) {
+        true => Expansion::Wildcard {
+            closest_encloser: rightmost(set.name(), rrsig.labels()),
+        },
+        false => Expansion::None,
+    };
+    Verified {
+        ttl: Ttl::new(seconds).unwrap_or(Ttl::ZERO),
+        expiration,
+        expansion,
+        key_tag: rrsig.key_tag(),
+        algorithm: rrsig.algorithm(),
+    }
+}
+
+/// The label count of a name, with a leading `*` label not counted (RFC 4034 section 3.1.3).
+fn labels_without_wildcard(name: &Name<'_>) -> usize {
+    let count = name.label_count();
+    match name.labels().next() {
+        Some(b"*") => count - 1,
+        _ => count,
+    }
+}
+
+/// The name of the rightmost `count` labels of `name`.
+fn rightmost(name: &Name<'_>, count: u8) -> Name<'static> {
+    let mut at = name.clone().into_owned();
+    while at.label_count() > usize::from(count) {
+        match at.parent() {
+            Some(parent) => at = parent.into_owned(),
+            None => break,
+        }
+    }
+    at
+}
+
+/// The payloads of one set in canonical form, sorted as byte strings, with exact duplicates dropped
+/// (RFC 4034 section 6.3). Built once per set, however many signatures reach the crypto call.
+#[derive(Debug)]
+struct Payloads(Vec<Vec<u8>>);
+
+impl Payloads {
+    fn of(set: &RecordSet) -> Result<Self, ProtoError> {
+        let mut payloads = set
+            .rdata()
+            .iter()
+            .map(|rdata| {
+                let mut payload = Vec::new();
+                rdata.write_canonical(&mut payload)?;
+                // Names written in full can make a payload longer than the 65535 bytes a length
+                // field holds. Such a payload has no signed form.
+                match payload.len() > usize::from(u16::MAX) {
+                    true => Err(ProtoError::RdataTooLong { len: payload.len() }),
+                    false => Ok(payload),
+                }
+            })
+            .collect::<Result<Vec<Vec<u8>>, ProtoError>>()?;
+        payloads.sort();
+        payloads.dedup();
+        Ok(Self(payloads))
+    }
+}
+
+/// The signed data of one signature over one set (RFC 4035 section 5.3.2, RFC 4034 section
+/// 3.1.8.1): the RRSIG fields without the signature, then each payload with the owner, the type, the
+/// class, the original TTL of this RRSIG and the length.
+///
+/// The owner is in canonical form. Where the label count is smaller than the owner's, the owner is
+/// `*.` and the rightmost labels, as many as the label count. That is the name the signer signed
+/// before a wildcard made this owner.
+fn signed_data(rrsig: &Rrsig<'_>, set: &RecordSet, payloads: &Payloads, out: &mut Vec<u8>) {
+    rrsig.write_signed_fields(out);
+    let mut owner = Vec::new();
+    if usize::from(rrsig.labels()) < labels_without_wildcard(set.name()) {
+        owner.extend_from_slice(b"\x01*");
+        rightmost(set.name(), rrsig.labels()).write_canonical(&mut owner);
+    } else {
+        set.name().write_canonical(&mut owner);
+    }
+    let fixed = [
+        set.rtype().value().to_be_bytes(),
+        set.class().value().to_be_bytes(),
+    ];
+    for payload in &payloads.0 {
+        out.extend_from_slice(&owner);
+        out.extend_from_slice(&fixed[0]);
+        out.extend_from_slice(&fixed[1]);
+        out.extend_from_slice(&rrsig.original_ttl().to_be_bytes());
+        // `Payloads::of` refused a payload past 65535 bytes.
+        let length = u16::try_from(payload.len()).unwrap_or(u16::MAX);
+        out.extend_from_slice(&length.to_be_bytes());
+        out.extend_from_slice(payload);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::crypto::testing::Signer;
+    use crate::keys::Support;
+    use dns_proto::{Class, Dnskey, DnskeyFlags, RData, Record, RecordType};
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap()
+    }
+
+    fn ttl(seconds: u32) -> Ttl {
+        Ttl::new(seconds).unwrap()
+    }
+
+    fn addresses(owner: &str, last: &[u8], seconds: u32) -> RecordSet {
+        let records = last
+            .iter()
+            .map(|last| {
+                Record::new(
+                    name(owner),
+                    Class::IN,
+                    ttl(seconds),
+                    RData::A([192, 0, 2, *last].into()),
+                )
+            })
+            .collect();
+        RecordSet::new(records).unwrap()
+    }
+
+    /// The signed data of a set of two addresses, given in the wrong order, against the bytes RFC
+    /// 4034 section 3.1.8.1 lays out, written by hand.
+    #[test]
+    fn the_signed_data_of_two_records() {
+        let set = addresses("Example.COM", &[2, 1], 300);
+        let rrsig = Rrsig::new(
+            RecordType::A,
+            Algorithm::ED25519,
+            2,
+            3600,
+            100,
+            50,
+            0x1234,
+            name("Example.COM"),
+            vec![0xEE; 4],
+        );
+        let payloads = Payloads::of(&set).unwrap();
+        let mut data = Vec::new();
+        signed_data(&rrsig, &set, &payloads, &mut data);
+        let expected: &[u8] = b"\
+            \x00\x01\x0f\x02\x00\x00\x0e\x10\x00\x00\x00\x64\x00\x00\x00\x32\x12\x34\
+            \x07example\x03com\x00\
+            \x07example\x03com\x00\x00\x01\x00\x01\x00\x00\x0e\x10\x00\x04\xc0\x00\x02\x01\
+            \x07example\x03com\x00\x00\x01\x00\x01\x00\x00\x0e\x10\x00\x04\xc0\x00\x02\x02";
+        assert_eq!(data, expected);
+    }
+
+    /// A label count smaller than the owner's signs `*.` and the rightmost labels.
+    #[test]
+    fn a_wildcard_owner_signs_the_star() {
+        let set = addresses("a.b.example.com", &[1], 300);
+        let rrsig = Rrsig::new(
+            RecordType::A,
+            Algorithm::ED25519,
+            2,
+            3600,
+            100,
+            50,
+            1,
+            name("example.com"),
+            vec![],
+        );
+        let mut data = Vec::new();
+        signed_data(&rrsig, &set, &Payloads::of(&set).unwrap(), &mut data);
+        let mut fields = Vec::new();
+        rrsig.write_signed_fields(&mut fields);
+        assert!(data[fields.len()..].starts_with(b"\x01*\x07example\x03com\x00\x00\x01"));
+    }
+
+    /// A literal `*` owner is not a wildcard expansion: the label count leaves the `*` out.
+    #[test]
+    fn a_literal_star_owner_is_not_an_expansion() {
+        assert_eq!(labels_without_wildcard(&name("*.example.com")), 2);
+        assert_eq!(labels_without_wildcard(&name("a.example.com")), 3);
+        assert_eq!(rightmost(&name("a.b.example.com"), 2), name("example.com"));
+    }
+
+    const NOW: u32 = 1_000_000;
+
+    /// A zone with one Ed25519 key, and a signer for it.
+    struct Zone {
+        signer: Signer,
+        keys: ZoneKeys,
+        tag: u16,
+    }
+
+    fn zone(apex: &str, flags: u16) -> Zone {
+        let signer = Signer::new();
+        let key = Dnskey::new(
+            DnskeyFlags::new(flags),
+            3,
+            Algorithm::ED25519,
+            signer.public_key(),
+        );
+        let tag = key.key_tag();
+        let set = RecordSet::new(vec![Record::new(
+            name(apex),
+            Class::IN,
+            ttl(3600),
+            RData::Dnskey(key),
+        )])
+        .unwrap();
+        Zone {
+            signer,
+            keys: ZoneKeys::from_secure(&set, Support::default()).unwrap(),
+            tag,
+        }
+    }
+
+    struct Sig {
+        labels: u8,
+        inception: u32,
+        expiration: u32,
+        signer_name: &'static str,
+        tag: Option<u16>,
+        broken: bool,
+        short: bool,
+        original_ttl: u32,
+    }
+
+    impl Default for Sig {
+        fn default() -> Self {
+            Self {
+                labels: 3,
+                inception: NOW - 100,
+                expiration: NOW + 500,
+                signer_name: "example.com",
+                tag: None,
+                broken: false,
+                short: false,
+                original_ttl: 3600,
+            }
+        }
+    }
+
+    /// `set` with a signature by the zone's key, made as `sig` says.
+    fn signed(zone: &Zone, set: &RecordSet, sig: Sig) -> Record<'static> {
+        let tag = sig.tag.unwrap_or(zone.tag);
+        let rrsig = |signature| {
+            Rrsig::new(
+                set.rtype(),
+                Algorithm::ED25519,
+                sig.labels,
+                sig.original_ttl,
+                sig.expiration,
+                sig.inception,
+                tag,
+                name(sig.signer_name),
+                signature,
+            )
+        };
+        let mut data = Vec::new();
+        signed_data(&rrsig(vec![]), set, &Payloads::of(set).unwrap(), &mut data);
+        let mut signature = zone.signer.sign(&data);
+        if sig.broken {
+            signature[0] ^= 1;
+        }
+        if sig.short {
+            signature.pop();
+        }
+        Record::new(
+            set.name().clone(),
+            set.class(),
+            set.ttl(),
+            RData::Rrsig(rrsig(signature)),
+        )
+    }
+
+    fn check(zone: &Zone, set: RecordSet, sigs: Vec<Sig>) -> Result<Verified, Unverified> {
+        let records = sigs
+            .into_iter()
+            .map(|sig| signed(zone, &set, sig))
+            .collect();
+        let set = set.with_signatures(records).unwrap();
+        zone.keys
+            .verify(&set, SerialTime::new(NOW), &mut CryptoBudget::default())
+    }
+
+    #[test]
+    fn a_signed_set_verifies_with_the_ttl_rfc_4035_allows() {
+        let zone = zone("example.com", 257);
+        let verified = check(
+            &zone,
+            addresses("www.example.com", &[1], 7200),
+            vec![Sig::default()],
+        )
+        .unwrap();
+        assert_eq!(
+            verified.ttl.seconds(),
+            500,
+            "the time left, under the TTL and the original TTL"
+        );
+        assert_eq!(verified.expiration, SerialTime::new(NOW + 500));
+        assert_eq!(verified.expansion, Expansion::None);
+        assert_eq!(verified.key_tag, zone.tag);
+
+        let short = check(
+            &zone,
+            addresses("www.example.com", &[1], 60),
+            vec![Sig::default()],
+        )
+        .unwrap();
+        assert_eq!(short.ttl.seconds(), 60, "the set's own TTL");
+    }
+
+    #[test]
+    fn a_wildcard_expansion_is_named() {
+        let zone = zone("example.com", 257);
+        let set = addresses("a.b.example.com", &[1], 300);
+        let verified = check(
+            &zone,
+            set,
+            vec![Sig {
+                labels: 2,
+                ..Sig::default()
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            verified.expansion,
+            Expansion::Wildcard {
+                closest_encloser: name("example.com")
+            }
+        );
+    }
+
+    /// Each step's reason, alone.
+    #[test]
+    fn each_step_names_its_reason() {
+        let zone = zone("example.com", 257);
+        let www = || addresses("www.example.com", &[1], 300);
+        let cases: Vec<(Vec<Sig>, Unverified)> = vec![
+            (vec![], Unverified::NoSignature),
+            (
+                vec![Sig {
+                    labels: 4,
+                    ..Sig::default()
+                }],
+                Unverified::Malformed,
+            ),
+            (
+                vec![Sig {
+                    signer_name: "other.com",
+                    ..Sig::default()
+                }],
+                Unverified::Malformed,
+            ),
+            (
+                vec![Sig {
+                    signer_name: "www.example.com",
+                    ..Sig::default()
+                }],
+                Unverified::NoKey,
+            ),
+            (
+                vec![Sig {
+                    tag: Some(zone.tag.wrapping_add(1)),
+                    ..Sig::default()
+                }],
+                Unverified::NoKey,
+            ),
+            (
+                vec![Sig {
+                    inception: NOW + 1,
+                    ..Sig::default()
+                }],
+                Unverified::NotYetValid,
+            ),
+            (
+                vec![Sig {
+                    expiration: NOW - 1,
+                    ..Sig::default()
+                }],
+                Unverified::Expired,
+            ),
+            (
+                vec![Sig {
+                    broken: true,
+                    ..Sig::default()
+                }],
+                Unverified::Invalid,
+            ),
+        ];
+        for (sigs, reason) in cases {
+            assert_eq!(check(&zone, www(), sigs).unwrap_err(), reason, "{reason:?}");
+        }
+    }
+
+    /// The reason of the signature that got furthest, whatever the order, and one good signature
+    /// among bad ones is enough (RFC 6840 section 5.4).
+    #[test]
+    fn the_furthest_reason_wins_and_one_good_signature_is_enough() {
+        let zone = zone("example.com", 257);
+        let www = || addresses("www.example.com", &[1], 300);
+        let mixed = vec![
+            Sig {
+                expiration: NOW - 1,
+                ..Sig::default()
+            },
+            Sig {
+                tag: Some(zone.tag.wrapping_add(1)),
+                ..Sig::default()
+            },
+        ];
+        assert_eq!(check(&zone, www(), mixed).unwrap_err(), Unverified::Expired);
+        let rescued = vec![
+            Sig {
+                broken: true,
+                ..Sig::default()
+            },
+            Sig {
+                expiration: NOW - 1,
+                ..Sig::default()
+            },
+            Sig::default(),
+        ];
+        assert!(check(&zone, www(), rescued).is_ok());
+    }
+
+    /// A revoked key verifies nothing here, although its own signature is good.
+    #[test]
+    fn a_revoked_key_verifies_nothing() {
+        let zone = zone("example.com", 257 | 0x80);
+        let www = addresses("www.example.com", &[1], 300);
+        assert_eq!(
+            check(&zone, www, vec![Sig::default()]).unwrap_err(),
+            Unverified::NoKey
+        );
+    }
+
+    /// Nine bad signatures by one key: eight calls, then the set is spent. The resolution goes on.
+    #[test]
+    fn a_set_spends_eight_calls_at_most() {
+        let zone = zone("example.com", 257);
+        let www = addresses("www.example.com", &[1], 300);
+        // Ed25519 signs the same bytes the same way, and a set drops a repeated signature, so each
+        // one starts at another second.
+        let records = (0..9)
+            .map(|n| {
+                signed(
+                    &zone,
+                    &www,
+                    Sig {
+                        broken: true,
+                        inception: NOW - 100 - n,
+                        ..Sig::default()
+                    },
+                )
+            })
+            .collect();
+        let set = www.with_signatures(records).unwrap();
+        let mut budget = CryptoBudget::default();
+        let now = SerialTime::new(NOW);
+        assert_eq!(
+            zone.keys.verify(&set, now, &mut budget).unwrap_err(),
+            Unverified::Spent(Limit::PerSet)
+        );
+        assert_eq!(budget.calls, 8);
+        assert_eq!(budget.stopped(), None, "per_set ends one set alone");
+    }
+
+    /// Once a resolution reaches `calls` or `failures`, every later set is spent at no cost.
+    #[test]
+    fn a_spent_resolution_checks_nothing_more() {
+        let zone = zone("example.com", 257);
+        let good = || {
+            let www = addresses("www.example.com", &[1], 300);
+            let record = signed(&zone, &www, Sig::default());
+            www.with_signatures(vec![record]).unwrap()
+        };
+        let now = SerialTime::new(NOW);
+        let mut budget = CryptoBudget::new(CryptoLimits {
+            calls: 2,
+            ..CryptoLimits::default()
+        });
+        assert!(zone.keys.verify(&good(), now, &mut budget).is_ok());
+        assert!(zone.keys.verify(&good(), now, &mut budget).is_ok());
+        assert_eq!(
+            zone.keys.verify(&good(), now, &mut budget).unwrap_err(),
+            Unverified::Spent(Limit::Calls)
+        );
+        assert_eq!(
+            zone.keys.verify(&good(), now, &mut budget).unwrap_err(),
+            Unverified::Spent(Limit::Calls)
+        );
+        assert_eq!(budget.calls, 2);
+
+        let mut failing = CryptoBudget::new(CryptoLimits {
+            failures: 1,
+            ..CryptoLimits::default()
+        });
+        let www = addresses("www.example.com", &[1], 300);
+        let bad = signed(
+            &zone,
+            &www,
+            Sig {
+                broken: true,
+                ..Sig::default()
+            },
+        );
+        let bad = www.with_signatures(vec![bad]).unwrap();
+        assert_eq!(
+            zone.keys.verify(&bad, now, &mut failing).unwrap_err(),
+            Unverified::Invalid
+        );
+        assert_eq!(
+            zone.keys.verify(&good(), now, &mut failing).unwrap_err(),
+            Unverified::Spent(Limit::Failures)
+        );
+    }
+
+    /// A skipped signature costs no crypto call.
+    #[test]
+    fn a_skipped_signature_costs_nothing() {
+        let zone = zone("example.com", 257);
+        let www = addresses("www.example.com", &[1], 300);
+        let records = (0..100)
+            .map(|n| {
+                signed(
+                    &zone,
+                    &www,
+                    Sig {
+                        tag: Some(zone.tag.wrapping_add(1 + n)),
+                        ..Sig::default()
+                    },
+                )
+            })
+            .collect();
+        let set = www.with_signatures(records).unwrap();
+        let mut budget = CryptoBudget::default();
+        assert_eq!(
+            zone.keys
+                .verify(&set, SerialTime::new(NOW), &mut budget)
+                .unwrap_err(),
+            Unverified::NoKey
+        );
+        assert_eq!(budget.calls, 0);
+    }
+
+    /// A hash never charges `calls`, and a hash past the bound charges nothing and stops the checks.
+    #[test]
+    fn a_hash_charges_only_hashes() {
+        let mut budget = CryptoBudget::new(CryptoLimits {
+            hashes: 10,
+            ..CryptoLimits::default()
+        });
+        assert_eq!(budget.hash(6), Ok(()));
+        assert_eq!(budget.calls, 0);
+        assert_eq!(budget.hash(5), Err(Limit::Hashes));
+        assert_eq!(budget.hashes, 6, "nothing is charged past the bound");
+        assert_eq!(budget.stopped(), Some(Limit::Hashes));
+        assert_eq!(budget.hash(1), Err(Limit::Hashes));
+    }
+
+    /// A signature of the wrong length spends no call. Nine short ones before a good one still leave
+    /// the good one its call, and it verifies.
+    #[test]
+    fn a_short_signature_spends_nothing() {
+        let zone = zone("example.com", 257);
+        let www = addresses("www.example.com", &[1], 300);
+        let mut records: Vec<Record<'static>> = (0..9)
+            .map(|n| {
+                signed(
+                    &zone,
+                    &www,
+                    Sig {
+                        short: true,
+                        inception: NOW - 100 - n,
+                        ..Sig::default()
+                    },
+                )
+            })
+            .collect();
+        records.push(signed(&zone, &www, Sig::default()));
+        let set = www.with_signatures(records).unwrap();
+        let mut budget = CryptoBudget::default();
+        assert!(
+            zone.keys
+                .verify(&set, SerialTime::new(NOW), &mut budget)
+                .is_ok()
+        );
+        assert_eq!(budget.calls, 1);
+    }
+
+    /// The label count is at least the signer's. `example.com` cannot sign a wildcard at `*.com`.
+    #[test]
+    fn a_wildcard_above_the_signer_is_malformed() {
+        let zone = zone("example.com", 257);
+        let set = addresses("www.example.com", &[1], 300);
+        assert_eq!(
+            check(
+                &zone,
+                set,
+                vec![Sig {
+                    labels: 1,
+                    ..Sig::default()
+                }]
+            )
+            .unwrap_err(),
+            Unverified::Malformed
+        );
+    }
+
+    /// Keys of one class verify no set of another.
+    #[test]
+    fn a_set_of_another_class_has_no_key() {
+        let zone = zone("example.com", 257);
+        let chaos = RecordSet::new(vec![Record::new(
+            name("www.example.com"),
+            Class::CH,
+            ttl(300),
+            RData::A([192, 0, 2, 1].into()),
+        )])
+        .unwrap();
+        assert_eq!(
+            check(&zone, chaos, vec![Sig::default()]).unwrap_err(),
+            Unverified::NoKey
+        );
+    }
+
+    /// An original TTL with its high bit set counts as zero (RFC 2181 section 8), so the set lives no
+    /// time. The signature still verifies over the raw value.
+    #[test]
+    fn an_original_ttl_past_the_bound_is_zero() {
+        let zone = zone("example.com", 257);
+        let set = addresses("www.example.com", &[1], 300);
+        let verified = check(
+            &zone,
+            set,
+            vec![Sig {
+                original_ttl: 0x8000_012C,
+                ..Sig::default()
+            }],
+        )
+        .unwrap();
+        assert_eq!(verified.ttl.seconds(), 0);
+    }
+
+    /// The failure that reaches the bound latches it, so a later set that would spend no call is
+    /// spent too.
+    #[test]
+    fn the_bound_latches_when_it_is_reached() {
+        let zone = zone("example.com", 257);
+        let www = addresses("www.example.com", &[1], 300);
+        let bad = signed(
+            &zone,
+            &www,
+            Sig {
+                broken: true,
+                ..Sig::default()
+            },
+        );
+        let bad = www.clone().with_signatures(vec![bad]).unwrap();
+        let unknown = signed(
+            &zone,
+            &www,
+            Sig {
+                tag: Some(zone.tag.wrapping_add(1)),
+                ..Sig::default()
+            },
+        );
+        let unknown = www.with_signatures(vec![unknown]).unwrap();
+        let now = SerialTime::new(NOW);
+        let mut budget = CryptoBudget::new(CryptoLimits {
+            failures: 1,
+            ..CryptoLimits::default()
+        });
+        assert_eq!(
+            zone.keys.verify(&bad, now, &mut budget).unwrap_err(),
+            Unverified::Invalid
+        );
+        assert_eq!(
+            zone.keys.verify(&unknown, now, &mut budget).unwrap_err(),
+            Unverified::Spent(Limit::Failures)
+        );
+
+        let mut hashing = CryptoBudget::new(CryptoLimits {
+            hashes: 4,
+            ..CryptoLimits::default()
+        });
+        assert_eq!(hashing.hash(4), Ok(()));
+        assert_eq!(
+            hashing.stopped(),
+            Some(Limit::Hashes),
+            "the bound reached exactly"
+        );
+    }
+
+    /// Unusable keys that share the tag and the algorithm of a good one sort after it, so a
+    /// signature finds the good key with a search, however many unusable twins it has.
+    #[test]
+    fn usable_keys_sort_first_within_a_tag() {
+        let good = Dnskey::new(DnskeyFlags::new(257), 3, Algorithm::ED25519, vec![7; 32]);
+        let tag = good.key_tag();
+        let twins: Vec<Dnskey<'static>> = (0u32..)
+            .map(|n| {
+                let mut key = vec![7; 32];
+                key[..4].copy_from_slice(&n.to_be_bytes());
+                Dnskey::new(DnskeyFlags::new(257), 2, Algorithm::ED25519, key)
+            })
+            .filter(|twin| twin.key_tag() == tag)
+            .take(3)
+            .collect();
+        let mut records: Vec<Record<'static>> = twins
+            .into_iter()
+            .map(|twin| {
+                Record::new(
+                    name("example.com"),
+                    Class::IN,
+                    ttl(3600),
+                    RData::Dnskey(twin),
+                )
+            })
+            .collect();
+        records.push(Record::new(
+            name("example.com"),
+            Class::IN,
+            ttl(3600),
+            RData::Dnskey(good),
+        ));
+        let keys =
+            crate::keys::CandidateKeys::new(&RecordSet::new(records).unwrap(), Support::default())
+                .unwrap();
+        assert_eq!(keys.named(tag, Algorithm::ED25519).len(), 4);
+        let usable = keys.usable(tag, Algorithm::ED25519);
+        assert_eq!(usable.len(), 1);
+        assert!(keys.key(usable.start).usable());
+    }
+
+    /// The P-256 example of RFC 6605 section 6.1, through the whole check at a time inside its
+    /// window: 2010-08-20.
+    #[test]
+    fn the_rfc_6605_example_verifies_end_to_end() {
+        let key = Dnskey::new(
+            DnskeyFlags::new(257),
+            3,
+            Algorithm::ECDSAP256SHA256,
+            crate::crypto::testing::base64(
+                "GojIhhXUN/u4v54ZQqGSnyhWJwaubCvTmeexv7bR6edbkrSqQpF64cYbcB7wNcP+e+MAnLr+Wi9xMWyQLc8NAA==",
+            ),
+        );
+        let keys = RecordSet::new(vec![Record::new(
+            name("example.net"),
+            Class::IN,
+            ttl(3600),
+            RData::Dnskey(key),
+        )])
+        .unwrap();
+        let keys = ZoneKeys::from_secure(&keys, Support::default()).unwrap();
+        let rrsig = Rrsig::new(
+            RecordType::A,
+            Algorithm::ECDSAP256SHA256,
+            3,
+            3600,
+            1_284_026_679,
+            1_281_607_479,
+            55648,
+            name("example.net"),
+            crate::crypto::testing::base64(
+                "qx6wLYqmh+l9oCKTN6qIc+bw6ya+KJ8oMz0YP107epXAyGmt+3SNruPFKG7tZoLBLlUzGGus7ZwmwWep666VCw==",
+            ),
+        );
+        let set = addresses("www.example.net", &[1], 3600)
+            .with_signatures(vec![Record::new(
+                name("www.example.net"),
+                Class::IN,
+                ttl(3600),
+                RData::Rrsig(rrsig),
+            )])
+            .unwrap();
+        let now = SerialTime::new(1_282_262_400);
+        assert!(keys.verify(&set, now, &mut CryptoBudget::default()).is_ok());
+        let later = SerialTime::new(1_300_000_000);
+        assert_eq!(
+            keys.verify(&set, later, &mut CryptoBudget::default())
+                .unwrap_err(),
+            Unverified::Expired
+        );
+    }
+}

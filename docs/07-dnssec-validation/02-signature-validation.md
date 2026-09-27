@@ -465,7 +465,6 @@ impl CandidateKeys {
         &self,
         anchor: &Dnskey<'_>,
         set: &RecordSet,
-        signatures: &RecordSet,
         now: SerialTime,
         budget: &mut CryptoBudget,
     ) -> bool;
@@ -663,7 +662,6 @@ impl ZoneKeys {
     pub fn verify(
         &self,
         set: &RecordSet,
-        signatures: &RecordSet,
         now: SerialTime,
         budget: &mut CryptoBudget,
     ) -> Result<Verified, Unverified>;
@@ -675,13 +673,18 @@ impl CandidateKeys {
     pub fn authenticate(
         self,
         set: &RecordSet,
-        signatures: &RecordSet,
         entry: &EntryKeys,
         now: SerialTime,
         budget: &mut CryptoBudget,
     ) -> Result<(ZoneKeys, Verified), Unverified>;
 }
 ```
+
+The signatures are the ones the set holds, the box of ADR-045 that `01-chain-of-trust.md` gives
+`RecordSet`. The first plan passed the RRSIG set as a second argument. What was built reads them
+from the set. `RecordSet::with_signatures` already held each one to the owner, the class and the
+type, and it folded their TTL into the TTL of the set. So the shape half of step 2 below is
+true by construction, and the TTL of the RRSIG set is in the set's TTL.
 
 Each RRSIG goes through the steps below in this order. The cheap checks come first, and only the
 last step calls ring. The first signature that verifies ends the check. That is RFC 6840 section
@@ -754,6 +757,23 @@ is always a valid `Ttl`.
 `expiration` is that of the signature that verified. A second valid signature can expire later. The
 check stops at the first one, so the number is the earlier date at worst. That is safe, because it
 only makes the set leave the cache sooner.
+
+Review of what was built found eight holes, and each is closed in the code:
+
+- A signature of the wrong length fails before a call is reserved. Without this, eight short
+  signatures spent `per_set`, and a good ninth one never reached ring.
+- Step 2 also needs the label count at least the signer's. Without this, `example.com` can sign a
+  wildcard at `*.com`.
+- A set of another class than the keys is `NoKey`.
+- `SerialTime::window` closes a window whose expiration is serially before its inception.
+- An original TTL with its high bit set counts as zero, by RFC 2181 section 8. The raw value stays in
+  the signed data.
+- A canonical payload past 65535 bytes has no signed form, so the set is `Malformed`.
+- A bound latches the moment a counter reaches it. Without this, a later set that spent no call was
+  judged rather than spent.
+- The usable keys of one tag and algorithm sort before the unusable ones, so a signature finds them
+  with a binary search. Without this, hundreds of revoked keys of one tag cost every signature a
+  scan.
 
 `authenticate` runs the same steps with two changes. The owner of the set is the zone. And the
 signature must be by one of `entry`, which holds the keys the DS or the anchor matched. On success
@@ -1042,9 +1062,9 @@ measured choices. The blocking pool is the safe choice until there is a measurem
       names a key without the Zone Key flag. One more for a DS that names a 768-bit key, which is
       `Unmatched::KeySize`. `match_anchor` with two keys of one tag and one algorithm, where only
       the one whose public key equals the anchor becomes an entry key.
-- [ ] The signed data of RFC 4035 section 5.3.2: the sort, the duplicates, the original TTL and the
+- [x] The signed data of RFC 4035 section 5.3.2: the sort, the duplicates, the original TTL and the
       wildcard owner. Its test compares the bytes with a hand-written literal for a two-record set.
-- [ ] `ZoneKeys::verify` with the five steps in their order, `Verified` with its TTL and its
+- [x] `ZoneKeys::verify` with the five steps in their order, `Verified` with its TTL and its
       expansion, and `Unverified` with the furthest reason. The same commit removes the
       `dead_code` allowance on `mod crypto` in `crates/resolver/src/lib.rs`.
 - [ ] `CandidateKeys::authenticate` building `ZoneKeys`, the revoked key refused there, and
@@ -1053,6 +1073,9 @@ measured choices. The blocking pool is the safe choice until there is a measurem
       stops validating after a bound (needs `Walk` to carry them, from `01-chain-of-trust.md`).
       `CryptoBudget::hash` and `Limit::Hashes` land in the same commit, with the default of 2400
       from `03-denial-of-existence.md`. A test holds that a hash never charges `calls`.
+      The types, the reservation, the stop after a bound and the hash landed with
+      `ZoneKeys::verify`, with their tests. What waits is the resolution that carries one budget,
+      which needs `Walk` from `01-chain-of-trust.md`.
 - [ ] The callers run `verify`, `authenticate` and `revocation` on `spawn_blocking`, with the keys
       behind an `Arc` and the budget moved in and back (needs the callers in
       `01-chain-of-trust.md`).
@@ -1077,7 +1100,7 @@ measured choices. The blocking pool is the safe choice until there is a measurem
       at 1024, 2048 and 4096 bits. Its numbers on the Raspberry Pi and on x86 go in
       `docs/99-reference/benchmarks.md` with the commit hash. They decide the `spawn_blocking`
       question above (needs the Pi of the homelab deployment).
-- [ ] The `description` of the `resolver` crate names the signature check and says ring is its only
+- [x] The `description` of the `resolver` crate names the signature check and says ring is its only
       crypto (shared with `01-chain-of-trust.md`, which changes the same sentence).
 - [ ] `docs/00-project/03-rfc-index.md`: RFC 3110, RFC 9904 and RFC 9905 gain rows. RFC 5702 and RFC
       6605 move to `done` where the tasks above land. RFC 8080 moves to `partial`, with Ed448
