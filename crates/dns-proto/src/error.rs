@@ -122,6 +122,16 @@ pub enum ProtoError {
         declared: usize,
         used: usize,
     },
+
+    /// A payload kept apart from its message held a compression pointer, where it must hold the
+    /// name in full. The pointer aims at the payload's own bytes, so what it reads is not the name
+    /// the sender wrote. The canonical form of a DNAME is the case that meets this.
+    #[error("a name at offset {offset} of a payload is compressed, and must be in full")]
+    PointerInPayload { offset: usize },
+
+    /// An A6 record claimed a prefix longer than the 128 bits of an address (RFC 2874 section 3.1).
+    #[error("an A6 record claims a prefix of {prefix} bits, and an address holds 128")]
+    A6PrefixTooLong { prefix: u8 },
 }
 
 /// Which of a message's four sections an error refers to.

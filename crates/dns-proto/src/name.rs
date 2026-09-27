@@ -24,7 +24,7 @@ mod limit {
 }
 
 /// The two high bits of a length byte select what it means.
-mod label_kind {
+pub(crate) mod label_kind {
     /// A plain length byte: 00 followed by six length bits.
     pub const PLAIN: u8 = 0b0000_0000;
     /// A compression pointer: 11 followed by fourteen offset bits.
