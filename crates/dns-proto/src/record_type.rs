@@ -58,20 +58,23 @@ impl RecordType {
     pub const DNAME: Self = Self(39);
     /// EDNS pseudo-record (RFC 6891). Never stored in a zone.
     pub const OPT: Self = Self(41);
-    /// Delegation signer ([RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034)). Phase 07 holds
-    /// the payload, and this constant is the type number.
+    /// Delegation signer ([RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034) section 5).
+    /// [`RData::Ds`](crate::RData::Ds) holds the payload.
     ///
-    /// A question rather than a record, for now. A query for the DS record of a locally served name
-    /// asks about a delegation in the global tree, which a zone this build serves cannot answer
+    /// A query for the DS record of a locally served name asks about a delegation in the global
+    /// tree, which a zone this build serves cannot answer
     /// (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
     pub const DS: Self = Self(43);
-    /// The signature over a record set ([RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034)).
-    /// Phase 07 holds the payload, and this constant is the type number.
+    /// The signature over a record set ([RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034)
+    /// section 3). [`RData::Rrsig`](crate::RData::Rrsig) holds the payload.
     ///
     /// The query path needs the number before then. A forwarded answer loses the records nobody
     /// asked about, and the signature of a record that stays has to stay beside it, or a client
     /// that validates cannot read the answer (`pipeline::without_volunteered`).
     pub const RRSIG: Self = Self(46);
+    /// A zone's public key ([RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034) section 2).
+    /// [`RData::Dnskey`](crate::RData::Dnskey) holds the payload.
+    pub const DNSKEY: Self = Self(48);
 
     // Query-only types (QTYPE values, RFC 1035 section 3.2.3). They can appear
     // in a question but never as the type of a stored record.
@@ -111,7 +114,7 @@ impl RecordType {
 /// One table, read by [`RecordType::fmt`] and by [`RecordType::parse`]. Two lists would be
 /// two places to add a type, and a type in one of them is a name that prints and does not
 /// read back.
-const NAMED: [(RecordType, &str); 20] = [
+const NAMED: [(RecordType, &str); 23] = [
     (RecordType::A, "A"),
     (RecordType::NS, "NS"),
     (RecordType::MD, "MD"),
@@ -129,6 +132,9 @@ const NAMED: [(RecordType, &str); 20] = [
     (RecordType::SRV, "SRV"),
     (RecordType::DNAME, "DNAME"),
     (RecordType::OPT, "OPT"),
+    (RecordType::DS, "DS"),
+    (RecordType::RRSIG, "RRSIG"),
+    (RecordType::DNSKEY, "DNSKEY"),
     (RecordType::IXFR, "IXFR"),
     (RecordType::AXFR, "AXFR"),
     (RecordType::ANY, "ANY"),
@@ -202,6 +208,7 @@ mod tests {
         assert_eq!(RecordType::OPT.value(), 41);
         assert_eq!(RecordType::DS.value(), 43);
         assert_eq!(RecordType::RRSIG.value(), 46);
+        assert_eq!(RecordType::DNSKEY.value(), 48);
         assert_eq!(RecordType::IXFR.value(), 251);
         assert_eq!(RecordType::AXFR.value(), 252);
         assert_eq!(RecordType::ANY.value(), 255);
@@ -288,6 +295,9 @@ mod tests {
             (RecordType::SRV, "SRV"),
             (RecordType::DNAME, "DNAME"),
             (RecordType::OPT, "OPT"),
+            (RecordType::DS, "DS"),
+            (RecordType::RRSIG, "RRSIG"),
+            (RecordType::DNSKEY, "DNSKEY"),
             (RecordType::IXFR, "IXFR"),
             (RecordType::AXFR, "AXFR"),
             (RecordType::ANY, "ANY"),

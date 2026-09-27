@@ -10,6 +10,7 @@
 
 mod class;
 mod compress;
+mod dnssec;
 mod ecs;
 mod edns;
 mod error;
@@ -26,6 +27,7 @@ mod record_type;
 mod ttl;
 
 pub use class::Class;
+pub use dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 pub use ecs::{CLIENT_SUBNET, ClientSubnet, SubnetError};
 pub use edns::{Edns, EdnsOptions};
 pub use error::{ProtoError, Section};
