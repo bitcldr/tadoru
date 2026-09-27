@@ -22,16 +22,16 @@ replaced. [cli.md](cli.md) has it, and it works whether or not the server is run
 This file stays on the machine. Nothing in it travels to another server in a cluster,
 because every setting in it is about this machine's own network.
 
-| Setting          | Default              | Range       | What it does                                                   |
-| ---------------- | -------------------- | ----------- | -------------------------------------------------------------- |
-| `listen`         | `["127.0.0.1:5300"]` | Addresses   | Where to answer DNS, on UDP and TCP for every entry            |
-| `metrics_listen` | `"127.0.0.1:9153"`   | One address | Where Prometheus reads, or an empty string for off             |
-| `api_listen`     | `""`                 | One address | Refused today, whatever it says. The API keeps to its socket   |
-| `udp_workers`    | `0`                  | 0 to 256    | UDP workers, each with its own socket. Zero means one per core |
-| `exclude_ports`  | `[]`                 | Ports and ranges | Source ports no query goes out from, such as a port a VPN uses |
-| `rate_bypass`    | `[]`                 | Up to 64 entries | Clients no rate limit applies to, such as a monitoring box |
-| `ecs_trust`      | `[]`                 | Up to 64 entries | Senders whose client subnet option this server honours |
-| `outbound_addresses` | `[]`             | Up to 64 addresses | Addresses of this machine that queries go out from |
+| Setting              | Default              | Range              | What it does                                                   |
+| -------------------- | -------------------- | ------------------ | -------------------------------------------------------------- |
+| `listen`             | `["127.0.0.1:5300"]` | Addresses          | Where to answer DNS, on UDP and TCP for every entry            |
+| `metrics_listen`     | `"127.0.0.1:9153"`   | One address        | Where Prometheus reads, or an empty string for off             |
+| `api_listen`         | `""`                 | One address        | Refused today, whatever it says. The API keeps to its socket   |
+| `udp_workers`        | `0`                  | 0 to 256           | UDP workers, each with its own socket. Zero means one per core |
+| `exclude_ports`      | `[]`                 | Ports and ranges   | Source ports no query goes out from, such as a port a VPN uses |
+| `rate_bypass`        | `[]`                 | Up to 64 entries   | Clients no rate limit applies to, such as a monitoring box     |
+| `ecs_trust`          | `[]`                 | Up to 64 entries   | Senders whose client subnet option this server honours         |
+| `outbound_addresses` | `[]`                 | Up to 64 addresses | Addresses of this machine that queries go out from             |
 
 An entry is an IP address, with a port after it or left out to default to 5300. Six
 kinds of entry are refused, each for its own reason. A name needs the resolver this file
@@ -179,45 +179,47 @@ it covers every client.
 This file is shared. In a cluster every node runs the same copy of it, because nothing in
 it is about one machine.
 
-| Setting                  | Default    | Range               | What it does                                                               |
-| ------------------------ | ---------- | ------------------- | -------------------------------------------------------------------------- |
-| `forwarders`             | `[]`       | Addresses           | Where to send a question this server cannot answer                         |
-| `resolution`             | `"forward"` | `forward` or `recurse` | Hand a question to `forwarders`, or walk from the root to the zone that holds it |
-| `root_hints`             | The published list | Up to 64 addresses | The addresses the recursive mode asks for the root's servers           |
-| `case_randomization`     | `true`     | On or off           | Whether each outgoing query writes its name in a random mixture of case    |
-| `lame_interval_minutes`  | `30`       | 30 to 1440 min      | How long a name server that answered for a zone it does not hold is left alone |
-| `hedge`                  | `true`     | On or off           | Whether a slow name server earns a second query to another server of its zone |
-| `rate_queries_per_minute` | `1000`    | 0 to 1000000        | Queries one client address can send in a minute. Zero turns the limit off |
-| `rate_resolutions_per_minute` | `100` | 0 to 100000       | Questions the cache cannot answer that one client address can send in a minute |
-| `rate_resolutions_in_flight` | `10`   | 0 to 1000           | Such questions one client address can have waiting at once |
-| `rate_connections`       | `20`       | 0 to 1000           | TCP connections one client address can hold open at once |
-| `ecs_send`               | `"off"`    | `"off"` or two lengths such as `"24/56"` | Whether queries this server sends carry part of the client's address |
-| `ecs_accept`             | `"off"`    | `"off"` or `"trusted"` | Whether a client subnet option from a sender in `ecs_trust` is honoured |
-| `ecs_exclude`            | `[]`       | Up to 64 names      | Zones whose servers never hear part of a client's address |
-| `max_concurrent_resolutions` | `256`  | 1 to 1024           | Resolutions this server runs at once, across every client. It holds 1024 query sockets, and a resolution holds two at its worst |
-| `ipv6`                   | `"enabled"` | `enabled`, `disabled` or `preferred` | Whether the recursive mode reaches a name server over IPv6 |
-| `qname_minimization`     | `"relaxed"` | `relaxed`, `strict` or `off` | How much of a name the recursive mode tells each server on the way down |
-| `delegation_bytes`       | `8388608`  | 524288 or more      | How much memory the recursive mode's store of zone cuts accounts for      |
-| `resolution_deadline_ms` | `3000`     | 100 to 10000 ms     | How long one resolution takes at most, across every attempt                |
-| `upstream_timeout_ms`    | `2000`     | 100 to 10000 ms     | How long to wait for one upstream before trying elsewhere                  |
-| `max_retries`            | `2`        | 0 to 10             | Attempts after the first failure. Every upstream is tried at least once    |
-| `latency_alpha`          | `20`       | 1 to 100 hundredths | How far one measurement moves an upstream's average round-trip time        |
-| `cache_bytes`            | `67108864` | 32768 or more       | How much memory the cache accounts for, divided between its shards         |
-| `minimum_ttl`            | `0`        | 0 to 86400 s        | The shortest time to live an answer is stored with                         |
-| `maximum_ttl`            | `86400`    | 60 to 604800 s      | The longest, so a week-long answer cannot pin a name that changed          |
-| `failure_ttl`            | `60`       | 1 to 300 s          | How long a resolution failure is remembered (RFC 9520)                     |
-| `stale_ttl`              | `259200`   | 0 to 604800 s       | How long past its TTL an answer is kept for an outage. `0` turns it off    |
-| `stale_answer_ttl`       | `30`       | 1 to 300 s          | The TTL an answer past its own goes out with                               |
-| `stale_reset_ttl`        | `30`       | 1 to 300 s          | After a failed refresh, how long the old answer goes out at once           |
-| `stale_max_wait_ms`      | `1800`     | 0 to 1800 ms        | How long a query waits for a fresh answer before it gets the old one       |
-| `rebind_protection`      | `true`     | On or off           | Whether an answer from outside that points at a private address is refused |
-| `rebind_allow`           | `[]`       | Up to 64 names      | Names whose private answers you expect, one name per entry                 |
-| `rebind_inside`          | `[]`       | Up to 16 prefixes   | Addresses and prefixes this network calls its own, added to the ranges above |
-| `rebind_nat64`           | `[]`       | Up to 4 prefixes    | The NAT64 prefixes this network reaches IPv4 through                        |
-| `local_zones`            | `true`     | On or off           | Whether this server answers the 97 reverse names of unroutable space       |
-| `store_names`            | `true`     | On or off           | Whether the query log stores the name that was asked for                   |
-| `store_clients`          | `true`     | On or off           | Whether it stores who asked: the address, and the client name              |
-| `retention_days`         | `30`       | 1 to 3650 days      | How long a query log row is kept                                           |
+| Setting                       | Default            | Range                                    | What it does                                                                                                                    |
+| ----------------------------- | ------------------ | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `forwarders`                  | `[]`               | Addresses                                | Where to send a question this server cannot answer                                                                              |
+| `resolution`                  | `"forward"`        | `forward` or `recurse`                   | Hand a question to `forwarders`, or walk from the root to the zone that holds it                                                |
+| `root_hints`                  | The published list | Up to 64 addresses                       | The addresses the recursive mode asks for the root's servers                                                                    |
+| `case_randomization`          | `true`             | On or off                                | Whether each outgoing query writes its name in a random mixture of case                                                         |
+| `lame_interval_minutes`       | `30`               | 30 to 1440 min                           | How long a name server that answered for a zone it does not hold is left alone                                                  |
+| `hedge`                       | `true`             | On or off                                | Whether a slow name server earns a second query to another server of its zone                                                   |
+| `rate_queries_per_minute`     | `1000`             | 0 to 1000000                             | Queries one client address can send in a minute. Zero turns the limit off                                                       |
+| `rate_resolutions_per_minute` | `100`              | 0 to 100000                              | Questions the cache cannot answer that one client address can send in a minute                                                  |
+| `rate_resolutions_in_flight`  | `10`               | 0 to 1000                                | Such questions one client address can have waiting at once                                                                      |
+| `rate_connections`            | `20`               | 0 to 1000                                | TCP connections one client address can hold open at once                                                                        |
+| `ecs_send`                    | `"off"`            | `"off"` or two lengths such as `"24/56"` | Whether queries this server sends carry part of the client's address                                                            |
+| `ecs_accept`                  | `"off"`            | `"off"` or `"trusted"`                   | Whether a client subnet option from a sender in `ecs_trust` is honoured                                                         |
+| `ecs_exclude`                 | `[]`               | Up to 64 names                           | Zones whose servers never hear part of a client's address                                                                       |
+| `max_concurrent_resolutions`  | `256`              | 1 to 1024                                | Resolutions this server runs at once, across every client. It holds 1024 query sockets, and a resolution holds two at its worst |
+| `ipv6`                        | `"enabled"`        | `enabled`, `disabled` or `preferred`     | Whether the recursive mode reaches a name server over IPv6                                                                      |
+| `qname_minimization`          | `"relaxed"`        | `relaxed`, `strict` or `off`             | How much of a name the recursive mode tells each server on the way down                                                         |
+| `delegation_bytes`            | `8388608`          | 524288 or more                           | How much memory the recursive mode's store of zone cuts accounts for                                                            |
+| `resolution_deadline_ms`      | `3000`             | 100 to 10000 ms                          | How long one resolution takes at most, across every attempt                                                                     |
+| `upstream_timeout_ms`         | `2000`             | 100 to 10000 ms                          | How long to wait for one upstream before trying elsewhere                                                                       |
+| `max_retries`                 | `2`                | 0 to 10                                  | Attempts after the first failure. Every upstream is tried at least once                                                         |
+| `latency_alpha`               | `20`               | 1 to 100 hundredths                      | How far one measurement moves an upstream's average round-trip time                                                             |
+| `cache_bytes`                 | `67108864`         | 32768 or more                            | How much memory the cache accounts for, divided between its shards                                                              |
+| `minimum_ttl`                 | `0`                | 0 to 86400 s                             | The shortest time to live an answer is stored with                                                                              |
+| `maximum_ttl`                 | `86400`            | 60 to 604800 s                           | The longest, so a week-long answer cannot pin a name that changed                                                               |
+| `failure_ttl`                 | `60`               | 1 to 300 s                               | How long a resolution failure is remembered (RFC 9520)                                                                          |
+| `stale_ttl`                   | `259200`           | 0 to 604800 s                            | How long past its TTL an answer is kept for an outage. `0` turns it off                                                         |
+| `stale_answer_ttl`            | `30`               | 1 to 300 s                               | The TTL an answer past its own goes out with                                                                                    |
+| `stale_reset_ttl`             | `30`               | 1 to 300 s                               | After a failed refresh, how long the old answer goes out at once                                                                |
+| `stale_max_wait_ms`           | `1800`             | 0 to 1800 ms                             | How long a query waits for a fresh answer before it gets the old one                                                            |
+| `prefetch_trigger_percent`    | `10`               | 0 to 50                                  | Share of the TTL left where a query refreshes an answer early. `0` is off                                                       |
+| `prefetch_minimum_ttl`        | `10`               | 1 to 86400 s                             | The shortest TTL an answer needs to be refreshed early                                                                          |
+| `rebind_protection`           | `true`             | On or off                                | Whether an answer from outside that points at a private address is refused                                                      |
+| `rebind_allow`                | `[]`               | Up to 64 names                           | Names whose private answers you expect, one name per entry                                                                      |
+| `rebind_inside`               | `[]`               | Up to 16 prefixes                        | Addresses and prefixes this network calls its own, added to the ranges above                                                    |
+| `rebind_nat64`                | `[]`               | Up to 4 prefixes                         | The NAT64 prefixes this network reaches IPv4 through                                                                            |
+| `local_zones`                 | `true`             | On or off                                | Whether this server answers the 97 reverse names of unroutable space                                                            |
+| `store_names`                 | `true`             | On or off                                | Whether the query log stores the name that was asked for                                                                        |
+| `store_clients`               | `true`             | On or off                                | Whether it stores who asked: the address, and the client name                                                                   |
+| `retention_days`              | `30`               | 1 to 3650 days                           | How long a query log row is kept                                                                                                |
 
 To forward, name some upstreams:
 

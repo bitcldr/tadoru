@@ -241,6 +241,21 @@ impl<T: Clone> Leader<T> {
     }
 }
 
+impl<T: Clone> Leader<T> {
+    /// Hand the answer over for a flight nobody had to wait on, which a prefetch is
+    /// (`06-advanced-cache/02-prefetch.md`). The clients that joined it are counted as coalesced,
+    /// and an answer with no receiver left is not counted as abandoned: a prefetch has no client to
+    /// give up.
+    pub fn finish_unwatched(self, answer: T) {
+        let sent = self.sender.send(answer);
+        if self.flight.counted
+            && let Ok(waiters) = sent
+        {
+            counter!(telemetry::COALESCED_SENT).increment(waiters as u64);
+        }
+    }
+}
+
 impl<T> Drop for Leader<T> {
     fn drop(&mut self) {
         self.flight.forget(&self.key);

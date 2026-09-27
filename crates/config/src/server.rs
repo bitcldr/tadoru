@@ -62,6 +62,8 @@ pub struct Server {
     stale_answer_ttl: u32,
     stale_reset_ttl: u32,
     stale_max_wait_ms: u32,
+    prefetch_trigger_percent: u32,
+    prefetch_minimum_ttl: u32,
     rebinding: ariadne_core::Rebinding,
     local_zones: zone::Served,
     forwards: ariadne_core::Forwards,
@@ -291,6 +293,14 @@ impl Server {
         self.stale_reset_ttl
     }
 
+    /// When a hit refreshes a cached answer before it expires, or `None` where prefetch is off
+    /// (`06-advanced-cache/02-prefetch.md`).
+    pub fn prefetch(&self) -> Option<ariadne_core::Prefetch> {
+        let percent = u8::try_from(self.prefetch_trigger_percent).unwrap_or(u8::MAX);
+        let minimum = dns_proto::Ttl::new(self.prefetch_minimum_ttl)?;
+        ariadne_core::Prefetch::new(percent, minimum)
+    }
+
     /// How long a query with stale data behind it waits for a refresh.
     pub fn stale_max_wait(&self) -> Duration {
         Duration::from_millis(u64::from(self.stale_max_wait_ms))
@@ -360,6 +370,10 @@ impl Server {
     /// Milliseconds. Past 1.8 seconds a stub resolver gives up, which is where RFC 8767 section 5
     /// puts the default.
     const STALE_MAX_WAIT: (u32, u32) = (0, 1_800);
+    /// Percent. Past half, a name is refreshed more often than it expires.
+    const PREFETCH_TRIGGER: (u32, u32) = (0, 50);
+    /// Seconds. A day at the top, which is the default `maximum_ttl`.
+    const PREFETCH_MINIMUM_TTL: (u32, u32) = (1, 86_400);
     /// Minutes. RFC 4697 section 2.2.1 recommends at least thirty, so a value below it is refused
     /// rather than raised. A day at the top, because a lame server that was fixed is otherwise
     /// left alone long after it answers.
@@ -516,6 +530,16 @@ impl Server {
             "stale_max_wait_ms",
             Self::STALE_MAX_WAIT.0 as u64,
             Self::STALE_MAX_WAIT.1 as u64,
+        ),
+        (
+            "prefetch_trigger_percent",
+            Self::PREFETCH_TRIGGER.0 as u64,
+            Self::PREFETCH_TRIGGER.1 as u64,
+        ),
+        (
+            "prefetch_minimum_ttl",
+            Self::PREFETCH_MINIMUM_TTL.0 as u64,
+            Self::PREFETCH_MINIMUM_TTL.1 as u64,
         ),
         (
             "lame_interval_minutes",
@@ -768,6 +792,36 @@ impl Server {
                 " milliseconds",
             )?,
         };
+        let prefetch_trigger_percent = match raw.prefetch_trigger_percent {
+            None => defaults.prefetch_trigger_percent,
+            Some(percent) => check::in_range(
+                file,
+                "prefetch_trigger_percent",
+                percent,
+                Self::PREFETCH_TRIGGER,
+                " percent",
+            )?,
+        };
+        let prefetch_minimum_ttl = match raw.prefetch_minimum_ttl {
+            None => defaults.prefetch_minimum_ttl,
+            Some(ttl) => check::in_range(
+                file,
+                "prefetch_minimum_ttl",
+                ttl,
+                Self::PREFETCH_MINIMUM_TTL,
+                " seconds",
+            )?,
+        };
+        // A minimum above the ceiling makes no entry eligible, and the setting then reads like it
+        // does something. The same rule `minimum_ttl` follows.
+        check::not_larger_than(
+            file,
+            "prefetch_minimum_ttl",
+            prefetch_minimum_ttl,
+            maximum_ttl,
+            "maximum_ttl",
+            " seconds",
+        )?;
 
         let ecs_send = match raw.ecs_send.as_deref() {
             None => defaults.ecs_send,
@@ -1161,6 +1215,8 @@ impl Server {
             stale_answer_ttl,
             stale_reset_ttl,
             stale_max_wait_ms,
+            prefetch_trigger_percent,
+            prefetch_minimum_ttl,
             rebinding: ariadne_core::Rebinding::new(
                 raw.rebind_protection
                     .unwrap_or_else(|| defaults.rebinding.is_on()),
@@ -1519,6 +1575,10 @@ impl Default for Server {
             stale_answer_ttl: 30,
             stale_reset_ttl: 30,
             stale_max_wait_ms: 1_800,
+            // Hit prefetch on by default, which is Technitium's choice and not Unbound's
+            // (`06-advanced-cache/02-prefetch.md`). The budget rules of ADR-039 bound its cost.
+            prefetch_trigger_percent: 10,
+            prefetch_minimum_ttl: 10,
             rebinding: ariadne_core::Rebinding::default(),
             local_zones: zone::Served::Locally,
             forwards: ariadne_core::Forwards::default(),
@@ -1667,6 +1727,8 @@ impl From<&Server> for raw::Server {
             stale_answer_ttl: Some(server.stale_answer_ttl),
             stale_reset_ttl: Some(server.stale_reset_ttl),
             stale_max_wait_ms: Some(server.stale_max_wait_ms),
+            prefetch_trigger_percent: Some(server.prefetch_trigger_percent),
+            prefetch_minimum_ttl: Some(server.prefetch_minimum_ttl),
             rebind_protection: Some(server.rebinding.is_on()),
             rebind_allow: Some(
                 server
@@ -2191,6 +2253,14 @@ mod tests {
             case("stale_reset_ttl", "1", Some("0"), ""),
             case("stale_reset_ttl", "300", Some("301"), ""),
             case("stale_max_wait_ms", "1800", Some("1801"), ""),
+            case("prefetch_trigger_percent", "50", Some("51"), ""),
+            case("prefetch_minimum_ttl", "1", Some("0"), ""),
+            case(
+                "prefetch_minimum_ttl",
+                "86400",
+                Some("86401"),
+                "maximum_ttl = 604800",
+            ),
             case("lame_interval_minutes", "30", Some("29"), ""),
             case("lame_interval_minutes", "1440", Some("1441"), ""),
             case("rate_queries_per_minute", "1000000", Some("1000001"), ""),
@@ -2577,6 +2647,8 @@ mod tests {
             stale_answer_ttl = 11
             stale_reset_ttl = 13
             stale_max_wait_ms = 17
+            prefetch_trigger_percent = 19
+            prefetch_minimum_ttl = 23
             store_names = false
             store_clients = false
 
