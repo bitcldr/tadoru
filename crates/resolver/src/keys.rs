@@ -67,18 +67,23 @@ pub enum Unusable {
 
 /// One key of a DNSKEY set, read once, however many signatures or DS records name it.
 #[derive(Debug)]
-struct Key {
-    tag: u16,
-    algorithm: Algorithm,
+pub(crate) struct Key {
+    pub(crate) tag: u16,
+    pub(crate) algorithm: Algorithm,
     /// The whole DNSKEY payload, for the DS digest. A DNSKEY holds no name, so the payload as it
     /// arrived is its canonical form.
     rdata: Box<[u8]>,
     /// The key ready for the crypto call, or why it is not usable.
-    public: Result<PublicKey, Unusable>,
-    revoked: bool,
+    pub(crate) public: Result<PublicKey, Unusable>,
+    pub(crate) revoked: bool,
 }
 
 impl Key {
+    /// Whether the key can verify a set: readable, and not revoked.
+    pub(crate) fn usable(&self) -> bool {
+        self.public.is_ok() && !self.revoked
+    }
+
     /// The public key as the record holds it: the payload after the flags, protocol and algorithm.
     fn public_key(&self) -> &[u8] {
         self.rdata.get(4..).unwrap_or_default()
@@ -146,7 +151,7 @@ impl CandidateKeys {
                 })
             })
             .collect();
-        keys.sort_by_key(|key| (key.tag, key.algorithm.value()));
+        keys.sort_by_key(|key| (key.tag, key.algorithm.value(), !key.usable()));
         Some(Self {
             zone: set.name().clone(),
             class: set.class(),
@@ -161,7 +166,7 @@ impl CandidateKeys {
     }
 
     /// The positions of the keys with this tag and algorithm. Several keys can share both.
-    fn named(&self, tag: u16, algorithm: Algorithm) -> core::ops::Range<usize> {
+    pub(crate) fn named(&self, tag: u16, algorithm: Algorithm) -> core::ops::Range<usize> {
         let wanted = (tag, algorithm.value());
         let start = self
             .keys
@@ -278,6 +283,48 @@ impl CandidateKeys {
             true => DsMatch::Unmatched(miss),
             false => DsMatch::Matched(EntryKeys { keys: entry }),
         }
+    }
+}
+
+impl CandidateKeys {
+    /// The key at a position that [`CandidateKeys::named`] gave.
+    pub(crate) fn key(&self, at: usize) -> &Key {
+        &self.keys[at]
+    }
+
+    /// The positions of the usable keys with this tag and algorithm. The usable keys of one tag and
+    /// algorithm sort first, so this is a binary search however many unusable keys share the tag. A
+    /// hostile set of hundreds of revoked keys of one tag costs each signature no scan.
+    pub(crate) fn usable(&self, tag: u16, algorithm: Algorithm) -> core::ops::Range<usize> {
+        let named = self.named(tag, algorithm);
+        let usable = self.keys[named.clone()].partition_point(Key::usable);
+        named.start..named.start + usable
+    }
+
+    /// The class of the set the keys came from.
+    pub(crate) fn class(&self) -> Class {
+        self.class
+    }
+}
+
+/// The keys of a DNSKEY set that a DS or a trust anchor authenticated. Only these verify the other
+/// sets of the zone, so a set is never verified with keys nobody authenticated.
+#[derive(Debug)]
+pub struct ZoneKeys(pub(crate) CandidateKeys);
+
+impl ZoneKeys {
+    /// Keys from a DNSKEY set that a store already holds as secure. Crate-private: only the chain
+    /// store of `01-chain-of-trust.md` calls it, with a set it proved. A set that arrives on the wire
+    /// becomes `ZoneKeys` through `CandidateKeys::authenticate` alone.
+    // `Chase` of `01-chain-of-trust.md` is the first caller, and its commit removes this allowance.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn from_secure(set: &RecordSet, support: Support) -> Option<Self> {
+        CandidateKeys::new(set, support).map(Self)
+    }
+
+    /// The zone whose apex holds the keys.
+    pub fn zone(&self) -> &Name<'static> {
+        self.0.zone()
     }
 }
 

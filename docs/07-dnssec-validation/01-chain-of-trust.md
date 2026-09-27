@@ -1060,7 +1060,8 @@ The order is the build order. Each line is one commit.
       `05-clock-sanity-gate.md`. The first plan built
       this against a validator that the test controls. That validator exists only for tests, and the
       real check replaces it. So the leaf tasks of those four files come first. This task follows
-      them, with the real parts.
+      them, with the real parts. Its commit removes the `dead_code` allowance on
+      `ZoneKeys::from_secure` in `crates/resolver/src/keys.rs`.
 - [ ] The budget of 24 chain questions, and `Chased::Unresolvable` past it.
 - [ ] `Step::read` keeping the DS set, its RRSIG and the no-DS proof of a referral. `Signer` holds
       `Known<RecordSet>` with its own lifetimes, `Signer::Unsigned` names its field `evidence`, and `Delegation::live` reads an expired one as

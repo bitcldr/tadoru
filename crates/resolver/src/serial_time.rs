@@ -52,6 +52,14 @@ impl SerialTime {
     /// the circle away from the clock is not valid. The seconds left come with an open window,
     /// because the lifetime of what the signature proves ends there (RFC 4035 section 5.3.3).
     pub fn window(self, inception: Self, expiration: Self) -> Window {
+        // An expiration before its inception is no window at all. Without this test, a moment can
+        // be after the inception and before the expiration of such a pair, by serial order.
+        if !matches!(
+            inception.serial_cmp(expiration),
+            Some(Ordering::Less | Ordering::Equal)
+        ) {
+            return Window::Ended;
+        }
         if !matches!(
             inception.serial_cmp(self),
             Some(Ordering::Less | Ordering::Equal)
@@ -162,12 +170,20 @@ mod tests {
         assert_eq!(now.window(inception, expiration), Window::Open { left: 90 });
     }
 
+    /// An expiration that is serially before its inception closes the window, wherever `now` is.
+    #[test]
+    fn an_expiration_before_the_inception_is_closed() {
+        let now = SerialTime::new(1_000_000_000);
+        let backwards = now.window(SerialTime::new(0), SerialTime::new(3_000_000_000));
+        assert_eq!(backwards, Window::Ended);
+    }
+
     /// Half the circle from either edge, the order is undefined, and the window is closed.
     #[test]
     fn no_order_is_outside_the_window() {
         let now = SerialTime::new(0);
         assert_eq!(
-            now.window(SerialTime::new(1 << 31), SerialTime::new(10)),
+            now.window(SerialTime::new(1 << 31), SerialTime::new((1 << 31) + 10)),
             Window::NotYet
         );
         assert_eq!(
