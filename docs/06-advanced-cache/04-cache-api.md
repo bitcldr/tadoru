@@ -183,6 +183,11 @@ The answer, for a name the cache holds something at:
   together, the entry shows the stale data, for the same reason.
 - `validation` is `unchecked` for every entry until phase 07 adds the other values.
 
+The labels below are in the canonical order of RFC 4034 section 6.1. That order is the one part
+of RFC 4034 this file builds. For one label it is the order of the label's bytes in lowercase,
+which `ariadne_core::cached::Label` derives. The records of DNSSEC and the rest of that RFC are
+phase 07's.
+
 `kind`, `validation` and the store names are schema enums, not strings with the words in a comment.
 The store names are the three fields of `totals` and of a flush's counts, so the schema names them
 as fields.
