@@ -16172,7 +16172,7 @@ mod tests {
     /// Serve-stale, end to end through `resolve` (`06-advanced-cache/01-serve-stale.md`).
     mod stale {
         use super::*;
-        use std::sync::atomic::AtomicU8;
+        use std::sync::atomic::{AtomicBool, AtomicU8};
 
         /// What the upstream does with the next query.
         const ANSWER: u8 = 0;
@@ -16267,6 +16267,132 @@ mod tests {
                 RData::A(address) => Some((address, record.ttl.seconds())),
                 _ => None,
             })
+        }
+
+        /// An upstream that answers an address with a lifetime of one second, at once while
+        /// `holding` is false, and only after `release` is notified while it is true. It counts
+        /// every query it receives.
+        async fn held_back(
+            address: [u8; 4],
+        ) -> (
+            Upstream,
+            Arc<AtomicBool>,
+            Arc<tokio::sync::Notify>,
+            Arc<AtomicUsize>,
+        ) {
+            let socket = Arc::new(tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap());
+            let local = socket.local_addr().unwrap();
+            let holding = Arc::new(AtomicBool::new(false));
+            let release = Arc::new(tokio::sync::Notify::new());
+            let asked = Arc::new(AtomicUsize::new(0));
+            let (held, released, counting) = (
+                Arc::clone(&holding),
+                Arc::clone(&release),
+                Arc::clone(&asked),
+            );
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let query = Message::parse(&buffer[..len]).unwrap().into_owned();
+                    let hold = held.load(Ordering::SeqCst);
+                    let (socket, released) = (Arc::clone(&socket), Arc::clone(&released));
+                    counting.fetch_add(1, Ordering::SeqCst);
+                    tokio::spawn(async move {
+                        if hold {
+                            released.notified().await;
+                        }
+                        let mut reply = Message::response_to(&query, 1232).into_owned();
+                        reply.answers.push(Record {
+                            name: query.questions[0].name.clone().into_owned(),
+                            class: Class::IN,
+                            ttl: Ttl::new(1).unwrap(),
+                            rdata: RData::A(address.into()),
+                        });
+                        let mut out = Vec::new();
+                        reply.write(&mut out).unwrap();
+                        let _ = socket.send_to(&out, from).await;
+                    });
+                }
+            });
+            (Upstream::udp([local]), holding, release, asked)
+        }
+
+        /// A flush while a stale name is refreshed drops the refresh's write. The reply is held
+        /// until the flush is done, so the write comes after it, and the client meanwhile gets the
+        /// stale answer, which shows the refresh was a stale one (`06-advanced-cache/04-cache-api.md`).
+        #[tokio::test]
+        async fn a_flush_during_a_refresh_drops_its_write() {
+            let (upstream, holding, release, asked) = held_back([192, 0, 2, 7]).await;
+            let service = serving_stale_within(upstream, true, Duration::from_secs(2));
+            assert_eq!(ask(&service).await.rcode(), Rcode::NOERROR);
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            holding.store(true, Ordering::SeqCst);
+
+            let asking = {
+                let service = service.clone();
+                tokio::spawn(async move { ask(&service).await })
+            };
+            while asked.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let name = Name::from_text("www.example.com").unwrap();
+            service.flush(&cached::Flush::Name(name));
+            let reply = asking.await.unwrap();
+            assert_eq!(
+                address_in(&reply),
+                Some(([192, 0, 2, 7].into(), 30)),
+                "the stale answer after the wait"
+            );
+            assert!(service.cache.is_empty(), "the flush left the stale entry");
+
+            release.notify_one();
+            // The refresh answers now, after the flush, and must store nothing.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(
+                service.cache.is_empty(),
+                "the refresh stored after the flush"
+            );
+        }
+
+        /// A prefetch claim does not stop a stale read or a stale refresh. The entry was claimed, it
+        /// expired, and the upstream went silent: the next query gets the stale answer, and the
+        /// upstream saw the refresh.
+        #[tokio::test]
+        async fn a_claim_does_not_stop_a_stale_refresh() {
+            let (upstream, mode, asked) = switchable([192, 0, 2, 7]).await;
+            let service = serving_stale(upstream, true);
+            assert_eq!(ask(&service).await.rcode(), Rcode::NOERROR);
+            let key = ariadne_core::CacheKey::new(
+                Name::from_text("www.example.com").unwrap(),
+                Class::IN,
+                service.cache_generation(),
+            );
+            let now = Instant::now();
+            let peeked = service
+                .cache
+                .peek(&key, RecordType::A, now)
+                .expect("the entry");
+            assert!(
+                service
+                    .cache
+                    .claim(&key, RecordType::A, peeked.expires_at, now)
+            );
+            // The claim's prefetch failed: nothing refreshed the entry, and it expired.
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            mode.store(SILENT, Ordering::SeqCst);
+
+            let before = asked.load(Ordering::SeqCst);
+            let reply = ask(&service).await;
+            assert_eq!(
+                address_in(&reply),
+                Some(([192, 0, 2, 7].into(), 30)),
+                "the stale answer"
+            );
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                before + 1,
+                "the stale entry was refreshed"
+            );
         }
 
         /// An upstream outage: the answer expired, the upstream went silent, and the client gets

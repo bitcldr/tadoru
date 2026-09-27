@@ -626,10 +626,13 @@ leader alone. A refusal of a refresh keeps its side effects, the capacity counte
 the prefix, and only the answer differs. And where live data and a live failure of one type stand
 together, the data answers, which the section on failures says.
 
-What did not land waits for other features. Extended DNS Error 3 and 19, the rules for a bogus or
-expired secure entry, and stale data for a DO query need phase 07. The flush counter needs
-`04-cache-api.md`, and the prefetch claim needs `02-prefetch.md`. That is why the RFC index marks
-RFC 8767 partial. The forwarding mode counts a NOERROR or NXDOMAIN without AA as a refresh, which
+What did not land waits for phase 07: Extended DNS Error 3 and 19, the rules for a bogus or
+expired secure entry, and stale data for a DO query. That is why the RFC index marks RFC 8767
+partial. The flush counter landed with `04-cache-api.md`. `DnsService::fetch` reads it before it
+forwards, which is inside the leader task `refresh` spawns rather than in `refresh` itself. A flush
+moves the count before and after it removes, so a read at either place drops the same writes. Only the hit path
+reads the prefetch claim of `02-prefetch.md`. So a stale read and a stale refresh ignore it, as the
+plan asked. The forwarding mode counts a NOERROR or NXDOMAIN without AA as a refresh, which
 is a reading of section 4 rather than a deviation.
 
 ## Tasks
@@ -669,10 +672,10 @@ is a reading of section 4 rather than a deviation.
       reference and clones it for a leader alone, so a waiter pays for no copy.
 - [x] The permits taken by a match on the `Trigger`, inside the closure of `join_admitted`. `Query`
       and `Stale` take the whole cap and `RateTable::start_resolution`.
-- [ ] `refresh` reading `ariadne_core::Flushes` where it starts a resolution, and `fetch` dropping
-      each write of that resolution where a flush moved it since (needs `ariadne_core::Flushes` from
-      `04-cache-api.md`).
-- [ ] `get_or_stale` and the stale refresh ignoring the prefetch claim of `02-prefetch.md`.
+- [x] `refresh` reading `ariadne_core::Flushes` where it starts a resolution, and `fetch` dropping
+      each write of that resolution where a flush moved it since. `fetch` reads it, in the leader
+      task `refresh` spawns.
+- [x] `get_or_stale` and the stale refresh ignoring the prefetch claim of `02-prefetch.md`.
 - [x] `Answer::costly` as an enum of `Cost::Question` and `Cost::Machine` rather than a flag, set
       where `forward` and `recurse` set the flag today.
 - [x] The order of `resolve`: a held failure served stale at once, a miss read for stale data, a
