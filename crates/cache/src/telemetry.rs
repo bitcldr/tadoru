@@ -83,6 +83,29 @@ pub const SNAPSHOT_REFUSED: &str = "dns_cache_snapshot_refused_total";
 /// `not_admitted` and `flushed`.
 pub const RESTORED: &str = "dns_cache_restored_total";
 
+/// Flushes of the cache, labelled `reach`: [`REACH_NAME`], [`REACH_BELOW`] or [`REACH_ALL`]
+/// (`06-advanced-cache/04-cache-api.md`). No label carries a name.
+pub const FLUSHES: &str = "dns_cache_flushes_total";
+
+/// What each flush removed, labelled `store`: [`STORE_ANSWERS`] counts names of the answer cache,
+/// [`STORE_TAILORED`] tailored answers, and [`STORE_DELEGATIONS`] zone cuts. Apart from
+/// [`EVICTIONS`], so that counter keeps meaning memory pressure.
+pub const FLUSHED: &str = "dns_cache_flushed_total";
+
+/// The `reach` of a flush of one name.
+pub const REACH_NAME: &str = "name";
+/// The `reach` of a flush of a name and every name below it.
+pub const REACH_BELOW: &str = "below";
+/// The `reach` of a flush of everything.
+pub const REACH_ALL: &str = "all";
+
+/// The `store` of the answer cache.
+pub const STORE_ANSWERS: &str = "answers";
+/// The `store` of the tailored answers.
+pub const STORE_TAILORED: &str = "tailored";
+/// The `store` of the zone cuts of the recursive mode.
+pub const STORE_DELEGATIONS: &str = "delegations";
+
 /// Bytes the entries and the shards' own tables account for.
 ///
 /// The **accounted** number, which undercounts: it counts what the entries
@@ -109,6 +132,8 @@ mod tests {
         SNAPSHOT_WRITES,
         SNAPSHOT_REFUSED,
         RESTORED,
+        FLUSHES,
+        FLUSHED,
     ];
     const ALL: &[&str] = &[
         HITS,
@@ -126,6 +151,8 @@ mod tests {
         SNAPSHOT_LAST_WRITE,
         SNAPSHOT_REFUSED,
         RESTORED,
+        FLUSHES,
+        FLUSHED,
         ENTRIES,
         BYTES,
     ];
@@ -176,6 +203,16 @@ mod tests {
         assert_eq!(PREFETCH_LATE, "dns_cache_prefetch_late_total");
         assert_eq!(SNAPSHOT_WRITES, "dns_cache_snapshot_writes_total");
         assert_eq!(SNAPSHOT_BYTES, "dns_cache_snapshot_bytes");
+        assert_eq!(FLUSHES, "dns_cache_flushes_total");
+        assert_eq!(FLUSHED, "dns_cache_flushed_total");
+        assert_eq!(
+            [REACH_NAME, REACH_BELOW, REACH_ALL],
+            ["name", "below", "all"]
+        );
+        assert_eq!(
+            [STORE_ANSWERS, STORE_TAILORED, STORE_DELEGATIONS],
+            ["answers", "tailored", "delegations"]
+        );
         assert_eq!(
             SNAPSHOT_LAST_WRITE,
             "dns_cache_snapshot_last_write_timestamp_seconds"

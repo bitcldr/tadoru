@@ -556,6 +556,119 @@ impl NameEntry {
         self.failures.retain(|(_, entry)| entry.is_live(now));
     }
 
+    /// Take out what answers the names below this one: the denial of the whole name (RFC 8020)
+    /// and a DNAME, which rewrites every name below its owner. True where either went. A flush of
+    /// a name below calls it, because either of them otherwise answers that name the same after
+    /// the flush (`06-advanced-cache/04-cache-api.md`).
+    fn trim_above(&mut self) -> bool {
+        let denied = self.denial.take().is_some();
+        // A positive set alone. A NODATA for the DNAME type answers nothing below the name.
+        let rewritten = self
+            .types
+            .get(&RecordType::DNAME)
+            .is_some_and(|dname| matches!(dname.value, Value::Positive(_)));
+        if rewritten {
+            self.types.remove(&RecordType::DNAME);
+        }
+        denied || rewritten
+    }
+
+    /// Whether nothing at all is stored here.
+    fn is_empty(&self) -> bool {
+        self.types.is_empty() && self.denial.is_none() && self.failures.is_empty()
+    }
+
+    /// Whether a browse shows anything here: data or a denial inside the stale window, or a live
+    /// failure. What the lazy sweep has not reached yet is not shown.
+    fn shows(&self, now: Instant, window: Duration) -> bool {
+        self.types
+            .values()
+            .chain(self.denial.as_ref())
+            .any(|entry| entry.within(now, window))
+            || self.failures.iter().any(|(_, entry)| entry.is_live(now))
+    }
+
+    /// What a browse shows of this name: one entry per type, in the order of the type number, and
+    /// the denial of the whole name. A value is shown live, or stale inside the stale window, and a
+    /// failure only while it lives. Where stale data and a failure of one type stand together, the
+    /// stale data is shown, because that is what a client gets. Nothing is touched, so a browse
+    /// does not make a name look used.
+    fn surveyed(
+        &self,
+        now: Instant,
+        stale: StaleLimits,
+    ) -> (
+        Vec<ariadne_core::cached::Entry>,
+        Option<ariadne_core::cached::NameDenied>,
+    ) {
+        use ariadne_core::cached::{Entry, Kind, NameDenied};
+        // The time to live a client is told, and whether it is stale, or `None` where a browse
+        // does not show the value. A stale value goes out with the stale answer time to live.
+        let shown = |entry: &Cached| match entry.is_live(now) {
+            true => Some((entry.remaining(now), false)),
+            false => entry
+                .within(now, stale.span())
+                .then_some((stale.answer(), true)),
+        };
+        let with_ttl = |record: &dns_proto::Record<'static>, ttl: Ttl| {
+            let mut record = record.clone();
+            record.ttl = ttl;
+            record
+        };
+        let mut entries: Vec<Entry> = Vec::new();
+        for (rtype, entry) in &self.types {
+            let Some((ttl, stale)) = shown(entry) else {
+                continue;
+            };
+            let kind = match &entry.value {
+                Value::Positive(set) => Kind::Records(set.to_records(ttl)),
+                Value::NoRecordsOfThisType(denial) => Kind::NoRecords {
+                    soa: with_ttl(&denial.soa, ttl),
+                },
+                // Neither is stored under a type, so neither is shown as one.
+                Value::NameDoesNotExist(_) | Value::Failed => continue,
+            };
+            entries.push(Entry {
+                rtype: *rtype,
+                kind,
+                ttl,
+                stale,
+                validation: entry.validation,
+            });
+        }
+        for (rtype, entry) in &self.failures {
+            let shown_already = entries.iter().any(|shown| shown.rtype == *rtype);
+            if entry.is_live(now) && !shown_already {
+                entries.push(Entry {
+                    rtype: *rtype,
+                    kind: Kind::Failed,
+                    ttl: entry.remaining(now),
+                    stale: false,
+                    validation: entry.validation,
+                });
+            }
+        }
+        entries.sort_by_key(|entry| entry.rtype.value());
+        let denied = self.denial.as_ref().and_then(|entry| {
+            let (ttl, stale) = shown(entry)?;
+            let Value::NameDoesNotExist(denial) = &entry.value else {
+                return None;
+            };
+            Some(NameDenied {
+                soa: with_ttl(&denial.soa, ttl),
+                ttl,
+                stale,
+                validation: entry.validation,
+            })
+        });
+        (entries, denied)
+    }
+
+    /// Whether this name holds a live denial of the whole name, without touching it.
+    fn denies(&self, now: Instant) -> bool {
+        self.denial.as_ref().is_some_and(|entry| entry.is_live(now))
+    }
+
     /// Whether anything is stored under `rtype`, live or not. For the tests.
     #[cfg(test)]
     fn holds(&self, rtype: RecordType) -> bool {
@@ -695,6 +808,23 @@ fn restored_expiry(
             }
             Some((now.checked_sub(ago)?, ttl))
         }
+    }
+}
+
+/// A shard's write lock. A poisoned lock means another thread panicked while holding it. The cache
+/// is a copy of somebody else's data, so the answer is to carry on with what is there.
+fn writing(shard: &RwLock<Shard>) -> std::sync::RwLockWriteGuard<'_, Shard> {
+    match shard.write() {
+        Ok(shard) => shard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// A shard's read lock, on the same terms as [`writing`].
+fn reading(shard: &RwLock<Shard>) -> std::sync::RwLockReadGuard<'_, Shard> {
+    match shard.read() {
+        Ok(shard) => shard,
+        Err(poisoned) => poisoned.into_inner(),
     }
 }
 
@@ -925,10 +1055,6 @@ impl Cache {
         let tick = self.tick(now);
         let mut restored = Restored::default();
         for (at, block) in snapshot.blocks.iter().enumerate() {
-            if !going() {
-                restored.flushed = snapshot.blocks.len() - at;
-                break;
-            }
             // The decoder refuses a block the cache could not hold, and a snapshot built by hand
             // passed no decoder. So the rule is asked again here. Found by review.
             if !snapshot::holdable(block) {
@@ -963,6 +1089,12 @@ impl Cache {
             let key = CacheKey::new(block.name.clone(), block.class, generation);
             let hash = self.counted(&key);
             let idle_tick = tick.saturating_sub(u64::from(block.idle).saturating_mul(1_000));
+            // Asked last before the lock, so a flush that starts while this name is built stops the
+            // restore before it is filed. Not under the lock, because `going` can itself flush.
+            if !going() {
+                restored.flushed = snapshot.blocks.len() - at;
+                break;
+            }
             let mut shard = match self.shard_for(&key).write() {
                 Ok(shard) => shard,
                 Err(poisoned) => poisoned.into_inner(),
@@ -1350,6 +1482,80 @@ impl Cache {
         })
     }
 
+    /// Remove what `flush` asks for, in every generation and every class, and say how many names
+    /// lost something (`06-advanced-cache/04-cache-api.md`).
+    ///
+    /// A name alone is one shard. `Below` and `All` take each shard's write lock in turn. Each name
+    /// above the one flushed also loses its denial of the whole name and its DNAME, because either
+    /// answers the flushed name from above. A flush is not an eviction, so the eviction counter
+    /// does not move.
+    pub fn flush(&self, flush: &ariadne_core::cached::Flush) -> usize {
+        use ariadne_core::cached::Flush;
+        let name = match flush {
+            Flush::All => return self.shards.iter().map(|shard| writing(shard).clear()).sum(),
+            Flush::Name(name) | Flush::Below(name) => name,
+        };
+        let mut flushed = match flush {
+            Flush::Below(_) => self
+                .shards
+                .iter()
+                .map(|shard| writing(shard).flush_where(|key| key.name.is_subdomain_of(name)))
+                .sum(),
+            _ => writing(self.shard_for_name(name)).flush_where(|key| key.name == *name),
+        };
+        let mut above = name.parent().map(Name::into_owned);
+        while let Some(owner) = above {
+            flushed += writing(self.shard_for_name(&owner)).trim_above(&owner);
+            above = owner.parent().map(Name::into_owned);
+        }
+        flushed
+    }
+
+    /// What the cache holds at `name` for `generation`, in the class IN, with each name below it
+    /// counted into `below` where the caller passes one (`06-advanced-cache/04-cache-api.md`).
+    ///
+    /// It touches nothing, so a browse does not make a name look used. The names below take each
+    /// shard's read lock in turn, because the shard of a name comes from a hash and the names below
+    /// one name are spread over all of them. The totals count every name of every generation.
+    pub fn survey(
+        &self,
+        name: &Name<'_>,
+        generation: Generation,
+        now: Instant,
+        mut below: Option<&mut ariadne_core::cached::BelowNames>,
+    ) -> ariadne_core::cached::Answers {
+        let stale = self.stale_limits();
+        let window = stale.span();
+        let mut answers = ariadne_core::cached::Answers::default();
+        let key = CacheKey::new(name.clone().into_owned(), Class::IN, generation);
+        if let Some(entry) = reading(self.shard_for(&key)).entry(&key) {
+            (answers.entries, answers.does_not_exist) = entry.surveyed(now, stale);
+        }
+        let mut above = name.parent().map(Name::into_owned);
+        while let Some(owner) = above {
+            let key = CacheKey::new(owner, Class::IN, generation);
+            if reading(self.shard_for(&key))
+                .entry(&key)
+                .is_some_and(|entry| entry.denies(now))
+            {
+                answers.denied_by = Some(key.name);
+                break;
+            }
+            above = key.name.parent().map(Name::into_owned);
+        }
+        for shard in &self.shards {
+            let shard = reading(shard);
+            if let Some(below) = below.as_deref_mut() {
+                shard.count_below(name, generation, now, window, below);
+            }
+            let (current, older) = shard.generations(generation);
+            answers.totals.names += current;
+            answers.totals.older += older;
+            answers.totals.bytes += shard.accounted_bytes();
+        }
+        answers
+    }
+
     /// How many names are held. For tests and for the metric.
     pub fn len(&self) -> usize {
         self.shards
@@ -1389,6 +1595,12 @@ impl Cache {
     fn shard_index(&self, key: &CacheKey) -> usize {
         // The count is a power of two, so the mask is the modulo.
         (self.hash(key) as usize) & (self.shards.len() - 1)
+    }
+
+    /// The shard every key of `name` lives in, whatever its class and generation.
+    fn shard_for_name(&self, name: &Name<'_>) -> &RwLock<Shard> {
+        let hash = self.hasher.hash_one(name);
+        &self.shards[(hash as usize) & (self.shards.len() - 1)]
     }
 
     /// The one hash of a key, used to choose its shard and to find its counters
@@ -3836,5 +4048,331 @@ mod tests {
         assert!(cache.get(&key(EXAMPLE), RecordType::CNAME, now).is_none());
         let in_chaos = CacheKey::new(name(EXAMPLE), Class::CH, Generation::INITIAL);
         assert!(cache.get(&in_chaos, RecordType::CNAME, now).is_some());
+    }
+
+    mod flush_and_survey {
+        use super::*;
+        use ariadne_core::cached::{Flush, Kind, Label};
+
+        fn wire(text: &str) -> Vec<u8> {
+            Name::from_text(text).unwrap().wire().to_vec()
+        }
+
+        fn at(text: &str) -> Name<'static> {
+            Name::from_text(text).unwrap()
+        }
+
+        fn spread() -> Cache {
+            Cache::with_shards(
+                8,
+                TtlLimits::default(),
+                StaleLimits::OFF,
+                Cache::DEFAULT_BYTES,
+            )
+        }
+
+        fn store(cache: &Cache, text: &str, now: Instant) {
+            assert!(cache.insert(Generation::INITIAL, addresses(&wire(text), 300, 1), now));
+        }
+
+        fn holds(cache: &Cache, text: &str, now: Instant) -> bool {
+            cache.get(&key(&wire(text)), RecordType::A, now).is_some()
+        }
+
+        /// A browse shows the time to live that is left, the number a client gets now.
+        #[test]
+        fn an_answer_shows_its_remaining_ttl() {
+            let cache = cache();
+            let now = Instant::now();
+            store(&cache, "example.com", now);
+            let later = now + Duration::from_secs(100);
+            let used = || {
+                reading(&cache.shards[0])
+                    .entry(&key(EXAMPLE))
+                    .map(NameEntry::last_used)
+            };
+            let before = used();
+            let answers = cache.survey(&at("example.com"), Generation::INITIAL, later, None);
+            assert_eq!(used(), before, "a browse made the name look used");
+            let [entry] = answers.entries.as_slice() else {
+                panic!("{answers:?}");
+            };
+            assert_eq!(entry.ttl.seconds(), 200);
+            assert!(!entry.stale);
+            let Kind::Records(records) = &entry.kind else {
+                panic!("{entry:?}");
+            };
+            assert_eq!(records[0].to_string(), "example.com. 200 IN A 192.0.2.1");
+        }
+
+        /// Each kind is shown at its own name: records, a NODATA with its SOA, a failure, and a
+        /// denial of the whole name.
+        #[test]
+        fn each_kind_is_shown() {
+            let cache = cache();
+            let now = Instant::now();
+            store(&cache, "example.com", now);
+            assert!(deny_type(&cache, EXAMPLE, RecordType::MX, 300, now));
+            assert!(cache.fail(
+                Generation::INITIAL,
+                name(EXAMPLE),
+                Class::IN,
+                RecordType::AAAA,
+                Ttl::new(60).unwrap(),
+                now
+            ));
+            assert!(deny_name(&cache, &wire("gone.example.com"), 300, now));
+
+            let answers = cache.survey(&at("example.com"), Generation::INITIAL, now, None);
+            let kinds: Vec<(RecordType, &Kind)> = answers
+                .entries
+                .iter()
+                .map(|entry| (entry.rtype, &entry.kind))
+                .collect();
+            assert!(
+                matches!(kinds[0], (RecordType::A, Kind::Records(_))),
+                "{kinds:?}"
+            );
+            assert!(
+                matches!(kinds[1], (RecordType::MX, Kind::NoRecords { .. })),
+                "{kinds:?}"
+            );
+            assert!(
+                matches!(kinds[2], (RecordType::AAAA, Kind::Failed)),
+                "{kinds:?}"
+            );
+            assert!(answers.does_not_exist.is_none());
+
+            let gone = cache.survey(&at("gone.example.com"), Generation::INITIAL, now, None);
+            assert!(gone.entries.is_empty());
+            let denied = gone.does_not_exist.expect("the denial of the name");
+            assert_eq!(denied.ttl.seconds(), 300);
+            assert_eq!(denied.soa.ttl.seconds(), 300);
+        }
+
+        /// A denial above answers the name, so the browse names it.
+        #[test]
+        fn a_denial_above_is_named() {
+            let cache = spread();
+            let now = Instant::now();
+            assert!(deny_name(&cache, EXAMPLE, 300, now));
+            let answers = cache.survey(&at("www.example.com"), Generation::INITIAL, now, None);
+            assert_eq!(answers.denied_by, Some(at("example.com")));
+        }
+
+        /// The labels below are counted per label and in canonical order, and only where asked.
+        #[test]
+        fn labels_below_are_counted_and_ordered() {
+            let cache = spread();
+            let now = Instant::now();
+            for text in [
+                "x.example",
+                "c.x.example",
+                "b.x.example",
+                "a.example",
+                "example",
+            ] {
+                store(&cache, text, now);
+            }
+            let mut counted = ariadne_core::cached::BelowNames::new();
+            let answers =
+                cache.survey(&at("example"), Generation::INITIAL, now, Some(&mut counted));
+            let label = |text: &[u8]| Label::new(text).unwrap();
+            assert_eq!(counted.names_under(&label(b"a")), 1);
+            assert_eq!(counted.names_under(&label(b"x")), 3);
+            assert_eq!(answers.totals.names, 5);
+            assert_eq!(
+                counted.names_under(&label(b"A")),
+                1,
+                "a label keeps no case"
+            );
+        }
+
+        /// An older generation is hidden from the browse and counted apart.
+        #[test]
+        fn an_older_generation_is_hidden_and_counted() {
+            let cache = cache();
+            let now = Instant::now();
+            store(&cache, "example.com", now);
+            let answers = cache.survey(&at("example.com"), Generation::new(1), now, None);
+            assert!(answers.entries.is_empty());
+            assert_eq!((answers.totals.names, answers.totals.older), (0, 1));
+        }
+
+        /// A value kept for serve-stale is shown as stale, with nothing left of its time to live.
+        #[test]
+        fn a_stale_value_is_shown_as_stale() {
+            let cache = Cache::with_shards(
+                1,
+                TtlLimits::default(),
+                StaleLimits::new(Ttl::new(3_600).unwrap(), Ttl::new(30).unwrap()).unwrap(),
+                Cache::DEFAULT_BYTES,
+            );
+            let now = Instant::now();
+            store(&cache, "example.com", now);
+            let later = now + Duration::from_secs(400);
+            let answers = cache.survey(&at("example.com"), Generation::INITIAL, later, None);
+            let [entry] = answers.entries.as_slice() else {
+                panic!("{answers:?}");
+            };
+            assert!(entry.stale);
+            assert_eq!(
+                entry.ttl.seconds(),
+                30,
+                "the stale answer time to live a client gets"
+            );
+        }
+
+        /// A name alone goes, and its neighbors above, beside and below stay.
+        #[test]
+        fn a_name_alone_goes_and_its_neighbors_stay() {
+            let cache = spread();
+            let now = Instant::now();
+            for text in [
+                "example.com",
+                "www.example.com",
+                "mail.example.com",
+                "a.www.example.com",
+            ] {
+                store(&cache, text, now);
+            }
+            assert_eq!(cache.flush(&Flush::Name(at("www.example.com"))), 1);
+            assert!(!holds(&cache, "www.example.com", now));
+            for text in ["example.com", "mail.example.com", "a.www.example.com"] {
+                assert!(holds(&cache, text, now), "{text}");
+            }
+        }
+
+        /// `Below` takes the name and its tree, and a name beside the tree stays.
+        #[test]
+        fn below_takes_the_tree() {
+            let cache = spread();
+            let now = Instant::now();
+            for text in [
+                "example.com",
+                "www.example.com",
+                "a.b.example.com",
+                "example.net",
+            ] {
+                store(&cache, text, now);
+            }
+            assert_eq!(cache.flush(&Flush::Below(at("example.com"))), 3);
+            assert!(holds(&cache, "example.net", now));
+            assert_eq!(cache.len(), 1);
+        }
+
+        /// A denial of a name above, and a DNAME above, go with a flush of the name below, and
+        /// what else the name above holds stays.
+        #[test]
+        fn a_denial_and_a_dname_above_go_too() {
+            let cache = spread();
+            let now = Instant::now();
+            assert!(deny_name(&cache, EXAMPLE, 300, now));
+            assert_eq!(cache.flush(&Flush::Name(at("www.example.com"))), 1);
+            assert!(cache.denial(&key(EXAMPLE), now).is_none());
+            assert!(cache.is_empty(), "a name left with nothing goes whole");
+
+            let dname = RecordSet::new(vec![Record::new(
+                at("example.org"),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Unknown(
+                    dns_proto::UnknownRdata::new(RecordType::DNAME, &wire("example.net"))
+                        .unwrap()
+                        .into_owned(),
+                ),
+            )])
+            .unwrap();
+            assert!(cache.insert(Generation::INITIAL, dname, now));
+            assert!(cache.insert(Generation::INITIAL, mail(&wire("example.org"), 300), now));
+            assert_eq!(cache.flush(&Flush::Below(at("www.example.org"))), 1);
+            let org = key(&wire("example.org"));
+            assert!(cache.get(&org, RecordType::DNAME, now).is_none());
+            assert!(cache.get(&org, RecordType::MX, now).is_some());
+        }
+
+        /// A flush takes a name in every generation.
+        #[test]
+        fn every_generation_goes() {
+            let cache = spread();
+            let now = Instant::now();
+            store(&cache, "example.com", now);
+            let set = addresses(&wire("example.com"), 300, 1);
+            assert!(cache.insert(Generation::new(1), set, now));
+            assert_eq!(cache.flush(&Flush::Name(at("EXAMPLE.com"))), 2);
+            assert!(cache.is_empty());
+        }
+
+        fn in_step(cache: &Cache) -> bool {
+            cache.shards.iter().all(|shard| reading(shard).in_step())
+        }
+
+        /// Each partial flush keeps the byte count and the sample list in step with what is held:
+        /// a name, a tree, and the denial and DNAME taken off a name above that holds more.
+        #[test]
+        fn a_partial_flush_keeps_the_accounting_in_step() {
+            let cache = spread();
+            let now = Instant::now();
+            for n in 0..200u32 {
+                store(&cache, &format!("n{n}.a.example"), now);
+                store(&cache, &format!("n{n}.b.example"), now);
+            }
+            assert!(deny_name(&cache, &wire("c.example"), 300, now));
+            assert!(cache.insert(Generation::INITIAL, mail(&wire("d.example"), 300), now));
+            assert!(deny_type(
+                &cache,
+                &wire("d.example"),
+                RecordType::A,
+                300,
+                now
+            ));
+            assert!(in_step(&cache));
+            assert_eq!(cache.flush(&Flush::Name(at("n7.a.example"))), 1);
+            assert!(in_step(&cache));
+            assert_eq!(cache.flush(&Flush::Below(at("b.example"))), 200);
+            assert!(in_step(&cache));
+            assert_eq!(cache.flush(&Flush::Name(at("x.c.example"))), 1);
+            assert!(in_step(&cache));
+            assert_eq!(
+                cache.len(),
+                199 + 1,
+                "the denied name went whole, the mail name stayed"
+            );
+            for n in 0..100u32 {
+                store(&cache, &format!("again{n}.example"), now);
+            }
+            assert!(in_step(&cache));
+        }
+
+        /// After a flush of everything the cache holds nothing and accounts for what an empty one
+        /// does, and it fills to its budget again, which a sample list out of step would stop.
+        #[test]
+        fn the_accounting_stays_right() {
+            let empty = Cache::with_shards(4, TtlLimits::default(), StaleLimits::OFF, 128 * 1024);
+            let baseline = empty.accounted_bytes();
+            let cache = Cache::with_shards(4, TtlLimits::default(), StaleLimits::OFF, 128 * 1024);
+            let now = Instant::now();
+            let fill = |cache: &Cache| {
+                for n in 0..2_000u32 {
+                    let text = format!("n{n}.example");
+                    let key = key(&wire(&text));
+                    cache.record(&key);
+                    cache.insert(Generation::INITIAL, addresses(&wire(&text), 300, 1), now);
+                }
+            };
+            fill(&cache);
+            let full = cache.len();
+            assert!(full > 0);
+            assert_eq!(cache.flush(&Flush::All), full);
+            assert_eq!(cache.len(), 0);
+            assert_eq!(cache.accounted_bytes(), baseline);
+            fill(&cache);
+            assert!(
+                cache.len() >= full / 2,
+                "{} of {full} came back",
+                cache.len()
+            );
+            assert!(cache.accounted_bytes() <= 128 * 1024);
+        }
     }
 }

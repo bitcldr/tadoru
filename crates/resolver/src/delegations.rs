@@ -15,9 +15,12 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
-use dns_proto::{Class, Name, RecordType};
+use std::net::IpAddr;
+
+use dns_proto::{Class, Name, RData, RecordType};
 
 use ariadne_core::RecordSet;
+use ariadne_core::cached::{BelowNames, Cut, CutServer, CutTotals, Flush};
 
 use crate::delegation::{Delegation, Known, Source};
 
@@ -327,6 +330,104 @@ impl Delegations {
         within_counts(delegation)
     }
 
+    /// Remove the cuts `flush` asks for, and say how many went (`06-advanced-cache/04-cache-api.md`).
+    ///
+    /// A name alone takes the cut at that name. `Below` takes every cut at or below it. Both also
+    /// take the closest cut above the name that the store holds, unless that cut is the root's.
+    /// That cut is where the walk starts for the name, and a domain that moved to a new provider
+    /// has its old servers there. The root's cut goes only with `All` or with a flush of the root,
+    /// because losing it makes every walk prime again.
+    pub fn flush(&self, flush: &Flush) -> usize {
+        let name = match flush {
+            Flush::All => {
+                return self
+                    .shards
+                    .iter()
+                    .map(|shard| lock_write(shard).clear())
+                    .sum();
+            }
+            Flush::Name(name) | Flush::Below(name) => name,
+        };
+        let mut flushed = match flush {
+            Flush::Below(_) => self
+                .shards
+                .iter()
+                .map(|shard| lock_write(shard).flush_where(|apex| apex.is_subdomain_of(name)))
+                .sum(),
+            _ => self.write(name).flush_where(|apex| apex == name),
+        };
+        let mut above = name.parent().map(Name::into_owned);
+        while let Some(apex) = above {
+            if apex.is_root() {
+                break;
+            }
+            let removed = self.write(&apex).flush_where(|held| *held == apex);
+            if removed > 0 {
+                flushed += removed;
+                break;
+            }
+            above = apex.parent().map(Name::into_owned);
+        }
+        flushed
+    }
+
+    /// The cut at `name`, where the store holds one, and each cut below it counted into `below`
+    /// where the caller passes one (`06-advanced-cache/04-cache-api.md`). It reads the store and
+    /// changes nothing, so a browse does not make a zone look used to eviction.
+    pub fn survey(
+        &self,
+        name: &Name<'_>,
+        now: Instant,
+        below: Option<&mut BelowNames>,
+    ) -> (Option<Cut>, CutTotals) {
+        let tick = self.tick(now);
+        let apex = name.clone().into_owned();
+        let cut = self.read(&apex).zones.get(&apex).map(|held| {
+            let delegation = &held.delegation;
+            let left = delegation
+                .servers()
+                .expires_at()
+                .saturating_duration_since(now)
+                .as_secs();
+            let servers = delegation
+                .server_names()
+                .map(|server| CutServer {
+                    name: server.clone(),
+                    addresses: delegation
+                        .addresses()
+                        .iter()
+                        // Live sets alone: a dead one is glue the walk no longer uses.
+                        .filter(|known| known.value().name() == server && known.expires_at() > now)
+                        .flat_map(|known| known.value().rdata())
+                        .filter_map(|rdata| match rdata {
+                            RData::A(address) => Some(IpAddr::V4(*address)),
+                            RData::Aaaa(address) => Some(IpAddr::V6(*address)),
+                            _ => None,
+                        })
+                        .collect(),
+                })
+                .collect();
+            Cut {
+                ttl: dns_proto::Ttl::new(u32::try_from(left).unwrap_or(u32::MAX))
+                    .unwrap_or(dns_proto::Ttl::ZERO),
+                failing: held.failed.load(Ordering::Relaxed) > tick,
+                servers,
+            }
+        });
+        if let Some(below) = below {
+            for shard in &self.shards {
+                for apex in lock_read(shard).zones.keys() {
+                    below.add(name, apex);
+                }
+            }
+        }
+        let totals = CutTotals {
+            cuts: self.len(),
+            bytes: self.accounted_bytes(),
+        };
+        (cut, totals)
+    }
+
     /// How many zones the store holds, live or not.
     pub fn len(&self) -> usize {
         self.shards
@@ -366,10 +467,7 @@ impl Delegations {
     }
 
     fn write(&self, apex: &Name<'_>) -> RwLockWriteGuard<'_, Shard> {
-        match self.shard_for(apex).write() {
-            Ok(shard) => shard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+        lock_write(self.shard_for(apex))
     }
 }
 
@@ -383,6 +481,14 @@ impl Default for Delegations {
 /// middle of an insert leaves a shard that is still a set of valid delegations.
 fn lock_read(shard: &RwLock<Shard>) -> RwLockReadGuard<'_, Shard> {
     match shard.read() {
+        Ok(shard) => shard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// A write lock that survives a writer that panicked, for the reason [`lock_read`] gives.
+fn lock_write(shard: &RwLock<Shard>) -> RwLockWriteGuard<'_, Shard> {
+    match shard.write() {
         Ok(shard) => shard,
         Err(poisoned) => poisoned.into_inner(),
     }
@@ -688,6 +794,29 @@ impl Shard {
         state = state.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
         state ^= state >> 29;
         state as usize
+    }
+
+    /// Remove every zone `doomed` picks, through [`Shard::remove`], and say how many went.
+    fn flush_where(&mut self, doomed: impl Fn(&Name<'static>) -> bool) -> usize {
+        let keys: Vec<Arc<Name<'static>>> = self
+            .zones
+            .keys()
+            .filter(|apex| doomed(apex))
+            .map(Arc::clone)
+            .collect();
+        for key in &keys {
+            self.remove(key);
+        }
+        keys.len()
+    }
+
+    /// Remove every zone and give the tables back, and say how many went.
+    fn clear(&mut self) -> usize {
+        let count = self.zones.len();
+        self.zones = HashMap::new();
+        self.sample = Vec::new();
+        self.bytes = 0;
+        count
     }
 
     /// Drop a zone and give its bytes back.
@@ -1841,5 +1970,110 @@ mod tests {
             .closest(&name("www.example.com"), RecordType::A, now)
             .unwrap();
         assert_eq!(held.addresses_of(&name("ns.provider.net")), 1);
+    }
+
+    // Flushing and browsing.
+
+    fn spread() -> Delegations {
+        Delegations::with_shards(8, Delegations::DEFAULT_BYTES)
+    }
+
+    fn held(store: &Delegations, apex: &str) -> bool {
+        store.is_cut(&name(apex))
+    }
+
+    /// A name takes its own cut and the closest cut above it, and the root's cut stays.
+    #[test]
+    fn a_flush_takes_the_cut_and_the_closest_cut_above() {
+        let now = Instant::now();
+        let store = spread();
+        for apex in [".", "com", "example.com", "www.example.com", "other.com"] {
+            assert!(put(&store, inside(apex, now), now), "{apex}");
+        }
+        assert_eq!(store.flush(&Flush::Name(name("www.example.com"))), 2);
+        assert!(!held(&store, "www.example.com") && !held(&store, "example.com"));
+        assert!(held(&store, "com") && held(&store, "other.com") && held(&store, "."));
+
+        // With only the root's cut above, the root's cut stays.
+        let store = spread();
+        for apex in [".", "example"] {
+            assert!(put(&store, inside(apex, now), now), "{apex}");
+        }
+        assert_eq!(store.flush(&Flush::Name(name("www.example"))), 1);
+        assert!(held(&store, "."));
+        assert_eq!(store.flush(&Flush::Name(name("www.example"))), 0);
+        assert!(held(&store, "."));
+    }
+
+    /// `Below` takes the tree and the closest cut above, and `All` takes the root's cut too.
+    #[test]
+    fn below_takes_the_tree_and_all_takes_the_root() {
+        let now = Instant::now();
+        let store = spread();
+        for apex in [
+            ".",
+            "com",
+            "example.com",
+            "a.example.com",
+            "b.a.example.com",
+            "net",
+        ] {
+            assert!(put(&store, inside(apex, now), now), "{apex}");
+        }
+        assert_eq!(store.flush(&Flush::Below(name("a.example.com"))), 3);
+        assert!(held(&store, "com") && held(&store, "net") && held(&store, "."));
+        assert_eq!(store.flush(&Flush::All), 3);
+        assert!(store.is_empty());
+        assert_eq!(store.accounted_bytes(), spread().accounted_bytes());
+        // A flush of the root itself takes the root's cut.
+        assert!(put(&store, inside(".", now), now));
+        assert_eq!(store.flush(&Flush::Name(Name::root())), 1);
+    }
+
+    /// A browse shows the cut at the name with its servers and their addresses, counts the cuts
+    /// below it per label, and does not make a zone look used.
+    #[test]
+    fn a_browse_shows_the_cut_and_counts_the_cuts_below() {
+        let now = Instant::now();
+        let store = spread();
+        for apex in [
+            "com",
+            "example.com",
+            "a.example.com",
+            "b.a.example.com",
+            "c.example.com",
+        ] {
+            assert!(put(&store, inside(apex, now), now), "{apex}");
+        }
+        let marks = |apex: &str| {
+            let apex = name(apex);
+            let shard = store.read(&apex);
+            let held = shard.zones.get(&apex).expect("a held zone");
+            (
+                held.used.load(Ordering::Relaxed),
+                held.uses.load(Ordering::Relaxed),
+            )
+        };
+        let before = marks("example.com");
+        let mut below = BelowNames::new();
+        let later = now + Duration::from_secs(100);
+        let (cut, totals) = store.survey(&name("example.com"), later, Some(&mut below));
+        assert_eq!(
+            marks("example.com"),
+            before,
+            "a browse made the zone look used"
+        );
+        let cut = cut.expect("the cut at example.com");
+        assert_eq!(cut.ttl.seconds(), 3500);
+        assert!(!cut.failing);
+        assert_eq!(cut.servers.len(), 1);
+        assert_eq!(cut.servers[0].name, name("ns1.example.com"));
+        assert_eq!(cut.servers[0].addresses, [IpAddr::from([192, 0, 2, 0])]);
+        let label = |text: &[u8]| ariadne_core::cached::Label::new(text).unwrap();
+        assert_eq!(below.names_under(&label(b"a")), 2);
+        assert_eq!(below.names_under(&label(b"c")), 1);
+        assert_eq!(totals.cuts, 5);
+        let (none, _) = store.survey(&name("www.example.com"), now, None);
+        assert!(none.is_none());
     }
 }
