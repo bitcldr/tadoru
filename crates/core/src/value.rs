@@ -240,18 +240,165 @@ pub struct NegativeAnswer {
 /// before it finds the entry. Keying on it would mean asking for a validated
 /// answer and missing the unvalidated one that is there.
 ///
-/// Nothing sets anything but [`Validation::Unchecked`] until phase 07.
+/// The four states of RFC 4035 section 4.3, each with the reason where it has one, and `Unchecked`
+/// for a server with validation off (`07-dnssec-validation/01-chain-of-trust.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Validation {
-    /// Nobody looked. This is every entry until DNSSEC validation exists.
+    /// Nobody looked, because `dnssec_validation` is off. Not Insecure: an Insecure set was looked
+    /// at, and a proof says no chain covers it.
     #[default]
     Unchecked,
+    /// A chain of signed keys runs from a trust anchor to these records.
+    Secure,
+    /// No chain can run to these records, and this is how that is known.
+    Insecure(Unsigned),
+    /// A chain has to run to these records, and it is broken here.
+    Bogus(Fault),
+    /// This server cannot decide now, for a reason of its own.
+    Indeterminate(Undecided),
+}
+
+/// How a set is known to be outside every chain of trust.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsigned {
+    /// A signed parent proved that a cut above has no DS record (RFC 4035 section 5.2).
+    Proved,
+    /// Every DS record at a cut names an algorithm this build does not validate.
+    Algorithm,
+    /// Every DS record at a cut names a digest type this build does not compute.
+    Digest,
+    /// An NSEC3 opt-out span covers the name, so no proof says it is signed (RFC 5155 section 6).
+    OptOut,
+    /// An NSEC3 record uses more iterations than this build computes (RFC 9276).
+    Iterations,
+    /// An operator turned validation off for a suffix: a `[[forward]]` with
+    /// `dnssec = "insecure"`, or a negative trust anchor.
+    Operator,
+}
+
+/// Where a chain of trust broke. One variant per failure a client is told about. The
+/// signature and denial checks add their own variants with their files
+/// (`07-dnssec-validation/02-signature-validation.md`, `03-denial-of-existence.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// A set in a Secure zone carries no signature.
+    RrsigsMissing,
+    /// No DNSKEY record matches a DS record the parent holds.
+    DnskeyMissing,
+    /// The only matching DNSKEY record has the Zone Key flag clear.
+    NoZoneKey,
+    /// A DNSKEY record has the key tag and the algorithm of a DS record, and not its digest.
+    DsMismatch,
+    /// The Signer's Name is not a zone that holds the set.
+    SignerOutside,
+}
+
+/// Why this server cannot decide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Undecided {
+    /// The clock gate does not let a signature time decide (`05-clock-sanity-gate.md`).
+    Clock,
+    /// The trust point above the name was deleted, because the zone revoked every anchor this
+    /// server held (RFC 5011 section 5, `04-trust-anchors.md`).
+    Anchor,
+}
+
+impl Validation {
+    /// The state of an answer that holds both sets: the weaker of the two.
+    ///
+    /// Bogus is weakest, then Indeterminate, then Unchecked, then Insecure, then Secure. So an
+    /// answer is Secure only where every set in it is, and one Bogus set makes the whole answer
+    /// Bogus. Where both are of one state, the first reason stands. `Unchecked` meets another state
+    /// only across a change of `dnssec_validation`, which moves the cache generation. It ranks below
+    /// Insecure, because a set nobody looked at is not proved unsigned. Found by review.
+    #[must_use]
+    pub fn weakest(self, other: Self) -> Self {
+        match self.rank() <= other.rank() {
+            true => self,
+            false => other,
+        }
+    }
+
+    /// Lower is weaker.
+    const fn rank(self) -> u8 {
+        match self {
+            Self::Bogus(_) => 0,
+            Self::Indeterminate(_) => 1,
+            Self::Unchecked => 2,
+            Self::Insecure(_) => 3,
+            Self::Secure => 4,
+        }
+    }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Every state, with every reason.
+    fn every_state() -> Vec<Validation> {
+        let mut all = vec![Validation::Unchecked, Validation::Secure];
+        for reason in [
+            Unsigned::Proved,
+            Unsigned::Algorithm,
+            Unsigned::Digest,
+            Unsigned::OptOut,
+            Unsigned::Iterations,
+            Unsigned::Operator,
+        ] {
+            all.push(Validation::Insecure(reason));
+        }
+        for fault in [
+            Fault::RrsigsMissing,
+            Fault::DnskeyMissing,
+            Fault::NoZoneKey,
+            Fault::DsMismatch,
+            Fault::SignerOutside,
+        ] {
+            all.push(Validation::Bogus(fault));
+        }
+        for undecided in [Undecided::Clock, Undecided::Anchor] {
+            all.push(Validation::Indeterminate(undecided));
+        }
+        all
+    }
+
+    /// The order the fold keeps, written out rather than read from `rank`.
+    fn class(state: Validation) -> u8 {
+        match state {
+            Validation::Bogus(_) => 0,
+            Validation::Indeterminate(_) => 1,
+            Validation::Unchecked => 2,
+            Validation::Insecure(_) => 3,
+            Validation::Secure => 4,
+        }
+    }
+
+    /// Over every pair: the fold answers one of the two, the weaker class, the first where both are
+    /// of one class, and Secure only where both are.
+    #[test]
+    fn the_weakest_of_every_pair() {
+        for one in every_state() {
+            for other in every_state() {
+                let folded = one.weakest(other);
+                assert!(folded == one || folded == other, "{one:?} {other:?}");
+                assert_eq!(
+                    class(folded),
+                    class(one).min(class(other)),
+                    "{one:?} {other:?}"
+                );
+                if class(one) == class(other) {
+                    assert_eq!(folded, one, "{one:?} {other:?}");
+                }
+                assert_eq!(
+                    folded == Validation::Secure,
+                    one == Validation::Secure && other == Validation::Secure
+                );
+                assert_eq!(class(folded), class(other.weakest(one)));
+            }
+        }
+    }
     use std::net::Ipv4Addr;
 
     fn name(wire: &[u8]) -> Name<'static> {

@@ -376,6 +376,14 @@ Bogus is weakest, then Indeterminate, then Insecure, then Secure. An answer is S
 every set in it is Secure. `Unchecked` never meets another state, because the switch is one value
 for the whole server.
 
+What was built. `Unchecked` ranks between Indeterminate and Insecure. It meets another state only
+across a change of `dnssec_validation`, which moves the cache generation. A set nobody looked at is
+not proved unsigned, so it ranks below Insecure. Where both states are of one kind, the first reason stands. `Fault` holds the
+five variants of this file, and the signature and denial checks add theirs with their own files.
+The snapshot's version 1 writes `Unchecked` values alone.
+`Cache::write_snapshot` leaves the rest out until version 2 of "The snapshot" below writes the
+states a load can keep.
+
 ### The store of what the chain proved
 
 `resolver::Chain` holds one conclusion per zone apex. It is kept apart from the answer cache, the
@@ -997,7 +1005,7 @@ The order is the build order. Each line is one commit.
 - [x] Tests of the three records against hand-written bytes from RFC 4034 sections 2.3, 3.3 and 5.4,
       a record of each with an unknown algorithm that round-trips, and seeds of each type in the
       `rdata_parse`, `record_parse` and `message_parse` fuzz targets.
-- [ ] `Validation` with the five variants, `Unsigned`, `Fault` with this file's variants, `Undecided`,
+- [x] `Validation` with the five variants, `Unsigned`, `Fault` with this file's variants, `Undecided`,
       and `Validation::weakest`, with a test over every pair.
 - [ ] `RecordSet::signed`, `RecordSet::signature_records` and the `signatures` box. `heap_size`
       counts it. The flood test and the size of the shard's `Held` measured before and after, and the
@@ -1059,7 +1067,7 @@ The order is the build order. Each line is one commit.
       not.
 - [ ] A flush removing links at and below the name, and `Flushed::links`. The API schema and the
       generated `manual/api.md` follow.
-- [ ] `ValidationState` with five values in the API schema, and `manual/api.md` generated again.
+- [x] `ValidationState` with five values in the API schema, and `manual/api.md` generated again.
 - [ ] The `dnssec` column of the query log filled, and `manual/query-log.md` naming its five words.
 - [ ] The probe of each forwarding route for signatures, the health endpoint and the log line.
 - [ ] The three counters, with the labels above.

@@ -988,6 +988,13 @@ impl Cache {
                     if !entry.within(now, window) {
                         return None;
                     }
+                    // Version 1 of the file holds unchecked values alone. Version 2 of
+                    // `07-dnssec-validation/01-chain-of-trust.md` writes the states a load can
+                    // keep, and until then a validated value stays out of the file here, where the
+                    // snapshot is built, rather than in the encoder.
+                    if entry.validation != Validation::Unchecked {
+                        return None;
+                    }
                     let arrived = entry
                         .expires_at
                         .checked_sub(Duration::from_secs(u64::from(entry.ttl.seconds())));
