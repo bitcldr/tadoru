@@ -478,13 +478,13 @@ ownership table gains a row: `cache/snapshot.bin`, written by the snapshot task 
 - [x] `Cache::write_snapshot`, one shard at a time under its read lock, writing only the current
       generation and capping what is left at `ttl`.
 - [x] `Cache::restore`, with each rule of "How it is loaded", and `Cache::snapshot_limit`.
-- [ ] `AnswerIdentity::of` with an exhaustive destructure of `Settings`, and
+- [x] `AnswerIdentity::of` with an exhaustive destructure of `Settings`, and
       `AnswerIdentity::to_bytes`.
-- [ ] `Policy::cache_generation_after` rewritten on top of `AnswerIdentity`, with its existing
+- [x] `Policy::cache_generation_after` rewritten on top of `AnswerIdentity`, with its existing
       tests passing unchanged.
-- [ ] `DnsService::cache_snapshot` and `DnsService::restore_cache`, each from one load of the
+- [x] `DnsService::cache_snapshot` and `DnsService::restore_cache`, each from one load of the
       policy.
-- [ ] The recursive mode drops name-wide denials on restore.
+- [x] The recursive mode drops name-wide denials on restore.
 - [ ] The snapshot task in the binary: the timer, the wake on a new revision, the write sequence, and
       the deletion while off.
 - [ ] The write at the stop, before `runtime.shutdown_timeout(STOPPING)`, with its own deadline

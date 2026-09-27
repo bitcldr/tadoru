@@ -1582,6 +1582,7 @@ dependencies = [
  "serde_json",
  "state",
  "tempfile",
+ "thiserror",
  "tokio",
  "tracing",
  "zone",
