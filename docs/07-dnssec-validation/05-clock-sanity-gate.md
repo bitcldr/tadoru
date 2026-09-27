@@ -219,7 +219,7 @@ and that is a cache miss. So the query path does not see it.
 for a clock that is past the floor with no witness:
 
 ```rust
-// crates/resolver/src/dnssec/wall.rs
+// crates/resolver/src/wall.rs
 
 /// The time a signature is judged against, and what a failure on the times means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
