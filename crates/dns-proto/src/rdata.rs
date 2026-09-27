@@ -20,6 +20,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::compress::NameOffsets;
 use crate::dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
+use crate::name::label_kind;
 use crate::{Name, ProtoError, RecordType};
 
 /// A resource record's payload, parsed for the types we know and preserved
@@ -698,7 +699,7 @@ impl<'a> RData<'a> {
 ///
 /// The layout is only enough to find the names. Nothing else in the payload is
 /// examined.
-enum Legacy {
+pub(crate) enum Legacy {
     /// `prefix` fixed bytes, then `names` names, then nothing.
     Fixed { prefix: usize, names: usize },
     /// NAPTR: order and preference, three character strings, then one name.
@@ -713,7 +714,7 @@ enum Legacy {
 ///
 /// The list is exactly the one RFC 3597 section 4 gives, less SRV, which this
 /// crate parses into a typed variant.
-fn legacy_layout(rtype: RecordType) -> Option<Legacy> {
+pub(crate) fn legacy_layout(rtype: RecordType) -> Option<Legacy> {
     match rtype.value() {
         17 => Some(Legacy::Fixed {
             prefix: 0,
@@ -761,39 +762,56 @@ fn decompress_legacy(
     };
     let mut reader = Reader::new(message, rdata.clone())?;
     let mut out = Vec::with_capacity(rdata.len());
-
-    match layout {
-        Legacy::Fixed { prefix, names } => {
-            out.extend_from_slice(reader.take(prefix)?);
-            for _ in 0..names {
-                reader.name()?.write(&mut out);
-            }
-        }
-        Legacy::Naptr => {
-            out.extend_from_slice(reader.take(4)?);
-            for _ in 0..3 {
-                let len = usize::from(reader.take(1)?[0]);
-                out.push(len as u8);
-                out.extend_from_slice(reader.take(len)?);
-            }
-            reader.name()?.write(&mut out);
-        }
-        Legacy::Sig => {
-            out.extend_from_slice(reader.take(18)?);
-            reader.name()?.write(&mut out);
-            out.extend_from_slice(reader.rest());
-        }
-        Legacy::Nxt => {
-            reader.name()?.write(&mut out);
-            out.extend_from_slice(reader.rest());
-        }
-    }
+    walk_legacy(layout, &mut reader, &mut out, |reader, out| {
+        reader.name()?.write(out);
+        Ok(())
+    })?;
     // The layout has to account for the payload exactly.
     reader.finish(rdata.start)?;
 
     // Identical bytes mean nothing was compressed, so the caller can borrow.
     let original = message.get(rdata.clone()).unwrap_or_default();
     Ok((out != original).then_some(out))
+}
+
+/// Walk a legacy payload by its layout: copy each field that holds no name into `out`, and hand
+/// each name to `name`, which reads it and writes it.
+///
+/// The parser rebuilds each name in full, and the canonical writer lowercases each one. One walk
+/// serves both, so the two cannot read one layout two ways.
+pub(crate) fn walk_legacy<'a>(
+    layout: Legacy,
+    reader: &mut Reader<'a>,
+    out: &mut Vec<u8>,
+    mut name: impl FnMut(&mut Reader<'a>, &mut Vec<u8>) -> Result<(), ProtoError>,
+) -> Result<(), ProtoError> {
+    match layout {
+        Legacy::Fixed { prefix, names } => {
+            out.extend_from_slice(reader.take(prefix)?);
+            for _ in 0..names {
+                name(reader, out)?;
+            }
+        }
+        Legacy::Naptr => {
+            out.extend_from_slice(reader.take(4)?);
+            for _ in 0..3 {
+                let length = reader.take(1)?;
+                out.extend_from_slice(length);
+                out.extend_from_slice(reader.take(usize::from(length[0]))?);
+            }
+            name(reader, out)?;
+        }
+        Legacy::Sig => {
+            out.extend_from_slice(reader.take(18)?);
+            name(reader, out)?;
+            out.extend_from_slice(reader.rest());
+        }
+        Legacy::Nxt => {
+            name(reader, out)?;
+            out.extend_from_slice(reader.rest());
+        }
+    }
+    Ok(())
 }
 
 /// Reads fields out of one record's RDATA.
@@ -805,14 +823,14 @@ fn decompress_legacy(
 /// - Names read from the whole message, because a compression pointer aims
 ///   outside the range. The bytes a name occupies *in the stream* must still end
 ///   inside the range.
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     message: &'a [u8],
     pos: usize,
     end: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn new(message: &'a [u8], rdata: Range<usize>) -> Result<Self, ProtoError> {
+    pub(crate) fn new(message: &'a [u8], rdata: Range<usize>) -> Result<Self, ProtoError> {
         if rdata.end > message.len() || rdata.start > rdata.end {
             return Err(ProtoError::UnexpectedEnd {
                 offset: rdata.start,
@@ -831,7 +849,7 @@ impl<'a> Reader<'a> {
         self.end - self.pos
     }
 
-    fn take(&mut self, len: usize) -> Result<&'a [u8], ProtoError> {
+    pub(crate) fn take(&mut self, len: usize) -> Result<&'a [u8], ProtoError> {
         if self.remaining() < len {
             return Err(ProtoError::UnexpectedEnd {
                 offset: self.pos,
@@ -871,6 +889,26 @@ impl<'a> Reader<'a> {
         Ok(name)
     }
 
+    /// A name that must be in full, with no compression pointer.
+    ///
+    /// A payload kept apart from its message has no message for a pointer to aim at. A pointer in
+    /// it aims at the payload's own bytes, and reads a name that the sender never wrote. So the
+    /// labels are walked first, and a pointer is refused before anything follows it.
+    pub(crate) fn full_name(&mut self) -> Result<Name<'a>, ProtoError> {
+        let mut at = self.pos;
+        while at < self.end {
+            let length = self.message[at];
+            if length & label_kind::MASK == label_kind::POINTER {
+                return Err(ProtoError::PointerInPayload { offset: at });
+            }
+            if length == 0 {
+                break;
+            }
+            at += 1 + usize::from(length);
+        }
+        self.name()
+    }
+
     /// One or more character strings filling the rest of the payload.
     fn txt(&mut self) -> Result<TxtData<'a>, ProtoError> {
         let start = self.pos;
@@ -893,14 +931,14 @@ impl<'a> Reader<'a> {
     }
 
     /// The remainder of the payload, for types we do not interpret.
-    fn rest(&mut self) -> &'a [u8] {
+    pub(crate) fn rest(&mut self) -> &'a [u8] {
         let bytes = &self.message[self.pos..self.end];
         self.pos = self.end;
         bytes
     }
 
     /// The fields must have consumed the payload exactly.
-    fn finish(self, declared_start: usize) -> Result<(), ProtoError> {
+    pub(crate) fn finish(self, declared_start: usize) -> Result<(), ProtoError> {
         if self.pos == self.end {
             return Ok(());
         }

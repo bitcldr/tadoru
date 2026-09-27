@@ -9,7 +9,10 @@
 
 use core::cmp::Ordering;
 
+use crate::error::ProtoError;
 use crate::name::Name;
+use crate::rdata::{RData, Reader, UnknownRdata, legacy_layout, walk_legacy};
+use crate::record_type::RecordType;
 
 impl Name<'_> {
     /// The name with every ASCII letter in lowercase, written in full (RFC 4034 section 6.2).
@@ -45,6 +48,105 @@ impl Name<'_> {
         }
         mine.count.cmp(&theirs.count)
     }
+}
+
+impl RData<'_> {
+    /// The payload in canonical form (RFC 4034 section 6.2): every name in full, and the names of the
+    /// listed types in lowercase.
+    ///
+    /// The list is the one RFC 6840 section 5.1 corrects. NS, CNAME, PTR, SOA, MX, MINFO, SRV, the
+    /// mail types, the legacy types of RFC 3597 section 4, DNAME, A6 and RRSIG fold their names.
+    /// NSEC and HINFO are off the list. A type off the list writes its bytes as they arrived (RFC
+    /// 3597 section 7). DNSKEY and DS hold no name.
+    ///
+    /// An error where a payload on the list does not read by its layout. The check then reports the
+    /// signature as malformed rather than guessing. On an error, `out` is as it was.
+    pub fn write_canonical(&self, out: &mut Vec<u8>) -> Result<(), ProtoError> {
+        match self {
+            Self::A(address) => out.extend_from_slice(&address.octets()),
+            Self::Aaaa(address) => out.extend_from_slice(&address.octets()),
+            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) => name.write_canonical(out),
+            Self::Soa(soa) => {
+                soa.mname.write_canonical(out);
+                soa.rname.write_canonical(out);
+                for field in [soa.serial, soa.refresh, soa.retry, soa.expire, soa.minimum] {
+                    out.extend_from_slice(&field.to_be_bytes());
+                }
+            }
+            Self::Mx {
+                preference,
+                exchange,
+            } => {
+                out.extend_from_slice(&preference.to_be_bytes());
+                exchange.write_canonical(out);
+            }
+            Self::Txt(txt) => out.extend_from_slice(txt.as_bytes()),
+            Self::MailName(mail) => mail.name().write_canonical(out),
+            Self::Minfo { rmailbx, emailbx } => {
+                rmailbx.write_canonical(out);
+                emailbx.write_canonical(out);
+            }
+            Self::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => {
+                for field in [priority, weight, port] {
+                    out.extend_from_slice(&field.to_be_bytes());
+                }
+                target.write_canonical(out);
+            }
+            Self::Dnskey(key) => key.write(out),
+            Self::Rrsig(rrsig) => rrsig.write_canonical(out),
+            Self::Ds(ds) => ds.write(out),
+            Self::Unknown(unknown) => {
+                let start = out.len();
+                if let Err(error) = write_unknown(unknown, out) {
+                    out.truncate(start);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The types with no typed variant whose names fold, besides the legacy types.
+const DNAME: RecordType = RecordType::DNAME;
+const A6: RecordType = RecordType::new(38);
+
+/// An opaque payload in canonical form: read by its layout where the type is on the list, and as it
+/// arrived otherwise. Each name is read from the payload alone, so a name must be in full.
+fn write_unknown(unknown: &UnknownRdata<'_>, out: &mut Vec<u8>) -> Result<(), ProtoError> {
+    let data = unknown.data();
+    let rtype = unknown.record_type();
+    if legacy_layout(rtype).is_none() && rtype != DNAME && rtype != A6 {
+        out.extend_from_slice(data);
+        return Ok(());
+    }
+    let mut reader = Reader::new(data, 0..data.len())?;
+    match legacy_layout(rtype) {
+        Some(layout) => walk_legacy(layout, &mut reader, out, |reader, out| {
+            reader.full_name()?.write_canonical(out);
+            Ok(())
+        })?,
+        None if rtype == DNAME => reader.full_name()?.write_canonical(out),
+        // A6 (RFC 2874 section 3.1): a prefix length, the address bits the prefix leaves, and the
+        // name of the prefix where there is one.
+        None => {
+            let prefix = reader.take(1)?[0];
+            if prefix > 128 {
+                return Err(ProtoError::A6PrefixTooLong { prefix });
+            }
+            out.push(prefix);
+            out.extend_from_slice(reader.take(usize::from(128 - prefix).div_ceil(8))?);
+            if prefix > 0 {
+                reader.full_name()?.write_canonical(out);
+            }
+        }
+    }
+    reader.finish(0)
 }
 
 /// Where each label of one name starts, so the labels can be read from the right.
@@ -244,6 +346,311 @@ mod tests {
             out, b"\x02\xc8z\x01a\x00",
             "a byte above ASCII stays as it is"
         );
+    }
+
+    fn canonical(rdata: &RData<'_>) -> Vec<u8> {
+        let mut out = Vec::new();
+        rdata
+            .write_canonical(&mut out)
+            .expect("a payload that reads by its layout");
+        out
+    }
+
+    fn opaque(rtype: u16, data: &[u8]) -> RData<'_> {
+        RData::Unknown(UnknownRdata::new(RecordType::new(rtype), data).expect("an opaque type"))
+    }
+
+    fn wire(text: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        name(text).write(&mut out);
+        out
+    }
+
+    /// The typed variants with a name write the same bytes in either case, in lowercase.
+    #[test]
+    fn the_listed_typed_names_fold() {
+        let pairs = [
+            (
+                RData::Mx {
+                    preference: 10,
+                    exchange: name("MAIL.Example.COM"),
+                },
+                RData::Mx {
+                    preference: 10,
+                    exchange: name("mail.example.com"),
+                },
+            ),
+            (
+                RData::Srv {
+                    priority: 1,
+                    weight: 2,
+                    port: 443,
+                    target: name("WEB.EXAMPLE"),
+                },
+                RData::Srv {
+                    priority: 1,
+                    weight: 2,
+                    port: 443,
+                    target: name("web.example"),
+                },
+            ),
+            (
+                RData::Ns(name("NS1.Example")),
+                RData::Ns(name("ns1.example")),
+            ),
+            (
+                RData::Cname(name("CDN.Example")),
+                RData::Cname(name("cdn.example")),
+            ),
+            (
+                RData::Ptr(name("HOST.Example")),
+                RData::Ptr(name("host.example")),
+            ),
+        ];
+        for (upper, lower) in pairs {
+            assert_eq!(canonical(&upper), canonical(&lower), "{upper}");
+            let mut plain = Vec::new();
+            lower.write(&mut plain);
+            assert_eq!(
+                canonical(&lower),
+                plain,
+                "{lower} in lowercase is its wire form"
+            );
+        }
+    }
+
+    #[test]
+    fn an_soa_folds_both_names_and_keeps_its_numbers() {
+        let soa = |mname: &str, rname: &str| {
+            RData::Soa(crate::rdata::Soa {
+                mname: name(mname),
+                rname: name(rname),
+                serial: 2_026_092_701,
+                refresh: 7200,
+                retry: 3600,
+                expire: 1_209_600,
+                minimum: 300,
+            })
+        };
+        let upper = canonical(&soa("NS.Example", "Admin.Example"));
+        assert_eq!(upper, canonical(&soa("ns.example", "admin.example")));
+        assert!(upper.ends_with(&300u32.to_be_bytes()));
+    }
+
+    /// Each legacy type of RFC 3597 section 4 folds the names its layout holds, and keeps the rest.
+    #[test]
+    fn the_legacy_names_fold() {
+        let join = |parts: &[&[u8]]| parts.concat();
+        let cases: [(u16, Vec<u8>, Vec<u8>); 8] = [
+            (
+                17,
+                join(&[&wire("Box.Example"), &wire("TXT.Example")]),
+                join(&[&wire("box.example"), &wire("txt.example")]),
+            ),
+            (
+                18,
+                join(&[&[0, 1], &wire("DB.Example")]),
+                join(&[&[0, 1], &wire("db.example")]),
+            ),
+            (
+                21,
+                join(&[&[0, 2], &wire("RT.Example")]),
+                join(&[&[0, 2], &wire("rt.example")]),
+            ),
+            (
+                36,
+                join(&[&[0, 3], &wire("KX.Example")]),
+                join(&[&[0, 3], &wire("kx.example")]),
+            ),
+            (
+                26,
+                join(&[&[0, 4], &wire("A.Example"), &wire("B.Example")]),
+                join(&[&[0, 4], &wire("a.example"), &wire("b.example")]),
+            ),
+            (
+                24,
+                join(&[&[7; 18], &wire("Signer.Example"), b"SIG"]),
+                join(&[&[7; 18], &wire("signer.example"), b"SIG"]),
+            ),
+            (
+                30,
+                join(&[&wire("Next.Example"), &[0x40, 0x01]]),
+                join(&[&wire("next.example"), &[0x40, 0x01]]),
+            ),
+            (
+                35,
+                join(&[&[0, 1, 0, 2], b"\x01U\x03E2U\x00", &wire("Rep.Example")]),
+                join(&[&[0, 1, 0, 2], b"\x01U\x03E2U\x00", &wire("rep.example")]),
+            ),
+        ];
+        for (rtype, upper, lower) in cases {
+            assert_eq!(canonical(&opaque(rtype, &upper)), lower, "type {rtype}");
+        }
+    }
+
+    /// The types off the list keep their bytes, whatever their case: TXT, HINFO (RFC 6840 section
+    /// 5.1) and a type this crate knows nothing about.
+    #[test]
+    fn the_others_keep_their_bytes() {
+        let text = crate::rdata::TxtData::new(b"\x05HeLLo").unwrap();
+        assert_eq!(canonical(&RData::Txt(text)), b"\x05HeLLo");
+        let hinfo = b"\x03PC1\x05LINUX";
+        assert_eq!(canonical(&opaque(13, hinfo)), hinfo);
+        let private = wire("Upper.Case");
+        assert_eq!(canonical(&opaque(65280, &private)), private);
+    }
+
+    /// DNAME and A6 have no layout in the parser, and the canonical writer reads both.
+    #[test]
+    fn dname_and_a6_fold_their_names() {
+        assert_eq!(
+            canonical(&opaque(39, &wire("Target.Example"))),
+            wire("target.example")
+        );
+
+        let whole = [&[0u8][..], &[0x20; 16]].concat();
+        assert_eq!(
+            canonical(&opaque(38, &whole)),
+            whole,
+            "a prefix of 0 bits has no name"
+        );
+        let upper = [&[64u8][..], &[0x20; 8], &wire("Prefix.Example")].concat();
+        let lower = [&[64u8][..], &[0x20; 8], &wire("prefix.example")].concat();
+        assert_eq!(canonical(&opaque(38, &upper)), lower);
+        let odd = [&[65u8][..], &[0x20; 8], &wire("P.Example")].concat();
+        assert_eq!(
+            canonical(&opaque(38, &odd))[9..],
+            wire("p.example")[..],
+            "63 bits take 8 bytes"
+        );
+    }
+
+    /// A payload that does not read by its layout is an error, and leaves the buffer as it was.
+    #[test]
+    fn a_payload_that_does_not_read_is_an_error() {
+        let mut out = vec![0xEE];
+        // A legacy payload that does not match its layout cannot be built: `UnknownRdata::new`
+        // refuses it. DNAME and A6 have no layout there, so they are the payloads that reach here.
+        let trailing = [&wire("a.example")[..], &[0]].concat();
+        let broken = [
+            opaque(39, b"\x05ab"),
+            opaque(38, &[129]),
+            opaque(38, &[64, 0x20]),
+            opaque(39, &trailing),
+        ];
+        for rdata in broken.iter() {
+            assert!(rdata.write_canonical(&mut out).is_err(), "{rdata:?}");
+            assert_eq!(out, [0xEE], "the buffer is as it was");
+        }
+        assert_eq!(
+            opaque(38, &[129]).write_canonical(&mut out),
+            Err(ProtoError::A6PrefixTooLong { prefix: 129 })
+        );
+    }
+
+    /// A pointer in a payload kept apart from its message aims at the payload itself. The A6 below
+    /// points back at its own address byte, which is zero, and so reads the root: a name the sender
+    /// never wrote. A DNAME that points at its own first label is a loop.
+    #[test]
+    fn a_pointer_in_a_kept_payload_is_refused() {
+        let mut out = Vec::new();
+        assert_eq!(
+            opaque(38, &[120, 0x00, 0xC0, 0x01]).write_canonical(&mut out),
+            Err(ProtoError::PointerInPayload { offset: 2 })
+        );
+        let looped = [b"\x01a".as_slice(), &[0xC0, 0x00]].concat();
+        assert!(opaque(39, &looped).write_canonical(&mut out).is_err());
+        assert!(out.is_empty());
+    }
+
+    /// The mail types and MINFO fold their names. DNSKEY and DS hold none, and write as they are.
+    #[test]
+    fn every_other_variant_writes_its_exact_bytes() {
+        let md = crate::MailName::new(RecordType::new(3), name("Mail.Example")).unwrap();
+        assert_eq!(canonical(&RData::MailName(md)), wire("mail.example"));
+        let minfo = RData::Minfo {
+            rmailbx: name("List.Example"),
+            emailbx: name("Errors.Example"),
+        };
+        assert_eq!(
+            canonical(&minfo),
+            [wire("list.example"), wire("errors.example")].concat()
+        );
+
+        let key = crate::Dnskey::new(
+            crate::DnskeyFlags::new(0x0101),
+            crate::Dnskey::PROTOCOL,
+            crate::Algorithm::ED25519,
+            vec![0xAB, 0xCD],
+        );
+        assert_eq!(
+            canonical(&RData::Dnskey(key)),
+            [0x01, 0x01, 3, 15, 0xAB, 0xCD]
+        );
+        let ds = crate::Ds::new(
+            20326,
+            crate::Algorithm::RSASHA256,
+            crate::DigestType::SHA256,
+            vec![0xEF],
+        );
+        assert_eq!(canonical(&RData::Ds(ds)), [0x4F, 0x66, 8, 2, 0xEF]);
+        let address = RData::A(std::net::Ipv4Addr::new(192, 0, 2, 1));
+        assert_eq!(canonical(&address), [192, 0, 2, 1]);
+    }
+
+    /// The signed fields are the canonical payload less its signature.
+    #[test]
+    fn the_signed_fields_are_the_payload_less_the_signature() {
+        let rrsig = crate::Rrsig::new(
+            RecordType::A,
+            crate::Algorithm::ED25519,
+            2,
+            300,
+            2,
+            1,
+            7,
+            name("Example.COM"),
+            vec![0xAB; 8],
+        );
+        let mut fields = Vec::new();
+        rrsig.write_signed_fields(&mut fields);
+        let whole = canonical(&RData::Rrsig(rrsig));
+        assert_eq!(fields, whole[..whole.len() - 8]);
+        assert!(fields.ends_with(&wire("example.com")));
+    }
+
+    /// An RRSIG writes its Signer's Name in lowercase, and everything else as it is.
+    #[test]
+    fn an_rrsig_folds_its_signer() {
+        let rrsig = |signer: &str| {
+            RData::Rrsig(crate::Rrsig::new(
+                RecordType::A,
+                crate::Algorithm::ED25519,
+                2,
+                300,
+                2,
+                1,
+                7,
+                name(signer),
+                vec![0xAB; 8],
+            ))
+        };
+        let upper = canonical(&rrsig("Example.COM"));
+        assert_eq!(upper, canonical(&rrsig("example.com")));
+        let mut plain = Vec::new();
+        rrsig("example.com").write(&mut plain);
+        assert_eq!(upper, plain);
+    }
+
+    /// An NS target that arrived as a pointer writes in full.
+    #[test]
+    fn a_compressed_name_writes_in_full() {
+        let mut message = wire("Example.COM");
+        let at = message.len();
+        message.extend_from_slice(b"\x03NS1\xC0\x00");
+        let (target, _) = Name::parse(&message, at).unwrap();
+        let out = canonical(&RData::Ns(target));
+        assert_eq!(out, wire("ns1.example.com"));
     }
 
     /// The longest name there is: 127 labels of one byte and the root.
