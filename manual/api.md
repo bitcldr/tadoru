@@ -58,7 +58,7 @@ Four routes answer without credentials: `GET /api/health`, `GET /api/openapi.jso
 
 One credential is not a header. A caller on the management socket whose user is the one the
 server runs as, or root, is accepted as an operator for the configuration routes, the
-revision routes and the blocking routes. That is what `ariadne config apply` and
+revision routes, the blocking routes and the cache routes. That is what `ariadne config apply` and
 `ariadne blocklist status` use, and it is why those commands need no token. Every other
 route still wants a header or a cookie.
 
@@ -1204,6 +1204,79 @@ curl -s --unix-socket $S -H "$A" \
 ]
 ```
 
+## Cache
+
+### GET /api/cache
+
+What the cache holds at one name, and which labels below it hold something.
+
+A reader's credentials, because the cache holds the same kind of fact as the query log: which
+names this network asked. A name the cache holds nothing at answers 200 with empty lists.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| query | `name` | string | no | The name to look at, in ASCII. An internationalized name is sent as its A-label. The root, `.`, by default. |
+| query | `limit` | integer | no | The most labels `below` lists, from 1 to 1000, and 100 by default. |
+| query | `after` | string | no | List the labels after this one, which is the `more` of the page before. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`CacheView`](#schema-cacheview) as `application/json` | What the cache holds at the name |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | `name` is not a name, `after` is not a label, or `limit` is outside 1 to 1000 |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another browse is running. The answer carries `Retry-After: 1` |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers cache requests, or the browse outlasted the wait |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  "http://localhost/api/cache?name=example.com&limit=100&after=www"
+```
+
+### POST /api/cache/flush
+
+Remove entries from the cache: at one name, at a name and every name below it, or everything.
+
+Runtime state rather than configuration: nothing replays it and nothing replicates it, and a
+second flush of one name leaves what the first left. So it takes no `If-Match` and no
+`Idempotency-Key`. Each name above the one flushed also loses what answers it from above: a
+denial of a whole name, a DNAME, and the closest zone cut unless that is the root's. The answer
+counts what went. The record of a flush is a log line with the caller and the counts.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| body | `all` | boolean | no | `true` to flush everything. |
+| body | `below` | boolean | no | With `name`, flush every name below it as well. `false` by default. |
+| body | `name` | string | no | The name to flush, in ASCII. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`CacheFlushed`](#schema-cacheflushed) as `application/json` | The flush ran, and the answer counts what it removed |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | No body, or a body that is not JSON |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller whose role does not include this |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | An unknown field, `name` and `all` together, neither, `all: false`, `below` with `all`, or a bad `name` |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another flush is running. The answer carries `Retry-After: 1` |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The memory is flushed, and the snapshot on disk can still hold what went, so the next start can load it again |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"below":true,"name":"example.com"}' \
+  http://localhost/api/cache/flush
+```
+
+```json
+{
+  "flushed": {
+    "answers": 3,
+    "delegations": 1,
+    "tailored": 1
+  }
+}
+```
+
 ## Blocking
 
 ### GET /api/blocking/sources
@@ -1430,6 +1503,18 @@ One account, as a read answers it. Never a verifier.
 | `role` | string | yes | `admin`, `operator` or `viewer`. |
 | `updated_at` | integer | yes | When it last changed, in seconds since the Unix epoch. |
 
+<a id="schema-answertotals"></a>
+
+### AnswerTotals
+
+How much the answer cache holds.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `bytes` | integer | yes |  |
+| `names` | integer | yes | Names of the configuration running now. |
+| `older` | integer | yes | Names of an older configuration, which no query reaches. They stay until eviction or their time to live removes them. |
+
 <a id="schema-applied"></a>
 
 ### Applied
@@ -1441,6 +1526,17 @@ What a change answers with.
 | `command` | string | yes | The identifier it was recorded under, so a client can ask about it. |
 | `revision` | integer | yes | The revision the change became. |
 | `still_stored` | array of [`StillStored`](#schema-stillstored) | no | What the rows already written still carry. Present for a change that turned a privacy setting off. Turning `store_names` off stops new rows carrying the name. It does not erase the ones already there, so this field names what is left. |
+
+<a id="schema-belowentry"></a>
+
+### BelowEntry
+
+One label below the name, and how many names at or below it hold something.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `label` | string | yes |  |
+| `names` | integer | yes |  |
 
 <a id="schema-blockinghealth"></a>
 
@@ -1470,6 +1566,63 @@ Not tagged with a revision: the switch is runtime state a restart forgets, not a
 | --- | --- | --- | --- |
 | `remaining_seconds` | integer | no | Seconds left on a timed disable. Absent for `on` and for an untimed one. |
 | `state` | string | yes | `on` or `off`. |
+
+<a id="schema-cacheentry"></a>
+
+### CacheEntry
+
+One value the cache holds at the name, for one type.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `kind` | [`EntryKind`](#schema-entrykind) | yes |  |
+| `records` | array of string | no | The records, one master file line each, with the time to live that is left. Only for `records`. |
+| `soa` | string | no | The SOA the denial came with, as one master file line. Only for `no-records`. |
+| `stale` | boolean | yes | Past its time to live, and kept to answer while the upstreams do not. |
+| `ttl` | integer | yes | The time to live a client is told now. For a stale value, the time to live a stale answer goes out with. |
+| `type` | string | yes | The record type, such as `A` or `TYPE65280`. |
+| `validation` | [`ValidationState`](#schema-validationstate) | yes |  |
+
+<a id="schema-cacheflushed"></a>
+
+### CacheFlushed
+
+What a flush removed.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `flushed` | [`FlushCounts`](#schema-flushcounts) | yes |  |
+
+<a id="schema-cachetotals"></a>
+
+### CacheTotals
+
+How much each store holds, whole.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `answers` | [`AnswerTotals`](#schema-answertotals) | yes |  |
+| `delegations` | [`CutTotals`](#schema-cuttotals) | yes |  |
+| `tailored` | [`TailoredTotals`](#schema-tailoredtotals) | yes |  |
+
+<a id="schema-cacheview"></a>
+
+### CacheView
+
+What the cache holds at one name, and which labels below it hold something.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `below` | array of [`BelowEntry`](#schema-belowentry) | yes | The labels directly below the name, in canonical order. |
+| `delegation` | [`CutEntry`](#schema-cutentry) | no |  |
+| `denied_by` | string | no | The closest name above that holds a denial of the whole name, which answers this name too. |
+| `does_not_exist` | [`NameDenied`](#schema-namedenied) | no |  |
+| `entries` | array of [`CacheEntry`](#schema-cacheentry) | yes | One per type. |
+| `more` | string | no | The `after` of the next page, or `null` on the last page. |
+| `name` | string | yes |  |
+| `names_hidden` | boolean | yes | `true` where `store_names` is off. Then `below` lists nothing, so the answer names no name the caller did not send. |
+| `tailored` | array of [`TailoredEntry`](#schema-tailoredentry) | yes |  |
+| `totals` | [`CacheTotals`](#schema-cachetotals) | yes |  |
 
 <a id="schema-changeaccount"></a>
 
@@ -1543,6 +1696,40 @@ A new token, shown once.
 | `id` | string | yes | The public half, which is what the list shows and what revoking it names. |
 | `token` | string | yes | The only copy that will ever exist. It is not stored and cannot be read again. |
 
+<a id="schema-cutentry"></a>
+
+### CutEntry
+
+The servers of the zone cut at the name, as the recursive mode holds them.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `failing` | boolean | yes | Whether every server of the zone is failing now. |
+| `servers` | array of [`CutServer`](#schema-cutserver) | yes |  |
+| `ttl` | integer | yes | What is left of the time to live of the servers' names. Zero where it ran out, which the cut outlives. |
+
+<a id="schema-cutserver"></a>
+
+### CutServer
+
+One server of a zone cut, and the addresses held for it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `addresses` | array of string | yes |  |
+| `name` | string | yes |  |
+
+<a id="schema-cuttotals"></a>
+
+### CutTotals
+
+How much the store of zone cuts holds.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `bytes` | integer | yes |  |
+| `cuts` | integer | yes |  |
+
 <a id="schema-emptysource"></a>
 
 ### EmptySource
@@ -1555,6 +1742,14 @@ One source that is serving nothing, and why.
 | `problem` | string | no | Why, in the words the log used. A gate's refusal with its numbers, or what could not be reached. Absent where the last pass worked, which is a source that holds nothing to serve. |
 | `state` | string | no | What the last pass over it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`. Absent where no pass has run under the settings this source names now, which is a source somebody just added and one whose settings just changed. |
 
+<a id="schema-entrykind"></a>
+
+### EntryKind
+
+What a value of one type is.
+
+One of `records`, `no-records`, `failed`.
+
 <a id="schema-failure"></a>
 
 ### Failure
@@ -1566,6 +1761,33 @@ A change the server refused.
 | `at` | integer | yes | When it was refused, in seconds since the Unix epoch. |
 | `problem` | string | yes | Why it was refused, in the words the caller was given. |
 | `revision` | integer | yes | The revision the refused change asked for. The number is spent: a refusal is in the history like anything else. |
+
+<a id="schema-flushcache"></a>
+
+### FlushCache
+
+What `POST /api/cache/flush` asks for: a name, a name and every name below it, or everything.
+
+Unknown fields are refused, because a misread body here removes more than the caller meant. A
+body with both `name` and `all`, with neither, or with `all: false` is refused too.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `all` | boolean | no | `true` to flush everything. |
+| `below` | boolean | no | With `name`, flush every name below it as well. `false` by default. |
+| `name` | string | no | The name to flush, in ASCII. |
+
+<a id="schema-flushcounts"></a>
+
+### FlushCounts
+
+How much a flush removed from each store.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `answers` | integer | yes | Names of the answer cache, of every configuration, and names above that lost a denial. |
+| `delegations` | integer | yes | Zone cuts. |
+| `tailored` | integer | yes | Answers stored for one client network. |
 
 <a id="schema-forward"></a>
 
@@ -1658,6 +1880,19 @@ What a login is asked for.
 | --- | --- | --- | --- |
 | `password` | string | yes | The password. A wrong one costs the same time as a name that does not exist. |
 | `user` | string | yes | The name the account logs in with. |
+
+<a id="schema-namedenied"></a>
+
+### NameDenied
+
+The denial of the whole name: it does not exist, for any type.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `soa` | string | yes | The SOA the denial came with, as one master file line. |
+| `stale` | boolean | yes |  |
+| `ttl` | integer | yes |  |
+| `validation` | [`ValidationState`](#schema-validationstate) | yes |  |
 
 <a id="schema-newaccount"></a>
 
@@ -1971,6 +2206,30 @@ A value the log still holds after the setting that writes it was turned off.
 | `column` | string | yes | `name` or `client`. |
 | `rows` | integer | no | How many rows still carry it. Absent for a count that failed. Absent is not zero. A column nobody can count is still a column with something in it. |
 
+<a id="schema-tailoredentry"></a>
+
+### TailoredEntry
+
+One answer stored for one client network.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `network` | string | no | The network the answer is for. Absent where `store_clients` is off, because it comes from a client's address. |
+| `records` | array of string | yes |  |
+| `ttl` | integer | yes |  |
+| `type` | string | yes |  |
+
+<a id="schema-tailoredtotals"></a>
+
+### TailoredTotals
+
+How much the store of tailored answers holds.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `answers` | integer | yes |  |
+| `bytes` | integer | yes | The records and the names, not the tables that hold them. |
+
 <a id="schema-tokenrow"></a>
 
 ### TokenRow
@@ -2015,3 +2274,12 @@ the second wants patterns.
 | `regex` | integer | yes | Regular expressions. |
 | `url` | integer | yes | Rules about a URL: a path, a scheme or a port. The same. |
 | `wildcard` | integer | yes | Patterns with a wildcard in them. |
+
+<a id="schema-validationstate"></a>
+
+### ValidationState
+
+Whether a value was checked with DNSSEC. `unchecked` for every value until this server
+validates.
+
+One of `unchecked`.

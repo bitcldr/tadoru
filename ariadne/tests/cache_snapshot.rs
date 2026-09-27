@@ -193,7 +193,7 @@ fn ask(listen: &str, id: u16) -> bool {
 }
 
 /// A stop writes the snapshot at mode 0600, and the next start answers from it with no question
-/// to the upstream.
+/// to the upstream. A flush then deletes the file before it answers.
 #[test]
 fn a_stop_writes_the_snapshot_and_the_next_start_answers_from_it() {
     let dir = std::env::temp_dir().join(format!("ariadne-cache-snapshot-{}", std::process::id()));
@@ -247,6 +247,38 @@ fn a_stop_writes_the_snapshot_and_the_next_start_answers_from_it() {
         1,
         "the second start asked the upstream again"
     );
+
+    // A flush over the socket, as its own uid: the file is gone before the answer, and the next
+    // question goes upstream again.
+    let answer = flush_all(&runtime.join("api.sock"));
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(
+        !file.exists(),
+        "the flush answered with the snapshot still on disk"
+    );
+    assert!(ask(&listen, 3), "the flushed name answers again");
+    assert_eq!(
+        upstream.asked.load(Ordering::SeqCst),
+        2,
+        "the flushed name was asked upstream"
+    );
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `POST /api/cache/flush` with `{"all": true}` over the API socket, and the answer's text.
+fn flush_all(socket: &Path) -> String {
+    use std::io::{Read as _, Write as _};
+    let body = r#"{"all": true}"#;
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).expect("the API socket");
+    write!(
+        stream,
+        "POST /api/cache/flush HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\n\
+         content-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .expect("the request goes out");
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).expect("an answer");
+    answer
 }

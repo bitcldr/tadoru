@@ -71,6 +71,8 @@ pub fn router() -> Router<ApiState> {
         )
         .route("/stats/hourly", get(hourly))
         .route("/stats/top", get(top))
+        .route("/cache", get(crate::cache::browse))
+        .route("/cache/flush", post(crate::cache::flush))
 }
 
 /// What the paths are, for the test that asserts the schema covers them.
@@ -98,6 +100,8 @@ pub const PATHS: &[&str] = &[
     "/api/blocking/sources/{id}/refresh",
     "/api/blocking/sources/{id}/accept",
     "/api/blocking/state",
+    "/api/cache",
+    "/api/cache/flush",
 ];
 
 /// Whether the server is answering, and what it is answering with.
@@ -4297,7 +4301,7 @@ fn revision_from(headers: &HeaderMap) -> Result<Option<u64>, Problem> {
     })
 }
 
-fn now_seconds() -> i64 {
+pub(crate) fn now_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {
@@ -4345,6 +4349,8 @@ fn now_seconds() -> i64 {
         redact,
         hourly,
         top,
+        crate::cache::browse,
+        crate::cache::flush,
     ),
     components(schemas(
         config::raw::Server,
@@ -4374,6 +4380,22 @@ fn now_seconds() -> i64 {
         Created,
         NewPassword,
         TopKind,
+        crate::cache::CacheView,
+        crate::cache::CacheEntry,
+        crate::cache::EntryKind,
+        crate::cache::ValidationState,
+        crate::cache::NameDenied,
+        crate::cache::TailoredEntry,
+        crate::cache::CutEntry,
+        crate::cache::CutServer,
+        crate::cache::BelowEntry,
+        crate::cache::CacheTotals,
+        crate::cache::AnswerTotals,
+        crate::cache::TailoredTotals,
+        crate::cache::CutTotals,
+        crate::cache::FlushCache,
+        crate::cache::CacheFlushed,
+        crate::cache::FlushCounts,
     )),
     info(
         title = "Ariadne",
