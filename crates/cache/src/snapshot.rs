@@ -242,7 +242,10 @@ fn encode_block(block: &Block) -> Option<Vec<u8>> {
         value.extend_from_slice(&saved.held.rtype().to_le_bytes());
         value.extend_from_slice(&saved.ttl.seconds().to_le_bytes());
         value.extend_from_slice(&saved.expires.to_le_bytes());
-        value.push(validation_byte(saved.validation));
+        let Some(validation) = validation_byte(saved.validation) else {
+            continue;
+        };
+        value.push(validation);
         let records = match &saved.held {
             Held::Records(set) => set.to_records(saved.ttl),
             Held::NoRecords { soa, .. } | Held::NoName { soa } => vec![soa.clone()],
@@ -273,9 +276,16 @@ fn encode_block(block: &Block) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn validation_byte(validation: Validation) -> u8 {
+/// The byte of a state, or `None` for one this version of the file does not hold. Version 1 holds
+/// `Unchecked` alone, and `Cache::write_snapshot` keeps every other state out of a `Snapshot`. The
+/// encoder leaves out a value it cannot write, as it does for a set too large for its count.
+fn validation_byte(validation: Validation) -> Option<u8> {
     match validation {
-        Validation::Unchecked => 0,
+        Validation::Unchecked => Some(0),
+        Validation::Secure
+        | Validation::Insecure(_)
+        | Validation::Bogus(_)
+        | Validation::Indeterminate(_) => None,
     }
 }
 

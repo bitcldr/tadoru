@@ -2279,7 +2279,8 @@ the second wants patterns.
 
 ### ValidationState
 
-Whether a value was checked with DNSSEC. `unchecked` for every value until this server
-validates.
+What DNSSEC says of a value. `unchecked` where validation is off, and the four states of RFC
+4035 otherwise. `secure`: a chain of signed keys runs to the value. `insecure`: no chain can.
+`bogus`: a chain has to, and it is broken. `indeterminate`: the server cannot decide now.
 
-One of `unchecked`.
+One of `unchecked`, `secure`, `insecure`, `bogus`, `indeterminate`.
