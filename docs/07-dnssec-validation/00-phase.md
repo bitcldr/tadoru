@@ -46,33 +46,20 @@ Data) bit is honest. This completes the resolver started in phase 05.
   Secure/Insecure/Bogus/Indeterminate.
 - Differential validation testing against Unbound is the acceptance bar before calling
   the recursive path production-ready.
-- A negative trust anchor is a forwarder with validation turned off, rather than a
-  setting of its own. Phase 04 already writes `dnssec = "insecure"` on a `[[forward]]`
-  entry (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). Phase 09 grows the
-  same thing into a Conditional Forwarder zone (`09-authoritative-zones/00-phase.md`).
-  So the operator turns validation off for one broken name, and this phase says so out
-  loud in the answer.
-- Not every `insecure` forward is a negative trust anchor, and this phase has to tell them
-  apart. A private suffix such as `home.lan` has no chain to the root, so there is nothing
-  to distrust and nothing to disclose. A negative trust anchor is a name the public tree
-  holds signed, where the operator turned validation off because the chain is broken. So
-  the answer for such a name carries code 33, and the answer for the private one carries
-  nothing. Review found the earlier note calling every `insecure` forward a negative trust
-  anchor.
-- Two things a negative trust anchor needs that phase 04 does not give it, and this phase
-  owns both. RFC 7646 section 2.1 says an NTA must last a limited time. Section 4 says it
-  must expire by itself, with a lifetime of a week at most. A `[[forward]]` has no end date,
-  so this phase adds one for the signed case, or it refuses to call that case an NTA.
-  Section 4 also recommends trying the name again while the anchor stands, which is work
-  this phase schedules rather than something a configuration file states.
-- A `[[forward]]` also needs a destination, so today an operator cannot turn validation off
-  for one name without sending it somewhere. RFC 7646 describes an NTA as what a validator
-  does, not as where a query goes. This phase decides whether an NTA is a `[[forward]]` with
-  no `to`, or a list of its own. Review raised it, and phase 04 does not answer it.
-- The `note` on that entry becomes the extra text of Extended DNS Error 33. A client then
-  reads which name is unvalidated and why. The draft asks the operator to keep that text
-  readable and to leave private information out of it. The note is published text rather
-  than a private one.
-- Code 33 belongs to answers this server resolved. An answer from a zone this server
-  holds never carries it, because a negative trust anchor is a resolver's decision. The
-  code is a disclosure and nothing else, so no client behavior turns on it.
+- A negative trust anchor (NTA) is a list of its own, `[[negative_trust_anchor]]` in
+  `server.toml`, and not a `[[forward]]` (ADR-051, `04-trust-anchors.md`). The first plan made an
+  NTA a forwarder with validation turned off. The feature docs found two things a forward cannot
+  give it. RFC 7646 asks that an NTA lasts a limited time, a week at most, and ends by itself, and a
+  `[[forward]]` has no end date. A forward also needs a destination, and an NTA says what the
+  validator does, not where a query goes. So each entry has a `suffix`, an `until`, a `note` and a
+  `probe`. The probe tries the name again while the entry stands.
+- A `[[forward]]` with `dnssec = "insecure"` is never an NTA. It states for good that a private
+  suffix such as `home.lan`, or a split horizon, has no chain to the root. Nothing is distrusted
+  there, so nothing is disclosed, and its `note` is not sent to a client.
+- The answer for a name under an active NTA carries Extended DNS Error 33, and the entry's suffix,
+  end time and `note` become its extra text (`06-extended-dns-errors.md`). The draft asks the
+  operator to keep that text readable and to leave private information out of it, so the note is
+  published text.
+- Code 33 belongs to answers this server resolved. An answer from a zone this server holds never
+  carries it, because an NTA is a resolver's decision. The code is a disclosure and nothing else,
+  so no client behavior turns on it.

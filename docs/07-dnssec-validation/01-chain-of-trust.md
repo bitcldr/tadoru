@@ -1,0 +1,1213 @@
+# Chain of trust
+
+## What
+
+A validating resolver proves each answer before it trusts it. The proof is a chain of signed keys.
+It starts at a key this server already trusts, the trust anchor of the root. Each zone on the way
+down publishes its keys in a DNSKEY record set. The parent of each zone vouches for those keys with
+a DS (Delegation Signer) record. A signature record, RRSIG (Resource Record Signature), covers each
+record set. One proof is three things: a signature over an answer, the key that made it, and a DS
+record for that key at each cut up to the anchor. That proof is the chain of trust.
+
+This is DNSSEC (DNS Security Extensions,
+[RFC 4033](https://datatracker.ietf.org/doc/html/rfc4033)). The result for each record set is one of
+four states. **Secure** means the chain is whole. **Insecure** means a signed parent proved that a
+zone on the way has no DS record, so nothing below it is signed. **Bogus** means the chain has to be
+there and is broken. **Indeterminate** means this server cannot decide now, because its clock or
+its trust anchors are not usable.
+
+This file owns six things:
+
+- The four states, and the machine that walks DNSKEY and DS records from an anchor down.
+- Where validation runs: in the walk from the root, and in the forwarding mode, for the ordinary
+  upstream list and for each `[[forward]]`, over every transport.
+- The DO (DNSSEC OK), CD (Checking Disabled) and AD (Authenticated Data) bits.
+  [RFC 4035](https://datatracker.ietf.org/doc/html/rfc4035) and
+  [RFC 6840](https://datatracker.ietf.org/doc/html/rfc6840) say what goes out and what comes back.
+- What the cache stores for each state, and how a query with the DO or the CD bit reads it.
+- The typed DNSKEY, DS and RRSIG records in `dns-proto`.
+- The three DNSSEC tasks that `06-advanced-cache/01-serve-stale.md` left for this phase.
+
+The five other files of this phase own the parts the chain is made of. `02-signature-validation.md`
+validates one signature over one record set. `03-denial-of-existence.md` proves that a name or a
+type is absent. `04-trust-anchors.md` owns the anchors. `05-clock-sanity-gate.md` owns the time a
+signature is judged against. `06-extended-dns-errors.md` tells the client why an answer failed.
+
+## Why
+
+Without validation, this server believes whoever answers first. Phase 05 made a forged answer hard
+to deliver: random ports, random identifiers, random letter case. It did not make one impossible.
+A path that an attacker controls still delivers any answer it wants, and the cache then serves it
+to every client. A signature is the only defense that does not depend on the path.
+
+The AD bit is the second reason. Phase 01 clears it on every answer, because this server proved
+nothing. Some clients trust AD: an SSH client that reads SSHFP records, or a mail server that reads
+DANE records. Such a client gets nothing from this server today. Setting AD honestly is the goal of the
+phase.
+
+The forwarding mode needs this as much as the walk does. A router or a public resolver can strip
+signatures, answer with old data, or lie. The first exit criterion names both modes and every
+transport, so a server that validates only its own walk does not meet it.
+
+## Spec
+
+The sources are five RFCs:
+
+- [RFC 4033](https://datatracker.ietf.org/doc/html/rfc4033) section 5.
+- [RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034) sections 2, 3 and 5.
+- [RFC 4035](https://datatracker.ietf.org/doc/html/rfc4035) sections 3.2, 4 and 5.
+- [RFC 6840](https://datatracker.ietf.org/doc/html/rfc6840) sections 4 and 5.
+- [RFC 9520](https://datatracker.ietf.org/doc/html/rfc9520) section 3.4.
+
+### The four states
+
+RFC 4035 section 4.3 defines them, and RFC 4033 section 5 repeats them. A resolver MUST be able to
+tell whether it expects a record set to be signed.
+
+| State         | RFC 4035 section 4.3                                                                      |
+| ------------- | ----------------------------------------------------------------------------------------- |
+| Secure        | The resolver built a chain of signed DNSKEY and DS records from a trust anchor to the set |
+| Insecure      | The resolver knows it has no chain from any trust anchor to the set                       |
+| Bogus         | The resolver believes it can build a chain, and it cannot                                 |
+| Indeterminate | The resolver cannot tell whether the set is to be signed                                  |
+
+### Walking the chain
+
+RFC 4035 section 5 gives the order. The resolver starts from an anchor. It finds the anchor's key
+in the apex DNSKEY set, with the Zone Key flag set, which is bit 7 of the DNSKEY flags. It then
+finds an RRSIG over that DNSKEY set, made by that key. That set of keys is then trusted, and the
+resolver goes down the tree through DS records.
+
+Section 5.2 is the step at each cut. A child zone's keys are trusted where all of these hold:
+
+- A key in the parent's trusted DNSKEY set signed the DS set.
+- A DS record names the algorithm and the key tag of a DNSKEY record in the child's apex set.
+- The digest of that DNSKEY record matches the digest in the DS record.
+- That DNSKEY record has the Zone Key flag set, and it signed the child's apex DNSKEY set.
+
+Section 5.2 also covers the cuts with no DS record:
+
+- A referral that carries neither a DS set nor a proof of its absence is incomplete. The resolver
+  MUST ask the parent's servers for the DS set.
+- A signed proof that the DS set is absent means the child is unsigned. The resolver MUST use the
+  parent's proof for this, and not a proof from the child.
+- Where the resolver supports no algorithm of any DS record, it is to treat the child as unsigned.
+  RFC 6840 section 5.2 applies the same rule to an unknown digest type.
+- Missing DNSSEC records MUST NOT by themselves count as proof that a zone is unsigned (section 5).
+
+RFC 6840 section 4.4 adds a rule for that proof. It is an NSEC or NSEC3 record for the child name
+with the NS bit set and the DS and SOA bits clear. The NS bit is what shows a real cut.
+
+RFC 6840 section 5.11 says a validator is to accept any one valid path. It is not to demand that
+every algorithm in the DS set works. It MUST NOT demand that every algorithm in the DNSKEY set
+works. Section 5.4 says any one valid RRSIG is enough, and a set is Bogus only where all of them
+fail. Section 5.10 recommends the same "accept any success" rule across nested trust anchors.
+
+RFC 4035 section 5.3.1 requires the Signer's Name of an RRSIG to be the zone that holds the set.
+Section 5.3.3 bounds the TTL (time to live) of a validated set and of its RRSIG. It is the smallest
+of four values: the set's TTL as received, the RRSIG's TTL as received, the Original TTL field of
+the RRSIG, and the time left until the signature expires.
+
+### What goes out
+
+- A validating resolver MUST send every query with an OPT record and the DO bit set (RFC 4035
+  section 4.1). A recursive server MUST set DO whatever the client's query said (section 3.2.1).
+- It MUST accept replies of 1220 octets at least, and 4000 octets is the recommended size (section
+  4.1).
+- It MUST clear the AD bit on a query (RFC 4035 section 4.6). RFC 6840 section 5.7 later allows AD
+  in a query as a signal. This server takes no answer from it, so it sends none.
+- RFC 6840 section 5.9 recommends the CD bit on every query a validating resolver sends. The
+  upstream then returns data that fails its own validation, and this server decides.
+- A resolver MUST ignore the AD and CD bits of a reply that did not come over a secure channel
+  (RFC 4035 section 4.6). RFC 6840 section 5.6 says to ignore the DO bit of a reply.
+
+### What the client gets
+
+- **DO.** The response MUST copy the DO bit of the query (RFC 6840 section 5.6). A client with DO
+  clear gets no DNSSEC records, unless it asked for their type (RFC 4035 section 3.2.1).
+- **CD.** The response MUST copy the CD bit (section 3.2.2). A query with CD set is to get the data,
+  even data that failed validation (RFC 6840 section 5.9).
+- **AD.** A server MUST NOT set AD unless it holds every set in the answer and authority sections as
+  Secure (RFC 4035 section 3.2.3). RFC 6840 section 5.8 adds one more condition. The query carried
+  DO or AD, so an old stub resolver does not meet a bit it cannot read.
+- **Bogus.** Where no signature validates, the answer is Bogus. The server MUST answer RCODE 2,
+  SERVFAIL, to a client with CD clear. It MUST return the full answer to a client with CD set
+  (RFC 4035 section 5.5).
+
+### What it caches
+
+- A resolver is to store each answer as one entry, with its DNSSEC records, and to drop the whole
+  entry where one record expires (RFC 4035 section 4.5).
+- Data that failed validation goes in a BAD cache, with a short TTL. It MUST NOT answer a client
+  that needs validated data (section 4.7). A client with CD set is to get it (section 3.2.2).
+- RFC 9520 section 3.4 makes the permission of section 4.7 a requirement. A resolver MUST cache a
+  validation failure, and a validation failure is a resolution failure. The rules of section 3.2 then apply: 1
+  second at least, 5 minutes at most, and no query for it goes out while it lives.
+
+### The three records
+
+RFC 4034 defines each of them, and each is a fixed layout.
+
+| Record | Section | Fields, in wire order                                                                                                                                                   |
+| ------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DNSKEY | 2.1     | Flags (16 bits), Protocol (8, always 3), Algorithm (8), Public Key (the rest)                                                                                           |
+| RRSIG  | 3.1     | Type Covered (16), Algorithm (8), Labels (8), Original TTL (32), Signature Expiration (32), Signature Inception (32), Key Tag (16), Signer's Name, Signature (the rest) |
+| DS     | 5.1     | Key Tag (16), Algorithm (8), Digest Type (8), Digest (the rest)                                                                                                         |
+
+- Bit 7 of the DNSKEY flags is the Zone Key flag, and bit 15 is the Secure Entry Point flag. [RFC
+  5011](https://datatracker.ietf.org/doc/html/rfc5011) section 7 adds bit 8, the REVOKE flag.
+- A sender MUST NOT compress the Signer's Name (RFC 4034 section 3.1.7).
+- The two times are seconds since 1970 in serial number arithmetic
+  ([RFC 1982](https://datatracker.ietf.org/doc/html/rfc1982)), so they wrap every 136 years
+  (RFC 4034 section 3.1.5).
+
+### What this file does not take
+
+Each of these is in the file of this phase that owns it:
+
+- The canonical form, the algorithms, the key tag, the digest and the inception and expiration
+  test. That is `02-signature-validation.md`.
+- NSEC, NSEC3 and the proofs made of them. That is `03-denial-of-existence.md`.
+- Where the anchors come from, RFC 5011, and negative trust anchors. That is `04-trust-anchors.md`.
+- A clock that reads a time nobody believes. That is `05-clock-sanity-gate.md`.
+- The Extended DNS Error codes. That is `06-extended-dns-errors.md`.
+
+## Design
+
+Six crates change. `dns-proto` reads and writes the three records. `core` holds the states.
+`resolver` holds the machine that builds the chain, the store of what it proved, and the walk's
+half. `pipeline` holds the forwarding half and what a client gets. `cache` stores a state and the
+signatures. `config` reads one new setting.
+
+### The three records in `dns-proto`
+
+Today a DNSKEY, a DS and an RRSIG record each parse as `RData::Unknown`, which keeps the bytes as they
+arrived. That was right for phases 01 to 06, because nothing read them. They become typed
+variants:
+
+```rust
+pub enum RData<'a> {
+    // ...
+    /// A zone's public key (RFC 4034 section 2).
+    Dnskey(Dnskey<'a>),
+    /// A signature over one record set (RFC 4034 section 3).
+    Rrsig(Rrsig<'a>),
+    /// A digest of a child's key, held by the parent (RFC 4034 section 5).
+    Ds(Ds<'a>),
+    Unknown(UnknownRdata<'a>),
+}
+
+pub struct Dnskey<'a> {
+    flags: DnskeyFlags,
+    protocol: u8,
+    algorithm: Algorithm,
+    public_key: Cow<'a, [u8]>,
+}
+
+pub struct Rrsig<'a> {
+    type_covered: RecordType,
+    algorithm: Algorithm,
+    labels: u8,
+    original_ttl: u32,
+    expiration: u32,
+    inception: u32,
+    key_tag: u16,
+    signer_name: Name<'a>,
+    signature: Cow<'a, [u8]>,
+}
+
+pub struct Ds<'a> {
+    key_tag: u16,
+    algorithm: Algorithm,
+    digest_type: DigestType,
+    digest: Cow<'a, [u8]>,
+}
+
+/// The DNSSEC algorithm number (RFC 4034 appendix A.1). A newtype, not an
+/// enum: an unassigned number round-trips, and a validator treats it as
+/// unsupported rather than refusing the record.
+pub struct Algorithm(u8);
+
+/// The DS digest type (RFC 4034 appendix A.2).
+pub struct DigestType(u8);
+
+/// The sixteen DNSKEY flag bits (RFC 4034 section 2.1.1, RFC 5011 section 7).
+pub struct DnskeyFlags(u16);
+
+impl DnskeyFlags {
+    pub const fn zone_key(self) -> bool;           // bit 7
+    pub const fn revoke(self) -> bool;             // bit 8
+    pub const fn secure_entry_point(self) -> bool; // bit 15
+}
+```
+
+The field names follow the rule in `06-rust-style.md` for the wire crates. Each is the RFC's field
+name, in lower case. `expiration` and `inception` drop the "Signature" that every RRSIG field
+carries in the RFC. `signer_name` keeps "name", because the record also holds a signature.
+
+Two names here are the names the whole phase uses. The algorithm number is `dns_proto::Algorithm`,
+and `02-signature-validation.md` and `04-trust-anchors.md` use that type. The Signer's Name of an
+RRSIG is read with `Rrsig::signer_name()`, and every file of the phase calls that accessor.
+
+The fields are private, and each record has one accessor per field. A constructor takes every field
+and answers `None` where the record cannot exist. That is an RRSIG whose Type Covered is a
+question-only type or OPT. A DNSKEY with a Protocol other than 3 still parses and round-trips. RFC
+4034 section 2.1.2 makes such a key invalid for validation rather than the record malformed, so
+Chase uses no such key.
+
+`Algorithm` and `DigestType` carry the known values as associated constants, which is how
+`RecordType` and `Rcode` do it. `Algorithm::RSASHA256` is one of them. Their `Display` names them.
+
+Three rules come from the wire:
+
+- **Every byte is accounted for.** The parser refuses a payload shorter than the fixed fields. It
+  also refuses a DS digest or a DNSKEY key of zero bytes. A payload that does not read is a
+  `ProtoError`, as it is for every typed variant.
+- **The Signer's Name is read with compression and written without it.** RFC 4034 section 3.1.7
+  forbids compression on the sending side and is silent about a receiver. The parser reads a name the
+  way it reads the target of an NS record. `RData::write_compressed` writes it in full and records
+  no offset for it. A validator lowercases the name before it validates anything, so the form on
+  the wire does not change what is signed.
+- **The case of the Signer's Name is kept as it arrived.** The record then writes back byte for
+  byte. `02-signature-validation.md` owns the canonical form, which lowercases it.
+
+`RData::heap_size`, `RData::into_owned` and `RData::record_type` gain the three arms.
+`UnknownRdata::new` refuses the three types from then on, as it refuses every typed one. The fuzz
+targets `rdata_parse`, `record_parse` and `message_parse` gain seeds of each type. The round-trip
+property of RFC 3597 still holds for an unknown algorithm or digest type, because the payload keeps
+every byte.
+
+NSEC, NSEC3 and NSEC3PARAM are typed by `03-denial-of-existence.md`. CDS and CDNSKEY
+([RFC 7344](https://datatracker.ietf.org/doc/html/rfc7344)) have the layouts of DS and DNSKEY. They
+stay `Unknown` until phase 11 signs zones, because no reader here needs them.
+
+### The states in `core`
+
+`ariadne_core::Validation` has one variant today, `Unchecked`, reserved since phase 02 (ADR-009). It
+gains the four states of RFC 4035 section 4.3, and each state that has a reason carries it:
+
+```rust
+/// Whether the records were proved genuine (ADR-009).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Validation {
+    /// Nobody looked, because `dnssec_validation` is off.
+    #[default]
+    Unchecked,
+    /// A chain of signed keys runs from a trust anchor to these records.
+    Secure,
+    /// No chain can run to these records, and this is how that is known.
+    Insecure(Unsigned),
+    /// A chain has to run to these records, and it is broken here.
+    Bogus(Fault),
+    /// This server cannot decide now, for a reason of its own.
+    Indeterminate(Undecided),
+}
+
+/// How a set is known to be outside every chain.
+pub enum Unsigned {
+    /// A signed parent proved that a cut above has no DS record (RFC 4035 section 5.2).
+    Proved,
+    /// Every DS record at a cut names an algorithm this build does not validate.
+    Algorithm,
+    /// Every DS record at a cut names a digest type this build does not compute.
+    Digest,
+    /// An NSEC3 opt-out span covers the name, so no proof says it is signed
+    /// (`03-denial-of-existence.md`).
+    OptOut,
+    /// An NSEC3 record uses more iterations than this build computes
+    /// (`03-denial-of-existence.md`, RFC 9276).
+    Iterations,
+    /// An operator turned validation off for a suffix: a `[[forward]]` with `dnssec = "insecure"`,
+    /// or a negative trust anchor.
+    Operator,
+}
+
+/// Where a chain broke. One variant per failure a client is told about.
+pub enum Fault { /* the list below */ }
+
+/// Why this server cannot decide.
+pub enum Undecided {
+    /// The clock gate does not let a signature time decide (`05-clock-sanity-gate.md`).
+    Clock,
+    /// The trust point above the name was deleted, because the zone revoked every
+    /// anchor this server held (RFC 5011 section 5, `04-trust-anchors.md`).
+    Anchor,
+}
+```
+
+`Unchecked` stays, and it gets a meaning of its own. It is every entry the server stores while
+`dnssec_validation` is off. Insecure is a different fact. An Insecure set was looked at, and a
+proof says nothing covers it. An Unchecked set was never looked at. A client gets AD clear for both,
+and the query log tells them apart.
+
+`Fault` is a closed list. Each variant is one kind of broken chain. Each file of this phase adds the
+ones it finds:
+
+| Variant         | Found by                     | What it means                                                                                                    |
+| --------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `Signature`     | `02-signature-validation.md` | Every signature over the set failed with a trusted key                                                           |
+| `Expired`       | `02-signature-validation.md` | The only signatures ended before now                                                                             |
+| `NotYetValid`   | `02-signature-validation.md` | The only signatures start after now                                                                              |
+| `Budget`        | `02-signature-validation.md` | The crypto budget ended before a signature over the set validated. EDE 6, with the limit named in the extra text |
+| `RrsigsMissing` | this file                    | A set in a Secure zone carries no signature                                                                      |
+| `DnskeyMissing` | this file                    | No DNSKEY record matches a DS record the parent holds                                                            |
+| `NoZoneKey`     | this file                    | The only matching DNSKEY record has the Zone Key flag clear                                                      |
+| `DsMismatch`    | this file                    | A DNSKEY record has the key tag and algorithm of a DS, and not its digest                                        |
+| `SignerOutside` | this file                    | The Signer's Name is not a zone that holds the set                                                               |
+| `NsecMissing`   | `03-denial-of-existence.md`  | A denial in a Secure zone carries no proof, or a proof that fails                                                |
+
+`06-extended-dns-errors.md` maps each variant to a code of RFC 8914. The type is in `core` because
+the cache stores it and the pipeline reads it, and neither depends on `resolver`.
+
+`Validation::weakest(self, other)` folds two states into the state of an answer that holds both.
+Bogus is weakest, then Indeterminate, then Insecure, then Secure. An answer is Secure only where
+every set in it is Secure. `Unchecked` never meets another state, because the switch is one value
+for the whole server.
+
+### The store of what the chain proved
+
+`resolver::Chain` holds one conclusion per zone apex. It is kept apart from the answer cache, the
+way `Delegations` is. It is never served to a client, and a conclusion in it is about a zone rather
+than about one question.
+
+```rust
+/// What the chain proved about one zone.
+pub enum Link {
+    /// The apex DNSKEY set, validated by the parent's DS set or by an anchor.
+    Secure { keys: RecordSet },
+    /// No chain reaches this zone. Every zone below it is Insecure too, unless
+    /// an anchor below it starts a new chain (RFC 4035 section 5.2).
+    Insecure(Unsigned),
+    /// The chain has to reach this zone and does not.
+    Bogus(Fault),
+    /// This name is not a cut. Its records are in the zone at `apex`.
+    Inside { apex: Name<'static> },
+}
+```
+
+Each link carries its own lifetime:
+
+| Link       | Lives                                                                                                                         |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `Secure`   | The smallest of the DNSKEY TTL, the DS TTL, the Original TTL and expiration of each signature used, and the parent's lifetime |
+| `Insecure` | The TTL of the proof, bounded by the parent's lifetime                                                                        |
+| `Bogus`    | `failure_ttl`, 1 to 300 seconds. RFC 9520 section 3.4 asks for a short lifetime                                               |
+| `Inside`   | The TTL of the proof that no cut is there                                                                                     |
+
+A link never outlives the link above it. A parent whose keys roll therefore takes the proofs of its
+children with it.
+
+The store has the shard-and-evict shape of `Delegations`, with a byte bound of its own. The bound
+is 4 mebibytes for the ordinary route and 512 kibibytes for each `[[forward]]`. A root DNSKEY set is
+about 1 kilobyte, so the ordinary bound holds some four thousand zones. A flood test like the one
+`Delegations` has holds the bound.
+
+**Each route keeps the links it learned.** A link lives in the store of the route that answered its
+DNSKEY question. The reason is split horizon. A router behind `corp.example` can answer for a zone
+that the public tree holds signed with other keys. A link that one route learned then says nothing
+true about the other. So each `Forwarder` in `pipeline` holds an `Arc<Chain>`, and the walk holds
+the ordinary route's.
+
+The store also keeps a single flight per chain question, the shape of `resolver::inflight`. Fifty
+clients that ask fifty new names under one cold zone send one DNSKEY question for it, not fifty.
+The priming of `02-root-priming.md` does the same for the root.
+
+### One machine, two drivers
+
+ADR-044 records this section and the routing of chain questions below it.
+
+Validation is protocol logic, so it is hand-rolled, and it is in `resolver` (ADR-001). It needs
+questions answered: a DS set here, a DNSKEY set there. Who answers them depends on the mode. The
+walk asks the zone's own servers. A forwarder asks its upstreams. A `[[forward]]` asks its
+destination for the names under it, and the ordinary route for the names above it.
+
+So the machine does no IO. `Step::read` has that shape already: it reads one reply and says what
+it is. `resolver::Chase` judges one answer and says what it needs next:
+
+```rust
+/// One answer under judgement.
+pub struct Chase { /* the sets, what each one waits for, the questions spent */ }
+
+/// Who answered the reply under judgement.
+pub enum Speaker {
+    /// A server of this zone, with AA set. That is the walk.
+    Zone(Name<'static>),
+    /// A resolver that answered for somebody else's zone. That is the forwarding mode.
+    Resolver,
+}
+
+/// What the machine needs next.
+pub enum Chased {
+    /// Ask this question with DO and CD set, and hand the reply to `Chase::hear`.
+    Ask(Question<'static>),
+    /// The judgement is done.
+    Done(Verdict),
+    /// The chain cannot be built: a chain question got no answer, or the question
+    /// budget ended. That is a resolution failure, not a state.
+    Unresolvable,
+}
+
+impl Chase {
+    pub fn new(reply: &Message<'_>, question: &Question<'_>, speaker: Speaker, trust: &Trust<'_>) -> Self;
+    pub fn next(&mut self, trust: &Trust<'_>, now: Instant) -> Chased;
+    /// `None` where the question got no reply.
+    pub fn hear(&mut self, asked: &Question<'_>, reply: Option<&Message<'_>>, trust: &Trust<'_>, now: Instant);
+}
+
+/// What the machine reads beside the reply.
+pub struct Trust<'a> {
+    pub anchors: &'a Anchors,                 // `04-trust-anchors.md`
+    pub chains: &'a dyn Fn(&Name<'_>) -> &'a Chain, // the store of the route that holds a zone
+    pub cuts: Option<&'a Delegations>,        // the walk's cuts, with the DS evidence of each
+    pub wall: Wall,                           // `05-clock-sanity-gate.md`, below
+}
+
+pub struct Verdict {
+    /// The weakest state of every set the reply carries.
+    pub validation: Validation,
+    /// The state of each set, and of the denial where the reply is one.
+    pub sets: Vec<Judged>,
+}
+
+pub struct Judged {
+    pub owner: Name<'static>,
+    /// `None` for the denial of a whole name.
+    pub rtype: Option<RecordType>,
+    pub validation: Validation,
+    /// The TTL RFC 4035 section 5.3.3 allows, for a Secure set. `None` otherwise.
+    pub ttl: Option<Ttl>,
+}
+```
+
+`Wall` is the type of `05-clock-sanity-gate.md`, with three variants. `Wall::Checked(SerialTime)`
+judges against that time, and a failure on the times is Bogus. `Wall::Unconfirmed(SerialTime)`
+judges against it too. A failure on the times alone there is `Indeterminate(Undecided::Clock)`, and a
+Secure set lives `INDETERMINATE_TTL` at most. `Wall::Implausible` judges nothing.
+
+`Trust::chains` is a closure rather than a trait, because the pipeline is the one caller that has
+more than one store. It answers the store of the route that holds a zone. ADR-006 asks for no trait
+with one implementation, and this has one.
+
+There are two drivers, and each is a short loop. It calls `next`, asks each `Ask` through its own
+route, and hands the reply to `hear`. The walk's loop is in `Iteration`, and the forwarding loop is
+in `pipeline`. The rules are in `Chase` alone, so every rule is a test with hand-written messages, as
+in `step.rs`.
+
+A chain question is never judged by the ordinary path. `Chase` judges the DS and DNSKEY sets it
+asks for itself, because the chain is what it builds. A chain question also never writes the answer
+cache. A client that asks for a DNSKEY set gets its own resolution, judged like any other answer.
+
+### Establishing one zone
+
+`Chase` asks for the link of zone Z where a set it judges needs it. The steps, in order:
+
+1. **The store.** A live link for Z answers at once.
+2. **An anchor.** Where `04-trust-anchors.md` holds an anchor at Z, Chase asks for `Z DNSKEY`. The
+   apex set is Secure where one of its keys matches the anchor and signed it. Otherwise Z is Bogus
+   with `DnskeyMissing`.
+3. **The parent.** Otherwise Chase needs the DS evidence for Z. In the walk, the delegation of Z
+   can hold it, which is `Signer` on the cut (the next section). Otherwise Chase asks for `Z DS`.
+4. **The reply to `Z DS`**, which the parent side answers:
+   - **A DS set.** Its signature names the parent P, so Chase establishes P first. P Insecure makes Z
+     Insecure, whatever the DS set says. P Bogus makes Z Bogus. P Secure means the DS set is
+     validated with the keys of P. A DS set that fails there is Bogus.
+   - **A validated DS set with no usable record.** Every record names an algorithm or a digest type
+     this build does not support. Z is `Insecure(Unsigned::Algorithm)` or
+     `Insecure(Unsigned::Digest)`. That is RFC 4035 section 5.2 and RFC 6840 section 5.2.
+   - **A validated DS set with a usable record.** Chase asks for `Z DNSKEY`. Z is Secure where a
+     DNSKEY record matches a usable DS record by key tag, algorithm and digest, has the Zone Key
+     flag, and signed the DNSKEY set. Otherwise Z is Bogus, with the first fault in this order:
+     `DsMismatch`, `DnskeyMissing`, `NoZoneKey`, then the fault of the signature.
+   - **A denial.** `03-denial-of-existence.md` reads the proof with the keys of the parent that
+     signed it. Its NS bit decides. With a cut and no DS, Z is `Insecure(Unsigned::Proved)`. With no
+     cut, Z is `Inside { apex: P }`. A proof signed by Z itself is the wrong side of the cut, so Z is
+     Bogus with `NsecMissing`. RFC 4035 section 5.2 requires the parent's proof.
+   - **An unsigned reply from a Secure parent** is Bogus with `RrsigsMissing`.
+   - **No reply, or a failure code**, makes the chase `Unresolvable`.
+5. **The store again.** The link goes into the store with the lifetime of its row above.
+
+The recursion ends at an anchor, because the root has one. Each step asks at most two questions. A
+cold chain from the root to a zone three cuts deep asks six.
+
+### Judging one answer
+
+`Chase::new` groups the reply into record sets. Each set is the records of one owner, class and type
+in the answer section, with the RRSIG records that cover it. The authority section of a denial is
+`03-denial-of-existence.md`'s input, and Chase hands it over whole.
+
+Each set is judged on its own:
+
+- **A signed set.** The Signer's Name S of its signatures names the zone, and three rules hold it
+  to RFC 4035 section 5.3.1. S is the owner or above it. In the walk, S is the zone asked or a zone
+  below it. And no cut that a chain store knows lies between S and the owner. A known cut there
+  means the set belongs to that deeper zone. Any other S is `Bogus(Fault::SignerOutside)`. Chase
+  establishes S and acts on its link. Secure means `02-signature-validation.md` validates the set with the keys of S. Insecure
+  and Bogus pass through to the set. Several signers on one set are each tried, and one success is
+  enough (RFC 6840 section 5.4).
+- **An unsigned set.** Its zone needs a link, and the mode says which zone that is. In the walk it is
+  the zone the server answered for. A forwarded reply does not name one. So the forwarding driver asks
+  `owner SOA`, and the SOA record in the answer or the authority section names the apex. A false apex
+  proves nothing, because the next step establishes it. A name that is not a cut comes back
+  `Inside`, and Chase goes up to the real apex. A Secure zone makes the set
+  `Bogus(Fault::RrsigsMissing)`. An Insecure zone makes it Insecure.
+- **An alias.** Each CNAME of a chain is a set of its own, judged in its own zone. The chain is only
+  as strong as its weakest link, which `Validation::weakest` says.
+- **A CNAME that a DNAME made.** It carries no signature of its own, and RFC 4035 section 3.2.3
+  allows that. It takes the state of the DNAME, where `resolver::cacheable` shows that the DNAME
+  explains it. That test exists already, as `Reached::explains_a_step`.
+- **A wildcard answer.** The Labels field of the RRSIG is smaller than the owner's label count.
+  `02-signature-validation.md` validates the signature over the wildcard name, and
+  `03-denial-of-existence.md` proves that no closer name exists. Both are needed for Secure.
+- **A question of type ANY.** Every set at the name is judged, and the answer is Secure only where
+  all of them are (RFC 6840 section 4.2). Nothing of it is cached, as today.
+- **A question of type RRSIG.** Nobody signs a signature record, so Chase judges nothing. The answer
+  goes to the client with AD clear, as `Unchecked`. It is not cached, which is the rule today.
+
+A question in a zone under a negative trust anchor, or under a `[[forward]]` with
+`dnssec = "insecure"`, starts no chase. Every set is `Insecure(Unsigned::Operator)`. A validating
+`[[forward]]` inside an insecure one ends Insecure too, because its chain runs through a name
+the operator took out of validation.
+
+Two causes stop the chase before any question, and every set is then `Indeterminate`, with the
+reason. `Wall::Implausible` gives `Undecided::Clock`, and `05-clock-sanity-gate.md` owns what the
+client gets. A deleted trust point above the name gives `Undecided::Anchor`, and
+`04-trust-anchors.md` owns what the client gets. That file serves the data with AD clear.
+
+### Bounds
+
+A hostile zone can make a chain long and a signature slow. This file bounds the questions, and
+`02-signature-validation.md` bounds the crypto work (ADR-048). A spent crypto budget is
+`Bogus(Fault::Budget)`: Extended DNS Error 6, with the limit named in the extra text. It is held as
+a failure entry like any other Bogus answer.
+
+- One chase asks 24 chain questions at most. A chain from the root to a zone twelve cuts deep then
+  fits cold. The reverse tree of IPv6 is the deepest real case, at about seven cuts.
+- In the walk, each chain question also spends from the walk's own query budget, the 64 queries of
+  `05-recursive-resolver/01-iterative-resolution.md`. The chain is part of the resolution.
+- In the forwarding mode, the chain questions run inside the resolution's deadline,
+  `resolution_deadline_ms`. The chase takes no new permit, because it runs inside the leader's
+  task.
+- A chase past its budget is `Unresolvable`. The driver marks the answer `Cost::Question`, which is
+  the rule of `06-advanced-cache/01-serve-stale.md` for a walk that spent its budget. It is not a
+  Bogus state, because nothing was proved broken.
+
+### In the walk
+
+The walk reads one reply at a time with `Step::read`, and it knows the zone of each. So the walk
+judges each reply it takes, where it takes it, with `Speaker::Zone`. That covers `Step::Answered`,
+`Step::Denied` and the aliases of `Step::Restart`. The walk collects the records of several zones
+into one reply for the pipeline. It collects the state of each one beside them, and the reply
+carries the weakest. `Iteration::resolve` answers with that `Verdict` beside the message.
+
+The chain questions go through the walk itself. The walk asks `Z DNSKEY` and `Z DS` with a nested
+walk, the way `Iteration::look_up` resolves the address of a server named outside its zone. They
+share the walk's budget and deadline. `Delegations::closest` already sends a DS question to the
+parent's servers (RFC 4035 section 3.1.4.1).
+
+**A referral carries the DS evidence.** Every walk query now carries DO. So the authority section of
+a referral from a signed parent holds the child's DS set and its RRSIG. For a child with no DS set,
+it holds the NSEC or NSEC3 records that prove the absence. `Step::read` keeps them, and
+`Delegation` stores them as `Signer`, which phase 05 reserved for this:
+
+- `Signer::Signed { ds, signature }` where the authority section holds a DS set for the child with
+  its RRSIG.
+- `Signer::Unsigned { evidence }` where it holds a denial for the child's DS. The records are
+  unvalidated `Evidence`, which `03-denial-of-existence.md` defines. That file says which records it
+  keeps, and it renames the field the same way.
+- `Signer::Unknown` where it holds neither. Chase then asks for the DS set.
+
+`Signer` is evidence, not a conclusion. Nothing trusts it until Chase validates it with the parent's
+keys. Its sets are held as `Known<RecordSet>`, each with its own `expires_at`, as the NS set and the
+addresses are. A DS set often lives an hour while its NS set lives two days. So `Delegation::live`
+reads an expired `Signer` as `Unknown`, and Chase asks again. `Delegation::absorb` takes an incoming
+`Signer` that is not `Unknown`. A DS set comes only
+from the parent, so every copy has the same rank. `Delegation::new` gains a `signer`
+argument, and the reader is the only caller that fills it.
+
+**A denial the walk writes is judged first.** The walk writes a denial from a shortened query into
+the answer cache (`Iteration::remember`). With validation on, every write to the answer cache
+carries a state, so this denial is judged before the write. The same judgement lets the `relaxed`
+mode of `05-recursive-resolver/03-qname-minimization.md` believe a Secure denial, which that file
+asks for. `03-denial-of-existence.md` owns the proof.
+
+**Priming carries DO.** `02-root-priming.md` left that change to this phase. The priming query
+sets DO, and the root NS set is judged with the root anchor. A Bogus NS set is read as a useless
+reply, and priming tries the next root address. The addresses stay unjudged, because the zone that
+holds the root server names is not signed.
+
+### In the forwarding mode
+
+`Forwarder::forward` in `pipeline` gets a reply from `Resolution::resolve`. With validation on, it
+runs a chase before `cacheable` reads the reply. `Speaker::Resolver` says that no zone is known.
+
+The chain questions go through the route of the zone that holds their answer:
+
+- **`Z DS` goes by the parent of Z.** The DS set is data of the parent zone (RFC 4035 section
+  3.1.4.1).
+- **Every other chain question goes by its owner.** That is `Z DNSKEY` and `owner SOA`.
+
+`Policy::chain_route` decides the route. It is `Policy::route` read for the right name: the owner of
+the question, or for a DS question the name one label above the owner. The two differ only where
+the owner is itself the suffix of a `[[forward]]`. Every other forward that covers the owner also
+covers the name one label up. So a DS question for the apex of a `[[forward]]` goes to the ordinary
+route: the walk in the recursive mode, and the upstream list
+in the forwarding mode. A DNSKEY question for that apex goes to the forward's destination. A router
+that holds `corp.example` answers for the zone it holds. The public tree answers for the cut above
+it. That is the one split that proves a private zone under a signed public name.
+
+A chain question goes to `Forwarder::forward` directly, not through `DnsService::fetch`. It has no
+client, reads no cache, writes no answer cache, and joins the single flight of `Chain` rather than
+the one of client questions.
+
+The transport is not part of any of this. `Chase` reads a parsed reply, and the upstream client
+parses every reply the same way, over UDP and TCP today. Phase 08 adds DNS over TLS, HTTPS and QUIC
+to `UpstreamProtocol`, and a reply that arrives over them reaches the same `Chase`. The exit
+criterion "over every transport" is then a test that runs over each protocol, and that is a task
+below.
+
+**An upstream that strips signatures** breaks every signed name. Some home routers do it, and so do
+some resolvers that do not support EDNS. Each such name is then Bogus with `RrsigsMissing`. So the
+server asks each forwarding route once, at start and at each reload: `. DNSKEY`, with DO and CD set.
+A reply with no RRSIG record marks that route on the health endpoint, and one log line names it. The
+server does not turn validation off by itself. A switch that an answer can flip is a downgrade an
+attacker can make.
+
+### What goes out
+
+ADR-043 records this section.
+
+With validation on, `Request::to_query` sets DO and CD on every query this server sends. That holds
+in both modes, and for a client's question and a chain question alike. The client's own DO and CD
+bits no longer reach the upstream. They travel on the client's side, to the response
+writer. That is what RFC 4035 section 3.2.1 asks for DO, and what RFC 6840 section 5.9 recommends
+for CD.
+
+So the two bits of `Request` change meaning. `dnssec_ok` and `checking_disabled` on an outgoing
+`Request` are this server's, and both are set. The client's bits live in the pipeline, beside the
+request, as `Asked { dnssec_ok, checking_disabled, authentic_data }`. The single flight keys on
+`Request`, so four clients with four combinations of DO and CD now share one query and one answer.
+Phase 02 kept them apart because the upstream gave each a different answer. Now it gives one.
+
+AD stays clear on every query. RFC 6840 section 5.7 allows it, and this server reads no AD from a
+reply (RFC 4035 section 4.6), so asking for one gains nothing. The comment in `Request::to_query`
+that says "Phase 07 sets it" changes to say why it does not.
+
+The EDNS fallback in `UpstreamClient` never runs where validation is on. Today it never drops the
+OPT record from a query with DO, and every query now carries DO. A reply without the OPT record has
+no signatures. So a signed name ends Bogus, and one forged FORMERR from an off-path attacker is
+enough to cause that. A server that refuses EDNS is read as a failed attempt instead, and
+the next server or upstream is asked. A zone whose every server refuses EDNS stops resolving. That
+is the position of DNS Flag Day 2019, and such servers are rare since then. Where validation is
+off, the rule of phase 02 holds unchanged.
+
+The payload size stays at 1232 bytes, the DNS Flag Day 2020 value. That is above the 1220 octets RFC
+4035 section 4.1 requires, and below the 4000 it recommends. A larger datagram fragments, and a
+fragment is what an off-path attacker forges. A reply that does not fit sets TC, and the upstream
+client asks again over TCP, as it does today.
+
+### What the client gets
+
+The response writer in `DnsService::handle` reads the answer's state and the client's `Asked`:
+
+| Answer state          | CD clear                                                      | CD set             |
+| --------------------- | ------------------------------------------------------------- | ------------------ |
+| Secure                | The data. AD set where the query had DO or AD                 | The same           |
+| Insecure              | The data, AD clear                                            | The same           |
+| Bogus                 | SERVFAIL, with the error `06-extended-dns-errors.md` attaches | The data, AD clear |
+| Indeterminate, clock  | What `05-clock-sanity-gate.md` decides, AD clear              | The data, AD clear |
+| Indeterminate, anchor | The data, AD clear, as `04-trust-anchors.md` decides          | The data, AD clear |
+| Unchecked             | The data, AD clear, as in phase 06                            | The same           |
+
+Four more rules:
+
+- **DO clear strips the DNSSEC records.** A client without DO gets no RRSIG, NSEC or NSEC3 record,
+  unless its question asked for that type. `Reached::keeps` holds the rule for RRSIG today, with its
+  `signed` field. It reads the client's DO bit rather than the outgoing one, and gains the two
+  denial types, with `03-denial-of-existence.md`.
+- **AD covers what is sent.** A positive answer goes out with no authority records. Their state is
+  not judged, and AD says every set in both sections is Secure. A denial goes out with its SOA and
+  its proof, and both are judged.
+- **CD and DO are copied**, as phase 01 already does in `Message::response_to` and
+  `Flags::response_to`.
+- **An answer this server wrote itself has AD clear.** That is an answer from a zone it holds, a
+  blocked answer and a refusal. None of them was validated. A client with DO set gets a blocked
+  answer with no signature, and a validating client treats it as Bogus. That is the cost of
+  blocking a signed name, and `04-blocking-and-first-deploy/04-blocking-responses.md` names it.
+
+The state reaches the writer on `Answer`, which gains `validation: Validation`. A coalesced answer
+carries the data and its state once. Each waiter's own `Asked` then decides what that client gets.
+So a CD client and a CD-clear client that share one resolution of a Bogus name get two answers from
+one flight.
+
+`Answer::failed` is set for a Bogus answer, so the failure cache and serve-stale read it as a failed
+resolution. `refreshes` in `pipeline` then counts it as a failed refresh, with no new code.
+
+### What the cache stores for each state
+
+ADR-045 records the rules of this section.
+
+Every write to the answer cache carries the state of what it writes. `Cache::insert` and
+`Cache::deny` take a `Kept`, and `Cached::validation` holds it, as it holds `Unchecked` today.
+`Kept` is a newtype over `Validation`. `Validation::kept(self) -> Option<Kept>` answers `None` for
+Bogus, so no ordinary write can store a Bogus answer. `Cache::insert` also refuses a Secure set with
+no signatures, with one exception. A CNAME that a DNAME made carries none, and `Kept::synthesized`
+marks it.
+
+| State         | Stored as                                                 | Lives                                                         |
+| ------------- | --------------------------------------------------------- | ------------------------------------------------------------- |
+| Secure        | The set with its signatures, or the denial with its proof | The TTL RFC 4035 section 5.3.3 allows                         |
+| Insecure      | The set, or the denial                                    | Its TTL                                                       |
+| Bogus         | A failure entry that holds the whole answer that failed   | `failure_ttl`, or `stale_reset_ttl` with stale data behind it |
+| Indeterminate | The set, or the denial                                    | Its TTL, and 30 seconds at most                               |
+| Unchecked     | The set, or the denial                                    | Its TTL, as in phase 06                                       |
+
+**A signature lives in the set it covers.** `RecordSet` gains a private field for the RRSIG records
+over it:
+
+```rust
+pub struct RecordSet {
+    // ... name, class, rtype, ttl, rdata as today
+    /// The RRSIG records over this set, each with Type Covered equal to `rtype`,
+    /// at the same owner and class. Empty for an unsigned set, and an empty box
+    /// allocates nothing.
+    signatures: Box<[RData<'static>]>,
+}
+
+impl RecordSet {
+    /// The same set with these signatures, or `None` where one of them does not
+    /// cover it.
+    pub fn signed(self, signatures: Vec<Record<'static>>) -> Option<Self>;
+    /// The signatures as records, with the TTL a client is told.
+    pub fn signature_records(&self, ttl: Ttl) -> Vec<Record<'static>>;
+}
+```
+
+That is the one entry per answer of RFC 4035 section 4.5, and it has three results. A set and its
+signatures expire together. `NameEntry` never holds an RRSIG type beside a CNAME, so the CNAME rule
+of `02-forwarder-and-cache/02-l1-cache.md` needs no exception. And the snapshot carries the
+signatures as part of the set, as `03-persistent-cache.md` asked. A box rather than a `Vec` saves
+8 bytes on every set. The flood test measures the whole cost, as it did for `NameEntry::failures`.
+
+`resolver::cacheable` attaches the signatures. It already follows the alias chain through the reply,
+so it takes the RRSIG records at each owner it keeps, of the type it keeps. `Denial` gains the proof
+records beside its SOA. `03-denial-of-existence.md` owns what the proof holds.
+
+**The TTL of a Secure set is capped at the write.** `Judged` carries the TTL that RFC 4035 section
+5.3.3 allows. `Cache::insert` takes it beside the state. The cap applies after the clamp of
+`TtlLimits`. So an operator's `minimum_ttl` never lifts a Secure set past its signature, and
+`expires_at` ends no later than the signature.
+
+A set keeps its signatures wherever it is rebuilt. `fetch` rebuilds each tailored set today as
+`RecordSet::new(set.to_records(ttl))`, which drops them. `RecordSet::with_ttl` replaces that
+pattern, and it keeps the signatures.
+
+**A Bogus answer is a failure entry, with the whole answer.** RFC 9520 section 3.4 requires the
+failure to be cached. RFC 4035 section 3.2.2 gives the data to a client with CD set. One set is not
+enough for that. A Bogus answer can be an alias chain across zones, or a denial with its SOA and
+proof. So `Value` gains a variant for it:
+
+```rust
+pub enum Value {
+    // ... Positive, NameDoesNotExist, NoRecordsOfThisType, Failed as today
+    /// An answer that failed validation, kept whole for a client with CD set
+    /// (RFC 4035 section 3.2.2). Only `NameEntry::failures` holds one.
+    Bogus(Box<BadAnswer>),
+}
+
+pub struct BadAnswer {
+    /// The response code, the answer section and the authority section, after
+    /// the scrub of `resolver::cacheable` and `without_volunteered`.
+    pub rcode: Rcode,
+    pub answers: Vec<Record<'static>>,
+    pub authorities: Vec<Record<'static>>,
+}
+```
+
+`Cache::fail_bogus` writes it into `NameEntry::failures`, at the question's name and under the
+question's type, which is the key of the question. The entry's `validation` is `Bogus(fault)`. A
+CD-clear hit on it is a held failure, as today, and the client gets SERVFAIL. A CD hit gets the held
+answer, AD clear. The entry counts toward the byte bound like any other. While it
+lives, no query for that question goes out, which RFC 9520 section 3.2 requires. The list keeps its
+rule that nothing in it has a stale window.
+
+A Bogus answer never enters `types` or `denial`, and `Value::Bogus` never enters them either.
+`Kept` keeps the first out, and `NameEntry`'s private writes keep the second. So no reader but a CD
+query can meet Bogus data, and a reader that forgets the state still cannot serve it.
+
+**Indeterminate lives 30 seconds at most.** The cause is this server's own. It ends where the clock
+or the anchors come back. A longer life keeps unvalidated data after that. A shorter one sends
+every query upstream while the cause lasts. The number is `INDETERMINATE_TTL` in `cache`, not a
+setting. It is the default of `stale_reset_ttl`, the other lifetime this server gives a condition
+it expects to end soon.
+
+An answer assembled from the cache carries the weakest state of its links. `CachedAnswer` gains a
+`validation`, which `assemble`, `assemble_reaching` and `assemble_stale` fold the way they fold
+`freshness`.
+
+### A query with DO or CD reads the cache
+
+The bypass of phase 02 ends where validation is on. `DnsService::resolve` computes `bypass` from
+`request.checking_disabled || request.dnssec_ok` today. The comment above it says phase 07 gives the
+cache a DNSSEC story, and this is that story:
+
+- Every entry was fetched with DO, so every signed set holds its signatures. A DO query reads the
+  same entries as any other, and the writer adds the signatures.
+- A CD query reads the same entries. A Secure or Insecure entry is the data the upstream returned,
+  so it is what a CD client asked for. A Bogus entry is a failure entry that holds the data, which
+  the CD client gets.
+- The RD-clear branch of `DnsService::ask_elsewhere` reads the cache under the same rules.
+
+`fetch` keeps its `bypass` argument, and it is false for every query where validation is on. It
+stays true for a query with DO or CD while validation is off. Nothing else changes in that mode, so
+the switch returns the behavior of phase 06 exactly.
+
+`02-forwarder-and-cache/01-upstream-client.md` planned a `fetched_with_do` flag on each entry. It was
+never built, and it is not needed now. Every entry is fetched with DO where validation is on. Where
+it is off, a DO query stores nothing.
+
+### Serve-stale
+
+`06-advanced-cache/01-serve-stale.md` left three tasks for this phase. This file closes two of them
+and the third belongs to `06-extended-dns-errors.md`.
+
+- **A Bogus entry has no stale window.** That holds by construction. A Bogus answer is a failure
+  entry, and a failure has no window. A Secure entry behind it keeps its window. So a refresh that
+  comes back Bogus is a failed refresh, and the client gets the stale Secure answer. That is the
+  right result for an attack on a refresh: the forged answer fails, and the good one answers.
+- **A Secure entry past its signatures is not served.** The stale window of a Secure set ends at the
+  earliest Signature Expiration it holds, where that comes before the end of the window.
+  `Cache::get_or_stale` takes the wall-clock time as an argument, `wall: u32`, and reads the
+  expiration from the signatures. A stale answer served as Insecure was the other choice. It is a
+  quiet downgrade of a name that was signed, and a DO client that validates for itself refuses it
+  anyway.
+- **A DO query reads stale data under the same rules as any other.** A stale Secure set goes out with
+  its signatures, and AD set where the client asked. The TTL of each record is the stale answer TTL
+  or the time left until the earliest signature expires, whichever is less. A downstream cache then
+  never keeps the set past its signature.
+
+Extended DNS Errors 3 and 19 on a stale answer are `06-extended-dns-errors.md`'s.
+
+### Prefetch and the refresh
+
+A prefetch and a stale refresh go through `DnsService::fetch`. So the chase runs in `fetch` for both,
+with no code in `06-advanced-cache/02-prefetch.md`, which that file already says.
+
+### The snapshot
+
+`06-advanced-cache/03-persistent-cache.md` lists five things this phase does to the snapshot. This
+file adopts them, and adds one:
+
+1. The format moves to version 2, and an older build refuses it.
+2. No Bogus entry is written. A Bogus answer is a failure entry, and the snapshot writes no failure.
+3. No Indeterminate entry is written either. It is a fact about one moment of this server.
+4. `AnswerIdentity` gains each setting a proof reads: `dnssec_validation`, and `dnssec_sha1` of
+   `02-signature-validation.md`. `dnssec` on each `[[forward]]` joins them where the forwards are not
+   in it already. The positive trust anchors are state rather than configuration. So they go in the
+   snapshot header, and a load refuses a file whose anchors differ, as `04-trust-anchors.md` says.
+   The negative trust anchors stay out. A load drops every entry at or below each of their suffixes
+   instead, which that file owns.
+5. A Secure set keeps its signatures, because they are part of the set. The load drops a Secure
+   entry whose signature expired, and caps the TTL of the rest by RFC 4035 section 5.3.3.
+6. The load is deferred until the clock gate trusts the clock, as `05-clock-sanity-gate.md` says.
+   The snapshot task waits for the gate, and nothing is written before the load.
+
+### Generations and reloads
+
+`dnssec_validation` and `dnssec_sha1` decide an answer. So each moves the cache generation and is
+in `AnswerIdentity` (ADR-004, ADR-040). The trust anchors move no generation. A change of them flushes
+the cache and builds new chain stores, which `04-trust-anchors.md` owns. A change of a negative trust
+anchor flushes the tree under it, the links of that tree included.
+
+The chain stores are not keyed by a generation. So a reload that moves the cache generation builds
+new chain stores, every one. The generation moves for each input that changes what a route answers:
+the upstream list, the resolution mode and a `[[forward]]`. A link that one view of the
+tree proved then never judges an answer from another. The way a reload that turns recursion back on
+builds a new store of cuts is the model. A reload that moves no generation keeps the stores, with
+what they proved.
+
+A flush of `06-advanced-cache/04-cache-api.md` removes the links at and below the name, in every
+chain store. `ariadne_core::cached::Flushed` gains a `links` count. An operator whose zone owner
+fixed a broken DS set then has a way out that does not wait for `failure_ttl`.
+
+### The switch
+
+```toml
+# server.toml
+# dnssec_validation = true   # false turns validation off, and the server works as phase 06 did
+```
+
+Validation is on by default, in both modes, which is ADR-042. The walk stays off
+by default, as ADR-009 put it, and `resolution = "forward"` stays the default. The phase file makes a
+differential run against Unbound the bar for that change, and the change needs an ADR of its own.
+
+### What an operator sees
+
+- `dns_dnssec_validations_total`, labelled by `state`, one per answer judged.
+- `dns_dnssec_chain_questions_total`, labelled by `type` (`ds`, `dnskey` or `soa`) and `route`
+  (`ordinary` or `forward`).
+- `dns_dnssec_bogus_total`, labelled by `fault`, with the words of the `Fault` variants.
+- The query log's `dnssec` column, which phase 03 made and left empty. It holds `secure`,
+  `insecure`, `bogus`, `indeterminate` or `unchecked`. It is empty for an answer this server wrote
+  itself.
+- `GET /api/cache` shows each entry's `validation` with the same five words. The schema enum
+  `ValidationState` grows from one value to five.
+- The health endpoint names a route whose upstream strips signatures.
+
+A Bogus answer writes one log line at `debug`. The line holds the name and the fault where
+`store_names` is on, and the fault alone where it is off. One line per client query is an outage of
+the disk during an attack, which is the reason `07-rate-limiting.md` gives. The counters carry the rate.
+
+### What this file needs from the other five
+
+Each row is an interface. The shape is this file's proposal, and the owner decides the details.
+
+| From                         | Needs                                                                                                                                                                                                                                                                                                          |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `02-signature-validation.md` | `ZoneKeys::verify(set, signatures, now, budget) -> Result<Verified, Unverified>`. `Verified` carries `ttl`, `expiration` and `expansion`. A signature by an unknown key is passed over (RFC 6840 section 5.12)                                                                                                 |
+| `02-signature-validation.md` | `CandidateKeys::match_ds` and `match_anchor`, answering `DsMatch`: `Matched(EntryKeys)`, `Unsupported(UnsupportedWhy)` or `Unmatched(Unmatched)`. `CandidateKeys::authenticate` for the apex DNSKEY set. `Dnskey::key_tag()` in `dns-proto`                                                                    |
+| `02-signature-validation.md` | The `CryptoBudget`. `Unverified::Spent` becomes `Bogus(Fault::Budget)`, with EDE 6 and the limit named in the extra text                                                                                                                                                                                       |
+| `03-denial-of-existence.md`  | A proof of no DS at a name, read with the parent's keys. It says whether the name is a cut (RFC 6840 section 4.4), and whether it is an opt-out span                                                                                                                                                           |
+| `03-denial-of-existence.md`  | The judgement of an NXDOMAIN or NODATA, and of the closer name for a wildcard, with `Fault::NsecMissing`. What `Denial` keeps as its proof                                                                                                                                                                     |
+| `03-denial-of-existence.md`  | Typed NSEC, NSEC3 and NSEC3PARAM in `dns-proto`, and those two types in the DO rule of `Reached::keeps`                                                                                                                                                                                                        |
+| `04-trust-anchors.md`        | `Anchors::closest(name)`, the anchor at or above a name in DS or DNSKEY form. `Anchors::negative(name)`, whether a negative trust anchor covers it. The anchors in the snapshot header. A flush and new chain stores on every change of the anchors. What a client gets for `Indeterminate(Undecided::Anchor)` |
+| `05-clock-sanity-gate.md`    | `Wall` with `Checked`, `Unconfirmed` and `Implausible`. What a client gets for `Indeterminate(Undecided::Clock)`. The deferred snapshot load                                                                                                                                                                   |
+| `06-extended-dns-errors.md`  | A code for each `Fault` variant and each `Undecided` reason. EDE 1 and 2 for `Unsigned::Algorithm` and `Unsigned::Digest`. The point where the writer attaches a code. Whether a held Bogus failure carries one                                                                                                |
+
+## Tasks
+
+The order is the build order. Each line is one commit.
+
+- [ ] `Algorithm`, `DigestType` and `DnskeyFlags` in `dns-proto`, with the known values as associated
+      constants, a `Display` that names them, and the three flag accessors.
+- [ ] `RData::Dnskey`, `RData::Ds` and `RData::Rrsig`, parsed and written, with private fields, one
+      accessor per field and a constructor that refuses what cannot exist. `UnknownRdata::new`
+      refuses the three types. The Signer's Name is read with compression and written without it.
+- [ ] Tests of the three records against hand-written bytes from RFC 4034 sections 2.3, 3.3 and 5.4,
+      a record of each with an unknown algorithm that round-trips, and seeds of each type in the
+      `rdata_parse`, `record_parse` and `message_parse` fuzz targets.
+- [ ] `Validation` with the five variants, `Unsigned`, `Fault` with this file's variants, `Undecided`,
+      and `Validation::weakest`, with a test over every pair.
+- [ ] `RecordSet::signed`, `RecordSet::signature_records` and the `signatures` box. `heap_size`
+      counts it. The flood test and the size of the shard's `Held` measured before and after, and the
+      numbers written in this file.
+- [ ] `resolver::cacheable` attaching the RRSIG records at each set it keeps.
+- [ ] `resolver::Chain` and `Link`, with the lifetimes above, a byte bound, shards and eviction, and
+      a single flight per chain question. The flood test that holds the bound.
+- [ ] `Chase` with `Speaker`, `Chased`, `Trust` and `Verdict`: establishing a zone by the five steps,
+      with this file's faults, and judging each kind of set above. Every rule a test with
+      hand-written messages and fixed keys. Signatures wait on `02-signature-validation.md`, and
+      the tests before it use a validator that the test controls.
+- [ ] The budget of 24 chain questions, and `Chased::Unresolvable` past it.
+- [ ] `Step::read` keeping the DS set, its RRSIG and the no-DS proof of a referral. `Signer` holds
+      `Known<RecordSet>` with its own lifetimes, `Signer::Unsigned` names its field `evidence`, and `Delegation::live` reads an expired one as
+      `Unknown`. `Delegation::new` takes a `Signer`, and `Delegation::absorb` takes an incoming one
+      that is not `Unknown`.
+- [ ] The walk's driver: `Iteration` judging each reply it takes, chain questions as nested walks on
+      the walk's budget, and `Iteration::resolve` answering with the `Verdict`.
+- [ ] `Iteration::remember` judging a denial before it writes it.
+- [ ] The priming query with DO, and a Bogus root NS set read as a useless reply.
+- [ ] The forwarding driver in `pipeline`: a chase in `Forwarder::forward`, chain questions routed by
+      `Policy::chain_route`, a DS question by the name one label above its owner, and each
+      `Forwarder` with its own `Arc<Chain>`.
+- [ ] `Request::to_query` setting DO and CD where validation is on. The client's bits carried as
+      `Asked` to the writer. The comment on AD rewritten.
+- [ ] The EDNS fallback in `UpstreamClient` off where validation is on, with a refusal of EDNS read
+      as a failed attempt. The rule of phase 02 where validation is off.
+- [ ] `Kept` and `Validation::kept`. `Cache::insert` and `Cache::deny` taking a `Kept` and the TTL
+      `Judged` allows, applied after the clamp. A Secure set with no signatures refused, unless
+      `Kept::synthesized` marks it. `RecordSet::with_ttl` in place of the rebuild in `fetch`.
+- [ ] `Value::Bogus` and `BadAnswer`. `Cache::fail_bogus`: a failure entry at the question that holds the
+      whole scrubbed answer, with `failure_ttl`, or `stale_reset_ttl` where stale data stands behind
+      it. A CD-clear hit answers SERVFAIL and a CD hit answers the held answer.
+- [ ] `INDETERMINATE_TTL` of 30 seconds in `cache`, applied at the write.
+- [ ] `CachedAnswer::validation`, folded by `assemble`, `assemble_reaching` and `assemble_stale`.
+- [ ] `Answer::validation`, `Answer::failed` set for a Bogus answer, and the writer's table above:
+      AD by the state and the client's DO or AD bit, SERVFAIL for Bogus with CD clear, and the data
+      with CD set.
+- [ ] `Reached::keeps` reading the client's DO bit. A positive answer written with no authority
+      records.
+- [ ] The DO and CD bypass removed from `DnsService::resolve` and from the RD-clear branch of
+      `ask_elsewhere` where validation is on, and kept where it is off. Every test of phases 02 to 06
+      still passes with validation off.
+- [ ] `Cache::get_or_stale` taking `wall`, and ending the window of a Secure set at its earliest
+      Signature Expiration, and a test that a Bogus answer is served stale never. This closes the
+      second phase 07 task of `06-advanced-cache/01-serve-stale.md`, and that file's task is ticked
+      in the same commit.
+- [ ] A DO query served stale with its signatures, each TTL the stale answer TTL or the time left to
+      the earliest expiration, whichever is less. This closes the third phase 07 task of
+      `06-advanced-cache/01-serve-stale.md`.
+- [ ] The snapshot at version 2, by the six rules above. `AnswerIdentity` gains `dnssec_validation`
+      and `dnssec_sha1`. The anchors in the header wait on `04-trust-anchors.md`, and the deferred
+      load on `05-clock-sanity-gate.md`.
+- [ ] `dnssec_validation` in `server.toml`, read in `crates/config/src/raw.rs`, true by default, and
+      moving the cache generation.
+- [ ] `manual/configuration.md` gains the row for `dnssec_validation`, in the same commit. It says
+      what false does, and that the walk stays off by default.
+- [ ] New chain stores for a reload that moves the cache generation, and none for a reload that does
+      not.
+- [ ] A flush removing links at and below the name, and `Flushed::links`. The API schema and the
+      generated `manual/api.md` follow.
+- [ ] `ValidationState` with five values in the API schema, and `manual/api.md` generated again.
+- [ ] The `dnssec` column of the query log filled, and `manual/query-log.md` naming its five words.
+- [ ] The probe of each forwarding route for signatures, the health endpoint and the log line.
+- [ ] The three counters, with the labels above.
+- [ ] `manual/troubleshooting.md` gains four cases. Every signed name answers SERVFAIL, which is an
+      upstream that strips signatures, and the health endpoint names it. One name answers SERVFAIL
+      and `dig +cd` answers it, which is a Bogus zone, and a negative trust anchor is the way past.
+      AD is never set, which is a client without DO or AD, or validation off. A name answers
+      SERVFAIL after its owner fixed it, which a flush of the name ends.
+- [ ] `manual/dnssec.md`, a new page on what AD, CD and a Bogus SERVFAIL mean to a client, in the
+      tables of `manual/README.md` and of the repository `README.md`. The other files of the phase
+      add their sections to it.
+- [ ] `02-forwarder-and-cache/01-upstream-client.md`: the flag table says what goes out with
+      validation on, in the same commit as `Request::to_query`.
+- [ ] The descriptions of `resolver`, `cache` and `dns-proto` in their `Cargo.toml` name what each
+      now holds of DNSSEC.
+- [ ] `docs/00-project/03-rfc-index.md`: RFC 4033, 4034, 4035, 6840 and 3225 move to `partial` or
+      `done` as their parts land, with the missing part named here. RFC 9520 gains phase 07 for
+      section 3.4. RFC 9609 moves to `done` with the priming task.
+- [ ] `docs/99-reference/glossary.md` gains the terms in the report of this file.
+- [ ] The transport matrix: the exit tests below run over UDP and TCP now, and phase 08 adds each of
+      its protocols to the same list (needs `08-encrypted-transports`).
+- [ ] The differential run against Unbound (see Testing), and the numbers in
+      `docs/99-reference/benchmarks.md` with the commit hash.
+
+## Testing
+
+`Chase` does no IO, and it takes the time and the keys as arguments. So most tests are hand-written
+messages, signed once with keys kept in the test tree, and judged at a fixed time inside their
+signatures. The fixtures come from a real signer, `dnssec-signzone` or `ldns-signzone`, and the
+command that made each one sits beside it. A test never signs anything at run time, because
+signing is phase 11.
+
+**The records, in `dns-proto`.**
+
+- **Each record reads the example of its RFC.** The DNSKEY, RRSIG and DS examples of RFC 4034
+  sections 2.3, 3.3 and 5.4, as bytes, give fields equal to hand-written literals.
+- **A compressed Signer's Name reads, and writes in full.** A message whose RRSIG points into the
+  question writes back with the name spelled out.
+- **An unknown algorithm round-trips.** Algorithm 200 parses, writes and parses to the same bytes.
+- **A short payload is refused**, and so are a DNSKEY with protocol 2 and a DS with no digest.
+
+**The chain, in `resolver`.**
+
+- **A chain three cuts deep is Secure.** A root, `test` and `example.test`, each signed, and an A set
+  at `www.example.test`.
+- **An unsigned child under a signed parent is Insecure.** The parent's NSEC proves no DS with the
+  NS bit set.
+- **No cut is not a proof.** The same NSEC with the NS bit clear makes the name `Inside`, and an
+  unsigned answer there is Bogus with `RrsigsMissing`.
+- **The child's proof is refused.** A no-DS denial signed by the child's own key is Bogus.
+- **A DS for an unknown algorithm is Insecure.** Algorithm 200 alone in the DS set.
+- **One good path is enough.** A DS set with one record of an unknown digest and one that matches is
+  Secure (RFC 6840 section 5.11).
+- **A key with the Zone Key flag clear is refused**, with `NoZoneKey`.
+- **A digest that differs is refused**, with `DsMismatch`.
+- **A signer outside the zone is refused.** An A set at `www.example.test` signed by `other.test`.
+- **A signer above a known cut is refused.** The chain store knows `example.test` as a cut, and an
+  A set at `www.example.test` arrives signed by `test`.
+- **Old DS evidence is asked again.** A referral's DS set expires before its NS set, and the next
+  chase asks for `Z DS` rather than reading the old one.
+- **An Insecure parent wins over a DS below it.** Every set under an Insecure cut is Insecure.
+- **A stripped answer is Bogus.** The Secure fixture with every RRSIG removed.
+- **A DNAME makes its CNAME Secure.** The signed DNAME and the unsigned CNAME it explains.
+- **A chain of aliases takes its weakest link.** A Secure CNAME to an Insecure target is Insecure.
+- **The budget ends a deep chain.** Twenty-five cold cuts make the chase `Unresolvable`.
+- **A link lives no longer than its parent.** The root link expires, and the child link with it.
+- **A silent chain question is not Bogus.** No reply to `Z DNSKEY` makes the chase `Unresolvable`.
+- **Fifty chases share one question.** Fifty cold chases of one zone send one DNSKEY question.
+
+**The two drivers.**
+
+- **The walk judges each reply.** The Secure fixture served on loopback through
+  `Iteration::with_route`, and `Iteration::resolve` answers Secure.
+- **A referral's DS saves a question.** The walk asks no `DS` question where the referral carried the
+  set.
+- **The forwarding mode reaches the same state.** The same zones behind a fixture resolver that
+  answers with CD honored, and every state above matches the walk's.
+- **A DS question for a forward's apex goes to the ordinary route**, and its DNSKEY question to the
+  forward's destination.
+- **An insecure forward starts no chase.** Its answers are `Insecure(Operator)`, and no chain
+  question goes out.
+- **A refusal of EDNS is a failed attempt.** A fixture that answers FORMERR to every query with an
+  OPT record sees no query without one, and the next upstream answers.
+- **A new upstream list builds new chain stores.** A link learned from one fixture is gone after a
+  reload to another.
+- **The probe marks a stripping upstream.** A fixture that removes every RRSIG makes the health
+  endpoint name the route.
+
+**What the client gets, in `pipeline`.** Each test reads the response the writer built.
+
+- **AD needs DO or AD.** A Secure answer carries AD for a query with DO, and for one with AD. It
+  carries no AD for a query with neither.
+- **Bogus answers SERVFAIL, and CD gets the data.** Two clients share one resolution of a Bogus name.
+  One gets SERVFAIL and the other the records, AD clear.
+- **DO clear strips the signatures**, and a question for the RRSIG type still gets them.
+- **The upstream sees DO and CD whatever the client sent.** Four clients, four combinations, one
+  query to the fixture, and the query carries both bits.
+- **A DO query reads the cache.** A second DO query for a Secure name asks the fixture nothing and
+  gets the signatures.
+- **A held Bogus failure sends no query.** A hundred queries inside `failure_ttl` reach the fixture
+  zero times, and a CD query among them gets the data.
+- **A local zone and a blocked name have AD clear.**
+- **Validation off is phase 06.** Every test of phases 02 to 06 passes with `dnssec_validation =
+false`, the DO and CD bypass included.
+- **A truncated DO answer sets TC.** A Secure answer that does not fit 512 bytes with its signatures
+  sets TC for a client over UDP.
+
+**The cache and serve-stale.**
+
+- **A Secure TTL is capped.** A set with TTL 3600 and a signature that ends in 600 seconds is stored
+  for 600.
+- **A Secure entry past its signature is not stale.** Its TTL ends, the upstream is down, and the
+  signature ended. The client gets SERVFAIL rather than the stale answer.
+- **A Bogus refresh serves the stale Secure answer.**
+- **A stale DO answer carries its signatures**, each with the stale answer TTL. Where the signature
+  ends in 10 seconds, each TTL is 10.
+- **The RRSIG's own TTL caps the set.** A set received with TTL 3600 and an RRSIG received with TTL
+  300 is stored for 300.
+- **A CD client gets the whole Bogus chain.** `www CNAME cdn`, with `cdn A` Bogus. A CD query gets
+  both records from the held failure, and the fixture sees one query.
+- **Indeterminate lives 30 seconds.** An answer stored while the gate holds the clock is gone at 31.
+- **The snapshot writes no Bogus and no Indeterminate entry**, and a load after the signature ended
+  drops the Secure entry.
+
+**The exit criteria, end to end.**
+
+- `dig +dnssec +ad` for a signed public name answers with AD set.
+- `dig dnssec-failed.org` answers SERVFAIL with an Extended DNS Error, and `dig +cd` answers it.
+- Both run in the forwarding mode and in the walk, and against a `[[forward]]` to a public resolver.
+
+**The differential run.** One list of names goes to this server and to Unbound, with the same root
+anchor. It holds the top of a public popularity list and the broken test zones. The run compares the response
+code and the AD bit per name. Each difference is a bug in this server or a line in this file that
+says why Unbound differs. This is the bar the phase file sets before the walk becomes the default.
+
+## References
+
+- [RFC 4033](https://datatracker.ietf.org/doc/html/rfc4033) section 5 - the four states.
+- [RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034) sections 2, 3 and 5 - DNSKEY, RRSIG and
+  DS on the wire.
+- [RFC 4035](https://datatracker.ietf.org/doc/html/rfc4035) section 3.2 - the DO, CD and AD bits of
+  a recursive server. Section 4 - what a validating resolver sends, caches and decides. Section 5 -
+  the chain, the referral step and a failed validation.
+- [RFC 6840](https://datatracker.ietf.org/doc/html/rfc6840) sections 4.2, 4.4, 5.2, 5.4, 5.6 to 5.11
+  - the clarifications this file follows.
+- [RFC 9520](https://datatracker.ietf.org/doc/html/rfc9520) section 3.4 - a validation failure is
+  cached.
+- [RFC 3225](https://datatracker.ietf.org/doc/html/rfc3225) - the DO bit.
+- [RFC 8767](https://datatracker.ietf.org/doc/html/rfc8767) section 4 - the 30 seconds this file
+  reuses.
+- [RFC 9609](https://datatracker.ietf.org/doc/html/rfc9609) - priming, which gains DO here.
+- ADR-001, ADR-004, ADR-006, ADR-009, ADR-011 and ADR-040 in `00-project/02-decisions.md`, and
+  ADR-042 to ADR-045, which this file made. ADR-048 is the crypto budget, ADR-051 and ADR-052 the
+  anchors, and ADR-053 the clock gate.
+- `02-forwarder-and-cache/01-upstream-client.md` - the flags of phase 02, and the bypass this file
+  ends.
+- `02-forwarder-and-cache/02-l1-cache.md` - the entry, and the CNAME rule.
+- `05-recursive-resolver/01-iterative-resolution.md` - the walk, `Signer`, and the DS rule of
+  `Delegations::closest`.
+- `05-recursive-resolver/02-root-priming.md` - the DO bit it left here.
+- `06-advanced-cache/01-serve-stale.md` - the three tasks this file closes.
+- `06-advanced-cache/03-persistent-cache.md` - the five rules for the snapshot.
+- `04-blocking-and-first-deploy/12-reverse-forwarding.md` - `dnssec = "insecure"` and its note.
