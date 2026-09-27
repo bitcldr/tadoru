@@ -3,12 +3,16 @@ name = "cache"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The answer cache. It holds what this server already knows, inside a memory bound and a time to live. It keeps an expired answer for a stale window, so the server can answer through an outage."
+description = "The answer cache. It holds what this server already knows, inside a memory bound and a time to live, and keeps an expired answer for a stale window. It turns its contents into bytes and back for a snapshot, and opens no file."
 
 [dependencies]
 ariadne-core.workspace = true
+# The checksum of a snapshot, which catches a truncated or damaged file and is no defense against a
+# forger (ADR-037).
+blake3.workspace = true
 dns-proto.workspace = true
 metrics.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true
