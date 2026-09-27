@@ -370,11 +370,12 @@ one.
 
 A tailored answer lives in `Scoped`, under a network and a `Match`. A hit on one comes from
 `tailored`, and the trigger is the same as on the plain cache. `Tailored` gains the claim flag, a
-plain `bool`, because the store is behind one mutex. `Found` gains the stored TTL and the time left.
+plain `bool`, because the store is behind one mutex. The read claims under that mutex, so `Found`
+answers whether it claimed rather than carrying the times.
 
-The stored TTL of a tailored entry is the shortest TTL of its sets as they arrived. `Scoped` applies
-neither `minimum_ttl` nor `maximum_ttl` today, so eligibility reads the unclamped number there. That
-gap belongs to `05-recursive-resolver/08-ecs.md`, and this file does not close it.
+The stored TTL of a tailored entry is the shortest TTL of its sets as they were stored. The pipeline
+clamps each set by `minimum_ttl` and `maximum_ttl` before the insert, so eligibility reads the
+clamped number. `08-ecs.md` added that clamp after this file was written.
 
 **A hit prefetch sends the client's own `Request`, for a tailored entry as for a plain one**.
 `ask_elsewhere` already built that request, with the option `outbound_subnet` gave it. It is the
@@ -623,17 +624,22 @@ one sentence: a refresh writes no row, so the upstream sees more queries than th
 - [ ] `Trigger::Auto`, with the auto list below.
 - [x] The hit trigger in `DnsService::resolve`, after a hit in the plain cache. It calls
       `refresh` with `Trigger::Prefetch` and the client, and drops the receiver.
-- [ ] The same trigger after a hit in `tailored`, with the task on `Tailored` below.
-- [ ] A failed prefetch writes what the table in the Design section says: nothing for a live
+- [x] The same trigger after a hit in `tailored`, with the task on `Tailored` below.
+- [x] A failed prefetch writes what the table in the Design section says: nothing for a live
       entry, the stale rule of `01-serve-stale.md` for a plain entry that went stale, and nothing in
-      either store for a tailored entry.
-- [ ] `Tailored` gains the claim, and `Found` gains the stored TTL and the time left. A hit on a
+      either store for a tailored entry. Built as one rule: a failed prefetch writes the stale rule
+      and nothing else, which gives all four rows of the table.
+- [x] `Tailored` gains the claim, and `Found` gains the stored TTL and the time left. Built as
+      `Found::claimed`: the read claims under the store's lock, so the caller needs no second
+      look, and `Found` carries no time. A hit on a
       tailored entry refreshes with the client's own `Request`, whose option `outbound_subnet`
       built.
-- [ ] Tick the task in `05-recursive-resolver/08-ecs.md` that asks for a refresh with the longest
+- [x] Tick the task in `05-recursive-resolver/08-ecs.md` that asks for a refresh with the longest
       SOURCE, in the same commit as the task above.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 7871 moves from `partial` to `done` in that commit,
+- [x] `docs/00-project/03-rfc-index.md`: RFC 7871 moves from `partial` to `done` in that commit,
       where nothing else in `08-ecs.md` is still open. That file then says the refresh landed.
+      No task stayed open, but the deliberate deviation of `08-ecs.md` on ignoring an option
+      remains, so the row stays `partial` and that file says why. Found by review.
 - [x] `dns_cache_prefetch_skipped_total` with its two labels, and `trigger="prefetch"` on
       `dns_cache_refreshes_total`.
 - [x] `manual/query-log.md` says a refresh writes no row.

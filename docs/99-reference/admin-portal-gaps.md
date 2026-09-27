@@ -1,13 +1,12 @@
 # Admin portal: gaps in the management API
 
-A web portal in its own container cannot configure Ariadne today. The API has no route for
-blocklists, clients, groups or zones, and it listens on a Unix socket only. The portal can show
-hourly history and the query log, but every live number is outside the API. This file lists each
-gap, what state it is in, and which phase plans to close it.
+A web portal in its own container cannot configure Ariadne today. No route writes blocklists,
+clients, groups or zones, and the API listens on a Unix socket only. The portal can show hourly
+history and the query log, but every live number is outside the API. This file lists each gap,
+what state it is in, and which phase plans to close it.
 
 This file is an analysis, not a plan, and no phase file points to it. It reads the working tree
-of 2026-09-26 at commit `5ffb415`. That tree holds uncommitted serve-stale work, so some line
-numbers can move when that work lands.
+of 2026-09-26, just after the commit that added prefetch. Later work can move the line numbers.
 
 ## How to read this file
 
@@ -160,7 +159,7 @@ root gains a write path it does not have offline. Nothing ships such an arrangem
 | C6 | No setting can go back to its default. A JSON `null` answers 400, with the message about tables. The JSON answer fills in defaults and does not mark them, so the portal cannot tell a written value from a default. | Not designed | Important | `crates/api/src/routes.rs:1165, 4049-4052, 4082`, `crates/config/src/command.rs:49-99` |
 | C7 | The API does not say that a change waits for a restart. Three changes do: moving `metrics_listen`, turning it off, and `udp_workers` on an address already served. `GET /api/node` then answers the new value while the process serves the old one. The `udp_workers` case writes no log line. | Not designed | Important | `docs/03-config-store-and-api/07-hot-reload.md:247-253`, `crates/api/src/routes.rs:3975-3990`, `ariadne/src/listeners.rs:103-113` |
 | C8 | `GET /api/revisions` answers at most 200 rows, with no paging and no filter. A row holds no file text and no difference. No route says which revisions a rollback can still reach, and the server keeps 10. A `PUT` or an edit by hand reads only "replace server.toml". So the portal cannot show what a rollback restores. | Not designed | Important | `crates/api/src/routes.rs:3834-3883`, `crates/config/src/generation.rs:35-40`, `crates/config/src/command.rs:407-410, 2047` |
-| C9 | `GET /api/server` and `GET /api/node` answer TOML text when `Accept` contains `text/plain` anywhere. Axios sends `application/json, text/plain, */*` by default, so an axios client gets TOML where it expects JSON. The schema declares only the JSON answer. | Built | Important | `crates/api/src/routes.rs:1115-1120, 1159-1167` |
+| C9 | If `Accept` contains `text/plain` anywhere, `GET /api/server` and `GET /api/node` answer TOML text. Axios sends `application/json, text/plain, */*` by default, so an axios client gets TOML where it expects JSON. The schema declares only the JSON answer. | Built | Important | `crates/api/src/routes.rs:1115-1120, 1159-1167` |
 | C10 | No route does what `config validate`, `regex-test`, `blocklist import`, `blocklist export` or `backup` do. `config show` prints every file, and the API reads two of them. | Not designed | Nice to have | `ariadne/src/cli.rs:1230-1251, 3427-3460` |
 | C11 | No route writes a `server.toml` or `node.toml` that the generation does not hold. `PUT` and `PATCH` refuse it, and no route sends `CreateFile`. | Not designed | Nice to have | `crates/config/src/command.rs:1533-1536, 1747-1753` |
 | C12 | Only `PATCH` reports `still_stored`. A `PUT` that turns `store_names` off does not say what the query log still holds. | Built | Nice to have | `crates/api/src/routes.rs:1837, 4111-4118` |
@@ -178,7 +177,7 @@ root gains a write path it does not have offline. Nothing ships such an arrangem
 | D7 | No top list of blocked names. `/api/stats/top` sorts by total queries, and each hour keeps its top 1000 names by total. A blocked name outside an hour's top 1000 goes into `other`, and no later list can find it. | Not designed | Important | `crates/state/src/telemetry.rs:3605-3613, 3911-3920` |
 | D8 | No statistics for a client name or a group. `stats_clients` is keyed by address. Blocked counts per group exist only in the metric `dns_blocked_total{group, source}`. | Not designed | Important | `crates/state/src/telemetry.rs:559-566`, `crates/blocklist/src/telemetry.rs:48` |
 | D9 | The API has no split by query type or by response code. Response codes are a metric only. | Not designed | Nice to have | `crates/pipeline/src/telemetry.rs:19-22`, `crates/state/src/telemetry.rs:3799-3803` |
-| D10 | No live tail. Polling `/api/queries` misses rows, because a row is written when its answer finishes and `at` is its arrival time. A batch also waits up to 500 ms. | Not designed | Nice to have | `crates/state/src/telemetry.rs:46-50, 581-586` |
+| D10 | No live tail. A portal that polls `/api/queries` misses rows. The server writes a row after its answer, but `at` holds the time the query arrived. So a slow answer lands behind a poll that already passed its time. A batch also waits up to 500 ms. | Not designed | Nice to have | `crates/state/src/telemetry.rs:46-50, 581-586` |
 | D11 | A stale answer counts in `queries` and in no other hourly total, because `cached` counts `source = 'cache'` only. The API text for `source` does not list `stale`. The serve-stale work in progress owns this. | Built | Nice to have | `crates/state/src/telemetry.rs:3799-3803`, `crates/api/src/routes.rs:2854` |
 | D12 | The health of the query log is a metric only: rows written, rows dropped and bytes. The API gives `dropped_in_range` for one range. | Built | Nice to have | `crates/state/src/telemetry.rs:1920-1927` |
 | D13 | Buckets are UTC hours, with no day bucket and no time zone. A `from` inside an hour leaves that hour out, and a `to` inside an hour takes all of it. No doc says so. A time zone with a half-hour offset cannot build its local days. | Not designed | Nice to have | `crates/state/src/telemetry.rs:3566, 3606` |
@@ -210,17 +209,17 @@ root gains a write path it does not have offline. Nothing ships such an arrangem
 | F1 | More than 20 closed vocabularies are plain strings in answers. Examples are the source states, the roles, `source`, `policy`, `block_origin`, and the `origin` and `state` of a revision. The open task counts eight. `TopKind` is the only enum, so a generated client gets almost no enums. | Designed (in part) | Important | `docs/03-config-store-and-api/09-http-api.md:414-419`, `crates/api/src/routes.rs:3207-3214` |
 | F2 | In a problem document, `type` is a relative `/problems/<kind>` that no route serves. No list names the 35 or so kinds. Titles differ inside one kind, although `problem.rs` promises one title for each. The wait of `too-many-attempts` is only in prose, and no answer sets `Retry-After`. The timeout answers a bare 503, and the body limit a bare 413. | Built | Important | `crates/api/src/problem.rs:16-49`, `crates/api/src/auth.rs:486-493`, `crates/api/src/lib.rs:122-142` |
 | F3 | Only the configuration routes take `If-Match` and `Idempotency-Key`. On the account routes, two administrators can overwrite each other's changes. The ETag is the one global revision, so a change to `node.toml` makes an edit of `server.toml` conflict. | Built | Important | `crates/api/src/routes.rs:1280-1542, 4121-4163` |
-| F4 | The `If-Match` parser strips the quotes and reads a number, so a weak tag `W/"12"` answers 400. nginx makes a tag weak when it compresses an answer. A stale tag answers 409, where RFC 9110 uses 412, and the design chose that. No read takes `If-None-Match`. Accounts, tokens, revisions, queries, stats and the blocking state carry no ETag. | Built | Important | `crates/api/src/routes.rs:4280-4298`, `docs/03-config-store-and-api/09-http-api.md:377, 405` |
+| F4 | The `If-Match` parser strips the quotes and reads a number, so a weak tag `W/"12"` answers 400. If nginx compresses an answer, it makes the tag weak. A stale tag answers 409, where RFC 9110 uses 412, and the design chose that. No read takes `If-None-Match`. Accounts, tokens, revisions, queries, stats and the blocking state carry no ETag. | Built | Important | `crates/api/src/routes.rs:4280-4298`, `docs/03-config-store-and-api/09-http-api.md:377, 405` |
 | F5 | Names and status codes differ between routes. `Identity` says `user` where `AccountRow` says `name`. `actor` is a name in `Revision` and an id in `AccountChangeRow`. `POST /api/accounts` answers 201, and `POST /api/tokens` answers 200. | Built | Nice to have | `crates/api/src/routes.rs:1289, 1686, 2130, 3646` |
 | F6 | The schema is wrong in three places. `DELETE /api/session` declares a `cookie` header that a browser script cannot set. Refresh, accept and `PUT /api/blocking/state` do not declare `x-csrf-token`, and a session needs it on all three. The blocking routes declare their problems as `application/json`. | Built | Nice to have | `crates/api/src/routes.rs:469-470, 605, 609-616, 649, 654-662, 984, 2566-2574` |
 | F7 | No live updates. No SSE ([server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html)), WebSocket or long poll exists. The listener serves HTTP/1 without upgrades, and the 30-second timeout ends any stream. | Not designed (refused for stats) | Nice to have | `crates/api/src/lib.rs:176, 347`, `docs/03-config-store-and-api/13-stats.md:141-145` |
-| F8 | The contract number never moved from `"1"`. Only a test that compares the document with the constant holds it. ADR-020 names "a client this project does not ship and cannot update" as a reason to reverse it. A portal on its own release cycle is that client. | Built | Important if the portal ships on its own | `crates/api/src/routes.rs:4435, 4583`, `docs/00-project/02-decisions.md:372-389` |
+| F8 | The contract number never moved from `"1"`. Only a test that compares the document with the constant holds it. ADR-020 names "a client this project does not ship and cannot update" as a reason to reverse it. A portal on its own release cycle is that client. | Built | Important for a portal that ships on its own | `crates/api/src/routes.rs:4435, 4583`, `docs/00-project/02-decisions.md:372-389` |
 
 ## G. What later phases already plan
 
 | Phase | API work it plans | Gaps it closes |
 | ----- | ----------------- | -------------- |
-| 06 advanced cache, in progress | `GET /api/cache` and `POST /api/cache/flush`. The serve-stale settings go into `server.toml`, so `/api/server` carries them. | E1, part of D2 |
+| 06 advanced cache, in progress | `GET /api/cache` and `POST /api/cache/flush`. Each serve-stale and prefetch setting is in `server.toml`, so `/api/server` carries it. | E1, part of D2 |
 | 07 DNSSEC validation | No route. The clock gate reports on the health endpoint. | None |
 | 08 encrypted transports | The TLS listener (in ADR-018 only), the `Secure` flag, a login limit per address, `X-Forwarded-For` from listed proxies, and a smaller `/health` | A1 after A2, S2, S3, A5 |
 | 09 authoritative zones | `GET`, `POST` and `DELETE` on `/api/zones`, the first `Batch`, and zones and records turned on and off | C2 |
