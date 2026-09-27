@@ -219,6 +219,10 @@ impl Default for Retention {
 pub enum Source {
     /// Answered from the cache.
     Cache,
+    /// Answered from the cache past the answer's time to live, because no current answer came
+    /// (RFC 8767, `06-advanced-cache/01-serve-stale.md`). A row with it says which names an outage
+    /// touched.
+    Stale,
     /// Asked upstream.
     Forwarded,
     /// Walked from the root, in the recursive mode.
@@ -233,6 +237,7 @@ impl Source {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Cache => "cache",
+            Self::Stale => "stale",
             Self::Forwarded => "forwarded",
             Self::Recursed => "recursed",
             Self::Local => "local",
@@ -243,6 +248,7 @@ impl Source {
     fn from_label(label: &str) -> Option<Self> {
         match label {
             "cache" => Some(Self::Cache),
+            "stale" => Some(Self::Stale),
             "forwarded" => Some(Self::Forwarded),
             "recursed" => Some(Self::Recursed),
             "local" => Some(Self::Local),

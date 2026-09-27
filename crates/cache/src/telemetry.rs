@@ -42,6 +42,16 @@ pub const FAILURES: &str = "dns_cache_failures_total";
 /// Names held right now.
 pub const ENTRIES: &str = "dns_cache_entries";
 
+/// Answers served stale, labelled by `reason`: `waited` where the wait ended first, `failed` where
+/// the refresh failed inside it, `held` where the failure recheck entry held the question, and
+/// `refused` where no refresh started (`06-advanced-cache/01-serve-stale.md`). A stale answer
+/// counts here alone, and not as a hit.
+pub const STALE_SERVED: &str = "dns_cache_stale_served_total";
+
+/// Refreshes, labelled by `trigger` and `outcome`. A plain miss is not counted here, because the
+/// miss counter counts it. The outcome is `refreshed`, `failed` or `refused`.
+pub const REFRESHES: &str = "dns_cache_refreshes_total";
+
 /// Bytes the entries and the shards' own tables account for.
 ///
 /// The **accounted** number, which undercounts: it counts what the entries
@@ -54,7 +64,16 @@ pub const BYTES: &str = "dns_cache_accounted_bytes";
 mod tests {
     use super::*;
 
-    const COUNTERS: &[&str] = &[HITS, MISSES, EVICTIONS, REFUSED, NEGATIVE_HITS, FAILURES];
+    const COUNTERS: &[&str] = &[
+        HITS,
+        MISSES,
+        EVICTIONS,
+        REFUSED,
+        NEGATIVE_HITS,
+        FAILURES,
+        STALE_SERVED,
+        REFRESHES,
+    ];
     const ALL: &[&str] = &[
         HITS,
         MISSES,
@@ -62,6 +81,8 @@ mod tests {
         REFUSED,
         NEGATIVE_HITS,
         FAILURES,
+        STALE_SERVED,
+        REFRESHES,
         ENTRIES,
         BYTES,
     ];
@@ -106,5 +127,7 @@ mod tests {
         assert_eq!(FAILURES, "dns_cache_failures_total");
         assert_eq!(ENTRIES, "dns_cache_entries");
         assert_eq!(BYTES, "dns_cache_accounted_bytes");
+        assert_eq!(STALE_SERVED, "dns_cache_stale_served_total");
+        assert_eq!(REFRESHES, "dns_cache_refreshes_total");
     }
 }

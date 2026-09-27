@@ -639,7 +639,7 @@ a line per query is an outage of the disk as well.
       data or a denial inside its window, with the stale answer TTL, and never a failure.
 - [x] `resolver::assemble_stale`, with `CachedAnswer::freshness`. It does not call
       `Cache::record`, does not climb to a denial above, and reads past a failure.
-- [ ] `DnsService::stale`, beside `tailored` and `cached`, reading the plain cache alone.
+- [x] `DnsService::stale`, beside `tailored` and `cached`, reading the plain cache alone.
 - [x] `refresh` split out of `resolve_new`, answering `Refresh` with the variant names of
       `Admitted`, and taking a `Trigger`. `Trigger::Query { client }` and
       `Trigger::Stale { client }`, with the client an `IpAddr` inside the variant.
@@ -654,20 +654,20 @@ a line per query is an outage of the disk as well.
 - [ ] `get_or_stale` and the stale refresh ignoring the prefetch claim of `02-prefetch.md`.
 - [x] `Answer::costly` as an enum of `Cost::Question` and `Cost::Machine` rather than a flag, set
       where `forward` and `recurse` set the flag today.
-- [ ] The order of `resolve`: a held failure served stale at once, a miss read for stale data, a
+- [x] The order of `resolve`: a held failure served stale at once, a miss read for stale data, a
       suppressed prefix served stale, then the race.
-- [ ] The race: a wait of `stale_max_wait_ms` on the shared answer, a failed refresh inside the
+- [x] The race: a wait of `stale_max_wait_ms` on the shared answer, a failed refresh inside the
       wait served stale at once, one more fresh read where the wait ends, and the refresh running
       on past the wait.
-- [ ] The second look of a waiter reading a held failure the way step 3 does.
-- [ ] The rule of what counts as a refresh: NOERROR or NXDOMAIN, and not `failed`, `costly` or
+- [x] The second look of a waiter reading a held failure the way step 3 does.
+- [x] The rule of what counts as a refresh: NOERROR or NXDOMAIN, and not `failed`, `costly` or
       `limited`. A walk's reply read by its code rather than by the flag.
-- [ ] `fetch` writing a failure of `stale_reset_ttl` for a failed refresh with a stale answer
+- [x] `fetch` writing a failure of `stale_reset_ttl` for a failed refresh with a stale answer
       behind it, `Cost::Question` included and `Cost::Machine` left to the prefix. The rules of
       phases 02 and 05 where there is no stale answer.
-- [ ] The hit and miss counters moved out of `cached` to where `resolve` chooses the answer, so a
+- [x] The hit and miss counters moved out of `cached` to where `resolve` chooses the answer, so a
       stale answer counts once.
-- [ ] A client past its resolution limit, and the server at its cap, answered stale with no
+- [x] A client past its resolution limit, and the server at its cap, answered stale with no
       refresh started.
 - [ ] `stale_ttl`, `stale_answer_ttl`, `stale_reset_ttl` and `stale_max_wait_ms` in `server.toml`,
       read in `crates/config/src/raw.rs` with the ranges above, and carried into the pipeline.
@@ -675,7 +675,7 @@ a line per query is an outage of the disk as well.
 - [ ] `manual/configuration.md` gains the four rows in the same commit as the settings. The row
       for `stale_ttl` says zero turns the feature off. The row for `stale_max_wait_ms` says what
       zero does, and that a value past the resolution deadline waits for the refresh to end.
-- [ ] `Source::Stale` with the label `stale`, and `manual/query-log.md` naming it among the sources.
+- [x] `Source::Stale` with the label `stale`, and `manual/query-log.md` naming it among the sources.
 - [ ] `manual/troubleshooting.md` gains two cases. A name keeps its old address while every upstream
       is down, which is serve-stale doing its work, and `stale_ttl = 0` or a flush ends it. Stale
       answers stop after a reload that changed the upstreams, which is the generation.
