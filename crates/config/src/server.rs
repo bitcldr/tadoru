@@ -58,6 +58,10 @@ pub struct Server {
     minimum_ttl: u32,
     maximum_ttl: u32,
     failure_ttl: u32,
+    stale_ttl: u32,
+    stale_answer_ttl: u32,
+    stale_reset_ttl: u32,
+    stale_max_wait_ms: u32,
     rebinding: ariadne_core::Rebinding,
     local_zones: zone::Served,
     forwards: ariadne_core::Forwards,
@@ -271,6 +275,27 @@ impl Server {
         self.failure_ttl
     }
 
+    /// How long past its time to live an answer is kept for serve-stale, in seconds. Zero is off
+    /// (`06-advanced-cache/01-serve-stale.md`).
+    pub fn stale_ttl(&self) -> u32 {
+        self.stale_ttl
+    }
+
+    /// The time to live a stale answer goes out with, in seconds. Never zero.
+    pub fn stale_answer_ttl(&self) -> u32 {
+        self.stale_answer_ttl
+    }
+
+    /// How long a failed refresh with stale data behind it is remembered, in seconds.
+    pub fn stale_reset_ttl(&self) -> u32 {
+        self.stale_reset_ttl
+    }
+
+    /// How long a query with stale data behind it waits for a refresh.
+    pub fn stale_max_wait(&self) -> Duration {
+        Duration::from_millis(u64::from(self.stale_max_wait_ms))
+    }
+
     /// Whether an answer from outside may point at a private address, and which names may.
     pub fn rebinding(&self) -> &ariadne_core::Rebinding {
         &self.rebinding
@@ -326,6 +351,15 @@ impl Server {
     const MAXIMUM_TTL: (u32, u32) = (60, 604_800);
     /// RFC 9520 section 3.2 allows one second to five minutes.
     const FAILURE_TTL: (u32, u32) = (1, 300);
+    /// Seven days is the longest RFC 8767 section 6 names, and zero is off.
+    const STALE_TTL: (u32, u32) = (0, 604_800);
+    /// RFC 8767 section 4 forbids zero, and five minutes is past any reason to go longer.
+    const STALE_ANSWER_TTL: (u32, u32) = (1, 300);
+    /// The range `failure_ttl` has, from RFC 9520 section 3.2.
+    const STALE_RESET_TTL: (u32, u32) = (1, 300);
+    /// Milliseconds. Past 1.8 seconds a stub resolver gives up, which is where RFC 8767 section 5
+    /// puts the default.
+    const STALE_MAX_WAIT: (u32, u32) = (0, 1_800);
     /// Minutes. RFC 4697 section 2.2.1 recommends at least thirty, so a value below it is refused
     /// rather than raised. A day at the top, because a lame server that was fixed is otherwise
     /// left alone long after it answers.
@@ -462,6 +496,26 @@ impl Server {
             "failure_ttl",
             Self::FAILURE_TTL.0 as u64,
             Self::FAILURE_TTL.1 as u64,
+        ),
+        (
+            "stale_ttl",
+            Self::STALE_TTL.0 as u64,
+            Self::STALE_TTL.1 as u64,
+        ),
+        (
+            "stale_answer_ttl",
+            Self::STALE_ANSWER_TTL.0 as u64,
+            Self::STALE_ANSWER_TTL.1 as u64,
+        ),
+        (
+            "stale_reset_ttl",
+            Self::STALE_RESET_TTL.0 as u64,
+            Self::STALE_RESET_TTL.1 as u64,
+        ),
+        (
+            "stale_max_wait_ms",
+            Self::STALE_MAX_WAIT.0 as u64,
+            Self::STALE_MAX_WAIT.1 as u64,
         ),
         (
             "lame_interval_minutes",
@@ -679,6 +733,40 @@ impl Server {
         let failure_ttl = match raw.failure_ttl {
             None => defaults.failure_ttl,
             Some(ttl) => check::in_range(file, "failure_ttl", ttl, Self::FAILURE_TTL, " seconds")?,
+        };
+        let stale_ttl = match raw.stale_ttl {
+            None => defaults.stale_ttl,
+            Some(ttl) => check::in_range(file, "stale_ttl", ttl, Self::STALE_TTL, " seconds")?,
+        };
+        let stale_answer_ttl = match raw.stale_answer_ttl {
+            None => defaults.stale_answer_ttl,
+            Some(ttl) => check::in_range(
+                file,
+                "stale_answer_ttl",
+                ttl,
+                Self::STALE_ANSWER_TTL,
+                " seconds",
+            )?,
+        };
+        let stale_reset_ttl = match raw.stale_reset_ttl {
+            None => defaults.stale_reset_ttl,
+            Some(ttl) => check::in_range(
+                file,
+                "stale_reset_ttl",
+                ttl,
+                Self::STALE_RESET_TTL,
+                " seconds",
+            )?,
+        };
+        let stale_max_wait_ms = match raw.stale_max_wait_ms {
+            None => defaults.stale_max_wait_ms,
+            Some(wait) => check::in_range(
+                file,
+                "stale_max_wait_ms",
+                wait,
+                Self::STALE_MAX_WAIT,
+                " milliseconds",
+            )?,
         };
 
         let ecs_send = match raw.ecs_send.as_deref() {
@@ -1069,6 +1157,10 @@ impl Server {
             minimum_ttl,
             maximum_ttl,
             failure_ttl,
+            stale_ttl,
+            stale_answer_ttl,
+            stale_reset_ttl,
+            stale_max_wait_ms,
             rebinding: ariadne_core::Rebinding::new(
                 raw.rebind_protection
                     .unwrap_or_else(|| defaults.rebinding.is_on()),
@@ -1422,6 +1514,11 @@ impl Default for Server {
             minimum_ttl: 0,
             maximum_ttl: 86_400,
             failure_ttl: 60,
+            // On by default (ADR-038).
+            stale_ttl: 259_200,
+            stale_answer_ttl: 30,
+            stale_reset_ttl: 30,
+            stale_max_wait_ms: 1_800,
             rebinding: ariadne_core::Rebinding::default(),
             local_zones: zone::Served::Locally,
             forwards: ariadne_core::Forwards::default(),
@@ -1566,6 +1663,10 @@ impl From<&Server> for raw::Server {
             minimum_ttl: Some(server.minimum_ttl),
             maximum_ttl: Some(server.maximum_ttl),
             failure_ttl: Some(server.failure_ttl),
+            stale_ttl: Some(server.stale_ttl),
+            stale_answer_ttl: Some(server.stale_answer_ttl),
+            stale_reset_ttl: Some(server.stale_reset_ttl),
+            stale_max_wait_ms: Some(server.stale_max_wait_ms),
             rebind_protection: Some(server.rebinding.is_on()),
             rebind_allow: Some(
                 server
@@ -2084,6 +2185,12 @@ mod tests {
             case("maximum_ttl", "604800", Some("604801"), ""),
             case("failure_ttl", "1", Some("0"), ""),
             case("failure_ttl", "300", Some("301"), ""),
+            case("stale_ttl", "604800", Some("604801"), ""),
+            case("stale_answer_ttl", "1", Some("0"), ""),
+            case("stale_answer_ttl", "300", Some("301"), ""),
+            case("stale_reset_ttl", "1", Some("0"), ""),
+            case("stale_reset_ttl", "300", Some("301"), ""),
+            case("stale_max_wait_ms", "1800", Some("1801"), ""),
             case("lame_interval_minutes", "30", Some("29"), ""),
             case("lame_interval_minutes", "1440", Some("1441"), ""),
             case("rate_queries_per_minute", "1000000", Some("1000001"), ""),
@@ -2466,6 +2573,10 @@ mod tests {
             minimum_ttl = 300
             maximum_ttl = 300
             failure_ttl = 300
+            stale_ttl = 7200
+            stale_answer_ttl = 11
+            stale_reset_ttl = 13
+            stale_max_wait_ms = 17
             store_names = false
             store_clients = false
 

@@ -1077,10 +1077,11 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
     // (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
     let recursion = snapshot.node.recursion().clone();
     pipeline::Settings {
-        // The defaults until `stale_max_wait_ms` and `stale_reset_ttl` reach `server.toml`. The
-        // cache keeps no stale window yet, so neither is read.
-        stale_wait: pipeline::DnsService::DEFAULT_STALE_WAIT,
-        stale_reset_ttl: pipeline::DnsService::DEFAULT_STALE_RESET_TTL,
+        // Serve-stale (`06-advanced-cache/01-serve-stale.md`). The window and the stale answer time
+        // to live go to the cache instead, in `cache_policy`, because the sweep reads them there.
+        stale_wait: settings.stale_max_wait(),
+        stale_reset_ttl: Ttl::new(settings.stale_reset_ttl())
+            .unwrap_or(pipeline::DnsService::DEFAULT_STALE_RESET_TTL),
         // What this revision blocks. The operator's own entries travel here compiled, and the
         // sources are named with the fingerprint of the settings they were named under, so a
         // request never reads a set built for settings nobody is running
@@ -1165,12 +1166,20 @@ fn retention(settings: &config::Server) -> Retention {
 }
 
 /// The TTL bounds and the size a generation asks the cache for.
-fn cache_policy(settings: &config::Server) -> (TtlLimits, usize) {
+fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, usize) {
+    // `config` holds the stale answer time to live to at least one second, so `new` refuses
+    // nothing it reads. Off is the answer to a pair it would refuse, rather than a panic.
+    let stale = cache::StaleLimits::new(
+        Ttl::new(settings.stale_ttl()).unwrap_or(Ttl::ZERO),
+        Ttl::new(settings.stale_answer_ttl()).unwrap_or(Ttl::ZERO),
+    )
+    .unwrap_or(cache::StaleLimits::OFF);
     (
         TtlLimits {
             minimum: Ttl::new(settings.minimum_ttl()).unwrap_or(Ttl::ZERO),
             maximum: Ttl::new(settings.maximum_ttl()).unwrap_or(Ttl::ZERO),
         },
+        stale,
         settings.cache_bytes(),
     )
 }
@@ -1315,10 +1324,8 @@ impl Reload {
         // under the old upstreams is stored under the new bounds.
         self.service
             .reload(snapshot.revision, self.settings_for(snapshot));
-        let (limits, bytes) = cache_policy(settings);
-        // Serve-stale stays off until `stale_ttl` and its three companions reach the
-        // configuration, which is a task of `06-advanced-cache/01-serve-stale.md`.
-        self.cache.reload(limits, cache::StaleLimits::OFF, bytes);
+        let (limits, stale, bytes) = cache_policy(settings);
+        self.cache.reload(limits, stale, bytes);
 
         // The settings before the listeners, which also decides which way a reload can leak. A
         // revision that narrows `allow_recursion` takes effect before any new socket serves, so no
