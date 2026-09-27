@@ -429,6 +429,33 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # failure_ttl = 60
 
+#: How long past its time to live an answer is kept, so that a name keeps
+#: answering while every upstream is down (RFC 8767). 0 turns this off.
+#:
+#: Between 0 and 604800 seconds.
+
+# stale_ttl = 259200
+
+#: The time to live an answer goes out with once it is past its own.
+#:
+#: Between 1 and 300 seconds.
+
+# stale_answer_ttl = 30
+
+#: After a refresh failed, how long the old answer goes out at once, with no new
+#: attempt.
+#:
+#: Between 1 and 300 seconds.
+
+# stale_reset_ttl = 30
+
+#: How long a query waits for a fresh answer before it gets the old one. 0 sends
+#: the old answer at once and asks behind it.
+#:
+#: Between 0 and 1800 milliseconds.
+
+# stale_max_wait_ms = 1800
+
 #: }}}
 
 #: Rebinding {{{
@@ -1166,13 +1193,13 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 9);
-        // `root_hints` is not among the 32. Its default is the list built into the server, which
+        // `root_hints` is not among the 36. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            32
+            36
         );
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),

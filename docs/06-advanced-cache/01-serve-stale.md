@@ -611,6 +611,27 @@ row for a stale answer says so, which is how an operator finds which names the o
 No log line per stale answer, for the reason `07-rate-limiting.md` gives: an outage that writes
 a line per query is an outage of the disk as well.
 
+### What was built
+
+Serve-stale is on by default, as ADR-038 decided. What landed:
+
+- `cache::StaleLimits`, the stale window in the sweep, and `Cache::get_or_stale` as the one way
+  stale data leaves the cache.
+- `resolver::assemble_stale`, and in `pipeline` the read order of `resolve`, the race, the second
+  look of a waiter, the failure recheck entry, the counters and `Source::Stale`.
+- The four settings in `server.toml`.
+
+Three deviations from the plan. `refresh` takes the request by reference, and clones it for a
+leader alone. A refusal of a refresh keeps its side effects, the capacity counter and the hold on
+the prefix, and only the answer differs. And where live data and a live failure of one type stand
+together, the data answers, which the section on failures says.
+
+What did not land waits for other features. Extended DNS Error 3 and 19, the rules for a bogus or
+expired secure entry, and stale data for a DO query need phase 07. The flush counter needs
+`04-cache-api.md`, and the prefetch claim needs `02-prefetch.md`. That is why the RFC index marks
+RFC 8767 partial. The forwarding mode counts a NOERROR or NXDOMAIN without AA as a refresh, which
+is a reading of section 4 rather than a deviation.
+
 ## Tasks
 
 - [x] `StaleLimits` in `cache`, with `window` and `answer`, packed into one atomic beside the TTL
@@ -669,23 +690,23 @@ a line per query is an outage of the disk as well.
       stale answer counts once.
 - [x] A client past its resolution limit, and the server at its cap, answered stale with no
       refresh started.
-- [ ] `stale_ttl`, `stale_answer_ttl`, `stale_reset_ttl` and `stale_max_wait_ms` in `server.toml`,
+- [x] `stale_ttl`, `stale_answer_ttl`, `stale_reset_ttl` and `stale_max_wait_ms` in `server.toml`,
       read in `crates/config/src/raw.rs` with the ranges above, and carried into the pipeline.
       None of them moves the cache generation, and a test says so.
-- [ ] `manual/configuration.md` gains the four rows in the same commit as the settings. The row
+- [x] `manual/configuration.md` gains the four rows in the same commit as the settings. The row
       for `stale_ttl` says zero turns the feature off. The row for `stale_max_wait_ms` says what
       zero does, and that a value past the resolution deadline waits for the refresh to end.
 - [x] `Source::Stale` with the label `stale`, and `manual/query-log.md` naming it among the sources.
-- [ ] `manual/troubleshooting.md` gains two cases. A name keeps its old address while every upstream
+- [x] `manual/troubleshooting.md` gains two cases. A name keeps its old address while every upstream
       is down, which is serve-stale doing its work, and `stale_ttl = 0` or a flush ends it. Stale
       answers stop after a reload that changed the upstreams, which is the generation.
-- [ ] The two counters in `cache::telemetry`, with the labels above, and the test there that holds
+- [x] The two counters in `cache::telemetry`, with the labels above, and the test there that holds
       every name to the `dns_cache_` prefix.
-- [ ] The `description` of the `cache` crate in its `Cargo.toml` names the stale window.
-- [ ] `docs/00-project/03-rfc-index.md`: RFC 8767 moves to `done` where every task above lands, and
+- [x] The `description` of the `cache` crate in its `Cargo.toml` names the stale window.
+- [x] `docs/00-project/03-rfc-index.md`: RFC 8767 moves to `done` where every task above lands, and
       to `partial` naming the missing part where one does not. The forwarding mode's refresh
       without AA is written there as a reading of section 4 rather than a deviation.
-- [ ] `docs/99-reference/glossary.md` gains "stale window" and "refresh", because
+- [x] `docs/99-reference/glossary.md` gains "stale window" and "refresh", because
       `02-prefetch.md` and `03-persistent-cache.md` use both.
 - [ ] Extended DNS Error 3 on a stale answer, and 19 on a stale NXDOMAIN (needs the option from
       `07-dnssec-validation/06-extended-dns-errors.md`).

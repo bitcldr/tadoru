@@ -484,6 +484,10 @@ Role: `operator` or `admin`.
 | body | `resolution_deadline_ms` | integer | no | How long one resolution takes at most, across every attempt, in milliseconds. 100 to 10000, and 3000 by default. |
 | body | `retention_days` | integer | no | How long a query log row is kept, in days. 1 to 3650, and 30 by default. |
 | body | `root_hints` | array of string | no | The addresses the recursive mode asks for the root's servers when it has none, one IP address per entry and no port. At most 64. Left out, the server uses the list built into it, which is the one the root's operator publishes. An empty list is refused, because a recursive server with no way to a root answers nothing. So is an address that is not a host on a network, such as loopback, and an address named twice. |
+| body | `stale_answer_ttl` | integer | no | The time to live a stale answer goes out with, in seconds. 1 to 300, and 30 by default. |
+| body | `stale_max_wait_ms` | integer | no | How long a query waits for a refresh before it gets the stale answer, in milliseconds. 0 to 1800, and 1800 by default. 0 sends the stale answer at once and refreshes behind it. |
+| body | `stale_reset_ttl` | integer | no | After a failed refresh, how long stale data answers at once with no new attempt, in seconds. 1 to 300, and 30 by default. |
+| body | `stale_ttl` | integer | no | How long past its time to live an answer is kept for serve-stale, in seconds (RFC 8767). 0 to 604800, and 259200, three days, by default. 0 turns serve-stale off. |
 | body | `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
 | body | `store_names` | boolean | no | Whether the query log stores the name that was asked for. On by default, and turning it off stops new rows carrying it. |
 | body | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
@@ -1859,6 +1863,10 @@ One revision, as the history shows it.
 | `resolution_deadline_ms` | integer | no | How long one resolution takes at most, across every attempt, in milliseconds. 100 to 10000, and 3000 by default. |
 | `retention_days` | integer | no | How long a query log row is kept, in days. 1 to 3650, and 30 by default. |
 | `root_hints` | array of string | no | The addresses the recursive mode asks for the root's servers when it has none, one IP address per entry and no port. At most 64. Left out, the server uses the list built into it, which is the one the root's operator publishes. An empty list is refused, because a recursive server with no way to a root answers nothing. So is an address that is not a host on a network, such as loopback, and an address named twice. |
+| `stale_answer_ttl` | integer | no | The time to live a stale answer goes out with, in seconds. 1 to 300, and 30 by default. |
+| `stale_max_wait_ms` | integer | no | How long a query waits for a refresh before it gets the stale answer, in milliseconds. 0 to 1800, and 1800 by default. 0 sends the stale answer at once and refreshes behind it. |
+| `stale_reset_ttl` | integer | no | After a failed refresh, how long stale data answers at once with no new attempt, in seconds. 1 to 300, and 30 by default. |
+| `stale_ttl` | integer | no | How long past its time to live an answer is kept for serve-stale, in seconds (RFC 8767). 0 to 604800, and 259200, three days, by default. 0 turns serve-stale off. |
 | `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
 | `store_names` | boolean | no | Whether the query log stores the name that was asked for. On by default, and turning it off stops new rows carrying it. |
 | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
