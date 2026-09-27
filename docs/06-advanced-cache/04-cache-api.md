@@ -184,6 +184,8 @@ The answer, for a name the cache holds something at:
 - `validation` is `unchecked` for every entry until phase 07 adds the other values.
 
 `kind`, `validation` and the store names are schema enums, not strings with the words in a comment.
+The store names are the three fields of `totals` and of a flush's counts, so the schema names them
+as fields.
 `09-http-api.md` lists eight fields that got that wrong, and a new route does not add a ninth.
 
 A name the cache holds nothing at answers 200 with empty lists. The absence is the answer, and a
@@ -322,7 +324,10 @@ that rule for the switch. So a request travels over a channel:
   request and a `oneshot::Sender` for the reply. `ApiState` gains `cache: Option<CacheControl>`.
   `None` answers 503, the same as `blocking` does with no refresh task behind it.
 - The binary makes the channel. A task receives each request and runs it on a blocking thread
-  against its clone of `DnsService`. That task is wiring, about twenty lines.
+  against its clone of `DnsService`. That task is wiring, in `ariadne/src/cache_routes.rs`.
+- The two permits live in `CacheControl` beside the sender, rather than in `ApiState`, because
+  nothing else reads them. With no `CacheControl` there is nothing to hold a permit for, and both
+  routes answer 503.
 
 ```rust
 // ariadne-core
@@ -450,7 +455,7 @@ That is the same reading the query row uses. The handler reads both again from t
 snapshot before it answers, and applies the stricter value. A switch turned off during a slow browse
 then still hides the names. `12-privacy-levels.md` reads the switches twice, in the pipeline and in the writer, for the same reason.
 
-- **`store_names` off.** `below` is absent, and `names_hidden` is `true`. `totals` still counts. A
+- **`store_names` off.** `below` is an empty list, `more` is `null`, and `names_hidden` is `true`. `totals` still counts. A
   browse never names a name the caller did not send. The entries at the exact name sent are still
   shown. The caller named it already. A DNS client on the recursion list can ask the same with RD
   (recursion desired) clear. The cache answers it (`05-recursive-resolver/06-recursion-acl.md`). Refusing it here withholds nothing a client lacks.
@@ -498,6 +503,12 @@ the same way. No name this server writes itself holds one of the six.
   write, and removing the file needs no space, so removal is the fallback. Where neither is
   confirmed, the answer is 500. It says that the memory is flushed and that the next start can load
   the removed entries again.
+
+  What was built is the removal. The snapshot task takes a `Delete` job beside its timer. It runs
+  the job after any write in progress, so a write that began before the flush cannot rename its
+  file over the deletion. The task answers whether the file and its temporary file are gone. A task that
+  ended, or a deletion that failed, is an answer of no, and the route then answers 500. A rewrite
+  instead of the removal is left out: it needs the disk space the removal does not.
 
 ### A cluster
 
@@ -555,32 +566,31 @@ without a change of their own.
 - [x] `DnsService::flush` and `DnsService::survey`, from one load of the policy, with the privacy
       switches read from that policy.
 - [ ] A generation that turns recursion on builds a new delegation store, in `settings_for`.
-- [ ] `api::CacheControl`, `ApiState::cache`, and the task in the binary that answers it.
-- [ ] `GET /api/cache` with `name`, `limit` and `after`, one browse at a time, and the statuses above.
+- [x] `api::CacheControl`, `ApiState::cache`, and the task in the binary that answers it.
+- [x] `GET /api/cache` with `name`, `limit` and `after`, one browse at a time, and the statuses above.
       The handler reads both privacy switches again before it answers.
-- [ ] Each permit an `OwnedSemaphorePermit` that travels in the `CacheAsk` until the work ends.
-- [ ] `POST /api/cache/flush` with the three body shapes, unknown fields refused, one flush at a
+- [x] Each permit an `OwnedSemaphorePermit` that travels in the `CacheAsk` until the work ends.
+- [x] `POST /api/cache/flush` with the three body shapes, unknown fields refused, one flush at a
       time, and the statuses above.
-- [ ] `kind`, `validation` and the store names as schema enums.
-- [ ] The log line of a flush at `warn`, with the caller, the reach and the counts, and the name only
+- [x] `kind`, `validation` and the store names as schema enums.
+- [x] The log line of a flush at `warn`, with the caller, the reach and the counts, and the name only
       where `store_names` is on.
 - [x] The two counters, and the `reach` and `store` labels as constants.
 - [x] `stale` on each entry.
-- [ ] No flushed entry loaded by a later start, confirmed by the snapshot task before the flush
-      answers, and 500 where it cannot confirm (needs `03-persistent-cache.md`).
-- [ ] The peer credential for both routes (needs a decision that extends ADR-025, as ADR-031 and
-      ADR-032 did).
+- [x] No flushed entry loaded by a later start, confirmed by the snapshot task before the flush
+      answers, and 500 where it cannot confirm.
+- [x] The peer credential for both routes, which ADR-041 decided.
 - [ ] `ariadne cache show` and `ariadne cache flush`, through the socket, refused with no server.
 - [ ] `ariadne cache flush --all` with no server removes the snapshot under the state root's lock
       (needs `03-persistent-cache.md`).
 - [ ] A flush that reaches every node of a cluster (needs `12-clustering/04-gossip-purge.md`).
-- [ ] The paths in `routes::PATHS`, and `manual/api.md` generated again with
+- [x] The paths in `routes::PATHS`, and `manual/api.md` generated again with
       `ARIADNE_WRITE_API_REFERENCE=1 cargo test -p api reference`.
 - [ ] `manual/cli.md`: the `cache` commands, their flags, and their rows in the table of what needs
       the server stopped.
-- [ ] `manual/accounts.md`: the role table says a `viewer` reads the cache and an `operator` flushes
+- [x] `manual/accounts.md`: the role table says a `viewer` reads the cache and an `operator` flushes
       it, and which routes the socket's uid can call.
-- [ ] `manual/troubleshooting.md`: a name that answers the old address, a failure that stays after
+- [x] `manual/troubleshooting.md`: a name that answers the old address, a failure that stays after
       the upstream is back, and a flush during an outage that takes the stale answers away.
 - [ ] The time a browse and a flush of everything hold each shard, at 200,000 names, in
       `docs/99-reference/benchmarks.md`.

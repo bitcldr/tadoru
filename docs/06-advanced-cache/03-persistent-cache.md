@@ -527,8 +527,8 @@ ownership table gains a row: `cache/snapshot.bin`, written by the snapshot task 
 - [x] The stale rules of the restore (waits on `StaleLimits` from `01-serve-stale.md`).
 - [x] The restore stopping on `ariadne_core::Flushes`: `DnsService::restore_cache` reads the count
       at its start, and stops before the next name where a flush ran since.
-- [ ] The deletion after a flush (needs the flush route of `04-cache-api.md`, whose handler waits
-      until the snapshot task says the file is gone).
+- [x] The deletion after a flush: a `Delete` job of the snapshot task, which the flush route of
+      `04-cache-api.md` waits for before it answers.
 - [x] The fuzz target `snapshot_decode` in `crates/cache/fuzz/`, with the seeds written by the
       encoder: `ARIADNE_WRITE_FUZZ_SEEDS=1 cargo test -p cache seeds`.
 - [x] The fuzz target restoring each accepted name into a small cache and finding every value

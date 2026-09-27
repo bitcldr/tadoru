@@ -53,6 +53,7 @@ const GROUPS: &[&str] = &[
     "tokens",
     "query log",
     "statistics",
+    "cache",
 ];
 
 /// The methods of one path, in the order a reader expects.
@@ -756,7 +757,7 @@ Four routes answer without credentials: `GET /api/health`, `GET /api/openapi.jso
 
 One credential is not a header. A caller on the management socket whose user is the one the
 server runs as, or root, is accepted as an operator for the configuration routes, the
-revision routes and the blocking routes. That is what `ariadne config apply` and
+revision routes, the blocking routes and the cache routes. That is what `ariadne config apply` and
 `ariadne blocklist status` use, and it is why those commands need no token. Every other
 route still wants a header or a cookie.
 

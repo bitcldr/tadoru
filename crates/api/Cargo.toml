@@ -3,13 +3,16 @@ name = "api"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The management API: HTTP over a Unix socket, every change a command, and an OpenAPI document generated from the handlers."
+description = "The management API: HTTP over a Unix socket, every configuration change a command, and an OpenAPI document generated from the handlers. Runtime actions that change no configuration, such as the blocking switch and a cache flush, go to the task that owns them."
 
 # Rule: maps requests to control-plane commands and never writes a file or a
 # database row itself (`docs/00-project/01-architecture.md`).
 [dependencies]
 axum.workspace = true
 ariadne-core.workspace = true
+# A name read from a request and a record written as text, for the cache routes. The pure leaf
+# crate, so this adds no IO.
+dns-proto.workspace = true
 config.workspace = true
 # The health line reports what the compiled sets hold and what the last pass over each source did.
 # The pure half only: nothing here fetches or writes a list (ADR-029).

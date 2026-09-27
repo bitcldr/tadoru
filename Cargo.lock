@@ -102,6 +102,7 @@ dependencies = [
  "blocklist",
  "blocklist-sources",
  "config",
+ "dns-proto",
  "hyper",
  "hyper-util",
  "serde",
