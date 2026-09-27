@@ -15,6 +15,7 @@ tokio = { workspace = true, features = ["net", "time"] }
 tracing.workspace = true
 metrics.workspace = true
 rand.workspace = true
+ring.workspace = true
 thiserror.workspace = true
 
 # Lets a test elsewhere send the walk's queries to a server on loopback. Only a dev-dependency

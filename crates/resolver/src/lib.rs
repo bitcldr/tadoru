@@ -3,12 +3,17 @@ pub mod cacheable;
 pub mod case;
 pub mod chain;
 pub mod client;
+// Only the tests call the crypto yet. `ZoneKeys::verify` of `02-signature-validation.md` is the
+// first caller, and its commit removes this allowance.
+#[cfg_attr(not(test), allow(dead_code))]
+mod crypto;
 pub mod delegation;
 pub mod delegations;
 pub mod error;
 pub mod health;
 pub mod inflight;
 pub mod iterate;
+pub mod keys;
 pub mod minimise;
 pub mod ports;
 pub mod priming;
@@ -33,6 +38,7 @@ pub use error::UpstreamError;
 pub use health::{DEFAULT_ALPHA_PERCENT, UpstreamHealth};
 pub use inflight::{Admitted, InFlight, Joined, Leader};
 pub use iterate::{Iteration, IterationError};
+pub use keys::{Sha1, Support, Unusable};
 pub use minimise::{Minimiser, Mode};
 pub use ports::PortSet;
 pub use priming::{DEFAULT_RETRY_FLOOR, PrimingError, ROOT_HINTS, Refused, primed};
