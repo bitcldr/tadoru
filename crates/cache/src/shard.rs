@@ -104,6 +104,19 @@ pub(crate) struct Failure {
     pub(crate) expires_at: Instant,
 }
 
+/// What a flush of everything took out of a shard, dropped once the lock is let go.
+pub(crate) struct Cleared {
+    names: HashMap<Arc<CacheKey>, Held>,
+    _sample: Vec<Arc<CacheKey>>,
+}
+
+impl Cleared {
+    /// How many names went.
+    pub(crate) fn len(&self) -> usize {
+        self.names.len()
+    }
+}
+
 /// One name, and where its key sits in the sample list.
 ///
 /// The two must agree at all times. A list that could name an entry the map no
@@ -447,13 +460,15 @@ impl Shard {
         trimmed
     }
 
-    /// Remove every name, and give the tables back, and say how many went.
-    pub(crate) fn clear(&mut self) -> usize {
-        let count = self.names.len();
-        self.names = HashMap::new();
-        self.sample = Vec::new();
+    /// Remove every name and give the tables back. The names come back to the caller, so it drops
+    /// them after it lets go of the lock: freeing each entry is most of the cost of a flush of
+    /// everything, and a lookup of this shard does not wait for it.
+    pub(crate) fn clear(&mut self) -> Cleared {
         self.entry_bytes = 0;
-        count
+        Cleared {
+            names: std::mem::take(&mut self.names),
+            _sample: std::mem::take(&mut self.sample),
+        }
     }
 
     /// The entry of one key, for a browse.
