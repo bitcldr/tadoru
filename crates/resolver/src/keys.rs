@@ -2,7 +2,12 @@
 //!
 //! See `docs/07-dnssec-validation/02-signature-validation.md`.
 
-use dns_proto::{Algorithm, DigestType};
+use std::collections::HashMap;
+
+use ariadne_core::RecordSet;
+use dns_proto::{Algorithm, Class, DigestType, Dnskey, Ds, Name, RData, RecordType};
+
+use crate::crypto::{Digest, PublicKey, digest};
 
 /// What this server treats as supported. Built once per configuration generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -60,6 +65,300 @@ pub enum Unusable {
     Malformed,
 }
 
+/// One key of a DNSKEY set, read once, however many signatures or DS records name it.
+#[derive(Debug)]
+struct Key {
+    tag: u16,
+    algorithm: Algorithm,
+    /// The whole DNSKEY payload, for the DS digest. A DNSKEY holds no name, so the payload as it
+    /// arrived is its canonical form.
+    rdata: Box<[u8]>,
+    /// The key ready for the crypto call, or why it is not usable.
+    public: Result<PublicKey, Unusable>,
+    revoked: bool,
+}
+
+impl Key {
+    /// The public key as the record holds it: the payload after the flags, protocol and algorithm.
+    fn public_key(&self) -> &[u8] {
+        self.rdata.get(4..).unwrap_or_default()
+    }
+
+    /// Why a key a DS or an anchor matched still cannot enter the chain, or `None` where it can.
+    fn barred(&self) -> Option<Unmatched> {
+        match &self.public {
+            Err(Unusable::NotZoneKey) => Some(Unmatched::NotZoneKey),
+            Err(Unusable::KeySize) => Some(Unmatched::KeySize),
+            Err(Unusable::Algorithm(_) | Unusable::Sha1) => Some(Unmatched::Algorithm),
+            Err(Unusable::Protocol | Unusable::Malformed) => Some(Unmatched::Malformed),
+            Ok(_) if self.revoked => Some(Unmatched::Revoked),
+            Ok(_) => None,
+        }
+    }
+}
+
+/// The keys of one DNSKEY set, before anything proved the set. Only its own signatures are checked
+/// with these.
+#[derive(Debug)]
+pub struct CandidateKeys {
+    zone: Name<'static>,
+    class: Class,
+    /// What the keys were read with. The matches read the same, so a key and a DS cannot be judged
+    /// by two tables.
+    support: Support,
+    /// Sorted by the tag and then the algorithm, so a signature finds its keys with a binary search.
+    /// A hostile set of hundreds of keys costs one sort, rather than one scan per signature.
+    keys: Vec<Key>,
+}
+
+impl CandidateKeys {
+    /// Read each key of a DNSKEY set, or `None` for a set of another type.
+    ///
+    /// A key that cannot verify stays in the list with its reason, because the chain of trust and
+    /// the Extended DNS Error both read it. The reasons are tested in this order: the protocol
+    /// byte, the Zone Key flag, then the algorithm and the format of the key.
+    pub fn new(set: &RecordSet, support: Support) -> Option<Self> {
+        if set.rtype() != RecordType::DNSKEY {
+            return None;
+        }
+        let mut keys: Vec<Key> = set
+            .rdata()
+            .iter()
+            .filter_map(|rdata| {
+                let RData::Dnskey(dnskey) = rdata else {
+                    return None;
+                };
+                let mut payload = Vec::new();
+                rdata.write(&mut payload);
+                let public = if dnskey.protocol() != Dnskey::PROTOCOL {
+                    Err(Unusable::Protocol)
+                } else if !dnskey.flags().zone_key() {
+                    Err(Unusable::NotZoneKey)
+                } else {
+                    PublicKey::read(dnskey.algorithm(), dnskey.public_key(), support)
+                };
+                Some(Key {
+                    tag: dnskey.key_tag(),
+                    algorithm: dnskey.algorithm(),
+                    rdata: payload.into_boxed_slice(),
+                    public,
+                    revoked: dnskey.flags().revoke(),
+                })
+            })
+            .collect();
+        keys.sort_by_key(|key| (key.tag, key.algorithm.value()));
+        Some(Self {
+            zone: set.name().clone(),
+            class: set.class(),
+            support,
+            keys,
+        })
+    }
+
+    /// The zone whose apex holds the set.
+    pub fn zone(&self) -> &Name<'static> {
+        &self.zone
+    }
+
+    /// The positions of the keys with this tag and algorithm. Several keys can share both.
+    fn named(&self, tag: u16, algorithm: Algorithm) -> core::ops::Range<usize> {
+        let wanted = (tag, algorithm.value());
+        let start = self
+            .keys
+            .partition_point(|key| (key.tag, key.algorithm.value()) < wanted);
+        let end = self
+            .keys
+            .partition_point(|key| (key.tag, key.algorithm.value()) <= wanted);
+        start..end
+    }
+
+    /// Which keys of this set the DS set `ds` names, by RFC 4034 section 5.2 and RFC 6840 section
+    /// 5.2. `ds` is authenticated already: the parent's keys verified it.
+    ///
+    /// A set that is not the DS set of this zone, by type, owner or class, names no key. That is a
+    /// caller's mistake, and it fails closed as `Unmatched::NoKey` rather than open as insecure.
+    ///
+    /// A DS whose algorithm or digest type is unsupported is dropped, and where none is left the zone
+    /// is insecure. Where a DS of SHA-256 or SHA-384 is left, every DS of SHA-1 is dropped too, which
+    /// is RFC 4509 section 3. Each key's digest is computed once per digest type, so a hostile DS set
+    /// cannot make one hash run twice. With no entry key, the answer is the nearest miss.
+    pub fn match_ds(&self, ds: &RecordSet) -> DsMatch {
+        let support = self.support;
+        if ds.rtype() != RecordType::DS || *ds.name() != self.zone || ds.class() != self.class {
+            return DsMatch::Unmatched(Unmatched::NoKey);
+        }
+        let all: Vec<&Ds<'static>> = ds
+            .rdata()
+            .iter()
+            .filter_map(|rdata| match rdata {
+                RData::Ds(ds) => Some(ds),
+                _ => None,
+            })
+            .collect();
+        let supported: Vec<&Ds<'static>> = all
+            .iter()
+            .copied()
+            .filter(|ds| support.algorithm(ds.algorithm()) && support.digest(ds.digest_type()))
+            .collect();
+        if supported.is_empty() {
+            return match all.first() {
+                Some(ds) if !support.algorithm(ds.algorithm()) => {
+                    DsMatch::Unsupported(UnsupportedWhy::Algorithm(ds.algorithm()))
+                }
+                Some(ds) => DsMatch::Unsupported(UnsupportedWhy::Digest(ds.digest_type())),
+                None => DsMatch::Unmatched(Unmatched::NoKey),
+            };
+        }
+        let strong = supported
+            .iter()
+            .any(|ds| matches!(ds.digest_type(), DigestType::SHA256 | DigestType::SHA384));
+        let kept = supported
+            .into_iter()
+            .filter(|ds| !(strong && ds.digest_type() == DigestType::SHA1));
+
+        let mut digests: HashMap<(usize, u8), Option<Digest>> = HashMap::new();
+        let mut owner = Vec::new();
+        self.zone.write_canonical(&mut owner);
+        let mut entry = Vec::new();
+        let mut miss = Unmatched::NoKey;
+        for ds in kept {
+            for at in self.named(ds.key_tag(), ds.algorithm()) {
+                let key = &self.keys[at];
+                let computed = digests
+                    .entry((at, ds.digest_type().value()))
+                    .or_insert_with(|| {
+                        digest(ds.digest_type(), &[&owner[..], &key.rdata].concat())
+                    });
+                if computed
+                    .as_ref()
+                    .is_none_or(|computed| computed.as_ref() != ds.digest())
+                {
+                    miss = miss.nearer(Unmatched::DigestMismatch);
+                    continue;
+                }
+                match key.barred() {
+                    Some(barred) => miss = miss.nearer(barred),
+                    None if !entry.contains(&at) => entry.push(at),
+                    None => {}
+                }
+            }
+        }
+        match entry.is_empty() {
+            true => DsMatch::Unmatched(miss),
+            false => DsMatch::Matched(EntryKeys { keys: entry }),
+        }
+    }
+
+    /// The same for trust anchors given as DNSKEY records at this zone, rather than as DS records.
+    ///
+    /// A key matches only where its algorithm and its whole public key equal an anchor's. Neither
+    /// the tag nor the flags take part: the tag is a checksum of the flags, so the same key with or
+    /// without the Secure Entry Point flag has another tag. Every key is compared, which costs a few
+    /// byte comparisons for a set of a handful of keys.
+    ///
+    /// It never answers `Unsupported`. An operator named these anchors, so a set they cannot prove
+    /// fails closed, whatever the reason (`04-trust-anchors.md`). An anchor of an algorithm this
+    /// server does not support matches as `Unmatched::Algorithm` at the most.
+    pub fn match_anchor(&self, anchors: &[Dnskey<'_>]) -> DsMatch {
+        let mut entry = Vec::new();
+        let mut miss = Unmatched::NoKey;
+        for anchor in anchors {
+            let same = |key: &&Key| {
+                key.algorithm == anchor.algorithm() && key.public_key() == anchor.public_key()
+            };
+            for (at, key) in self.keys.iter().enumerate().filter(|(_, key)| same(key)) {
+                match key.barred() {
+                    Some(barred) => miss = miss.nearer(barred),
+                    None if !entry.contains(&at) => entry.push(at),
+                    None => {}
+                }
+            }
+        }
+        match entry.is_empty() {
+            true => DsMatch::Unmatched(miss),
+            false => DsMatch::Matched(EntryKeys { keys: entry }),
+        }
+    }
+}
+
+/// What a DS set or an anchor says about the keys of one DNSKEY set.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DsMatch {
+    /// At least one supported DS names a usable key of this set, and its digest matches.
+    Matched(EntryKeys),
+    /// No DS has an algorithm and a digest type this server supports. The zone is insecure (RFC 4035
+    /// section 5.2).
+    Unsupported(UnsupportedWhy),
+    /// A supported DS exists and none matches. The zone is bogus.
+    Unmatched(Unmatched),
+}
+
+/// Why no DS could name a key here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsupportedWhy {
+    Algorithm(Algorithm),
+    Digest(DigestType),
+}
+
+/// Why a supported DS set named no key of this set, the nearest miss first found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unmatched {
+    /// No key has the tag and the algorithm of any DS.
+    NoKey,
+    /// A key has the tag and the algorithm, and its digest differs.
+    DigestMismatch,
+    /// The digest matched a key without the Zone Key flag (Extended DNS Error 11).
+    NotZoneKey,
+    /// The digest matched a key with the Revoke flag set (RFC 5011 section 2.1).
+    Revoked,
+    /// The digest matched an RSA key outside 1024 to 4096 bits.
+    KeySize,
+    /// The digest matched a key that does not read by the format of its algorithm.
+    Malformed,
+    /// An anchor matched a key of an algorithm this server does not support. A DS cannot meet this,
+    /// because a DS of such an algorithm is dropped first.
+    Algorithm,
+}
+
+impl Unmatched {
+    /// The nearer of two misses. A matched digest is nearer than a mismatched one, which is nearer
+    /// than no key at all. Among misses at one distance, the first found stays.
+    fn nearer(self, other: Self) -> Self {
+        let distance = |miss: Self| match miss {
+            Self::NoKey => 0,
+            Self::DigestMismatch => 1,
+            Self::NotZoneKey
+            | Self::Revoked
+            | Self::KeySize
+            | Self::Malformed
+            | Self::Algorithm => 2,
+        };
+        match distance(other) > distance(self) {
+            true => other,
+            false => self,
+        }
+    }
+}
+
+/// The keys of a candidate set that a DS or an anchor matched, as positions in that set. Only
+/// `CandidateKeys::match_ds` and `match_anchor` build one, so a later step never takes a key nobody
+/// matched.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EntryKeys {
+    keys: Vec<usize>,
+}
+
+impl EntryKeys {
+    /// How many keys matched.
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +396,463 @@ mod tests {
         assert_eq!(Sha1::default(), Sha1::Insecure);
         assert!(!Support::default().algorithm(Algorithm::RSASHA1));
         assert!(!Support::default().algorithm(Algorithm::RSASHA1_NSEC3_SHA1));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod candidate_tests {
+    use super::*;
+    use dns_proto::{DnskeyFlags, Record, Ttl};
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap()
+    }
+
+    fn base64(text: &str) -> Vec<u8> {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let digits: Vec<u32> = text
+            .bytes()
+            .filter(|byte| !byte.is_ascii_whitespace() && *byte != b'=')
+            .map(|byte| ALPHABET.iter().position(|a| *a == byte).unwrap() as u32)
+            .collect();
+        let mut out = Vec::new();
+        for chunk in digits.chunks(4) {
+            let word = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |word, (at, digit)| word | digit << (18 - 6 * at));
+            for at in 0..chunk.len() - 1 {
+                out.push((word >> (16 - 8 * at)) as u8);
+            }
+        }
+        out
+    }
+
+    fn hex(text: &str) -> Vec<u8> {
+        let text: String = text.chars().filter(char::is_ascii_hexdigit).collect();
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn dnskey(flags: u16, protocol: u8, algorithm: Algorithm, key: Vec<u8>) -> Dnskey<'static> {
+        Dnskey::new(DnskeyFlags::new(flags), protocol, algorithm, key)
+    }
+
+    fn set(owner: &str, rdata: Vec<RData<'static>>) -> RecordSet {
+        let ttl = Ttl::new(3600).unwrap();
+        RecordSet::new(
+            rdata
+                .into_iter()
+                .map(|rdata| Record::new(name(owner), Class::IN, ttl, rdata))
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    fn keys(owner: &str, keys: Vec<Dnskey<'static>>, support: Support) -> CandidateKeys {
+        CandidateKeys::new(
+            &set(owner, keys.into_iter().map(RData::Dnskey).collect()),
+            support,
+        )
+        .unwrap()
+    }
+
+    fn ds_set(owner: &str, records: Vec<Ds<'static>>) -> RecordSet {
+        set(owner, records.into_iter().map(RData::Ds).collect())
+    }
+
+    /// The key of RFC 4034 section 5.4 and RFC 4509 section 2.3: RSA/SHA-1, tag 60485.
+    const DSKEY: &str = "AQOeiiR0GOMYkDshWoSKz9XzfwJr1AYtsmx3TGkJaNXVbfi/2pHm822aJ5iI9BMzNXxeYCmZ
+        DRD99WYwYqUSdjMmmAphXdvxegXd/M5+X7OrzKBaMbCVdFLUUh6DhweJBjEVv5f2wwjM9Xzc
+        nOf+EPbtG9DMBmADjFDc2w/rljwvFw==";
+
+    fn ed25519(seed: u8) -> Vec<u8> {
+        (0..32).map(|at| at ^ seed).collect()
+    }
+
+    #[test]
+    fn a_set_of_another_type_is_not_a_key_set() {
+        let addresses = set("example.com", vec![RData::A([192, 0, 2, 1].into())]);
+        assert!(CandidateKeys::new(&addresses, Support::default()).is_none());
+    }
+
+    /// Each reason a key cannot verify, in the order the reader tests them.
+    #[test]
+    fn each_unusable_reason() {
+        let support = Support::default();
+        let cases = [
+            (
+                dnskey(257, 2, Algorithm::ED25519, ed25519(1)),
+                Unusable::Protocol,
+            ),
+            (
+                dnskey(0, 3, Algorithm::ED25519, ed25519(2)),
+                Unusable::NotZoneKey,
+            ),
+            (
+                dnskey(256, 3, Algorithm::ED448, vec![1; 57]),
+                Unusable::Algorithm(Algorithm::ED448),
+            ),
+            (
+                dnskey(256, 3, Algorithm::RSASHA1, base64(DSKEY)),
+                Unusable::Sha1,
+            ),
+            (
+                dnskey(
+                    256,
+                    3,
+                    Algorithm::RSASHA256,
+                    [&[1, 3][..], &[0xFF; 64]].concat(),
+                ),
+                Unusable::KeySize,
+            ),
+            (
+                dnskey(256, 3, Algorithm::ED25519, vec![1; 31]),
+                Unusable::Malformed,
+            ),
+        ];
+        for (key, reason) in cases {
+            let read = keys("example.com", vec![key], support);
+            assert_eq!(read.keys[0].public.as_ref().err(), Some(&reason));
+        }
+        let good = keys(
+            "example.com",
+            vec![dnskey(257, 3, Algorithm::ED25519, ed25519(3))],
+            support,
+        );
+        assert!(good.keys[0].public.is_ok());
+        let revoked = keys(
+            "example.com",
+            vec![dnskey(257 | 0x80, 3, Algorithm::ED25519, ed25519(4))],
+            support,
+        );
+        assert!(
+            revoked.keys[0].public.is_ok() && revoked.keys[0].revoked,
+            "revoked is a flag"
+        );
+    }
+
+    /// The keys sort by tag and then algorithm, and a tag finds exactly its keys.
+    #[test]
+    fn the_keys_are_sorted_by_tag() {
+        let read = keys(
+            "example.com",
+            (0..20)
+                .map(|seed| dnskey(256, 3, Algorithm::ED25519, ed25519(seed)))
+                .collect(),
+            Support::default(),
+        );
+        assert!(read.keys.windows(2).all(|pair| pair[0].tag <= pair[1].tag));
+        let tag = read.keys[7].tag;
+        let named = read.named(tag, Algorithm::ED25519);
+        assert!(named.clone().all(|at| read.keys[at].tag == tag));
+        assert!(named.contains(&7));
+        assert!(read.named(tag, Algorithm::ECDSAP256SHA256).is_empty());
+    }
+
+    /// The DS of RFC 4034 section 5.4, by SHA-1, and of RFC 4509 section 2.3, by SHA-256, each name
+    /// the key. The key is RSA/SHA-1, so it matches where `dnssec_sha1` is `validate`.
+    #[test]
+    fn the_rfc_ds_records_match() {
+        let lenient = Support::new(Sha1::Validate);
+        let key = keys(
+            "dskey.example.com",
+            vec![dnskey(256, 3, Algorithm::RSASHA1, base64(DSKEY))],
+            lenient,
+        );
+        assert_eq!(key.keys[0].tag, 60485);
+        let sha1 = Ds::new(
+            60485,
+            Algorithm::RSASHA1,
+            DigestType::SHA1,
+            hex("2BB183AF5F22588179A53B0A98631FAD1A292118"),
+        );
+        let sha256 = Ds::new(
+            60485,
+            Algorithm::RSASHA1,
+            DigestType::SHA256,
+            hex("D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A"),
+        );
+        for ds in [sha1, sha256] {
+            let found = key.match_ds(&ds_set("dskey.example.com", vec![ds]));
+            assert_eq!(found, DsMatch::Matched(EntryKeys { keys: vec![0] }));
+        }
+        let strict = keys(
+            "dskey.example.com",
+            vec![dnskey(256, 3, Algorithm::RSASHA1, base64(DSKEY))],
+            Support::default(),
+        );
+        let strict = strict.match_ds(&ds_set(
+            "dskey.example.com",
+            vec![Ds::new(
+                60485,
+                Algorithm::RSASHA1,
+                DigestType::SHA1,
+                vec![0; 20],
+            )],
+        ));
+        assert_eq!(
+            strict,
+            DsMatch::Unsupported(UnsupportedWhy::Algorithm(Algorithm::RSASHA1))
+        );
+    }
+
+    /// The SHA-384 DS of RFC 6605 section 6.2 names its P-384 key.
+    #[test]
+    fn the_rfc_6605_sha384_ds_matches() {
+        let key = base64(
+            "xKYaNhWdGOfJ+nPrL8/arkwf2EY3MDJ+SErKivBVSum1w/egsXvSADtNJhyem5RCOpgQ6K8X1DRSEkrbYQ+OB+v8
+             /uX45NBwY8rp65F6Glur8I/mlVNgF6W/qTI37m40",
+        );
+        let read = keys(
+            "example.net",
+            vec![dnskey(257, 3, Algorithm::ECDSAP384SHA384, key)],
+            Support::default(),
+        );
+        let ds = Ds::new(
+            10771,
+            Algorithm::ECDSAP384SHA384,
+            DigestType::SHA384,
+            hex(
+                "72d7b62976ce06438e9c0bf319013cf801f09ecc84b8d7e9495f27e305c6a9b0563a9b5f4d288405c3008a946df983d6",
+            ),
+        );
+        let found = read.match_ds(&ds_set("example.net", vec![ds]));
+        assert!(matches!(found, DsMatch::Matched(_)));
+    }
+
+    /// Where a DS of SHA-256 is in the set, a DS of SHA-1 counts for nothing (RFC 4509 section 3).
+    /// Here the SHA-1 DS names the key and the SHA-256 one is wrong, so the set does not match.
+    #[test]
+    fn a_sha256_ds_drops_the_sha1_ones() {
+        let lenient = Support::new(Sha1::Validate);
+        let key = keys(
+            "dskey.example.com",
+            vec![dnskey(256, 3, Algorithm::RSASHA1, base64(DSKEY))],
+            lenient,
+        );
+        let sha1 = Ds::new(
+            60485,
+            Algorithm::RSASHA1,
+            DigestType::SHA1,
+            hex("2BB183AF5F22588179A53B0A98631FAD1A292118"),
+        );
+        let wrong = Ds::new(60485, Algorithm::RSASHA1, DigestType::SHA256, vec![0; 32]);
+        let found = key.match_ds(&ds_set("dskey.example.com", vec![sha1.clone(), wrong]));
+        assert_eq!(found, DsMatch::Unmatched(Unmatched::DigestMismatch));
+        let alone = key.match_ds(&ds_set("dskey.example.com", vec![sha1]));
+        assert!(
+            matches!(alone, DsMatch::Matched(_)),
+            "SHA-1 alone still counts"
+        );
+    }
+
+    /// A DS of a digest type this server does not compute leaves the zone insecure.
+    #[test]
+    fn an_unsupported_digest_is_insecure() {
+        let key = keys(
+            "example.com",
+            vec![dnskey(257, 3, Algorithm::ED25519, ed25519(1))],
+            Support::default(),
+        );
+        let gost = Ds::new(
+            key.keys[0].tag,
+            Algorithm::ED25519,
+            DigestType::GOST,
+            vec![0; 32],
+        );
+        let found = key.match_ds(&ds_set("example.com", vec![gost]));
+        assert_eq!(
+            found,
+            DsMatch::Unsupported(UnsupportedWhy::Digest(DigestType::GOST))
+        );
+    }
+
+    /// The DS digest of a key, computed as the parent would.
+    fn ds_for(owner: &str, key: &Dnskey<'_>, digest_type: DigestType) -> Ds<'static> {
+        let mut data = Vec::new();
+        name(owner).write_canonical(&mut data);
+        RData::Dnskey(key.clone().into_owned()).write(&mut data);
+        let computed = digest(digest_type, &data).unwrap();
+        Ds::new(
+            key.key_tag(),
+            key.algorithm(),
+            digest_type,
+            computed.as_ref().to_vec(),
+        )
+    }
+
+    /// A DS that names a key without the Zone Key flag, a revoked key, or an RSA key of 768 bits
+    /// names a key that cannot enter the chain. Each is its own reason.
+    #[test]
+    fn a_matched_key_that_cannot_enter_names_why() {
+        let support = Support::default();
+        let cases = [
+            (
+                dnskey(0, 3, Algorithm::ED25519, ed25519(9)),
+                Unmatched::NotZoneKey,
+            ),
+            (
+                dnskey(257 | 0x80, 3, Algorithm::ED25519, ed25519(8)),
+                Unmatched::Revoked,
+            ),
+            (
+                dnskey(
+                    257,
+                    3,
+                    Algorithm::RSASHA256,
+                    [&[3, 1, 0, 1][..], &[0xFF; 96]].concat(),
+                ),
+                Unmatched::KeySize,
+            ),
+        ];
+        for (key, reason) in cases {
+            let ds = ds_for("example.com", &key, DigestType::SHA256);
+            let read = keys("example.com", vec![key], support);
+            let found = read.match_ds(&ds_set("example.com", vec![ds]));
+            assert_eq!(found, DsMatch::Unmatched(reason));
+        }
+    }
+
+    /// A DS whose tag no key has is `NoKey`, and a digest that names another owner is a mismatch:
+    /// the owner is part of what the digest covers.
+    #[test]
+    fn a_ds_for_no_key_or_another_owner() {
+        let support = Support::default();
+        let key = dnskey(257, 3, Algorithm::ED25519, ed25519(5));
+        let read = keys("example.com", vec![key.clone()], support);
+        let stranger = Ds::new(
+            key.key_tag().wrapping_add(1),
+            Algorithm::ED25519,
+            DigestType::SHA256,
+            vec![0; 32],
+        );
+        assert_eq!(
+            read.match_ds(&ds_set("example.com", vec![stranger])),
+            DsMatch::Unmatched(Unmatched::NoKey)
+        );
+        let elsewhere = ds_for("example.org", &key, DigestType::SHA256);
+        assert_eq!(
+            read.match_ds(&ds_set("example.com", vec![elsewhere])),
+            DsMatch::Unmatched(Unmatched::DigestMismatch)
+        );
+        assert!(matches!(
+            read.match_ds(&ds_set(
+                "example.com",
+                vec![ds_for("example.com", &key, DigestType::SHA256)]
+            ),),
+            DsMatch::Matched(_)
+        ));
+    }
+
+    /// Two keys of one tag and one algorithm, and an anchor equal to one of them: only that one is an
+    /// entry key. The tag alone names both.
+    #[test]
+    fn an_anchor_matches_by_its_whole_key() {
+        let support = Support::default();
+        let first = dnskey(257, 3, Algorithm::ED25519, ed25519(1));
+        let tag = first.key_tag();
+        let twin = (0u32..)
+            .map(|n| {
+                let mut key = ed25519(1);
+                key[..4].copy_from_slice(&n.to_be_bytes());
+                dnskey(257, 3, Algorithm::ED25519, key)
+            })
+            .find(|key| key.key_tag() == tag && key.public_key() != first.public_key())
+            .unwrap();
+        let read = keys("example.com", vec![twin.clone(), first.clone()], support);
+        assert_eq!(read.named(tag, Algorithm::ED25519).len(), 2);
+
+        let DsMatch::Matched(entry) = read.match_anchor(std::slice::from_ref(&first)) else {
+            panic!("the anchor names its key");
+        };
+        assert_eq!(entry.len(), 1);
+        assert_eq!(read.keys[entry.keys[0]].public_key(), first.public_key());
+
+        let other = dnskey(257, 3, Algorithm::ED25519, ed25519(77));
+        assert_eq!(
+            read.match_anchor(&[other]),
+            DsMatch::Unmatched(Unmatched::NoKey)
+        );
+    }
+
+    /// The flags take no part in an anchor match. An anchor with the Secure Entry Point flag names
+    /// the same key without it, although the tags of the two differ.
+    #[test]
+    fn an_anchor_matches_whatever_the_flags() {
+        let zone_key = dnskey(256, 3, Algorithm::ED25519, ed25519(3));
+        let anchor = dnskey(257, 3, Algorithm::ED25519, ed25519(3));
+        assert_ne!(zone_key.key_tag(), anchor.key_tag());
+        let read = keys("example.com", vec![zone_key], Support::default());
+        assert!(matches!(read.match_anchor(&[anchor]), DsMatch::Matched(_)));
+    }
+
+    /// Anchors fail closed. An anchor of an algorithm this server does not support names no key it
+    /// can use: `Algorithm` where the set holds that key, `NoKey` where it does not. Never
+    /// `Unsupported`, which would make the zone insecure.
+    #[test]
+    fn an_anchor_of_an_unsupported_algorithm_fails_closed() {
+        let ed448 = dnskey(257, 3, Algorithm::ED448, vec![1; 57]);
+        let read = keys("example.com", vec![ed448.clone()], Support::default());
+        assert_eq!(
+            read.match_anchor(&[ed448]),
+            DsMatch::Unmatched(Unmatched::Algorithm)
+        );
+        let empty = keys(
+            "example.com",
+            vec![dnskey(257, 3, Algorithm::ED25519, ed25519(4))],
+            Support::default(),
+        );
+        assert_eq!(
+            empty.match_anchor(&[]),
+            DsMatch::Unmatched(Unmatched::NoKey)
+        );
+    }
+
+    /// A set that is not this zone's DS set names no key: another owner, another type.
+    #[test]
+    fn a_set_that_is_not_the_ds_set_of_the_zone_fails_closed() {
+        let key = dnskey(257, 3, Algorithm::ED25519, ed25519(6));
+        let read = keys("example.com", vec![key.clone()], Support::default());
+        let good = ds_for("example.com", &key, DigestType::SHA256);
+        let elsewhere = ds_set("example.org", vec![good.clone()]);
+        assert_eq!(
+            read.match_ds(&elsewhere),
+            DsMatch::Unmatched(Unmatched::NoKey)
+        );
+        let addresses = set("example.com", vec![RData::A([192, 0, 2, 1].into())]);
+        assert_eq!(
+            read.match_ds(&addresses),
+            DsMatch::Unmatched(Unmatched::NoKey)
+        );
+        assert!(matches!(
+            read.match_ds(&ds_set("example.com", vec![good])),
+            DsMatch::Matched(_)
+        ));
+    }
+
+    /// Where the nearest miss is a matched digest, it wins over a mismatch found first.
+    #[test]
+    fn the_nearest_miss_wins() {
+        assert_eq!(
+            Unmatched::NoKey.nearer(Unmatched::DigestMismatch),
+            Unmatched::DigestMismatch
+        );
+        assert_eq!(
+            Unmatched::DigestMismatch.nearer(Unmatched::NotZoneKey),
+            Unmatched::NotZoneKey
+        );
+        assert_eq!(
+            Unmatched::NotZoneKey.nearer(Unmatched::DigestMismatch),
+            Unmatched::NotZoneKey
+        );
+        assert_eq!(
+            Unmatched::Revoked.nearer(Unmatched::KeySize),
+            Unmatched::Revoked,
+            "the first found"
+        );
     }
 }

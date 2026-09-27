@@ -587,7 +587,7 @@ names the key size. A key over 4096 bits is past the limit of RFC 5702 section 2
 impl CandidateKeys {
     /// Which keys of this set the DS set `ds` names, by RFC 4034 section 5.2 and RFC 6840
     /// section 5.2. `ds` is authenticated already: the parent's keys verified it.
-    pub fn match_ds(&self, ds: &RecordSet, support: Support) -> DsMatch;
+    pub fn match_ds(&self, ds: &RecordSet) -> DsMatch;
 
     /// The same for a trust anchor given as DNSKEY records rather than DS records. A key matches
     /// only where its owner, algorithm and whole public key equal the anchor's. The key tag is
@@ -606,7 +606,7 @@ pub enum DsMatch {
 }
 
 pub enum UnsupportedWhy { Algorithm(Algorithm), Digest(DigestType) }
-pub enum Unmatched { NoKey, DigestMismatch, NotZoneKey, Revoked, KeySize, Malformed }
+pub enum Unmatched { NoKey, DigestMismatch, NotZoneKey, Revoked, KeySize, Malformed, Algorithm }
 
 /// The keys of a candidate set that a DS or an anchor matched, as positions in that set. Only
 /// `CandidateKeys::match_ds` and `match_anchor` build one, so `authenticate` never takes a key
@@ -627,6 +627,26 @@ The steps:
 5. With no entry key, the answer is `Unmatched`, with the reason of the nearest miss. A digest that
    matched a key without the Zone Key flag gives `NotZoneKey`, which is the case of Extended DNS
    Error 11. A digest that matched a key of the wrong size gives `KeySize`.
+
+What was built differs from this plan in four points, and review asked for each:
+
+- `CandidateKeys` keeps the `Support` it read its keys with, and both matches use it. So a key and
+  a DS cannot be judged by two tables, and neither match takes a `Support` of its own.
+- A set that is not the DS set of this zone, by type, owner or class, names no key. It fails closed
+  as `Unmatched::NoKey`, rather than open as insecure.
+- `match_anchor` compares the algorithm and the whole public key of every key, and never the tag.
+  The tag is a checksum of the flags, so the same key with or without the Secure Entry Point flag
+  has another tag.
+- `match_anchor` never answers `Unsupported`. The operator named the anchors, so a set they cannot
+  prove fails closed, as `04-trust-anchors.md` says. A matched key of an algorithm this server does
+  not support is `Unmatched::Algorithm`.
+
+The nearest miss ranks three distances: no key, then a key whose digest differs, then a matched key
+that cannot enter. Within one distance, the first found stays. Review asked for the SHA-1 downgrade
+of step 2 to run before step 1. RFC 4509 section 3 says nothing about the algorithm. That was
+rejected. The downgrade guards against a weak digest of the same key. A SHA-256 DS of an
+algorithm this server cannot use proves nothing. Dropping the usable SHA-1 DS for it makes the zone
+insecure, which is weaker.
 
 The number of digests is at most the keys times three digest types. A DNSKEY set fits in one message
 of 65535 bytes, which holds about 900 keys at the least. That is under 3000 hashes of a few hundred
@@ -1015,8 +1035,8 @@ measured choices. The blocking pool is the safe choice until there is a measurem
       RSA/SHA-1 set is signed with a key openssl made, which is not kept.
 - [x] `Support` and `Sha1`, with a test over every algorithm number and every digest type from 0 to
       255 against the two tables.
-- [ ] `CandidateKeys::new`, the sorted keys and the `Unusable` reasons, each reason with a test.
-- [ ] `CandidateKeys::match_ds` and `match_anchor`, with the DS examples of RFC 4034 section 5.4
+- [x] `CandidateKeys::new`, the sorted keys and the `Unusable` reasons, each reason with a test.
+- [x] `CandidateKeys::match_ds` and `match_anchor`, with the DS examples of RFC 4034 section 5.4
       (SHA-1), RFC 4509 section 2.3 (SHA-256) and RFC 6605 section 6 (SHA-384). One test each for
       the downgrade rule of RFC 4509 section 3 and an unsupported digest. One more for a DS that
       names a key without the Zone Key flag. One more for a DS that names a 768-bit key, which is

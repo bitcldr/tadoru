@@ -562,8 +562,10 @@ cache. A client that asks for a DNSKEY set gets its own resolution, judged like 
      `Insecure(Unsigned::Digest)`. That is RFC 4035 section 5.2 and RFC 6840 section 5.2.
    - **A validated DS set with a usable record.** Chase asks for `Z DNSKEY`. Z is Secure where a
      DNSKEY record matches a usable DS record by key tag, algorithm and digest, has the Zone Key
-     flag, and signed the DNSKEY set. Otherwise Z is Bogus, with the first fault in this order:
-     `DsMismatch`, `DnskeyMissing`, `NoZoneKey`, then the fault of the signature.
+     flag, and signed the DNSKEY set. Otherwise Z is Bogus. No DNSKEY set is `DnskeyMissing`. A
+     DS that matched only a key without the Zone Key flag is `NoZoneKey`. Every other miss of the DS
+     match is `DsMismatch`. A matched key whose signature fails gives the fault of the signature.
+     The DS match of `02-signature-validation.md` reports the nearest miss, which decides.
    - **A denial.** `03-denial-of-existence.md` reads the proof with the keys of the parent that
      signed it. Its NS bit decides. With a cut and no DS, Z is `Insecure(Unsigned::Proved)`. With no
      cut, Z is `Inside { apex: P }`. A proof signed by Z itself is the wrong side of the cut, so Z is
