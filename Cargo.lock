@@ -1794,6 +1794,7 @@ dependencies = [
  "dns-proto",
  "metrics",
  "rand",
+ "ring",
  "thiserror",
  "tokio",
  "tracing",
