@@ -676,6 +676,24 @@ A gauge that stays at the cap means that the upstream servers are slow or that c
 than the machine resolves. Look at the per-client limits in `server.toml` first. Each resolution holds up to two sockets.
 If the machine has the file descriptors for more, raise the cap.
 
+## A name keeps its old address while the upstreams are down
+
+A name answers with an address it had before, and the query log marks the answer `stale`. The
+server got no current answer in time, so it answered from what it already knows. That is the
+feature working. The usual cause is that every upstream stopped answering. A client past its rate
+limit and a server at its cap get old answers too. A client gets the old answer after `stale_max_wait_ms` at most, and at once for
+the `stale_reset_ttl` after a failed attempt.
+
+If the old address is wrong, put `stale_ttl = 0` in `server.toml` to stop all old answers. The counter `dns_cache_stale_served_total` counts old answers by reason: `refused` is a limit or
+the cap, and `waited`, `failed` and `held` are an upstream that did not answer.
+
+## Old answers stop after a change of upstreams
+
+Old answers stop at once after a revision that changed the upstreams, a `[[forward]]` or the
+resolution mode. An answer from the old upstreams is not an answer from the new ones, so the
+server stops using what it cached under them. The next queries go to the new upstreams. This is
+expected, and nothing needs to change.
+
 ## A warning that a reply changed the case of the question
 
 The log says `a server's reply changed the case of the question`, and it names the server and

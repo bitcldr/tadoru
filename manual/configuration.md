@@ -206,6 +206,10 @@ it is about one machine.
 | `minimum_ttl`            | `0`        | 0 to 86400 s        | The shortest time to live an answer is stored with                         |
 | `maximum_ttl`            | `86400`    | 60 to 604800 s      | The longest, so a week-long answer cannot pin a name that changed          |
 | `failure_ttl`            | `60`       | 1 to 300 s          | How long a resolution failure is remembered (RFC 9520)                     |
+| `stale_ttl`              | `259200`   | 0 to 604800 s       | How long past its TTL an answer is kept for an outage. `0` turns it off    |
+| `stale_answer_ttl`       | `30`       | 1 to 300 s          | The TTL an answer past its own goes out with                               |
+| `stale_reset_ttl`        | `30`       | 1 to 300 s          | After a failed refresh, how long the old answer goes out at once           |
+| `stale_max_wait_ms`      | `1800`     | 0 to 1800 ms        | How long a query waits for a fresh answer before it gets the old one       |
 | `rebind_protection`      | `true`     | On or off           | Whether an answer from outside that points at a private address is refused |
 | `rebind_allow`           | `[]`       | Up to 64 names      | Names whose private answers you expect, one name per entry                 |
 | `rebind_inside`          | `[]`       | Up to 16 prefixes   | Addresses and prefixes this network calls its own, added to the ranges above |
@@ -230,6 +234,25 @@ Two more entries are refused. `0.0.0.0` and `::` mean every address, and as a de
 they mean this machine, so a query sent there comes back here. A port of zero is nowhere
 at all. An entry that is one of this machine's own listening addresses is refused as the
 change is applied. That is the same check a forward's destination goes through below.
+
+### Answering through an outage
+
+When every upstream stops answering, the server keeps answering the names it already knows.
+This covers an ordinary query. A query with DNSSEC OK, Checking Disabled or RD clear, and an
+answer tailored to one client network, gets no old answer. An
+answer past its time to live stays in the cache for `stale_ttl`, three days by default. A query
+for such a name waits `stale_max_wait_ms` for a fresh answer. If none comes, the query gets the
+old answer, with a time to live of `stale_answer_ttl`. Where the wait ran out first, the fresh
+attempt goes on behind it, and a success updates the cache.
+
+After an attempt fails, the server does not try that name again for `stale_reset_ttl`. Queries in
+that time get the old answer at once. So an outage costs each client the wait once, not on every
+query.
+
+`stale_max_wait_ms = 0` sends the old answer at once and asks for a fresh one behind it. A wait
+longer than `resolution_deadline_ms` is the same as that deadline, because the attempt ends there
+and the old answer goes out. Set `stale_ttl = 0` to turn the feature off. The query log marks each
+old answer with the source `stale`.
 
 ### Public services you can name
 
