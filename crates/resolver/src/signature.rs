@@ -5,9 +5,9 @@
 //! hand-written records. See `docs/07-dnssec-validation/02-signature-validation.md`.
 
 use ariadne_core::RecordSet;
-use dns_proto::{Algorithm, Name, ProtoError, Rrsig, Ttl};
+use dns_proto::{Algorithm, Dnskey, Name, ProtoError, Rrsig, Ttl};
 
-use crate::keys::ZoneKeys;
+use crate::keys::{CandidateKeys, EntryKeys, ZoneKeys};
 use crate::serial_time::{SerialTime, Window};
 
 /// The bounds on the crypto work of one resolution (ADR-048).
@@ -215,89 +215,191 @@ impl ZoneKeys {
         now: SerialTime,
         budget: &mut CryptoBudget,
     ) -> Result<Verified, Unverified> {
-        let keys = &self.0;
-        if let Some(limit) = budget.stopped() {
-            return Err(Unverified::Spent(limit));
-        }
-        if set.class() != keys.class() {
-            return Err(Unverified::NoKey);
-        }
-        let owner_labels = labels_without_wildcard(set.name());
-        let mut payloads: Option<Payloads> = None;
-        let mut data = Vec::new();
-        let mut made = 0;
-        let mut outcome = Unverified::NoSignature;
-        for rrsig in set.signatures() {
-            if rrsig.type_covered() != set.rtype() {
-                continue;
-            }
-            // The label count is at most the owner's, and at least the signer's: the name that was
-            // signed, a wildcard or not, is inside the signer's zone. Without the second test, a zone
-            // can sign a wildcard above itself, such as `*.com` from `example.com`.
-            let labels = usize::from(rrsig.labels());
-            if !set.name().is_subdomain_of(rrsig.signer_name())
-                || labels > owner_labels
-                || labels < rrsig.signer_name().label_count()
-            {
-                outcome = outcome.further(Unverified::Malformed);
-                continue;
-            }
-            let usable = keys.usable(rrsig.key_tag(), rrsig.algorithm());
-            if rrsig.signer_name() != keys.zone() || usable.is_empty() {
-                outcome = outcome.further(Unverified::NoKey);
-                continue;
-            }
-            let expiration = SerialTime::new(rrsig.signature_expiration());
-            let inception = SerialTime::new(rrsig.signature_inception());
-            let left = match now.window(inception, expiration) {
-                Window::Open { left } => left,
-                Window::NotYet => {
-                    outcome = outcome.further(Unverified::NotYetValid);
-                    continue;
-                }
-                Window::Ended => {
-                    outcome = outcome.further(Unverified::Expired);
-                    continue;
-                }
-            };
-
-            // The canonical payloads wait for the first signature that gets this far, so a set
-            // whose signatures all fail the cheap steps costs no canonical form.
-            if payloads.is_none() {
-                match Payloads::of(set) {
-                    Ok(built) => payloads = Some(built),
-                    Err(_) => return Err(Unverified::Malformed),
-                }
-            }
-            let Some(built) = &payloads else {
-                return Err(Unverified::Malformed);
-            };
-            data.clear();
-            signed_data(rrsig, set, built, &mut data);
-
-            for at in usable {
-                let Ok(public) = &keys.key(at).public else {
-                    continue;
-                };
-                // A signature of the wrong length fails before a reservation, so short signatures
-                // cannot spend the set's calls before a good one.
-                if public.signature_len() != rrsig.signature().len() {
-                    outcome = outcome.further(Unverified::Invalid);
-                    continue;
-                }
-                if let Err(limit) = budget.reserve(made) {
-                    return Err(Unverified::Spent(limit));
-                }
-                made += 1;
-                if public.verify(&data, rrsig.signature()) {
-                    return Ok(verified(set, rrsig, expiration, left));
-                }
-                budget.failed();
-                outcome = outcome.further(Unverified::Invalid);
-            }
-        }
-        Err(outcome)
+        check(&self.0, set, now, budget, Mode::Any)
     }
+}
+
+impl EntryKeys {
+    /// Authenticate the DNSKEY set the candidates came from, with a signature by one of the keys a
+    /// DS or an anchor matched (RFC 4035 section 5.3.1, and section 5.2 for the DS link).
+    ///
+    /// The same five steps as [`ZoneKeys::verify`], with only a matched key counting. The set is the
+    /// one the candidates were read from, so a caller cannot check one set and take the keys of
+    /// another. On success the whole set becomes `ZoneKeys`, the other keys included, because the key
+    /// that signed the set vouches for all of it. A DNSKEY set cannot come from a wildcard, so a
+    /// wildcard expansion is `Malformed`.
+    pub fn authenticate(
+        self,
+        now: SerialTime,
+        budget: &mut CryptoBudget,
+    ) -> Result<(ZoneKeys, Verified), Unverified> {
+        let candidates = &self.candidates;
+        let verified = check(
+            candidates,
+            candidates.set(),
+            now,
+            budget,
+            Mode::Among(self.positions()),
+        )?;
+        if verified.expansion != Expansion::None {
+            return Err(Unverified::Malformed);
+        }
+        Ok((ZoneKeys(self.candidates), verified))
+    }
+}
+
+impl CandidateKeys {
+    /// Whether the DNSKEY set these keys came from revokes `anchor`, an anchor at this zone (RFC 5011
+    /// section 2.1).
+    ///
+    /// `Ok(true)` where the set holds a key with the algorithm and the public key of `anchor` and the
+    /// Revoke flag set, and that key's own signature over the set passes. The flag changes the key
+    /// tag, so the key is found by its public key, and its signature is checked under the tag it has
+    /// now. A revoked key verifies nothing else: this is the one use RFC 5011 has for it.
+    ///
+    /// `Err` where a bound ended the check first. That is not a "no": signatures planted before the
+    /// real one can spend the set's calls, so the caller takes no decision from this refresh.
+    pub fn revocation(
+        &self,
+        anchor: &Dnskey<'_>,
+        now: SerialTime,
+        budget: &mut CryptoBudget,
+    ) -> Result<bool, Limit> {
+        let twins = self.revoked_twins(anchor);
+        if twins.is_empty() {
+            return Ok(false);
+        }
+        match check(self, self.set(), now, budget, Mode::Among(&twins)) {
+            Ok(_) => Ok(true),
+            Err(Unverified::Spent(limit)) => Err(limit),
+            Err(_) => Ok(false),
+        }
+    }
+}
+
+/// Which keys of the set a signature can use.
+#[derive(Clone, Copy)]
+enum Mode<'a> {
+    /// Every usable key, for the other sets of a zone.
+    Any,
+    /// The keys at these positions and no others: the keys a DS or an anchor matched, or the revoked
+    /// twins of an anchor. A revoked key counts here, because RFC 5011 checks its own signature.
+    Among(&'a [usize]),
+}
+
+impl Mode<'_> {
+    /// The positions a signature of this tag and algorithm can use. `Any` is a binary search into
+    /// the usable keys. `Among` reads its few positions and no others, so many keys that share the
+    /// tag cost it nothing.
+    fn chosen(self, keys: &CandidateKeys, tag: u16, algorithm: Algorithm) -> Vec<usize> {
+        match self {
+            Self::Any => keys.usable(tag, algorithm).collect(),
+            Self::Among(positions) => positions
+                .iter()
+                .copied()
+                .filter(|at| {
+                    let key = keys.key(*at);
+                    key.tag == tag && key.algorithm == algorithm && key.public.is_ok()
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The five steps, for every signature of `set`, with the keys `mode` allows.
+fn check(
+    keys: &CandidateKeys,
+    set: &RecordSet,
+    now: SerialTime,
+    budget: &mut CryptoBudget,
+    mode: Mode<'_>,
+) -> Result<Verified, Unverified> {
+    if let Some(limit) = budget.stopped() {
+        return Err(Unverified::Spent(limit));
+    }
+    if set.class() != keys.class() {
+        return Err(Unverified::NoKey);
+    }
+    let owner_labels = labels_without_wildcard(set.name());
+    let mut payloads: Option<Payloads> = None;
+    let mut data = Vec::new();
+    let mut made = 0;
+    let mut outcome = Unverified::NoSignature;
+    for rrsig in set.signatures() {
+        if rrsig.type_covered() != set.rtype() {
+            continue;
+        }
+        // The label count is at most the owner's, and at least the signer's: the name that was
+        // signed, a wildcard or not, is inside the signer's zone. Without the second test, a zone
+        // can sign a wildcard above itself, such as `*.com` from `example.com`.
+        let labels = usize::from(rrsig.labels());
+        if !set.name().is_subdomain_of(rrsig.signer_name())
+            || labels > owner_labels
+            || labels < rrsig.signer_name().label_count()
+        {
+            outcome = outcome.further(Unverified::Malformed);
+            continue;
+        }
+        // The signer first: a signature by another zone costs no search at all.
+        if rrsig.signer_name() != keys.zone() {
+            outcome = outcome.further(Unverified::NoKey);
+            continue;
+        }
+        let usable = mode.chosen(keys, rrsig.key_tag(), rrsig.algorithm());
+        if usable.is_empty() {
+            outcome = outcome.further(Unverified::NoKey);
+            continue;
+        }
+        let expiration = SerialTime::new(rrsig.signature_expiration());
+        let inception = SerialTime::new(rrsig.signature_inception());
+        let left = match now.window(inception, expiration) {
+            Window::Open { left } => left,
+            Window::NotYet => {
+                outcome = outcome.further(Unverified::NotYetValid);
+                continue;
+            }
+            Window::Ended => {
+                outcome = outcome.further(Unverified::Expired);
+                continue;
+            }
+        };
+
+        // The canonical payloads wait for the first signature that gets this far, so a set
+        // whose signatures all fail the cheap steps costs no canonical form.
+        if payloads.is_none() {
+            match Payloads::of(set) {
+                Ok(built) => payloads = Some(built),
+                Err(_) => return Err(Unverified::Malformed),
+            }
+        }
+        let Some(built) = &payloads else {
+            return Err(Unverified::Malformed);
+        };
+        data.clear();
+        signed_data(rrsig, set, built, &mut data);
+
+        for at in usable {
+            let Ok(public) = &keys.key(at).public else {
+                continue;
+            };
+            // A signature of the wrong length fails before a reservation, so short signatures
+            // cannot spend the set's calls before a good one.
+            if public.signature_len() != rrsig.signature().len() {
+                outcome = outcome.further(Unverified::Invalid);
+                continue;
+            }
+            if let Err(limit) = budget.reserve(made) {
+                return Err(Unverified::Spent(limit));
+            }
+            made += 1;
+            if public.verify(&data, rrsig.signature()) {
+                return Ok(verified(set, rrsig, expiration, left));
+            }
+            budget.failed();
+            outcome = outcome.further(Unverified::Invalid);
+        }
+    }
+    Err(outcome)
 }
 
 /// The outcome of a signature that verified.
@@ -1093,5 +1195,310 @@ mod tests {
                 .unwrap_err(),
             Unverified::Expired
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod key_set_tests {
+    use super::*;
+    use crate::crypto::testing::Signer;
+    use crate::keys::{DsMatch, Support};
+    use dns_proto::{Class, DnskeyFlags, RData, Record, RecordType};
+
+    const NOW: u32 = 1_000_000;
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap()
+    }
+
+    fn dnskey(flags: u16, key: Vec<u8>) -> Dnskey<'static> {
+        Dnskey::new(DnskeyFlags::new(flags), 3, Algorithm::ED25519, key)
+    }
+
+    fn set_of(owner: &str, rdata: Vec<RData<'static>>) -> RecordSet {
+        let ttl = Ttl::new(3600).unwrap();
+        RecordSet::new(
+            rdata
+                .into_iter()
+                .map(|rdata| Record::new(name(owner), Class::IN, ttl, rdata))
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    /// `set` signed by `signer` under `tag`, at the label count of its owner.
+    fn sign(set: RecordSet, signer: &Signer, tag: u16) -> RecordSet {
+        let labels = u8::try_from(set.name().label_count()).unwrap();
+        let rrsig = |signature| {
+            Rrsig::new(
+                set.rtype(),
+                Algorithm::ED25519,
+                labels,
+                3600,
+                NOW + 500,
+                NOW - 100,
+                tag,
+                name("example.com"),
+                signature,
+            )
+        };
+        let mut data = Vec::new();
+        signed_data(
+            &rrsig(vec![]),
+            &set,
+            &Payloads::of(&set).unwrap(),
+            &mut data,
+        );
+        let record = Record::new(
+            set.name().clone(),
+            Class::IN,
+            set.ttl(),
+            RData::Rrsig(rrsig(signer.sign(&data))),
+        );
+        set.with_signatures(vec![record]).unwrap()
+    }
+
+    /// A zone with a key signing key and a zone signing key, the DNSKEY set signed by the first.
+    struct Zone {
+        ksk: Signer,
+        zsk: Signer,
+        ksk_key: Dnskey<'static>,
+        zsk_key: Dnskey<'static>,
+    }
+
+    fn zone() -> Zone {
+        let (ksk, zsk) = (Signer::new(), Signer::new());
+        let ksk_key = dnskey(257, ksk.public_key());
+        let zsk_key = dnskey(256, zsk.public_key());
+        Zone {
+            ksk,
+            zsk,
+            ksk_key,
+            zsk_key,
+        }
+    }
+
+    impl Zone {
+        fn keys(&self, signer: &Signer, tag: u16) -> RecordSet {
+            let set = set_of(
+                "example.com",
+                vec![
+                    RData::Dnskey(self.ksk_key.clone()),
+                    RData::Dnskey(self.zsk_key.clone()),
+                ],
+            );
+            sign(set, signer, tag)
+        }
+    }
+
+    /// The DNSKEY set signed by the key an anchor names becomes `ZoneKeys`, and those keys, the zone
+    /// signing key included, verify the other sets of the zone.
+    #[test]
+    fn a_set_signed_by_an_entry_key_is_authenticated() {
+        let zone = zone();
+        let keys = zone.keys(&zone.ksk, zone.ksk_key.key_tag());
+        let candidates = CandidateKeys::new(&keys, Support::default()).unwrap();
+        let DsMatch::Matched(entry) = candidates.match_anchor(std::slice::from_ref(&zone.ksk_key))
+        else {
+            panic!("the anchor names the key signing key");
+        };
+        let mut budget = CryptoBudget::default();
+        let (zone_keys, _) = entry
+            .authenticate(SerialTime::new(NOW), &mut budget)
+            .unwrap();
+
+        let www = set_of("www.example.com", vec![RData::A([192, 0, 2, 1].into())]);
+        let www = sign(www, &zone.zsk, zone.zsk_key.key_tag());
+        assert!(
+            zone_keys
+                .verify(&www, SerialTime::new(NOW), &mut budget)
+                .is_ok()
+        );
+    }
+
+    /// A DNSKEY set signed only by a key the anchor did not name is not authenticated, although the
+    /// signature is good.
+    #[test]
+    fn a_set_signed_by_another_key_is_not() {
+        let zone = zone();
+        let keys = zone.keys(&zone.zsk, zone.zsk_key.key_tag());
+        let candidates = CandidateKeys::new(&keys, Support::default()).unwrap();
+        let DsMatch::Matched(entry) = candidates.match_anchor(std::slice::from_ref(&zone.ksk_key))
+        else {
+            panic!("the anchor names the key signing key");
+        };
+        let found = entry.authenticate(SerialTime::new(NOW), &mut CryptoBudget::default());
+        assert_eq!(found.unwrap_err(), Unverified::NoKey);
+    }
+
+    /// The anchor's key, with the Revoke flag set and signing the set itself, revokes the anchor
+    /// (RFC 5011 section 2.1). The flag changes the tag, and the signature names the new one.
+    #[test]
+    fn a_self_signed_revoked_key_revokes_its_anchor() {
+        let signer = Signer::new();
+        let anchor = dnskey(257, signer.public_key());
+        let revoked = dnskey(257 | 0x80, signer.public_key());
+        let other = Signer::new();
+        let set = set_of(
+            "example.com",
+            vec![
+                RData::Dnskey(revoked.clone()),
+                RData::Dnskey(dnskey(257, other.public_key())),
+            ],
+        );
+        let now = SerialTime::new(NOW);
+
+        let by_itself = sign(set.clone(), &signer, revoked.key_tag());
+        let candidates = CandidateKeys::new(&by_itself, Support::default()).unwrap();
+        assert_eq!(
+            candidates.revocation(&anchor, now, &mut CryptoBudget::default()),
+            Ok(true)
+        );
+
+        let by_another = sign(set, &other, dnskey(257, other.public_key()).key_tag());
+        let candidates = CandidateKeys::new(&by_another, Support::default()).unwrap();
+        assert_eq!(
+            candidates.revocation(&anchor, now, &mut CryptoBudget::default()),
+            Ok(false)
+        );
+
+        let stranger = dnskey(257, Signer::new().public_key());
+        assert_eq!(
+            candidates.revocation(&stranger, now, &mut CryptoBudget::default()),
+            Ok(false)
+        );
+    }
+
+    /// Signatures planted before the real revocation spend the set's calls. The answer is then that
+    /// the check was spent, not that the anchor stands, so the tracker takes no decision.
+    #[test]
+    fn a_spent_revocation_is_not_a_no() {
+        let signer = Signer::new();
+        let anchor = dnskey(257, signer.public_key());
+        let revoked = dnskey(257 | 0x80, signer.public_key());
+        let set = set_of("example.com", vec![RData::Dnskey(revoked.clone())]);
+        let real = sign(set.clone(), &signer, revoked.key_tag());
+        let mut signatures: Vec<Record<'static>> = (0u8..8)
+            .map(|n| {
+                let rrsig = Rrsig::new(
+                    RecordType::DNSKEY,
+                    Algorithm::ED25519,
+                    2,
+                    3600,
+                    NOW + 500,
+                    NOW - 100,
+                    revoked.key_tag(),
+                    name("example.com"),
+                    vec![n; 64],
+                );
+                Record::new(
+                    name("example.com"),
+                    Class::IN,
+                    Ttl::new(3600).unwrap(),
+                    RData::Rrsig(rrsig),
+                )
+            })
+            .collect();
+        signatures.extend(real.signatures().iter().map(|rrsig| {
+            Record::new(
+                name("example.com"),
+                Class::IN,
+                Ttl::new(3600).unwrap(),
+                RData::Rrsig(rrsig.clone()),
+            )
+        }));
+        let planted = set.with_signatures(signatures).unwrap();
+        let candidates = CandidateKeys::new(&planted, Support::default()).unwrap();
+        let found =
+            candidates.revocation(&anchor, SerialTime::new(NOW), &mut CryptoBudget::default());
+        assert_eq!(found, Err(Limit::PerSet));
+    }
+
+    /// A key without the Revoke flag revokes nothing, and a revoked key verifies no other set.
+    #[test]
+    fn an_unrevoked_key_revokes_nothing() {
+        let signer = Signer::new();
+        let anchor = dnskey(257, signer.public_key());
+        let set = sign(
+            set_of("example.com", vec![RData::Dnskey(anchor.clone())]),
+            &signer,
+            anchor.key_tag(),
+        );
+        let candidates = CandidateKeys::new(&set, Support::default()).unwrap();
+        assert_eq!(
+            candidates.revocation(&anchor, SerialTime::new(NOW), &mut CryptoBudget::default()),
+            Ok(false)
+        );
+    }
+
+    /// 64 keys that share one tag. The tag is a sum of 16-bit words, so adding `i` to one word of the
+    /// key and taking it from the next leaves the tag as it is.
+    fn colliding_keys() -> Vec<Dnskey<'static>> {
+        (0u16..64)
+            .map(|i| {
+                let mut key = vec![0x40; 32];
+                key[0..2].copy_from_slice(&(0x4040 + i).to_be_bytes());
+                key[2..4].copy_from_slice(&(0x4040 - i).to_be_bytes());
+                dnskey(257, key)
+            })
+            .collect()
+    }
+
+    /// A set that 64 signatures of one tag cover, none of them good.
+    fn trap(tag: u16, seed: u8) -> RecordSet {
+        let set = set_of("www.example.com", vec![RData::A([192, 0, 2, seed].into())]);
+        let signatures = (0u8..64)
+            .map(|n| {
+                let rrsig = Rrsig::new(
+                    RecordType::A,
+                    Algorithm::ED25519,
+                    3,
+                    3600,
+                    NOW + 500,
+                    NOW - 100,
+                    tag,
+                    name("example.com"),
+                    vec![n ^ seed; 64],
+                );
+                Record::new(
+                    name("www.example.com"),
+                    Class::IN,
+                    Ttl::new(3600).unwrap(),
+                    RData::Rrsig(rrsig),
+                )
+            })
+            .collect();
+        set.with_signatures(signatures).unwrap()
+    }
+
+    /// KeyTrap (CVE-2023-50387): 64 keys of one tag and 64 signatures make 4096 pairs. The set ends
+    /// `Spent(PerSet)` after 8 calls, and a resolution of eight such sets makes 16 failed calls.
+    #[test]
+    fn keytrap_costs_sixteen_failed_calls() {
+        let keys = colliding_keys();
+        let tag = keys[0].key_tag();
+        assert!(
+            keys.iter().all(|key| key.key_tag() == tag),
+            "the keys share one tag"
+        );
+        let set = set_of("example.com", keys.into_iter().map(RData::Dnskey).collect());
+        let zone_keys = ZoneKeys::from_secure(&set, Support::default()).unwrap();
+        let now = SerialTime::new(NOW);
+
+        let mut one = CryptoBudget::default();
+        assert_eq!(
+            zone_keys.verify(&trap(tag, 1), now, &mut one).unwrap_err(),
+            Unverified::Spent(Limit::PerSet)
+        );
+        assert_eq!((one.calls, one.failures), (8, 8));
+
+        let mut resolution = CryptoBudget::default();
+        for seed in 1..=8 {
+            let _ = zone_keys.verify(&trap(tag, seed), now, &mut resolution);
+        }
+        assert_eq!(resolution.failures, 16);
+        assert_eq!(resolution.calls, 16);
+        assert_eq!(resolution.stopped(), Some(Limit::Failures));
     }
 }
