@@ -428,9 +428,11 @@ delegation store is apart from it. DNSSEC records never do either, because a que
 OK skips every cache. And this server never sends its own external address, because the only
 address it sends is a client's.
 
-RFC 7871 is `partial` in the index. No refresh query exists yet, so the rule for one has nothing
-to act on. A change to `ecs_send` does not move the cache generation, so an entry stored under
-the old number of bits stays until it expires.
+RFC 7871 stays `partial` in the index, for the deliberate deviation of the section on ignoring an
+option: an untrusted option gets an answer with SCOPE 0 rather than REFUSED. The refresh query landed with `06-advanced-cache/02-prefetch.md`.
+A due hit on a tailored answer refreshes with the client's own request. That request carries the
+longest SOURCE this server caches, unless the client's trusted option asked for fewer bits, as
+section 7.1.1 allows. A change to `ecs_send` moves the cache generation, which landed after this file.
 
 ## Tasks
 
@@ -447,8 +449,9 @@ the old number of bits stays until it expires.
       that sender arrives as an IPv4 address. Review asked for this list by name.
 - [x] No option sent where the client's address does not route, because an authoritative server is
       told to ignore one, and no option carrying this server's own external address.
-- [ ] A refresh query carrying the longest SOURCE this server caches rather than one client's.
-      It needs a refresh of cached answers, and this build makes none yet.
+- [x] A refresh query carrying the longest SOURCE this server caches rather than one client's.
+      Built with `06-advanced-cache/02-prefetch.md`: the refresh sends the client's own request,
+      whose option `outbound_subnet` built, and never one cut to the SCOPE of an earlier answer.
 - [x] An inbound option from an untrusted sender read, dropped, and answered with SCOPE 0 rather
       than REFUSED. The deviation from sections 7.1.1, 7.3.2 and 7.5 is written in the code comment
       as well as here.

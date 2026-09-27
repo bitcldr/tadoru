@@ -2051,7 +2051,8 @@ impl DnsService {
             let bypass = forward.checking_disabled || forward.dnssec_ok;
             return match bypass {
                 false => self
-                    .tailored(&forward, policy, deciding.asker())
+                    .tailored(&forward, policy, deciding.asker(), None)
+                    .map(|(answer, _)| answer)
                     .or_else(|| self.cached(&forward, policy, &forwarder)),
                 true => None,
             }
@@ -2369,7 +2370,16 @@ impl DnsService {
         // A tailored answer for this client's network comes before the plain cache, for a name the
         // store holds one for. The plain cache first answered from the general entry for ever, and
         // broke the longest-prefix rule of RFC 7871 section 7.3.2.
-        if !bypass && let Some(answer) = self.tailored(request, policy, asker) {
+        if !bypass
+            && let Some((answer, claimed)) =
+                self.tailored(request, policy, asker, policy.settings.prefetch)
+        {
+            // A due hit on a tailored answer refreshes with the client's own request, whose option
+            // `outbound_subnet` built. That carries the longest SOURCE this server caches, unless
+            // the client's own trusted option asked for fewer bits (RFC 7871 section 7.1.1).
+            if claimed {
+                self.prefetch(forwarder, request, policy, client);
+            }
             return answer;
         }
         // The plain cache, counted here rather than inside the read, so a stale answer counts once,
@@ -2488,7 +2498,7 @@ impl DnsService {
                 // window exists, which is that a late subscriber hears nothing.
                 // The network-aware store as well, which the leader can have written instead of
                 // the plain cache. Found by review.
-                if !bypass && let Some(answer) = self.tailored(&request, policy, asker) {
+                if !bypass && let Some((answer, _)) = self.tailored(&request, policy, asker, None) {
                     return answer;
                 }
                 // A failure found here reads stale data the way `resolve` does, or a waiter that
@@ -2623,7 +2633,7 @@ impl DnsService {
             }
             Ok(Err(_)) => served("failed"),
             Err(_) => {
-                if let Some(answer) = self.tailored(&request, policy, asker) {
+                if let Some((answer, _)) = self.tailored(&request, policy, asker, None) {
                     return answer;
                 }
                 match self.look(&request, policy, forwarder, None) {
@@ -2775,7 +2785,8 @@ impl DnsService {
         request: &Request<'_>,
         policy: &Policy,
         asker: Option<scoped::Asker>,
-    ) -> Option<Answer<'static>> {
+        prefetch: Option<ariadne_core::Prefetch>,
+    ) -> Option<(Answer<'static>, bool)> {
         let asker = asker?;
         if self.scoped.is_empty() {
             return None;
@@ -2786,15 +2797,19 @@ impl DnsService {
             request.question.qclass,
             policy.cache_generation,
             asker,
+            prefetch,
             Instant::now(),
         )?;
         counter!(cache::telemetry::HITS).increment(1);
-        Some(Answer {
+        let answer = Answer {
             records: found.records,
             source: Source::Cache,
             scope: found.scope,
             ..Answer::code(Rcode::NOERROR)
-        })
+        };
+        // The claim goes back beside the answer, so the caller that passed the rule starts the
+        // refresh.
+        Some((answer, found.claimed))
     }
 
     /// The answer the cache already holds, if it holds one.
@@ -2967,18 +2982,16 @@ impl DnsService {
         // shared, and one client that spent the socket budget would otherwise stop every refresh
         // it touched, for everybody (ADR-038).
         //
-        // A failed prefetch behind an entry still inside its time to live writes nothing: the live
-        // entry stays and answers (`06-advanced-cache/02-prefetch.md`). One that outlasted the
-        // entry takes the stale rule above.
-        let prefetched_live = matches!(trigger, Trigger::Prefetch { .. })
-            && !refreshes(&answer)
-            && self
-                .look(request, &policy, forwarder, None)
-                .is_some_and(|found| found.negative() != Some("failed"));
+        // A failed prefetch writes the stale rule above and nothing else
+        // (`06-advanced-cache/02-prefetch.md`). A plain entry still inside its time to live keeps
+        // answering, and one that went stale during the refresh gets the recheck entry. A tailored
+        // entry has no stale window, and a failure in the plain cache would answer every client for
+        // a failure one network met, so it writes nothing in either store.
+        let prefetching = matches!(trigger, Trigger::Prefetch { .. });
         let lifetime = match (self.stale(request, &policy).is_some(), answer.costly) {
-            _ if prefetched_live => None,
             (true, Some(Cost::Machine)) => None,
             (true, _) => (!refreshes(&answer)).then_some(policy.settings.stale_reset_ttl),
+            (false, _) if prefetching => None,
             (false, _) => answer.failed.then_some(policy.settings.failure_ttl),
         };
         if let Some(lifetime) = lifetime
@@ -15358,6 +15371,15 @@ mod tests {
         /// The same, answering every name with an alias of 300 seconds to `target.example.test`
         /// and that target's address at 0 seconds, where `chain` is set.
         async fn tailoring_zone_with(scope: u8, chain: bool) -> (SocketAddr, Arc<AtomicUsize>) {
+            tailoring_zone_lasting(scope, chain, 300).await
+        }
+
+        /// The same, with the plain answer's lifetime at `lifetime` seconds.
+        async fn tailoring_zone_lasting(
+            scope: u8,
+            chain: bool,
+            lifetime: u32,
+        ) -> (SocketAddr, Arc<AtomicUsize>) {
             let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
             let local = socket.local_addr().unwrap();
             let asked = Arc::new(AtomicUsize::new(0));
@@ -15380,7 +15402,7 @@ mod tests {
                             ));
                             (name("target.example.test"), 0)
                         }
-                        false => (asked_name, 300),
+                        false => (asked_name, lifetime),
                     };
                     reply.answers.push(Record::new(
                         owner,
@@ -15514,8 +15536,19 @@ mod tests {
             trusted: &str,
             chain: bool,
         ) -> (DnsService, Arc<AtomicUsize>) {
+            tailoring_service_lasting(scope, trusted, chain, 300, None).await
+        }
+
+        /// The same, with the zone's answers lasting `lifetime` seconds and prefetch as given.
+        async fn tailoring_service_lasting(
+            scope: u8,
+            trusted: &str,
+            chain: bool,
+            lifetime: u32,
+            prefetch: Option<ariadne_core::Prefetch>,
+        ) -> (DnsService, Arc<AtomicUsize>) {
             let root = referring_root().await;
-            let (zone, asked) = tailoring_zone_with(scope, chain).await;
+            let (zone, asked) = tailoring_zone_lasting(scope, chain, lifetime).await;
             let walk = resolver::Iteration::new(
                 resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
                 Arc::new(resolver::Delegations::default()),
@@ -15537,6 +15570,7 @@ mod tests {
                         true,
                         vec![ariadne_core::IpNet::parse(trusted).expect("a range")],
                     ),
+                    prefetch,
                     ..settings()
                 },
             );
@@ -15597,6 +15631,41 @@ mod tests {
             assert_eq!(again.rcode(), Rcode::NOERROR);
             assert_eq!(asked.load(Ordering::SeqCst), 2, "nothing tailored was read");
             assert_eq!(again.answers.len(), 2, "the whole chain, from the walk");
+        }
+
+        /// A due hit on a tailored answer refreshes it with the client's own request, and the
+        /// refreshed answer then serves that network past the old one's end
+        /// (`06-advanced-cache/02-prefetch.md`, RFC 7871 section 7.1.1).
+        #[tokio::test]
+        async fn a_due_tailored_hit_refreshes_with_the_clients_request() {
+            let rule = ariadne_core::Prefetch::new(50, Ttl::new(1).unwrap());
+            let (service, asked) =
+                tailoring_service_lasting(16, "192.0.2.0/24", false, 2, rule).await;
+            let first = answer_as(&service, &query("www.example.test"), "93.184.216.34").await;
+            assert_eq!(first.rcode(), Rcode::NOERROR);
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            tokio::time::sleep(Duration::from_millis(1_200)).await;
+
+            let near = answer_as(&service, &query("www.example.test"), "93.184.1.1").await;
+            assert_eq!(near.rcode(), Rcode::NOERROR);
+            let until = Instant::now() + Duration::from_secs(1);
+            while asked.load(Ordering::SeqCst) < 2 && Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                2,
+                "the due tailored hit refreshed"
+            );
+
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            let later = answer_as(&service, &query("www.example.test"), "93.184.1.1").await;
+            assert_eq!(later.rcode(), Rcode::NOERROR);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                2,
+                "the refreshed tailored answer served"
+            );
         }
 
         /// An option this server does not trust never reads the network-aware store. It walks,
