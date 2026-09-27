@@ -774,3 +774,61 @@ Two more costs the table carries, and the buffer does not:
 So the hash table is not built. This record is what says the choice was
 measured, and a later feature that needs a faster lookup has the method and the
 numbers to argue with.
+
+## The cache snapshot: writing a full cache
+
+Measured 2026-09-26 at commit `883efc7`, in release mode, on an Apple M5 Pro with 18 cores. The
+snapshot is the one of `06-advanced-cache/03-persistent-cache.md`. The test is `measure_a_full_snapshot` in
+`crates/cache/src/lib.rs`, which is ignored by default:
+`cargo test --release -p cache --lib -- --ignored --nocapture measure`.
+
+| Measure                                   | Result                                  |
+| ----------------------------------------- | --------------------------------------- |
+| Names in a cache of `Cache::DEFAULT_BYTES`| 69,472, each with a set of two addresses |
+| Bytes the cache accounts for              | 60.4 MB, nine tenths of 64 MiB          |
+| The snapshot file                         | 16.5 MB                                 |
+| One whole write, encoding included        | 58.6 ms                                 |
+| Shards                                    | 32                                      |
+| The read lock of one shard, on average    | about 1.8 ms, the whole write over 32   |
+| One shard's walk without copying a value  | 62 µs at the most                       |
+
+The per-shard figure for a real write is the whole write divided by the shards, and not a
+measured maximum. Most of a shard's time under its lock is the copy of each record set, which the
+walk alone leaves out. An insert into a shard waits for that shard's walk alone. So a query that
+writes the cache during a snapshot waits a few milliseconds at the most, once every 15 minutes.
+
+The file is about a quarter of what the cache accounts for. The limit a load reads is four times
+the budget, so this file is under a tenth of it.
+
+## The cache API: what a browse and a flush of everything hold
+
+Measured 2026-09-27 on commit `096a78d` with the change to `Shard::clear` below, in release mode,
+on an Apple M5 Pro with 18 cores. The routes are the ones of `06-advanced-cache/04-cache-api.md`.
+The test is `measure_a_browse_and_a_flush` in `crates/cache/src/lib.rs`, which is ignored by
+default: `cargo test --release -p cache --lib -- --ignored --nocapture measure`. Each of the
+200,000 names sits directly under `example.com`. So a browse of it counts 200,000 labels, which is
+the most work one browse can do. Three runs.
+
+| Measure                                           | Result                     |
+| ------------------------------------------------- | -------------------------- |
+| Names, each with a set of two addresses           | 200,000                    |
+| Shards                                            | 32, about 6,250 names each |
+| A browse of `example.com` in the answer cache     | 118 to 129 ms              |
+| One shard's read lock during that browse          | 4.8 ms at the most         |
+| A flush of everything in the answer cache         | 49 to 52 ms                |
+| One shard's write lock during that flush          | under 1 µs at the most     |
+
+The numbers are the answer cache's alone. The tailored answers and the zone cuts are small stores
+beside it. A route adds its channel and the page of labels, and a flush adds the deletion of the
+snapshot. The read lock is timed around the whole body a browse runs for one shard, and the flush
+is timed through `Cache::flush` itself.
+
+The design estimated about a millisecond per shard, at about 100 nanoseconds a name. A browse
+costs about 750 nanoseconds a name in this worst case. Each name here is a label of its own, so
+each one is copied into the set that counts it. A browse of a name with few labels below it copies
+few names. A lookup reads beside a browse, and an insert into one shard waits a few milliseconds
+at the most. One browse runs at a time.
+
+The first run of the flush held each shard's write lock for up to 6.5 ms. The lock was held while
+each entry was freed. `Shard::clear` now moves the names out under the lock and drops them
+after it lets go. The whole flush takes the same time, and a lookup no longer waits for it.
