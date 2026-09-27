@@ -1492,7 +1492,17 @@ impl Cache {
     pub fn flush(&self, flush: &ariadne_core::cached::Flush) -> usize {
         use ariadne_core::cached::Flush;
         let name = match flush {
-            Flush::All => return self.shards.iter().map(|shard| writing(shard).clear()).sum(),
+            Flush::All => {
+                return self
+                    .shards
+                    .iter()
+                    .map(|shard| {
+                        // The guard ends with this statement, and the names are dropped after it.
+                        let cleared = writing(shard).clear();
+                        cleared.len()
+                    })
+                    .sum();
+            }
             Flush::Name(name) | Flush::Below(name) => name,
         };
         let mut flushed = match flush {
@@ -3778,6 +3788,72 @@ mod tests {
             whole,
             cache.shards.len(),
             longest
+        );
+    }
+
+    /// How long a browse and a flush of everything hold each shard's lock at 200,000 names, for
+    /// `docs/99-reference/benchmarks.md`. Every name sits under `example.com`, so a browse of it
+    /// counts 200,000 labels, which is the most a browse can do. Ignored, because it fills about
+    /// 200 mebibytes: `cargo test --release -p cache --lib -- --ignored --nocapture measure`.
+    #[test]
+    #[ignore]
+    fn measure_a_browse_and_a_flush() {
+        const NAMES: usize = 200_000;
+        let cache = Cache::new(TtlLimits::default(), StaleLimits::OFF, 512 * 1024 * 1024);
+        let now = Instant::now();
+        let fill = |cache: &Cache| {
+            for n in 0..NAMES {
+                miss_then_insert(cache, addresses(&host(n), 300, 2), now);
+            }
+        };
+        fill(&cache);
+        let parent = name(b"\x07example\x03com\x00");
+        let window = cache.stale_limits().span();
+        // The whole body `Cache::survey` runs under one shard's read lock.
+        let mut below = ariadne_core::cached::BelowNames::new();
+        let longest_browse = cache
+            .shards
+            .iter()
+            .map(|shard| {
+                let held = Instant::now();
+                let lock = reading(shard);
+                lock.count_below(&parent, Generation::INITIAL, now, window, &mut below);
+                let _ = lock.generations(Generation::INITIAL);
+                let _ = lock.accounted_bytes();
+                drop(lock);
+                held.elapsed()
+            })
+            .max()
+            .unwrap_or_default();
+        let started = Instant::now();
+        let mut below = ariadne_core::cached::BelowNames::new();
+        cache.survey(&parent, Generation::INITIAL, now, Some(&mut below));
+        let whole_browse = started.elapsed();
+        let names = cache.len();
+        // The same clear `Cache::flush` calls, with the lock timed apart from the freeing.
+        let longest_flush = cache
+            .shards
+            .iter()
+            .map(|shard| {
+                let held = Instant::now();
+                let mut lock = writing(shard);
+                let cleared = lock.clear();
+                let hold = held.elapsed();
+                drop(lock);
+                drop(cleared);
+                hold
+            })
+            .max()
+            .unwrap_or_default();
+        // And the whole flush through `Cache::flush` itself, on the cache filled again.
+        fill(&cache);
+        let started = Instant::now();
+        let flushed = cache.flush(&ariadne_core::cached::Flush::All);
+        let whole_flush = started.elapsed();
+        assert_eq!(flushed, names, "the refill held what the first fill did");
+        println!(
+            "MEASURE names={names} shards={} browse={whole_browse:?} longest_browse_hold={longest_browse:?} flush={whole_flush:?} longest_flush_hold={longest_flush:?}",
+            cache.shards.len(),
         );
     }
 
