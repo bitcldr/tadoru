@@ -8,6 +8,7 @@
 //!
 //! Implementation follows docs/01-wire-format-and-transports/ in file order.
 
+mod canonical;
 mod class;
 mod compress;
 mod dnssec;
