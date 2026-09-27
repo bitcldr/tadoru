@@ -23,6 +23,9 @@ path = ".."
 [dependencies.dns-proto]
 path = "../../dns-proto"
 
+[dependencies.ariadne-core]
+path = "../../core"
+
 [[bin]]
 name = "snapshot_decode"
 path = "fuzz_targets/snapshot_decode.rs"

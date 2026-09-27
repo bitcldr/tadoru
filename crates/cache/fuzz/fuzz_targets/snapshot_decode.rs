@@ -12,6 +12,8 @@
 //! - No block it accepted breaks a rule of the cache's entry for a name: one value per type, a
 //!   denial of the name alone, a positive alias alone, and every record about the block's name.
 //!   The format has no kind for a failure, so none reaches the cache's list of failures.
+//! - A snapshot it accepted restores into a small cache without a panic, and nothing the restore
+//!   files reads back as a failure.
 //!
 //! Half the inputs are sealed with a correct checksum before they are decoded. Without that, almost
 //! nothing gets past the first check. Sealing is what a file this server wrote with a bug in it
@@ -21,8 +23,10 @@
 
 #![no_main]
 
+use ariadne_core::{CacheKey, Generation, Value};
 use cache::snapshot::{self, Held};
-use dns_proto::RecordType;
+use cache::{Cache, StaleLimits, TtlLimits};
+use dns_proto::{RecordType, Ttl};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -54,6 +58,21 @@ fuzz_target!(|data: &[u8]| {
             assert!(!alone || block.values.len() == 1, "a value that stands alone did not");
         }
     }
+    // A restore under the widest window files what the clock allows, and nothing it files is a
+    // failure, because the format has no kind for one.
+    let window = StaleLimits::new(Ttl::new(604_800).unwrap(), Ttl::new(30).unwrap()).unwrap();
+    let cache = Cache::new(TtlLimits::default(), window, 1 << 20);
+    if cache.restore(&read, Generation::INITIAL, || true).is_ok() {
+        for block in &read.blocks {
+            let key = CacheKey::new(block.name.clone(), block.class, Generation::INITIAL);
+            for rtype in [RecordType::A, RecordType::AAAA, RecordType::CNAME, RecordType::MX] {
+                if let Some(hit) = cache.get_or_stale(&key, rtype, std::time::Instant::now()) {
+                    assert!(!matches!(hit.value, Value::Failed), "a restore filed a failure");
+                }
+            }
+        }
+    }
+
     let again = snapshot::encode(&read);
     assert_eq!(again, bytes, "a file that decoded does not encode back to itself");
     let twice = snapshot::decode(&again).expect("what this build wrote reads again");

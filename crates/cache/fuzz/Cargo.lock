@@ -99,6 +99,7 @@ dependencies = [
 name = "cache-fuzz"
 version = "0.0.0"
 dependencies = [
+ "ariadne-core",
  "blake3",
  "cache",
  "dns-proto",
