@@ -11,8 +11,10 @@ you asked for.
 ## What a row holds
 
 When the query arrived, which client asked, what was asked for, what was answered, how
-long this server took, and where the answer came from. The source is `cache`, `forwarded`,
-`recursed`, `local` or `blocked`. `recursed` is an answer the server walked to from the root.
+long this server took, and where the answer came from. The source is `cache`, `stale`,
+`forwarded`, `recursed`, `local` or `blocked`. `recursed` is an answer the server walked to from
+the root. `stale` is an answer from the cache past its time to live, because no current answer
+came in time. Its rows show which names an outage touched.
 
 Which client asked is two columns: the address, and the name `clients.toml` gives the client.
 An entry matches by address, by subnet, or by the address the query arrived on. So the two
