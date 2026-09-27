@@ -553,6 +553,10 @@ impl core::hash::Hash for Name<'_> {
 /// Presentation format (RFC 1035 section 5.1): labels joined by dots, with
 /// dots, backslashes, and non-printable bytes escaped. Always ends in a dot
 /// because names are absolute.
+///
+/// The bytes a master file reads as something else are escaped too: a quote, a
+/// parenthesis, a semicolon, and `@` and `$`. So a name written here reads back
+/// as the same name from a zone file.
 impl fmt::Display for Name<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.is_root() {
@@ -563,6 +567,10 @@ impl fmt::Display for Name<'_> {
                 match byte {
                     b'.' => f.write_str("\\.")?,
                     b'\\' => f.write_str("\\\\")?,
+                    b'"' | b'(' | b')' | b';' | b'@' | b'$' => {
+                        f.write_char('\\')?;
+                        f.write_char(char::from(byte))?;
+                    }
                     0x21..=0x7E => f.write_char(byte as char)?,
                     other => write!(f, "\\{other:03}")?,
                 }
@@ -1128,5 +1136,16 @@ mod tests {
         assert_eq!(grandparent.to_string(), "com.");
         assert!(grandparent.parent().unwrap().is_root());
         assert!(Name::root().parent().is_none(), "nothing is above the root");
+    }
+
+    /// The bytes a master file reads as something else are escaped, and the text reads back as
+    /// the same name.
+    #[test]
+    fn a_name_writes_what_a_master_file_reads_back() {
+        let written = r#"a\;b\(c\)\"d\@\$\001\.e.example."#;
+        let name = Name::from_text(written).unwrap();
+        let first: Vec<u8> = name.labels().next().unwrap().to_vec();
+        assert_eq!(first, b"a;b(c)\"d@$\x01.e");
+        assert_eq!(name.to_string(), written);
     }
 }

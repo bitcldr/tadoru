@@ -22,6 +22,22 @@ pub struct Record<'a> {
     pub rdata: RData<'a>,
 }
 
+/// One line of a master file (RFC 1035 section 5.1): the owner, the TTL, the class, the type and
+/// the payload, each apart by a space.
+impl core::fmt::Display for Record<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "{} {} {} {} {}",
+            self.name,
+            self.ttl,
+            self.class,
+            self.rdata.record_type(),
+            self.rdata
+        )
+    }
+}
+
 impl<'a> Record<'a> {
     /// Bytes between the name and the payload: TYPE, CLASS, TTL, RDLENGTH.
     const FIXED_LEN: usize = 10;
@@ -506,5 +522,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A record writes one master file line, with the TTL it carries.
+    #[test]
+    fn a_record_writes_one_master_file_line() {
+        let record = Record {
+            name: Name::from_text("example.com").unwrap(),
+            class: Class::IN,
+            ttl: Ttl::new(212).unwrap(),
+            rdata: RData::A(std::net::Ipv4Addr::new(192, 0, 2, 1)),
+        };
+        assert_eq!(record.to_string(), "example.com. 212 IN A 192.0.2.1");
     }
 }

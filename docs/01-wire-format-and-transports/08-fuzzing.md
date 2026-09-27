@@ -47,7 +47,7 @@ poisons whatever caches the value downstream.
 
 | Target          | What it does                                                                                                                                                    | Status         |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `name_parse`    | `Name::parse` at **every offset** into the input; asserts the end offset stays in the buffer and that writing then reparsing gives an equal name                | done           |
+| `name_parse`    | `Name::parse` at **every offset** into the input; asserts the end offset stays in the buffer and that writing then reparsing gives an equal name. Its text form reads back as the same name | done           |
 | `rdata_parse`   | `RData::parse` with the record type and declared range taken from the first four input bytes, so type-and-range interactions get fuzzed, not just payload bytes | done           |
 | `header_parse`  | `Header::parse`, then asserts the written bytes equal the input with only the reserved Z bit cleared - a mistyped flags mask shows up here                      | done           |
 | `record_parse`  | `Question::parse` and `Record::parse` at every offset, each with a write and reparse                                                                            | done           |

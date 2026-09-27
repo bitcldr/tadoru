@@ -13,6 +13,7 @@
 //! Parsing needs the whole message buffer, not the record's own bytes.
 //! See `docs/01-wire-format-and-transports/03-core-record-types.md`.
 
+use core::fmt;
 use core::ops::Range;
 use std::borrow::Cow;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -312,6 +313,70 @@ impl<'a> Iterator for TxtStrings<'a> {
         self.pos = start + len;
         Some(string)
     }
+}
+
+/// The master file form of RFC 1035 section 5.1, the text a zone file holds after the type. A type
+/// this crate does not parse is written in the generic form of RFC 3597 section 5, `\# length
+/// hex`, so every payload has a text form and reads back to the same bytes.
+impl fmt::Display for RData<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::A(address) => write!(f, "{address}"),
+            Self::Aaaa(address) => write!(f, "{address}"),
+            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) => write!(f, "{name}"),
+            Self::MailName(mail) => write!(f, "{}", mail.name()),
+            Self::Soa(soa) => write!(
+                f,
+                "{} {} {} {} {} {} {}",
+                soa.mname, soa.rname, soa.serial, soa.refresh, soa.retry, soa.expire, soa.minimum
+            ),
+            Self::Mx {
+                preference,
+                exchange,
+            } => write!(f, "{preference} {exchange}"),
+            Self::Minfo { rmailbx, emailbx } => write!(f, "{rmailbx} {emailbx}"),
+            Self::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => write!(f, "{priority} {weight} {port} {target}"),
+            Self::Txt(txt) => {
+                for (at, string) in txt.strings().enumerate() {
+                    if at > 0 {
+                        f.write_str(" ")?;
+                    }
+                    write_quoted(f, string)?;
+                }
+                Ok(())
+            }
+            Self::Unknown(unknown) => {
+                write!(f, "\\# {}", unknown.data().len())?;
+                if !unknown.data().is_empty() {
+                    f.write_str(" ")?;
+                    for byte in unknown.data() {
+                        write!(f, "{byte:02X}")?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// One character string in quotes: a quote and a backslash escaped, and each byte outside printable
+/// ASCII as `\DDD` (RFC 1035 section 5.1). A space stays, because the quotes hold it.
+fn write_quoted(f: &mut fmt::Formatter<'_>, string: &[u8]) -> fmt::Result {
+    f.write_str("\"")?;
+    for &byte in string {
+        match byte {
+            b'"' => f.write_str("\\\"")?,
+            b'\\' => f.write_str("\\\\")?,
+            0x20..=0x7E => fmt::Write::write_char(f, char::from(byte))?,
+            other => write!(f, "\\{other:03}")?,
+        }
+    }
+    f.write_str("\"")
 }
 
 impl<'a> RData<'a> {
@@ -1560,6 +1625,87 @@ mod tests {
                     let _ = RData::parse(payload, rtype, 0..len);
                 }
             }
+        }
+    }
+
+    /// Each typed payload writes its master file form, and a type this crate does not parse
+    /// writes the generic form of RFC 3597 section 5.
+    #[test]
+    fn each_payload_writes_its_master_file_form() {
+        let name = |text: &str| Name::from_text(text).unwrap();
+        let second: &[u8] = b"a \"b\" \\c\x01";
+        let mut txt = vec![5];
+        txt.extend_from_slice(b"hello");
+        txt.push(u8::try_from(second.len()).unwrap());
+        txt.extend_from_slice(second);
+        let cases: Vec<(RData<'static>, &str)> = vec![
+            (RData::A(Ipv4Addr::new(192, 0, 2, 1)), "192.0.2.1"),
+            (RData::Aaaa("2001:db8::1".parse().unwrap()), "2001:db8::1"),
+            (RData::Ns(name("ns.example.com")), "ns.example.com."),
+            (RData::Cname(name("a.example")), "a.example."),
+            (RData::Ptr(name("host.example")), "host.example."),
+            (
+                RData::Soa(Soa {
+                    mname: name("ns.example"),
+                    rname: name("admin.example"),
+                    serial: 7,
+                    refresh: 3600,
+                    retry: 900,
+                    expire: 604_800,
+                    minimum: 300,
+                }),
+                "ns.example. admin.example. 7 3600 900 604800 300",
+            ),
+            (
+                RData::Mx {
+                    preference: 10,
+                    exchange: name("mail.example"),
+                },
+                "10 mail.example.",
+            ),
+            (
+                RData::Srv {
+                    priority: 0,
+                    weight: 5,
+                    port: 443,
+                    target: name("svc.example"),
+                },
+                "0 5 443 svc.example.",
+            ),
+            (
+                RData::Minfo {
+                    rmailbx: name("r.example"),
+                    emailbx: name("e.example"),
+                },
+                "r.example. e.example.",
+            ),
+            (
+                RData::MailName(MailName::new(RecordType::MB, name("mb.example")).unwrap()),
+                "mb.example.",
+            ),
+            (
+                RData::Txt(TxtData::new(&txt).unwrap().into_owned()),
+                r#""hello" "a \"b\" \\c\001""#,
+            ),
+            (
+                RData::Unknown(
+                    UnknownRdata::new(RecordType::new(65280), &[0x0a, 0, 0, 1])
+                        .unwrap()
+                        .into_owned(),
+                ),
+                r"\# 4 0A000001",
+            ),
+            (
+                RData::Unknown(
+                    UnknownRdata::new(RecordType::new(65280), &[])
+                        .unwrap()
+                        .into_owned(),
+                ),
+                r"\# 0",
+            ),
+        ];
+        for (rdata, text) in cases {
+            assert_eq!(rdata.to_string(), text, "{rdata:?}");
         }
     }
 }

@@ -1536,4 +1536,60 @@ mod tests {
             );
         }
     }
+
+    /// Each record of a type this build holds, written as text by `dns-proto`, reads back as the
+    /// same record. The two halves of RFC 1035 section 5.1 then hold each other to one form. The
+    /// names carry each byte a master file reads as something else, and every type in `HELD` has
+    /// a case, so a type added there without one fails here.
+    #[test]
+    fn a_written_record_reads_back_as_the_same_record() {
+        let name = |text: &str| Name::from_text(text).unwrap();
+        let odd = name(r#"a\;b\(c\)\"d\@\$\001\ e.home.arpa"#);
+        let second: &[u8] = b"a \"b\" \\c\x01;(\x7f\xff";
+        let mut txt = vec![5];
+        txt.extend_from_slice(b"hello");
+        txt.push(u8::try_from(second.len()).unwrap());
+        txt.extend_from_slice(second);
+        // An empty string between the two, which is still a string.
+        txt.push(0);
+        let written = [
+            RData::A("192.0.2.1".parse().unwrap()),
+            RData::Aaaa("2001:db8::1".parse().unwrap()),
+            RData::Ns(odd.clone()),
+            RData::Cname(name("Target.EXAMPLE")),
+            RData::Ptr(Name::root()),
+            RData::Soa(Soa {
+                mname: name(r"\@.Home.arpa"),
+                rname: odd.clone(),
+                serial: 7,
+                refresh: 3600,
+                retry: 900,
+                expire: 604_800,
+                minimum: 300,
+            }),
+            RData::Txt(TxtData::new(&txt).unwrap().into_owned()),
+        ];
+        let mut types: Vec<RecordType> = written.iter().map(RData::record_type).collect();
+        let mut held = HELD.to_vec();
+        types.sort_by_key(|rtype| rtype.value());
+        held.sort_by_key(|rtype| rtype.value());
+        assert_eq!(types, held, "a held type without a case");
+        for rdata in written {
+            let record = Record {
+                name: odd.clone(),
+                class: Class::IN,
+                ttl: Ttl::new(300).unwrap(),
+                rdata,
+            };
+            let line = record.to_string();
+            let read = one(&line);
+            // The wire bytes, because `==` on a record reads names without case.
+            let (mut wrote, mut again) = (Vec::new(), Vec::new());
+            record.rdata.write(&mut wrote);
+            read.rdata.write(&mut again);
+            assert_eq!(again, wrote, "{line}");
+            assert_eq!(read, record, "{line}");
+            assert!(read.name.eq_exact(&record.name), "{line}");
+        }
+    }
 }

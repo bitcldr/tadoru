@@ -8,7 +8,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | RFC                                                                                                | Title                                                  | Phase      | Status  |
 | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ---------- | ------- |
 | [1034](https://datatracker.ietf.org/doc/html/rfc1034)                                              | Domain names - concepts and facilities                 | 01, 04, 05, 09 | partial |
-| [1035](https://datatracker.ietf.org/doc/html/rfc1035)                                              | Domain names - implementation and specification        | 01, 04, 05 | partial |
+| [1035](https://datatracker.ietf.org/doc/html/rfc1035)                                              | Domain names - implementation and specification        | 01, 04, 05, 06 | partial |
 | [1123](https://datatracker.ietf.org/doc/html/rfc1123)                                              | Requirements for Internet Hosts - Application          | 02         | planned |
 | [1183](https://datatracker.ietf.org/doc/html/rfc1183)                                              | New DNS RR Definitions                                 | 09         | planned |
 | [1886](https://datatracker.ietf.org/doc/html/rfc1886)                                              | DNS Extensions to support IPv6 (historic, see 3596)    | 01         | planned |
@@ -24,7 +24,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [3123](https://datatracker.ietf.org/doc/html/rfc3123)                                              | APL record                                             | 09         | planned |
 | [3225](https://datatracker.ietf.org/doc/html/rfc3225)                                              | Indicating Resolver Support of DNSSEC (DO bit)         | 05, 07     | planned |
 | [3596](https://datatracker.ietf.org/doc/html/rfc3596)                                              | DNS Extensions to Support IPv6 (AAAA)                  | 01         | partial |
-| [3597](https://datatracker.ietf.org/doc/html/rfc3597)                                              | Handling of Unknown RR Types                           | 01, 04     | partial |
+| [3597](https://datatracker.ietf.org/doc/html/rfc3597)                                              | Handling of Unknown RR Types                           | 01, 04, 06 | partial |
 | [4033](https://datatracker.ietf.org/doc/html/rfc4033)                                              | DNSSEC Introduction and Requirements                   | 07         | planned |
 | [4034](https://datatracker.ietf.org/doc/html/rfc4034)                                              | Resource Records for DNSSEC                            | 07         | planned |
 | [4035](https://datatracker.ietf.org/doc/html/rfc4035)                                              | Protocol Modifications for DNSSEC                      | 05, 07     | planned |
