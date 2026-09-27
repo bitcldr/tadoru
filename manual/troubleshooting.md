@@ -699,15 +699,13 @@ again. Flush the name. A flush also removes the zone cut above the name, so the 
 the new name servers:
 
 ```bash
-curl -s -X POST --unix-socket ./data/run/api.sock \
-  -H 'content-type: application/json' -d '{"name": "example.com", "below": true}' \
-  http://localhost/api/cache/flush
+ariadne cache flush example.com --below
 ```
 
-On the machine itself, as the user the server runs as, the command needs no token. `below`
+On the machine itself, as the user the server runs as, the command needs no token. `--below`
 flushes every name under `example.com` too. Leave it out to flush the one name. A flush does not
 follow an alias: where `www.example.com` is a CNAME to a name at a content network, flush that
-target as well. `GET /api/cache?name=www.example.com` shows the alias and its target.
+target as well. `ariadne cache show www.example.com` shows the alias and its target.
 
 ## SERVFAIL that stays after the upstream is back
 

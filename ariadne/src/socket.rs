@@ -160,7 +160,8 @@ impl Running {
                 _ => format!(
                     "{}: no answer in {} seconds. The change may or may not have been \
                      applied, and a read of what this command changes says which: `ariadne config \
-                     show` for a setting, `ariadne blocklist status` for a list",
+                     show` for a setting, `ariadne blocklist status` for a list. A cache flush is \
+                     safe to run again",
                     self.path.display(),
                     DEADLINE.as_secs()
                 ),

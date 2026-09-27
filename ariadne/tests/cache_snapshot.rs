@@ -282,3 +282,92 @@ fn flush_all(socket: &Path) -> String {
     stream.read_to_string(&mut answer).expect("an answer");
     answer
 }
+
+/// Run one `ariadne` command against these roots, and say whether it succeeded and what it said.
+fn command(dir: &Path, runtime: &Path, arguments: &[&str]) -> (bool, String) {
+    let output = Command::new(BINARY)
+        .args(arguments)
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(runtime)
+        .output()
+        .expect("the command runs");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), said)
+}
+
+/// `ariadne cache show` and `ariadne cache flush` against a running server, as the user it runs
+/// as, and what each does with the server stopped: `show` is refused, and `flush --all` deletes the
+/// snapshot on disk.
+#[test]
+fn the_cache_commands_reach_a_running_server_and_the_disk() {
+    let dir = std::env::temp_dir().join(format!("ariadne-cache-commands-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = dir.join("config");
+    let runtime = dir.join("run");
+    std::fs::create_dir_all(&config).expect("the config root can be made");
+    std::fs::create_dir_all(&runtime).expect("the runtime root can be made");
+    let listen = format!("127.0.0.1:{}", port());
+    std::fs::write(
+        config.join("node.toml"),
+        format!("listen = [\"{listen}\"]\nmetrics_listen = \"\"\n"),
+    )
+    .expect("node.toml can be written");
+    let upstream = upstream();
+    std::fs::write(
+        config.join("server.toml"),
+        format!("forwarders = [\"{}\"]\n", upstream.address),
+    )
+    .expect("server.toml can be written");
+
+    let (server, _) = start(&dir, &runtime);
+    assert!(ask(&listen, 1));
+    let (ok, said) = command(&dir, &runtime, &["cache", "show", "warm.example.com"]);
+    assert!(ok, "{said}");
+    assert!(said.contains("warm.example.com. "), "{said}");
+    assert!(said.contains("IN A 93.184.216.34"), "{said}");
+    let (ok, said) = command(&dir, &runtime, &["cache", "show", "example.com"]);
+    assert!(
+        ok && said.contains("warm"),
+        "the label below is listed: {said}"
+    );
+    let (ok, said) = command(
+        &dir,
+        &runtime,
+        &["cache", "show", "warm.example.com", "--json"],
+    );
+    assert!(ok, "{said}");
+    let answered: serde_json::Value = serde_json::from_str(said.trim()).expect("JSON");
+    assert_eq!(answered["entries"][0]["kind"], "records");
+
+    let (ok, said) = command(&dir, &runtime, &["cache", "flush", "warm.example.com"]);
+    assert!(ok, "{said}");
+    assert!(said.contains("flushed 1 names"), "{said}");
+    assert!(ask(&listen, 2));
+    assert_eq!(
+        upstream.asked.load(Ordering::SeqCst),
+        2,
+        "the flushed name was asked again"
+    );
+    stop(server);
+
+    let file = dir.join("state").join("cache").join("snapshot.bin");
+    assert!(file.exists(), "the stop wrote the snapshot");
+    let (ok, said) = command(&dir, &runtime, &["cache", "show"]);
+    assert!(!ok, "a show with no server is refused: {said}");
+    let (ok, said) = command(&dir, &runtime, &["cache", "flush", "warm.example.com"]);
+    assert!(!ok, "a flush of a name with no server is refused: {said}");
+    assert!(file.exists());
+    let (ok, said) = command(&dir, &runtime, &["cache", "flush", "--all"]);
+    assert!(ok, "{said}");
+    assert!(
+        !file.exists(),
+        "flush --all with no server deletes the snapshot"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
