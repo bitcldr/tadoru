@@ -324,6 +324,81 @@ impl Shard {
             .get_or_stale(rtype, now, window, tick)
     }
 
+    /// The budget of this shard, which the size limit of a snapshot reads.
+    pub(crate) fn budget(&self) -> usize {
+        self.budget
+    }
+
+    /// Append one snapshot block per name of `generation` with a value `kept` keeps, under this
+    /// shard's read lock (`06-advanced-cache/03-persistent-cache.md`). `tick` is the moment of the
+    /// write, which the idle time of each name is measured from.
+    pub(crate) fn blocks(
+        &self,
+        generation: ariadne_core::Generation,
+        out: &mut Vec<crate::snapshot::Block>,
+        mut kept: impl FnMut(Option<RecordType>, &Cached) -> Option<crate::snapshot::Saved>,
+        tick: u64,
+    ) {
+        for (key, held) in &self.names {
+            if key.generation != generation {
+                continue;
+            }
+            let values = held.entry.saved(&mut kept);
+            if values.is_empty() {
+                continue;
+            }
+            let idle = tick.saturating_sub(held.entry.last_used()) / 1_000;
+            out.push(crate::snapshot::Block {
+                name: key.name.clone(),
+                class: key.class,
+                wanted: self.asked.estimate(held.hash),
+                idle: u32::try_from(idle).unwrap_or(u32::MAX),
+                values,
+            });
+        }
+    }
+
+    /// Whether the name holds data: an entry of a type or a denial.
+    pub(crate) fn holds_data(&self, key: &CacheKey) -> bool {
+        self.names
+            .get(key)
+            .is_some_and(|held| held.entry.holds_data())
+    }
+
+    /// File the restored values of one name, through the path every write takes: the size limit,
+    /// admission for a newcomer, and eviction to the budget. A name here with failures alone keeps
+    /// them, because they are newer than the file.
+    pub(crate) fn restore(
+        &mut self,
+        key: CacheKey,
+        hash: u64,
+        values: Vec<(Option<RecordType>, ariadne_core::Value, Ttl, Instant)>,
+        at: Moment,
+        used: u64,
+    ) -> bool {
+        let cost = values
+            .iter()
+            .map(|(_, value, _, _)| value.heap_size())
+            .sum::<usize>()
+            + key.heap_size();
+        // Tested before anything changes. The ordinary write measures after it, and a name over
+        // its limit is then forgotten whole, which here would take the newer failures with it.
+        // Found by review.
+        let held = self
+            .names
+            .get(&key)
+            .map_or(0, |held| held.entry.heap_size());
+        if held + cost > self.largest_entry() {
+            counter!(telemetry::REFUSED, "reason" => "too_large").increment(1);
+            return false;
+        }
+        self.store(key, hash, cost, at, |entry| {
+            for (slot, value, ttl, expires_at) in values {
+                entry.restore(slot, value, ttl, expires_at, used);
+            }
+        })
+    }
+
     /// The entry under `rtype` at a name, live or not, for the prefetch claim.
     pub(crate) fn entry_of(&self, key: &CacheKey, rtype: RecordType) -> Option<&Cached> {
         self.names.get(key)?.entry.typed(rtype)
