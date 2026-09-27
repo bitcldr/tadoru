@@ -119,6 +119,17 @@ enum Command {
         #[command(subcommand)]
         what: cli::BlockingCommand,
     },
+    /// Show what the cache holds at a name, or flush it, on a server that is running.
+    ///
+    /// The cache is in the memory of a running server, so both need one. The one exception is
+    /// `flush --all` with the server stopped, which deletes the snapshot on disk, so the next
+    /// start begins with an empty cache.
+    // The design is `06-advanced-cache/04-cache-api.md`. It is not in the doc comment above,
+    // because that comment is what `--help` prints.
+    Cache {
+        #[command(subcommand)]
+        what: cli::CacheCommand,
+    },
     /// Say what a pattern matches, before you write it or after it is running.
     ///
     /// With a pattern first, it tests that pattern against the names after it, and the
@@ -277,6 +288,20 @@ fn main() -> std::process::ExitCode {
         return cli::blocking(what, &roots);
     }
 
+    // The cache, which a running server holds in memory. `flush --all` with none running deletes
+    // the snapshot on disk under the state root's lock (`06-advanced-cache/04-cache-api.md`).
+    if let Some(Command::Cache { what }) = args.command.clone() {
+        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
+            Ok(bootstrap) => bootstrap,
+            Err(error) => {
+                eprintln!("ariadne cache: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let roots = Roots::resolve(&args.roots(), &bootstrap);
+        return cli::cache(what, &roots);
+    }
+
     // What a pattern matches. The first form reads no root at all, and the second reads
     // the active generation the way `config show` does, so neither takes the lock
     // (`07-regex-rules.md`).
@@ -367,6 +392,7 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
         | Command::Accounts { .. }
         | Command::Blocklist { .. }
         | Command::Blocking { .. }
+        | Command::Cache { .. }
         | Command::RegexTest { .. }
         | Command::Health { .. } => None,
         Command::Backup {
@@ -2128,5 +2154,28 @@ mod tests {
             needs_new_store(&walking, budget + 1, &hints, true),
             "another budget"
         );
+    }
+
+    /// `cache flush` takes a name or `--all`, not both and not neither, and `--below` goes with a
+    /// name.
+    #[test]
+    fn a_flush_takes_a_name_or_all() {
+        use clap::Parser as _;
+        let parses = |words: &[&str]| {
+            Args::try_parse_from(std::iter::once("ariadne").chain(words.iter().copied())).is_ok()
+        };
+        assert!(parses(&["cache", "flush", "example.com"]));
+        assert!(parses(&["cache", "flush", "example.com", "--below"]));
+        assert!(parses(&["cache", "flush", "--all"]));
+        assert!(!parses(&["cache", "flush"]), "neither");
+        assert!(!parses(&["cache", "flush", "example.com", "--all"]), "both");
+        assert!(
+            !parses(&["cache", "flush", "--all", "--below"]),
+            "below with no name"
+        );
+        assert!(parses(&["cache", "show"]));
+        assert!(parses(&[
+            "cache", "show", "com", "--limit", "10", "--after", "a", "--json"
+        ]));
     }
 }
