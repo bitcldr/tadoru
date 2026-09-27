@@ -6,7 +6,8 @@
 //! - the returned end offset never runs past the buffer, since the rest of the
 //!   message is parsed from there;
 //! - a parsed name survives being written and read back, which catches silent
-//!   misparses that a crash-only target would miss.
+//!   misparses that a crash-only target would miss;
+//! - its text form reads back as the same name.
 
 #![no_main]
 
@@ -60,5 +61,12 @@ fuzz_target!(|data: &[u8]| {
             "a written name must consume exactly what was written"
         );
         assert_eq!(name.wire_len(), written.len());
+
+        // The text form reads back as the same name, byte for byte and case for case. A zone
+        // file and the cache browse both depend on it, and a byte the text form forgot to
+        // escape reads back as something else.
+        let text = name.to_string();
+        let read = Name::from_text(&text).expect("a name we wrote as text must read back");
+        assert!(read.eq_exact(&name), "the text {text} read back as another name");
     }
 });

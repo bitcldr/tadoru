@@ -441,6 +441,15 @@ is pure and does no IO, so it belongs in `dns-proto`. `zone` reads that form alr
 `zone` reads each written record back and compares it with the original, so the two halves hold
 each other to one form.
 
+`Record` gains a `Display` too, which writes one master file line: owner, TTL, class, type and
+payload. A browse writes each record with the TTL that is left, so the line is what a client gets.
+
+The round trip found one gap in `Name`. Its text form escaped a dot, a backslash and the bytes
+outside printable ASCII. A name from the network can also hold `;`, `(`, `)`, `"`, `@` or `$`. A
+master file reads each of those as something else, such as the start of a comment. So `Name` now
+escapes all six with a backslash, and `Name::from_text` reads them back. Names in log lines change
+the same way. No name this server writes itself holds one of the six.
+
 ### Serve-stale, prefetch and the snapshot
 
 - **`01-serve-stale.md`.** A flush removes stale entries with the rest. During an upstream outage,
@@ -497,9 +506,9 @@ without a change of their own.
 ## Tasks
 
 - [ ] `ariadne_core::cached`: `Flush`, `Flushed`, `Survey` and its parts, as plain data.
-- [ ] `RData` text in `dns-proto`: the RFC 1035 section 5.1 form for each known type, and the
+- [x] `RData` text in `dns-proto`: the RFC 1035 section 5.1 form for each known type, and the
       RFC 3597 section 5 form for the rest.
-- [ ] A test in `zone` that reads each written record back to the same record.
+- [x] A test in `zone` that reads each written record back to the same record.
 - [ ] `Cache::flush` and `Cache::survey`, through `Shard::remove`, one shard lock at a time, every
       generation for a flush and the current one for a survey.
 - [ ] A flush of a name, with or without `below`, also removes each name-wide denial and each DNAME
