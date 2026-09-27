@@ -624,7 +624,7 @@ one sentence: a refresh writes no row, so the upstream sees more queries than th
 - [x] `Trigger::Prefetch { client }` in the refresh of `01-serve-stale.md`, with the permits of the
       table above and the five requirements. A leader nobody waits on finishes through
       `Leader::finish_unwatched`, so it is not counted as abandoned.
-- [ ] `Trigger::Auto`, with the auto list below.
+- [ ] `Trigger::Auto`, with the auto list below (waits for the week of measurement).
 - [x] The hit trigger in `DnsService::resolve`, after a hit in the plain cache. It calls
       `refresh` with `Trigger::Prefetch` and the client, and drops the receiver.
 - [x] The same trigger after a hit in `tailored`, with the task on `Tailored` below.
@@ -662,19 +662,22 @@ one sentence: a refresh writes no row, so the upstream sees more queries than th
       the reason, and `00-phase.md` loses auto prefetch.
 - [ ] `prefetch::Watch`, bounded at 4096, entered at a write by `fetch` where the entry is eligible
       and the sketch says two or more. Its keys come from `Request::new`, with no client subnet. The
-      least asked resident is displaced only by a higher count.
+      least asked resident is displaced only by a higher count (waits for the week of measurement).
 - [ ] The auto list's budget: a `Spend` with the limits of one prefix, spent to half by the rule of
       `start_prefetch`, and `Watch::start` answering an `AutoPermit` that gives its place back on
-      drop.
+      drop (waits for the week of measurement).
 - [ ] `Watch::take_due`, synchronous and given the moment, and `DnsService::run_auto_prefetch`, the
       loop the binary spawns around it. The loop calls `refresh` with `Trigger::Auto`. It routes
       each question again, and drops an entry of an old generation, one a zone now holds, and one
-      nobody asked in its life.
-- [ ] `prefetch_auto` in `server.toml`, off by default, with its row in `manual/configuration.md`.
-- [ ] A reload that turns `store_names` on clears the auto list.
-- [ ] `trigger="auto"` on `dns_cache_refreshes_total`, and the gauge `dns_cache_prefetch_watched`.
+      nobody asked in its life. It waits for the week of measurement.
+- [ ] `prefetch_auto` in `server.toml`, off by default, with its row in `manual/configuration.md`
+      (waits for the week of measurement).
+- [ ] A reload that turns `store_names` on clears the auto list (waits for the week of measurement).
+- [ ] `trigger="auto"` on `dns_cache_refreshes_total`, and the gauge `dns_cache_prefetch_watched`
+      (waits for the week of measurement).
 - [x] `docs/99-reference/glossary.md`: an entry for prefetch.
-- [ ] `docs/99-reference/glossary.md`: an entry for auto prefetch, with the auto list.
+- [ ] `docs/99-reference/glossary.md`: an entry for auto prefetch, with the auto list
+      (waits for the week of measurement).
 
 ## Testing
 
